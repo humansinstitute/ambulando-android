@@ -131,7 +131,7 @@ class ComposerUploadTransfer(
     private val transport: HttpTransport,
     private val transfers: ObjectTransfers? = null,
 ) {
-    suspend fun upload(job: ComposerUploadJob, connection: ConnectionRecord): String {
+    suspend fun upload(job: ComposerUploadJob, connection: ConnectionRecord, cacheUploaded: suspend (String, ByteArray) -> Unit = { _, _ -> }): String {
         if (connection.id != job.target.connectionId) throw ComposerUploadException(ComposerUploadError.OTHER_CONNECTION)
         return engine.perform("paste:${connection.id}:${job.id}", SyncPriority.USER) {
             val state = identity.state()
@@ -139,7 +139,10 @@ class ComposerUploadTransfer(
             val bytes = job.staged.readBytes()
             if (Sha256Hex.of(bytes) != job.sha256) throw FileTransferError.Integrity
             val client = TowerClient(TowerOrigin(connection.origin), transport, identity)
-            TowerAPI(client, transfers).store(job.target.workspaceId, job.appNpub, bytes, job.mimeType, job.filename, job.prepared, job.onPrepared)
+            val objectId = TowerAPI(client, transfers).store(job.target.workspaceId, job.appNpub, bytes, job.mimeType, job.filename, job.prepared, job.onPrepared)
+            // Hand off the exact verified upload bytes before the coordinator removes staging or publishes Markdown.
+            cacheUploaded(objectId, bytes)
+            objectId
         }
     }
 }

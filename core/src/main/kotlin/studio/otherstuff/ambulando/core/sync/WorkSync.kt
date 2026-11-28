@@ -286,6 +286,12 @@ class FileCache(val root: File) {
 
     fun attachment(workspaceId: String, objectId: String): File? = attachmentFile(workspaceId, objectId).takeIf { it.exists() }
 
+    /** Same completed-object cache for local uploads and authenticated downloads; no public URL or shared cache. */
+    fun storeAttachment(workspaceId: String, objectId: String, bytes: ByteArray): File {
+        require(studio.otherstuff.ambulando.core.transport.isUUID(workspaceId) && studio.otherstuff.ambulando.core.transport.isUUID(objectId))
+        return attachmentFile(workspaceId, objectId).also { studio.otherstuff.ambulando.core.crypto.AtomicFiles.write(it, bytes) }
+    }
+
     internal fun attachmentFile(workspaceId: String, objectId: String): File = File(File(File(root, workspaceId), "attachments"), objectId)
 
     /** Removes cached content of one workspace (disconnect, workspace removal). */
@@ -333,11 +339,8 @@ suspend fun WorkspaceSync.downloadAttachment(connection: ConnectionRecord, works
         identity.requireSigner(connection.signerNpub)
         val bytes = api(connection).storageContent(objectId)
         checkCancelled()
-        target.parentFile.mkdirs()
-        val temp = File(target.parentFile, target.name + ".part")
-        temp.writeBytes(bytes)
-        if (!temp.renameTo(target)) throw TowerError.Malformed("attachment")
-        store.writer.touch(setOf(ChangeKey(StoreTable.MESSAGES, workspace.id)))
+        cache.storeAttachment(workspace.id, objectId, bytes)
+        store.writer.touch(setOf(ChangeKey(StoreTable.FILES, workspace.id)))
     }
 }
 

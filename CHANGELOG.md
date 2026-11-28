@@ -1,3 +1,8 @@
+## 0.9.82 (110)
+
+- Show newly uploaded message images immediately using the exact local upload bytes.
+- Refresh images in an open message when their authenticated download finishes, keeping image state isolated by account, Tower, app and workspace.
+
 ## 0.9.81 (109)
 
 - Load workspace Goals across both migrated personal storage and ordinary channels. Keep storage outages and missing previously migrated channels visible without reverting to older content.

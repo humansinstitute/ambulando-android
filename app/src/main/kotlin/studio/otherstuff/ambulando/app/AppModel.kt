@@ -165,6 +165,7 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
             File(environment.baseDir, "uploads"), File(environment.baseDir, "composer-uploads"),
             studio.otherstuff.ambulando.core.profiles.RelayProfileSource(), Dispatchers.Main.immediate, hook,
             afterWikiCreate = { runtime, c, item, created -> bindCreatedWikiPage(runtime, c, item, created) },
+            fileCacheRoot = File(androidContext.cacheDir, "AmbulandoFiles"),
         )
     }
     private val networkReturn = NetworkReturn(androidContext, viewModelScope) {
@@ -236,7 +237,7 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
     /** Edit leases and document saves for every open editor of the workspace in front. */
     val documents: studio.otherstuff.ambulando.core.docs.DocumentSaveRunner get() = requireNotNull(active) { "No workspace is open" }.documents
     /** Downloaded files of the workspace in front: a cache rooted at its boundary, so equal ids elsewhere never share bytes. */
-    fun fileCache(): FileCache = FileCache(File(File(androidContext.cacheDir, "AmbulandoFiles"), requireNotNull(active) { "No workspace is open" }.boundary.id))
+    fun fileCache(): FileCache = requireNotNull(requireNotNull(active) { "No workspace is open" }.fileCache)
     /** Unsaved board edits of the workspace in front, in its boundary's own directory. */
     fun boardDrafts(): studio.otherstuff.ambulando.core.surfaces.BoardDraftStore = studio.otherstuff.ambulando.core.surfaces.BoardDraftStore(boardDraftDirectory(requireNotNull(active) { "No workspace is open" }))
     fun htmlDraftFile(fileId: String): File {

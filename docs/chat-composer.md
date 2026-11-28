@@ -3,6 +3,11 @@
 Keyboard image commits, Android clipboard Paste and the explicit + menu Paste stage images through the existing
 composer upload coordinator. They insert upload placeholders at the selection, then private storage Markdown when
 uploading finishes. Remove cancels a pending upload and removes its placeholder; failed staged uploads retain Retry.
+Completed uploads hand the exact verified bytes to the same boundary-scoped attachment cache used by authenticated
+downloads before storage Markdown replaces the placeholder and staging is removed. Sending or reopening a message
+therefore reuses the local copy without another download. Cache completion notifies the FILES readers used by inline
+images and the image viewer; bitmap/query state is also keyed by the complete runtime boundary. Failed uploads keep
+their staged bytes and Retry, and publish neither Markdown nor a completed cache copy.
 No content URI is inserted as message text. Reading, privacy stripping and staging run on the IO dispatcher with the
 existing 32 MiB bound. No media-library permission is needed.
 
@@ -33,6 +38,11 @@ Unsaved message edits are screen-local and are cancelled on navigation; queued e
 write queue. There is no backend or schema change.
 
 ## Regression checks
+
+`UploadedImageRefreshTest` exercises a mounted bitmap reader while an authenticated download completes and asserts
+that composer completion has cached local bytes before publishing Markdown. `UploadedImageFlowTest` drives the native
+chat through failed upload, Retry, Send and reopen. `MultiWorkspaceRuntimeTests` checks the upload/cache handoff across
+identical workspace ids on different Towers and refuses foreign workspace/app upload targets.
 
 `ImagePasteInlineFlowTest` uses the actual composer and a separate-UID test keyboard, with synthetic Tower/storage.
 Install a source app such as 2clip, share a synthetic image into it, install the debug app and test APK, and select

@@ -148,6 +148,8 @@ class RuntimeEnvironment(
     val discovery: DiscoveryHook,
     /** Called by a runtime's write queue when Tower accepted a "create and link" document (see [WriteSender.afterWikiCreate]). */
     val afterWikiCreate: (suspend (WorkspaceRuntime, ConnectionRecord, studio.otherstuff.ambulando.core.store.WriteItem, studio.otherstuff.ambulando.core.transport.DocRecord) -> Unit)? = null,
+    /** Optional host display cache, partitioned below by the complete account/Tower/app/workspace boundary. */
+    val fileCacheRoot: File? = null,
 )
 
 /**
@@ -191,7 +193,16 @@ class WorkspaceRuntime(
     }
     val profileSync: ProfileSync? = env.profileSource?.let { ProfileSync(store, engine, it) }
     private val uploadTransfer = ComposerUploadTransfer(engine, env.identity, writeTransport, transfers)
-    val uploads = ComposerUploads(store, env.composerStaging, env.mainDispatcher) { job -> uploadTransfer.upload(job, connection) }
+    val fileCache = env.fileCacheRoot?.let { studio.otherstuff.ambulando.core.sync.FileCache(File(it, boundary.id)) }
+    val uploads = ComposerUploads(store, env.composerStaging, env.mainDispatcher) { job ->
+        require(job.target.workspaceId == boundary.workspaceId && job.appNpub == boundary.appNpub) { "Upload belongs to another workspace or application." }
+        uploadTransfer.upload(job, connection) { objectId, bytes ->
+            fileCache?.let { cache ->
+                cache.storeAttachment(boundary.workspaceId, objectId, bytes)
+                store.writer.touch(setOf(studio.otherstuff.ambulando.core.store.ChangeKey(studio.otherstuff.ambulando.core.store.StoreTable.FILES, boundary.workspaceId)))
+            }
+        }
+    }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val lifecycle = Mutex()

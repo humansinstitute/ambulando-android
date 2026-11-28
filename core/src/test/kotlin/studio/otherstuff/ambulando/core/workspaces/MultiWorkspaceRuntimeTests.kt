@@ -50,7 +50,7 @@ import java.util.Collections
 class MultiWorkspaceRuntimeTests {
     private class World(val identity: IdentityService, val a: SampleTower, val b: SampleTower) {
         val posts = Collections.synchronizedList(ArrayList<String>())
-        private fun route(url: String): SampleTower = if (URI(url).host == a.origin.host) a else b
+        private fun route(url: String): SampleTower = if (URI(url).host == b.origin.host) b else a
         @Volatile var beforeRequest: suspend (HttpRequest) -> Unit = {}
         val http = object : HttpTransport {
             override suspend fun send(request: HttpRequest): HttpResponse {
@@ -65,8 +65,9 @@ class MultiWorkspaceRuntimeTests {
         val engine = SyncEngine(maxConcurrent = 4, maxPerGroup = 3)
         val catalog: LocalStore = LocalStore(tempDir())
         val pool = WorkspaceStorePool(catalog, File(tempDir(), "Workspaces"))
+        val cacheRoot = tempDir()
         val runtimes = WorkspaceRuntimes(catalog, pool) { hook ->
-            RuntimeEnvironment(engine, identity, http, events, null, tempDir(), tempDir(), tempDir(), null, Dispatchers.Unconfined, hook)
+            RuntimeEnvironment(engine, identity, http, events, null, tempDir(), tempDir(), tempDir(), null, Dispatchers.Unconfined, hook, fileCacheRoot = cacheRoot)
         }
         val catalogSync = WorkspaceSync(catalog, engine, identity, http)
 
@@ -90,6 +91,54 @@ class MultiWorkspaceRuntimeTests {
     private fun <T> test(block: suspend World.() -> T): T = runBlocking { val w = world(); try { withTimeout(60_000) { w.block() } } finally { runCatching { w.runtimes.close() }; w.engine.close() } }
 
     private suspend fun World.settle() { withTimeout(20_000) { engine.waitUntilIdle() } }
+
+    @Test fun uploadedBytesStayWithOriginatingBoundaryThroughFailureRetrySendAndReopen() = test {
+        val ca = connect(a); val cb = connect(b)
+        val ra = runtimes.enable(ca, studio(ca)); val rb = runtimes.enable(cb, studio(cb))
+        waitFor(20_000) { ra.canSend && rb.canSend }; settle()
+        val target = ChatTarget(ca.id, SampleIds.STUDIO, SampleIds.GENERAL)
+        val bytes = byteArrayOf(1, 8, 3, 9)
+        var draft = ""; var objectId: String? = null
+        val host = object : studio.otherstuff.ambulando.core.chat.UploadTokenHost {
+            override val uploadTarget = target
+            override val uploadText get() = draft
+            override fun replaceUploadToken(token: String, replacement: String): Boolean {
+                if (!draft.contains(token)) return false
+                val id = replacement.substringAfter("storage://").substringBefore(')')
+                org.junit.Assert.assertArrayEquals(bytes, ra.fileCache!!.attachment(target.workspaceId, id)!!.readBytes())
+                draft = draft.replace(token, replacement); objectId = id
+                return true
+            }
+        }
+        ra.uploads.attach(host)
+        a.offline = true
+        draft = ra.uploads.paste(listOf(studio.otherstuff.ambulando.core.chat.PastedItem(studio.otherstuff.ambulando.core.chat.UploadToken.Kind.IMAGE, read = { bytes })), target, ra.workspace.appNpub, "message").single()
+        waitFor(10_000) { ra.uploads.items.value.any { it.phase is studio.otherstuff.ambulando.core.chat.ComposerUpload.Phase.Failed } }
+        val failed = ra.uploads.items.value.single()
+        assertTrue(failed.retryable); assertTrue(objectId == null)
+        assertTrue(ra.fileCache!!.root.walkTopDown().none { it.isFile })
+        a.offline = false; ra.uploads.retry(failed.id)
+        waitFor(10_000) { objectId != null || ra.uploads.items.value.any { it.phase is studio.otherstuff.ambulando.core.chat.ComposerUpload.Phase.Failed } }
+        org.junit.Assert.assertNotNull("Retry must complete: ${ra.uploads.items.value.map { it.phase }} draft=$draft", objectId)
+        val id = objectId!!
+        assertTrue(ra.uploads.items.value.isEmpty())
+        assertTrue(rb.fileCache!!.attachment(target.workspaceId, id) == null)
+        // Send/reopen does not depend on staging, coordinator state, or the server still being online.
+        ra.outbox.send(draft, emptyList(), target, ca, ra.workspace); settle()
+        assertTrue(ra.store.reader.latestMessages(target.workspaceId, target.channelId, 500).any { it.body == draft })
+        val reopened = studio.otherstuff.ambulando.core.sync.FileCache(File(cacheRoot, ra.boundary.id))
+        org.junit.Assert.assertArrayEquals(bytes, reopened.attachment(target.workspaceId, id)!!.readBytes())
+        for (foreign in listOf(ra.boundary.copy(origin = b.origin.url), ra.boundary.copy(signerNpub = "another-identity"), ra.boundary.copy(appNpub = "another-app"))) {
+            assertTrue(studio.otherstuff.ambulando.core.sync.FileCache(File(cacheRoot, foreign.id)).attachment(target.workspaceId, id) == null)
+        }
+        // A caller cannot route an upload into another workspace through this runtime, even on the same connection.
+        val requests = java.util.concurrent.atomic.AtomicInteger()
+        beforeRequest = { requests.incrementAndGet() }
+        ra.uploads.paste(listOf(studio.otherstuff.ambulando.core.chat.PastedItem(studio.otherstuff.ambulando.core.chat.UploadToken.Kind.IMAGE, read = { bytes })), target.copy(workspaceId = "00000000-0000-4000-8000-000000000099"), ra.workspace.appNpub, "message")
+        waitFor(10_000) { ra.uploads.items.value.any { it.phase is studio.otherstuff.ambulando.core.chat.ComposerUpload.Phase.Failed } }
+        assertEquals(0, requests.get())
+        ra.uploads.detach(host)
+    }
 
     @Test fun reportWaitsForValidationThenObservesReadyWithoutChangingDirectGetOrPostGate() = test {
         val ca = connect(a)

@@ -8,7 +8,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
@@ -18,7 +17,6 @@ import studio.otherstuff.ambulando.app.ui.nav.LocalAppServices
 import studio.otherstuff.ambulando.app.ui.rich.RichActions
 import studio.otherstuff.ambulando.core.store.*
 import studio.otherstuff.ambulando.core.sync.*
-import java.io.File
 
 @Composable internal fun storedRichActions(model: AppModel, allowRead: Boolean = true, wiki: studio.otherstuff.ambulando.core.docs.WikiLinkController? = null): RichActions {
     val services = LocalAppServices.current
@@ -39,12 +37,11 @@ import java.io.File
 /** A stored image decoded off the main thread, at most [maxSide] pixels on its long side; null until it is cached. */
 @Composable internal fun rememberStoredBitmap(model: AppModel, id: String, allowRead: Boolean, maxSide: Int): ImageBitmap? {
     val w = model.workspace ?: return null
-    val context = LocalContext.current
     val cache = remember(model.activeBoundaryId) { model.fileCache() }
-    val local by remember(w.id, id) { model.store.liveQuery({ it.workspaceId == w.id && it.table == StoreTable.FILES }) { cache.attachment(w.id, id) } }.collectAsState(null)
-    var bitmap by remember(w.id, id) { mutableStateOf<ImageBitmap?>(null) }
-    LaunchedEffect(w.id, id) { if (allowRead && !w.accessRemoved) model.sync.downloadAttachment(model.connection!!, w, id, cache) }
-    LaunchedEffect(local, maxSide) { local?.let { file -> bitmap = withContext(Dispatchers.IO) {
+    val local by remember(cache, w.id, id) { model.store.liveQuery({ it.workspaceId == w.id && it.table == StoreTable.FILES }) { cache.attachment(w.id, id) } }.collectAsState(null)
+    var bitmap by remember(cache, w.id, id) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(cache, w.id, id, allowRead, w.accessRemoved) { if (allowRead && !w.accessRemoved) model.sync.downloadAttachment(model.connection!!, w, id, cache) }
+    LaunchedEffect(cache, local, maxSide) { bitmap = local?.let { file -> withContext(Dispatchers.IO) {
         val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
         android.graphics.BitmapFactory.decodeFile(file.path, bounds)
         var sample = 1
