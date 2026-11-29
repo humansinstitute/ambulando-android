@@ -78,3 +78,5 @@ See [release and public-export procedure](docs/releasing.md). Do not push privat
 repository. Source is MIT; **brand artwork is excluded** and must be replaced in forks. See [NOTICE.md](NOTICE.md).
 
 Cross-app private Tower discovery and native connection announcements share the existing kind-33356 protocol. See [discovery, namespace and retry behavior](docs/workspace-self-index.md).
+
+Chat refactors must preserve [required avatar profile cards](docs/chat-profile-cards.md).

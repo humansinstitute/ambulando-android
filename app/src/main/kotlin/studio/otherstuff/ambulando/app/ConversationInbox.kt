@@ -51,6 +51,9 @@ import studio.otherstuff.ambulando.core.store.*
     val people by remember(store, c.id, w.id) { store.liveQuery({ it.workspaceId == w.id || it.table == StoreTable.PROFILES }) {
         store.reader.people(c.id, w.id)
     } }.collectAsState(studio.otherstuff.ambulando.core.profiles.PeopleDirectory())
+    val profiles by remember(store, c.id, w.id) { store.liveQuery({ it.table == StoreTable.PROFILES }) {
+        store.reader.profiles(c.id)
+    } }.collectAsState(emptyList())
     var coverageDetails by remember { mutableStateOf(false) }
     val coverage by remember(w.id, ids) { store.liveQuery({ it.workspaceId == w.id && it.table in ConversationInvalidation.coverage }) {
         ids.count { store.reader.channelSync(w.id, it)?.complete == true } to store.reader.cachedConversationMessageCount(w.id, ids)
@@ -90,7 +93,10 @@ import studio.otherstuff.ambulando.core.store.*
                         Text(ChatTime.label(row.latestAt), style = MaterialTheme.typography.labelSmall)
                     }
                     Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        row.participantNpubs.take(3).forEach { npub -> PersonAvatar(people.person(npub), size = 20.dp) }
+                        row.participantNpubs.take(3).forEach { npub ->
+                            key(npub) { studio.otherstuff.ambulando.app.ui.chat.ChatProfileAvatar(people.person(npub),
+                                "${c.id}:${w.id}:inbox:${row.id}", profiles.firstOrNull { it.npub == npub }, size = 20.dp, openUrl = services.openUrl) }
+                        }
                         Text("${labels[row.channelId] ?: "Channel"} · ${row.participants.joinToString(", ")}", maxLines = 1, style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f))
                         Text("${row.replyCount} " + if (row.replyCount == 1) "reply" else "replies", style = MaterialTheme.typography.labelSmall)
                     }

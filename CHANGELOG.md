@@ -1,3 +1,9 @@
+## 0.9.84 (112)
+
+- Tap any chat sender or conversation participant avatar to see that exact person's or agent's profile card, including fallback initials.
+- View cached Nostr profile details, copy the complete npub and open the public Nostr profile.
+- Keep profile cards isolated by sender and conversation, and preserve this interaction with regression tests and a permanent chat requirement.
+
 ## 0.9.83 (111)
 
 - Browse topic products and capabilities with expandable children and folded activities; view lasting aims separately with contribution links.

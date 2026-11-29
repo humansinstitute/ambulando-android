@@ -1,0 +1,9 @@
+# Required chat avatar profile cards
+
+Every visible chat sender avatar must open that exact user's or agent's profile card. This is permanent product behaviour and must survive chat refactors. Channel chats, Agent Direct, direct messages, thread views, inherited messages and pending own messages use the same interaction.
+
+The card preserves the existing sender name and image resolution, shows available cached Nostr display name, username and NIP-05 address, displays the full canonical npub, copies that exact npub and opens its public Nostr profile. Missing names, pictures or profile records still provide an initials card and working identity actions. If the message has no valid identity, explain that it is unavailable and disable identity actions; never substitute the viewer, agent owner or another participant.
+
+Profile metadata only decorates an identity already visible through existing access rules. It grants no membership or write permission. Rendering and tapping must not fetch profiles or do network work on the main thread. Use the existing background profile sync/cache. Discard open-card state when the sender, connection, workspace or conversation changes. Avatar taps must take precedence over parent thread navigation while preserving message selection, context actions and mention routing.
+
+Android's conversation inbox participant avatars and shared conversation renderer use `ChatProfileAvatar` for received and pending messages, preserving each avatar's existing visual size. `ChatAvatarInteractionTest` checks child avatar taps against parent navigation in the real inbox and thread UI. `ChatProfileAvatarTest` exercises human, agent and unknown-profile avatars, exact clipboard contents, profile destinations, mismatched metadata rejection and sender/workspace changes. Other clients must preserve the same requirement independently; Android validation does not establish their parity.

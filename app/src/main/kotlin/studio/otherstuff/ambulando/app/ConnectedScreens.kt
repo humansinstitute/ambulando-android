@@ -26,7 +26,6 @@ import studio.otherstuff.ambulando.app.ui.chat.DaySeparator
 import studio.otherstuff.ambulando.app.ui.chat.MessageRowLayout
 import studio.otherstuff.ambulando.app.ui.chat.RepliesBar
 import studio.otherstuff.ambulando.app.ui.chat.readingWidth
-import studio.otherstuff.ambulando.app.ui.nav.PersonAvatar
 import studio.otherstuff.ambulando.app.ui.theme.AmbType
 import studio.otherstuff.ambulando.app.ui.theme.Amb
 import androidx.compose.material.icons.Icons
@@ -133,6 +132,10 @@ internal class ComposeOnly(val channelId: String, val onEnqueued: (String) -> Un
     val messages = posts.map { it.message }
     val agentDirectory by remember(w.id) { model.store.liveQuery({ it.workspaceId == w.id }) { model.store.reader.workspaceAgents(w.id) } }.collectAsState(emptyList())
     val people by remember(c.id, w.id) { model.store.liveQuery({ it.workspaceId == w.id || it.table == StoreTable.PROFILES }) { model.store.reader.people(c.id, w.id) } }.collectAsState(null)
+    val profileScope = "${c.id}:${w.id}:${target.draftKey}"
+    val profiles by remember(c.id, w.id) { model.store.liveQuery({ it.table == StoreTable.PROFILES }) {
+        model.store.reader.profiles(c.id)
+    } }.collectAsState(emptyList())
     fun progressAgentName(npub: String): String = agentDirectory.firstOrNull { it.agentNpub == npub }?.displayName
         ?: people?.person(npub)?.takeIf { it.nameSource != studio.otherstuff.ambulando.core.profiles.PersonDisplay.NameSource.NPUB }?.name ?: "Agent"
     val dayStarts = remember(posts) { studio.otherstuff.ambulando.app.ui.chat.ChatDay.breaks(posts, { it.id }, { it.message.createdAt }).first }
@@ -335,7 +338,7 @@ internal class ComposeOnly(val channelId: String, val onEnqueued: (String) -> Un
                     message.threadId?.let { services.open(WorkRoute.Thread(w.id, channel, it)) }
                 }) {
                     Column {
-                        MessageRowLayout(sender, studio.otherstuff.ambulando.app.ui.chat.ChatTime.label(message.createdAt), own = threadId != null && message.senderNpub == c.signerNpub, avatar = { PersonAvatar(sender) }) {
+                        MessageRowLayout(sender, studio.otherstuff.ambulando.app.ui.chat.ChatTime.label(message.createdAt), own = threadId != null && message.senderNpub == c.signerNpub, avatar = { studio.otherstuff.ambulando.app.ui.chat.ChatProfileAvatar(sender, profileScope, profiles.firstOrNull { it.npub == sender.npub }, openUrl = services.openUrl) }) {
                     if (message.inherited) Text("Inherited history · read only", style = MaterialTheme.typography.labelSmall,
                         modifier = Modifier.testTag("chat.inherited.${message.id}"))
                     if (message.deleted) Text("Message deleted", fontSize = AmbType.footnote, color = studio.otherstuff.ambulando.app.ui.theme.Amb.colors.mutedForeground) else {
@@ -378,7 +381,7 @@ internal class ComposeOnly(val channelId: String, val onEnqueued: (String) -> Un
             items(pending, key = { it.id }) { item ->
                 val me = people?.person(c.signerNpub) ?: studio.otherstuff.ambulando.core.profiles.PersonDisplay.unknown(c.signerNpub ?: "")
                 ConversationCard {
-                  MessageRowLayout(me, "", own = threadId != null, avatar = { PersonAvatar(me) }) {
+                  MessageRowLayout(me, "", own = threadId != null, avatar = { studio.otherstuff.ambulando.app.ui.chat.ChatProfileAvatar(me, profileScope, profiles.firstOrNull { it.npub == me.npub }, openUrl = services.openUrl) }) {
                     if (item.body.isNotBlank()) Text(item.body, color = studio.otherstuff.ambulando.app.ui.theme.Amb.colors.mutedForeground)
                     item.attachments.filter { it.isText }.forEach { a ->
                         TextAttachmentCard(a.filename, a.sizeBytes, a.text?.lines, null, if (a.complete) "Uploaded" else "Waiting to upload", "chat.pending.attachment.${a.id}", onOpen = null)
