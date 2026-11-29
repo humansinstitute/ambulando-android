@@ -64,7 +64,7 @@ async function readVerifiedFile(client, workspaceId, fileId, expectedChannelId, 
   return { file, versionId, sha256: M.sha256Hex(bytes), document: validator(payload, expectedContext) };
 }
 
-async function writeVerifiedVersion(client, fileId, baseVersionId, bytes, mime, fileName) {
+export async function writeVerifiedVersion(client, fileId, baseVersionId, bytes, mime, fileName) {
   const objectId = await client.uploadObject({ bytes, contentType: mime, fileName });
   const saved = await client.createVersion(fileId, {
     base_version_id: baseVersionId,
@@ -639,7 +639,7 @@ function isReadableTextFile(file) {
   return TEXT_MIME_PREFIXES.some((p) => mime.startsWith(p));
 }
 
-async function assertActiveAssignment(client, { workspaceId, ownerNpub, appNpub, agentNpub, adapter }) {
+export async function assertActiveAssignment(client, { workspaceId, ownerNpub, appNpub, agentNpub, adapter, subscriptionId = null }) {
   const current = await readAssignment(client, { workspaceId, ownerNpub, appNpub, adapter, verifyAcl: 'strict' });
   if (current.state !== 'ready' || !current.assignment) {
     return { ok: false, reason: 'assignment_unavailable', assignment: null };
@@ -650,6 +650,7 @@ async function assertActiveAssignment(client, { workspaceId, ownerNpub, appNpub,
   if (current.assignment.assigned_npub !== agentNpub) {
     return { ok: false, reason: 'assignment_reassigned', assignment: current.assignment };
   }
+  if(subscriptionId && current.assignment.runtime_binding?.subscription_id !== subscriptionId)return {ok:false,reason:'subscription_binding_mismatch',assignment:current.assignment};
   return { ok: true, reason: null, assignment: current.assignment };
 }
 
@@ -674,6 +675,7 @@ export async function syncSourcesAndPrepareBatch(
     agentNpub,
     adapter = M.PLAINTEXT_ADAPTER,
     limits = {},
+    subscriptionId = null,
     now = new Date(),
     onAfterPage = null,
   },
@@ -685,7 +687,7 @@ export async function syncSourcesAndPrepareBatch(
   const maxBatchSources = limits.maxBatchSources ?? 40;
 
   // Guard 1: before doing work
-  const preCheck = await assertActiveAssignment(client, { workspaceId, ownerNpub, appNpub, agentNpub, adapter });
+  const preCheck = await assertActiveAssignment(client, { workspaceId, ownerNpub, appNpub, agentNpub, adapter, subscriptionId });
   if (!preCheck.ok) {
     return {
       ok: false,
@@ -827,6 +829,8 @@ export async function syncSourcesAndPrepareBatch(
         const threadId = m.thread_id ?? m.effective_thread_id ?? null;
         items.push({
           source_type: 'message',
+          source_event_at: m.created_at ?? null,
+          source_author_npub: m.created_by_actor_npub ?? m.sender_npub ?? null,
           record_id: m.id,
           channel_id: chId,
           thread_id: threadId,
@@ -836,6 +840,7 @@ export async function syncSourcesAndPrepareBatch(
           text_body: active ? body : '',
           revision: String(m.row_version ?? 1),
           updated_at: m.updated_at ?? m.created_at ?? now.toISOString(),
+          source_edited_at: m.updated_at ?? null,
           content_hash: M.sha256Hex(Buffer.from(body)),
           status: active ? 'active' : 'deleted',
         });
@@ -875,6 +880,7 @@ export async function syncSourcesAndPrepareBatch(
           text_body: active ? transcript : '',
           revision: String(n.row_version ?? 1),
           updated_at: n.updated_at ?? n.created_at ?? now.toISOString(),
+          source_edited_at: n.updated_at ?? null,
           content_hash: M.sha256Hex(Buffer.from(transcript)),
           status: active ? 'active' : 'deleted',
         });
@@ -904,6 +910,7 @@ export async function syncSourcesAndPrepareBatch(
           text_body: active ? text : '',
           revision: String(t.row_version ?? 1),
           updated_at: t.updated_at ?? t.created_at ?? now.toISOString(),
+          source_edited_at: t.updated_at ?? null,
           content_hash: M.sha256Hex(Buffer.from(text)),
           status: active ? 'active' : 'deleted',
         });
@@ -933,6 +940,7 @@ export async function syncSourcesAndPrepareBatch(
           text_body: active ? `${d.title || ''}\n${bodyText.slice(0, 12000)}` : '',
           revision: String(d.row_version ?? d.current_version_id ?? 1),
           updated_at: d.updated_at ?? d.created_at ?? now.toISOString(),
+          source_edited_at: d.updated_at ?? null,
           content_hash: M.sha256Hex(Buffer.from(bodyText)),
           status: active ? 'active' : 'deleted',
         });
@@ -952,6 +960,7 @@ export async function syncSourcesAndPrepareBatch(
             text_body: '',
             revision: String(f.current_version_id ?? f.row_version ?? 1),
             updated_at: f.updated_at ?? f.created_at ?? now.toISOString(),
+          source_edited_at: f.updated_at ?? null,
             content_hash: '',
             status: 'deleted',
           });
@@ -995,6 +1004,7 @@ export async function syncSourcesAndPrepareBatch(
           text_body: combined,
           revision: String(f.current_version_id ?? f.row_version ?? 1),
           updated_at: f.updated_at ?? f.created_at ?? now.toISOString(),
+          source_edited_at: f.updated_at ?? null,
           content_hash: M.sha256Hex(Buffer.from(combined)),
           status: 'active',
         });
@@ -1067,10 +1077,22 @@ export async function syncSourcesAndPrepareBatch(
     { maxSources: maxBatchSources, pendingTotalCount: pendingTotal },
   );
 
+  batch.reclassification_topics = cohortState.ontology.document.topics
+    .filter(t=>t.organisation_rules_version !== 3).slice(0,10).map(t=>({
+      ...t, evidence:cohortState.ontology.document.evidence.filter(e=>e.topic_id===t.id).slice(0,3).map(e=>{
+        const s=store.getSource(e.source_type,e.record_id);
+        return {...e,source_event_at:s?.source_event_at ?? null,excerpt:s?.status==='active' ? s.text_body.slice(0,1200) : null,source_hash:s?.content_hash ?? null};
+      }),
+    }));
+  batch.pending_classification_count = cohortState.ontology.document.topics.filter(t=>t.organisation_rules_version !== 3).length;
   // Persist exact prepared batch manifest so applyExtractionAndPublish validates proposals strictly against it.
   store.setMeta(
     'last_prepared_batch',
     {
+      ontology_version_id: cohortState.ontology.versionId,
+      corrections_version_id: cohortState.corrections.versionId,
+      classification_topics: batch.reclassification_topics.map(t=>t.id),
+      classification_sources: batch.reclassification_topics.flatMap(t=>t.evidence.map(e=>({source_type:e.source_type,record_id:e.record_id,content_hash:e.source_hash}))),
       batch_id: batch.batch_id,
       batch_digest: batch.batch_digest,
       assignment_epoch: assignmentEpoch,
@@ -1124,6 +1146,7 @@ export async function applyExtractionAndPublish(
     coverage,
     batchSources = null,
     expectedBatchDigest = null,
+    subscriptionId = null,
     adapter = M.PLAINTEXT_ADAPTER,
     now = new Date(),
     onBeforePublish = null,
@@ -1144,18 +1167,24 @@ export async function applyExtractionAndPublish(
       ? persistedBatch.sources
       : null;
 
+  if (persistedBatch?.ontology_version_id && persistedBatch.ontology_version_id !== latestCohort.ontology.versionId) throw new Error('Concurrent ontology change since prepared batch');
+  if (persistedBatch?.corrections_version_id && persistedBatch.corrections_version_id !== latestCohort.corrections.versionId) throw new Error('Concurrent correction change since prepared batch');
+  const usedClassificationRefs=new Set((proposals.classifications || []).flatMap(t=>(t.classification?.source_refs || []).map(r=>`${r.source_type}:${r.record_id}`)));
+  for(const source of (persistedBatch?.classification_sources || []).filter(s=>usedClassificationRefs.has(`${s.source_type}:${s.record_id}`))) {
+    const current=store.getSource(source.source_type,source.record_id);
+    if(!current || current.status!=='active' || current.content_hash!==source.content_hash)throw new Error('Prepared classification source changed/revoked');
+  }
   const activeSources = store.listActiveSources();
   const merged = mergeStructuredExtraction(proposals, activeSources, latestCohort.ontology.document, {
     batchSources: effectiveBatchSources,
+    classificationTopics: persistedBatch?.classification_topics || [],
     now,
   });
   const applied = M.applyCorrections(merged.topics, merged.evidence, latestCohort.corrections.document.corrections);
-  store.replaceIndex(applied.topics, applied.evidence);
-
   if (onBeforePublish) await onBeforePublish();
 
   // Guard 2: immediately before publishing (prevents stale worker publishing after reassignment/removal)
-  const postCheck = await assertActiveAssignment(client, { workspaceId, ownerNpub, appNpub, agentNpub, adapter });
+  const postCheck = await assertActiveAssignment(client, { workspaceId, ownerNpub, appNpub, agentNpub, adapter, subscriptionId });
   if (!postCheck.ok || postCheck.assignment.assignment_revision !== assignmentEpoch) {
     return {
       ok: false,
@@ -1186,6 +1215,8 @@ export async function applyExtractionAndPublish(
       assignment_epoch: assignmentEpoch,
       cohort_kind: 'owner_agent_private',
       agent_npub: agentNpub,
+      organisation_rules_version: 3,
+      topic_redirects: { ...(latestCohort.ontology.document.topic_redirects || {}), ...Object.fromEntries(applied.mergeRedirects) },
       snapshot_revision: latestCohort.ontology.document.snapshot_revision + 1,
       assignment_revision_seen: postCheck.assignment.assignment_revision,
       generated_at: now.toISOString(),
@@ -1193,10 +1224,14 @@ export async function applyExtractionAndPublish(
       coverage: finalCoverage,
       topics: applied.topics,
       evidence: applied.evidence,
+      correction_replay:M.buildCorrectionReplay(merged.topics,merged.evidence,applied.topics,applied.evidence),
     },
     { workspaceId, ownerNpub, appNpub },
   );
 
+  // Corrections live in their own CAS File: a concurrent correction must abort rather than be lost.
+  const publicationCohort=await readCohortState(client,{workspaceId,ownerNpub,appNpub,agentNpub,assignmentEpoch,adapter});
+  if(publicationCohort.corrections.versionId!==latestCohort.corrections.versionId)throw new Error('Concurrent correction before publication');
   const ontologyBytes = M.encodeEnvelope(nextSnapshot, adapter);
   const savedOntology = await writeVerifiedVersion(
     client,
@@ -1207,6 +1242,7 @@ export async function applyExtractionAndPublish(
     M.FILE_NAME_ONTOLOGY,
   );
 
+  store.replaceIndex(applied.topics, applied.evidence);
   const savedStatus = await publishJobStatus(client, {
     workspaceId,
     ownerNpub,
@@ -1257,6 +1293,7 @@ export async function runIncrementalSync(
     extractor,
     adapter = M.PLAINTEXT_ADAPTER,
     limits = {},
+    subscriptionId = null,
     now = new Date(),
     onBeforePublish = null,
     onAfterPage = null,
@@ -1272,6 +1309,7 @@ export async function runIncrementalSync(
     agentNpub,
     adapter,
     limits,
+    subscriptionId,
     now,
     onAfterPage,
   });
@@ -1289,6 +1327,7 @@ export async function runIncrementalSync(
     coverage: prep.coverage,
     batchSources: prep.batch.sources,
     expectedBatchDigest: prep.batch.batch_digest,
+    subscriptionId,
     adapter,
     now,
     onBeforePublish,
@@ -1357,4 +1396,60 @@ export async function fetchVerifiedSource(client, store, { workspaceId, ownerNpu
     }
     throw e;
   }
+}
+
+/** Publication boundary recheck: current channel intersection ACL and live record identity/revision. */
+export async function verifyPublicationSources(client, store, {workspaceId,ownerNpub,agentNpub}, evidence, {refreshChanged = false, verificationId = null, maxSources = Infinity, maxVerificationAgeMs = 30*60*1000} = {}) {
+  if (!Number.isFinite(maxVerificationAgeMs) || maxVerificationAgeMs <= 0 || maxVerificationAgeMs > 60*60*1000) throw new Error('Source verification age must be positive and at most sixty minutes');
+  const root=workspaceRoot(workspaceId);
+  const families={message:['messages','message'],thread:['threads','thread'],audio_note:['audio-notes','audio_note'],task:['tasks','task'],doc:['docs','doc'],file:['files','file']};
+  const unique=[...new Map(evidence.map(e=>[`${e.source_type}:${e.record_id}`,e])).values()];
+  const progressKey=verificationId ? `source_verification:${verificationId}` : null;
+  const progress=progressKey ? store.getMeta(progressKey) || {} : {};
+  const pending=unique.filter(e=>{
+    const p=progress[`${e.source_type}:${e.record_id}`], local=store.getSource(e.source_type,e.record_id);
+    return !p || !local || local.status!=='active' || p.hash!==local.content_hash || p.revision!==String(local.revision) || Date.now()-Date.parse(p.at)>maxVerificationAgeMs;
+  });
+  const selected=pending.slice(0,maxSources);
+  const [members,groups]=await Promise.all([listAll(client,`${root}/members`,'members'),listAll(client,`${root}/groups`,'groups')]);
+  const channels=new Set((maxSources===Infinity || pending.length<=selected.length ? evidence : selected).map(e=>e.channel_id).filter(Boolean));
+  for (const channelId of channels) {
+    const {channel}=await client.request('GET',`${root}/channels/${channelId}`);
+    if (!channel || isNotesToSelf(channel) || isExcludedSystemChannel(channel)) throw new Error('Publication source channel unavailable');
+    const grants=channel.kind==='channel' ? await checkGrantsComplete(client,workspaceId,channelId) : null;
+    if (!M.isSourceChannelAuthorizedForCohort({channel,grants,members,groups,ownerNpub,agentNpub}).authorized) throw new Error('Publication source ACL revoked');
+  }
+
+  // Bounded concurrency, never agent delegation. Any failure aborts before storage writes.
+  for(let i=0;i<selected.length;i+=4) {
+    const checks=await Promise.allSettled(selected.slice(i,i+4).map(async e=>{
+      const [family,field]=families[e.source_type];
+      const res=await client.request('GET',`${root}/${family}/${e.record_id}`);const r=res?.[field];
+      if(!r || r.id!==e.record_id || r.workspace_id!==workspaceId || r.deleted_at || r.record_state==='deleted' || r.access_removed || (r.channel_id && r.channel_id!==e.channel_id)) throw new Error(`Publication source unavailable: ${e.source_type}:${e.record_id}`);
+      const local=store.getSource(e.source_type,e.record_id);
+      if(local && local.status!=='active')throw new Error(`Source deletion/revocation requires refresh/pruning: ${e.source_type}:${e.record_id}`);
+      const revision=String(e.source_type==='file' ? r.current_version_id ?? r.row_version ?? 1 : r.row_version ?? r.current_version_id ?? 1);
+      if(local && String(local.revision)!==revision) {
+        if(!refreshChanged) throw new Error(`Publication source changed: ${e.source_type}:${e.record_id}`);
+        let text;
+        if(e.source_type==='message') text=String(r.body ?? r.content ?? '');
+        else if(e.source_type==='task') {
+          const comments=await listAll(client,`${root}/tasks/${r.id}/comments`,'comments');
+          const commentText=comments.filter(M.isActiveRecord).map(c=>c.body || '').join('\n').slice(0,2000);
+          text=`${r.title || ''}\n${r.description || ''}\nstate: ${r.state || ''}${commentText ? `\n${commentText}` : ''}`.trim();
+        } else if(e.source_type==='thread') {
+          const transcriptClient={request:async(method,url)=>{const page=await client.request(method,url);if(page.effective_transcript!==true)throw new Error('Unconfirmed effective transcript');return page;}};
+          const messages=await listAll(transcriptClient,`${root}/channels/${r.channel_id}/messages?thread_id=${r.id}&effective_transcript=true`,'messages');
+          if(messages.some(m=>m.channel_id && m.channel_id!==r.channel_id))throw new Error('Cross-channel transcript needs independent cohort authorization');
+          text=messages.filter(M.isActiveRecord).sort((a,b)=>String(a.created_at).localeCompare(String(b.created_at))).map(m=>String(m.body ?? m.content ?? '')).join('\n').slice(0,12000);
+        }
+        else throw new Error(`Changed source requires normal sync refresh: ${e.source_type}:${e.record_id}`);
+        store.commitSyncPage({syncState:store.getSyncState(),items:[{...local,title:r.title || local.title,text_body:text,revision,updated_at:r.updated_at ?? local.updated_at,content_hash:M.sha256Hex(Buffer.from(text)),status:'active'}]});
+      }
+      store.setVerifiedSourceProvenance?.(e.source_type,e.record_id,{eventAt:e.source_type==='message' ? r.created_at : null,editedAt:r.updated_at ?? null,authorNpub:r.created_by_actor_npub ?? r.sender_npub ?? null});
+      if(progressKey) {progress[`${e.source_type}:${e.record_id}`]={hash:store.getSource(e.source_type,e.record_id)?.content_hash,revision,at:new Date().toISOString()};store.setMeta(progressKey,progress);}
+    }));
+    const failed=checks.find(x=>x.status==='rejected');if(failed) throw failed.reason;
+  }
+  return {complete:pending.length<=selected.length,verified:unique.length-pending.length+selected.length,total:unique.length,remaining:Math.max(0,pending.length-selected.length)};
 }

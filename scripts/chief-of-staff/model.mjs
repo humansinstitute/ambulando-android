@@ -1,3 +1,4 @@
+import { validateOrganisation, redirectOrganisation, roleForKind, pruneUnsupportedOrganisation } from './organisation.mjs';
 import { createHash } from 'node:crypto';
 
 export const SYSTEM_KEY_ASSIGNMENT = 'ambulando.chief_of_staff';
@@ -774,6 +775,15 @@ export function validateOntology(doc, expected) {
       throw new Error('Invalid evidence entry in ontology snapshot.');
     }
   }
+  validateOrganisation(doc.topics, doc.evidence);
+  if(doc.correction_replay !== undefined) {
+    const replay=doc.correction_replay;
+    if(!isObject(replay) || !Number.isSafeInteger(replay.schema_version) || replay.schema_version<1)throw new Error('Invalid correction replay seed');
+    if(replay.schema_version===1) {
+      if(!Array.isArray(replay.topics) || !Array.isArray(replay.evidence) || new Set(replay.topics.map(t=>t.id)).size!==replay.topics.length || new Set(replay.evidence.map(replayEvidenceKey)).size!==replay.evidence.length)throw new Error('Malformed or duplicate correction replay seed');
+      validateOntology({...doc,correction_replay:undefined,...correctionReplaySeed(doc)},expected);
+    }
+  }
   if (expected) {
     if (expected.workspaceId && doc.workspace_id !== expected.workspaceId) throw new Error('Ontology workspace_id mismatch.');
     if (expected.ownerNpub && doc.workspace_owner_npub !== expected.ownerNpub) throw new Error('Ontology owner mismatch.');
@@ -908,6 +918,31 @@ export function emptyCorrections({ workspaceId, ownerNpub, appNpub, agentNpub, a
 
 // --- Durable correction replay engine ---
 
+/** Retain authorized pre-correction links so later pins can restore rejected/merged references. */
+const replayEvidenceKey=e=>`${e.topic_id}::${e.source_type}::${e.record_id}`;
+export function correctionReplaySeed(snapshot,{strict=false}={}) {
+  const replay=snapshot?.correction_replay;
+  if(!replay)return {topics:snapshot?.topics || [],evidence:snapshot?.evidence || []};
+  if(replay.schema_version!==1) {
+    if(strict)throw new Error('Unsupported correction replay version; refusing to replace newer data');
+    return {topics:snapshot?.topics || [],evidence:snapshot?.evidence || []};
+  }
+  return {
+    topics:[...new Map([...(snapshot.topics || []),...replay.topics].map(t=>[t.id,t])).values()],
+    evidence:[...new Map([...(snapshot.evidence || []),...replay.evidence].map(e=>[replayEvidenceKey(e),e])).values()],
+  };
+}
+
+/** Sparse pre-correction records only: raw wins when overlaying visible arrays before replay. */
+export function buildCorrectionReplay(rawTopics,rawEvidence,appliedTopics,appliedEvidence) {
+  const topics=new Map(appliedTopics.map(t=>[t.id,t]));
+  const evidence=new Map(appliedEvidence.map(e=>[replayEvidenceKey(e),e]));
+  return {schema_version:1,
+    topics:rawTopics.filter(t=>!topics.has(t.id) || canonicalJson(t)!==canonicalJson(topics.get(t.id))),
+    evidence:rawEvidence.filter(e=>!evidence.has(replayEvidenceKey(e)) || canonicalJson(e)!==canonicalJson(evidence.get(replayEvidenceKey(e)))),
+  };
+}
+
 export function applyCorrections(discoveredTopics, discoveredEvidence, corrections = []) {
   const topicMap = new Map();
   for (const t of discoveredTopics) {
@@ -969,6 +1004,8 @@ export function applyCorrections(discoveredTopics, discoveredEvidence, correctio
       const t = topicMap.get(tid);
       if (t) {
         t.kind = c.topic_kind.trim();
+        t.role = roleForKind(c.topic_kind);
+        t.classification = { authority: "human_confirmed", source_refs: t.classification?.source_refs || [], rationale: `Durable set_kind correction ${c.id}`, correction_id: c.id };
         t.source_origin = 'corrected';
         t.updated_at = c.created_at;
       }
@@ -1031,9 +1068,14 @@ export function applyCorrections(discoveredTopics, discoveredEvidence, correctio
     }
   }
 
-  const topics = Array.from(topicMap.values()).sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+  const topics = redirectOrganisation(Array.from(topicMap.values()), mergeRedirects).sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
   const evidence = Array.from(dedupedEvidence.values()).sort(
     (a, b) => a.topic_id.localeCompare(b.topic_id) || b.score - a.score || a.record_id.localeCompare(b.record_id),
   );
-  return { topics, evidence, mergeRedirects };
+  const confirmedKinds=new Map();
+  for(const t of topics) {
+    const correction=ordered.find(c=>c.kind==='set_kind' && c.id===t.classification?.correction_id && resolveId(c.topic_id)===t.id && roleForKind(c.topic_kind)===t.role);
+    if(correction)confirmedKinds.set(t.id,{id:correction.id,role:roleForKind(correction.topic_kind)});
+  }
+  return { topics:pruneUnsupportedOrganisation(topics,evidence,{confirmedKinds}), evidence, mergeRedirects };
 }

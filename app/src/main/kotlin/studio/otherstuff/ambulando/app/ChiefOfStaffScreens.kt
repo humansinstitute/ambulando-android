@@ -19,7 +19,14 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -40,6 +47,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -57,8 +68,12 @@ import studio.otherstuff.ambulando.core.chiefofstaff.ChiefOfStaffAssignment
 import studio.otherstuff.ambulando.core.chiefofstaff.ChiefOfStaffCorrection
 import studio.otherstuff.ambulando.core.chiefofstaff.ChiefOfStaffError
 import studio.otherstuff.ambulando.core.chiefofstaff.ChiefOfStaffEvidence
+import studio.otherstuff.ambulando.core.chiefofstaff.ChiefOfStaffHierarchy
+import studio.otherstuff.ambulando.core.transport.obj
+import studio.otherstuff.ambulando.core.transport.lowerUUID
+import kotlinx.serialization.json.JsonObject
+import studio.otherstuff.ambulando.core.transport.string
 import studio.otherstuff.ambulando.core.chiefofstaff.ChiefOfStaffJobStatus
-import studio.otherstuff.ambulando.core.chiefofstaff.ChiefOfStaffOntologyLogic
 import studio.otherstuff.ambulando.core.chiefofstaff.ChiefOfStaffPipelineClient
 import studio.otherstuff.ambulando.core.chiefofstaff.ChiefOfStaffPipelineContract
 import studio.otherstuff.ambulando.core.chiefofstaff.ChiefOfStaffReconcileConfig
@@ -666,6 +681,22 @@ internal fun ConnectedChiefOfStaffScreen(model: AppModel) {
     }
 
     LaunchedEffect(boundaryId, c.id, c.signerNpub, w.id, unlocked, model.chiefOfStaffAssignment?.assignmentRevision) { refresh() }
+    LaunchedEffect(boundaryId, c.id, c.signerNpub, w.id, unlocked) {
+        if (!unlocked) return@LaunchedEffect
+        model.store.changes.stream().collect { changes ->
+            val relevant = changes.filter { it.workspaceId == null || it.workspaceId == w.id }
+            if (relevant.any { it.table in setOf(StoreTable.ACCESS, StoreTable.WORKSPACES, StoreTable.FILES, StoreTable.CHANNELS) }) {
+                // Revoke visible private state immediately; re-read through the existing ACL-checked SyncEngine path.
+                if (relevant.any { it.table == StoreTable.ACCESS }) {
+                    cohort = null
+                    selectedTopicId = null
+                }
+                kotlinx.coroutines.delay(300)
+                if (current()) refresh()
+            }
+        }
+    }
+
 
     fun submitCorrection(correction: ChiefOfStaffCorrection) {
         val ready = cohort as? CohortLoadResult.Ready ?: return
@@ -774,6 +805,12 @@ internal fun ChiefOfStaffTopicsContent(
     onSubmitCorrection: (ChiefOfStaffCorrection) -> Unit,
 ) {
     val amb = Amb.colors
+    val browsingKey = (cohort as? CohortLoadResult.Ready)?.ontology?.let { "${it.workspaceId}:${it.cohortId}" }
+    var browseView by remember(browsingKey) { mutableStateOf(if ((cohort as? CohortLoadResult.Ready)?.ontology?.topics?.none { it.role == "product" } == true) "review" else "tree") }
+    var kindFilter by remember(browsingKey) { mutableStateOf<String?>(null) }
+    var platformFilter by remember(browsingKey) { mutableStateOf<String?>(null) }
+    var recentFirst by remember(browsingKey) { mutableStateOf(false) }
+    var expanded by remember(browsingKey) { mutableStateOf(setOf<String>()) }
     if (!unlocked) {
         Box(Modifier.fillMaxSize().padding(16.dp).testTag("chiefOfStaff.locked")) {
             Text("Unlock this workspace to view Chief of Staff topics.", color = amb.mutedForeground)
@@ -789,10 +826,12 @@ internal fun ChiefOfStaffTopicsContent(
                 topic = topic,
                 allTopics = applied.topics,
                 evidence = applied.evidence.filter { it.topicId == topic.id },
+                provenanceEvidence = applied.evidence,
                 viewerNpub = viewerNpub,
                 saving = savingCorrection,
                 notice = correctionNotice,
                 onBack = { onSelectTopic(null) },
+                onSelectTopic = { onSelectTopic(it) },
                 onOpenEvidence = onOpenEvidence,
                 onSubmitCorrection = onSubmitCorrection,
             )
@@ -915,7 +954,10 @@ internal fun ChiefOfStaffTopicsContent(
             }
             is CohortLoadResult.Ready -> {
                 val applied = cohort.applied
-                val filtered = ChiefOfStaffOntologyLogic.searchTopics(applied.topics, applied.evidence, searchQuery, showArchived)
+                val hierarchy = ChiefOfStaffHierarchy(applied.topics)
+                val filtered = hierarchy.matches(applied.evidence, searchQuery, kindFilter, platformFilter, showArchived)
+                val flat = searchQuery.isNotBlank() || kindFilter != null || platformFilter != null
+                val rows = hierarchy.rows(filtered, browseView, expanded, flat, recentFirst)
                 val evidenceCounts = applied.evidence.groupingBy { it.topicId }.eachCount()
 
                 item("search") {
@@ -927,6 +969,28 @@ internal fun ChiefOfStaffTopicsContent(
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth().testTag("chiefOfStaff.search"),
                         )
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf("tree" to "Products", "aims" to "Lasting aims", "review" to "Unplaced / review").forEach { (value, label) ->
+                                OutlinedButton(onClick = { browseView = value }, modifier = Modifier.testTag("chiefOfStaff.view.$value").semantics { selected = browseView == value }) {
+                                    Text(if (browseView == value) "✓ $label" else label)
+                                }
+                            }
+                        }
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            TopicFilter("Kind", kindFilter, applied.topics.map { ChiefOfStaffHierarchy.normalizedRole(it) }.distinct().sortedBy { ChiefOfStaffHierarchy.roleLabel(it) }, { kindFilter = it }, valueLabel = { ChiefOfStaffHierarchy.roleLabel(it) })
+                            TopicFilter("Platform", platformFilter, listOf("") + applied.topics.flatMap { ChiefOfStaffHierarchy.platforms(it) }.distinct().sorted(), { platformFilter = it })
+                            TextButton(onClick = { recentFirst = !recentFirst }, modifier = Modifier.testTag("chiefOfStaff.sort")) {
+                                Text(if (recentFirst) "Sort: meaningful activity" else "Sort: name")
+                            }
+                        }
+                        if (!cohort.ontology.hasCorrectionReplay) {
+                            Text("Restoring removed evidence may need an index refresh.", style = MaterialTheme.typography.bodySmall, color = amb.mutedForeground)
+                        }
+                        if (applied.topics.any { it.role == "review" || it.role !in ChiefOfStaffHierarchy.ROLES }) {
+                            Text("Unclassified topics remain in Unplaced / review until a classified snapshot arrives. Search includes their evidence.", style = MaterialTheme.typography.bodySmall, color = amb.mutedForeground)
+                        }
+                        if (flat) Text("${filtered.size} matches · all paths", style = MaterialTheme.typography.labelSmall)
+                        else Text(if (browseView == "aims") "Continuing aims and their contribution links. These are not Goal records." else if (browseView == "review") "Uncertain classifications and unavailable parent paths." else "Expand a product or capability. Activities stay folded beneath their subject.", style = MaterialTheme.typography.bodySmall, color = amb.mutedForeground)
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(
                                 checked = showArchived,
@@ -938,45 +1002,58 @@ internal fun ChiefOfStaffTopicsContent(
                     }
                 }
 
-                if (filtered.isEmpty()) {
+                if (rows.isEmpty()) {
                     item("emptyTopics") {
                         Text(
-                            if (searchQuery.isBlank()) "No topics discovered yet." else "No topics match “$searchQuery”.",
+                            if (searchQuery.isBlank()) "No subjects in this view. Try Unplaced / review or clear the filters." else "No topics match “$searchQuery”.",
                             style = MaterialTheme.typography.bodySmall,
                             color = amb.mutedForeground,
                             modifier = Modifier.testTag("chiefOfStaff.emptyTopics"),
                         )
                     }
                 } else {
-                    items(filtered, key = { it.id }) { topic ->
-                        val count = evidenceCounts[topic.id] ?: 0
+                    items(rows, key = { it.key }) { row ->
+                        val topic = row.topic
                         Column(
-                            Modifier.fillMaxWidth()
+                            Modifier.fillMaxWidth().padding(start = (minOf(row.depth, 4) * 12).dp)
                                 .background(amb.card, RoundedCornerShape(Amb.radiusPanel))
                                 .border(1.dp, amb.border, RoundedCornerShape(Amb.radiusPanel))
-                                .clickable { onSelectTopic(topic.id) }
-                                .padding(12.dp)
-                                .testTag("chiefOfStaff.topic.${topic.id}"),
+                                .padding(10.dp)
+                                .testTag("chiefOfStaff.topic.${row.key}"),
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(topic.name, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(topic.kind, style = MaterialTheme.typography.labelSmall, color = amb.primary)
-                                if (topic.sourceOrigin == "corrected") {
-                                    Text("Edited", style = MaterialTheme.typography.labelSmall, color = amb.mutedForeground)
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                if (row.expandable) {
+                                    IconButton(
+                                        onClick = { expanded = if (row.key in expanded) expanded - row.key else expanded + row.key },
+                                        modifier = Modifier.testTag("chiefOfStaff.expand.${row.key}").semantics {
+                                            stateDescription = if (row.key in expanded) "Expanded" else "Collapsed"
+                                        },
+                                    ) {
+                                        Icon(
+                                            if (row.key in expanded) Icons.Default.KeyboardArrowDown else Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                            contentDescription = "${if (row.key in expanded) "Collapse" else "Expand"} ${row.label}",
+                                        )
+                                    }
                                 }
-                                if (topic.archived) {
-                                    Text("Archived", style = MaterialTheme.typography.labelSmall, color = amb.mutedForeground)
-                                }
+                                if (topic != null) {
+                                    Column(
+                                        Modifier.weight(1f).clickable(role = Role.Button) { onSelectTopic(topic.id) }.padding(vertical = 6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        Text(topic.name, fontWeight = FontWeight.SemiBold)
+                                        Text("${ChiefOfStaffHierarchy.roleLabel(topic)} · ${ChiefOfStaffHierarchy.authority(topic.classification)}", style = MaterialTheme.typography.labelSmall, color = amb.primary)
+                                    }
+                                } else Text("Activities", style = MaterialTheme.typography.labelMedium)
                             }
-                            if (topic.description.isNotBlank()) {
-                                Text(topic.description, style = MaterialTheme.typography.bodySmall, color = amb.mutedForeground, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            }
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("$count evidence link${if (count == 1) "" else "s"}", style = MaterialTheme.typography.labelSmall, color = amb.mutedForeground)
-                                if (topic.aliases.isNotEmpty()) {
-                                    Text("Aliases: ${topic.aliases.joinToString(", ")}", style = MaterialTheme.typography.labelSmall, color = amb.mutedForeground, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
+                            if (topic != null) {
+                                if (row.depth > 0 || flat) Text(hierarchy.path(topic), style = MaterialTheme.typography.labelSmall, color = amb.mutedForeground)
+                                hierarchy.problem(topic)?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = amb.mutedForeground) }
+                                if (topic.description.isNotBlank()) Text(topic.description, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                val count = evidenceCounts[topic.id] ?: 0
+                                if (count > 0) Text("$count evidence link${if (count == 1) "" else "s"}", style = MaterialTheme.typography.labelSmall, color = amb.mutedForeground)
+                                if (recentFirst) Text(topic.meaningfulActivityAt?.let { "Meaningful activity: $it" } ?: "Meaningful activity unknown", style = MaterialTheme.typography.labelSmall)
+                                if (topic.archived) Text("Archived", style = MaterialTheme.typography.labelSmall)
                             }
                         }
                     }
@@ -1035,10 +1112,12 @@ private fun ChiefOfStaffTopicDetail(
     topic: ChiefOfStaffTopic,
     allTopics: List<ChiefOfStaffTopic>,
     evidence: List<ChiefOfStaffEvidence>,
+    provenanceEvidence: List<ChiefOfStaffEvidence>,
     viewerNpub: String,
     saving: Boolean,
     notice: String?,
     onBack: () -> Unit,
+    onSelectTopic: (String) -> Unit,
     onOpenEvidence: (ChiefOfStaffEvidence) -> Unit,
     onSubmitCorrection: (ChiefOfStaffCorrection) -> Unit,
 ) {
@@ -1055,7 +1134,8 @@ private fun ChiefOfStaffTopicDetail(
         TextButton(onClick = onBack, modifier = Modifier.testTag("chiefOfStaff.detail.back")) { Text("Back to topics") }
         Text(topic.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, modifier = Modifier.semantics { heading() })
         Text(
-            "${topic.kind} · ${if (topic.sourceOrigin == "corrected") "Corrected" else "Discovered"}" + if (topic.archived) " · Archived" else "",
+            "${ChiefOfStaffHierarchy.roleLabel(topic)} · ${ChiefOfStaffHierarchy.authority(topic.classification)}" +
+                (if (topic.sourceOrigin == "corrected") " · Edited" else "") + (if (topic.archived) " · Archived" else ""),
             style = MaterialTheme.typography.labelMedium,
             color = amb.mutedForeground,
         )
@@ -1064,6 +1144,42 @@ private fun ChiefOfStaffTopicDetail(
         }
         if (topic.aliases.isNotEmpty()) {
             Text("Aliases: ${topic.aliases.joinToString(", ")}", style = MaterialTheme.typography.bodySmall, color = amb.mutedForeground)
+        }
+        val hierarchy = ChiefOfStaffHierarchy(allTopics)
+        Text(hierarchy.path(topic), style = MaterialTheme.typography.bodySmall)
+        hierarchy.problem(topic)?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+        topic.classification.string("rationale")?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+        Text("Platform: ${ChiefOfStaffHierarchy.platforms(topic).joinToString().ifBlank { "Unspecified" }}", style = MaterialTheme.typography.bodySmall)
+        Text("Lifecycle: ${topic.facets.string("lifecycle")?.takeIf { it in setOf("unknown", "active", "paused", "completed", "archived") } ?: "unknown"} · Priority: ${topic.facets.string("priority")?.takeIf { it in setOf("unknown", "low", "normal", "high", "urgent") } ?: "unknown"}", style = MaterialTheme.typography.bodySmall)
+        Text(topic.meaningfulActivityAt?.let { "Meaningful activity: $it" } ?: "Meaningful activity unknown", style = MaterialTheme.typography.bodySmall)
+        TopicProvenance(topic.classification, provenanceEvidence, onOpenEvidence)
+        topic.raw.obj("broader_provenance")?.takeIf { topic.broaderTopicId != null }?.let {
+            Text("Home · ${ChiefOfStaffHierarchy.authority(it)}", style = MaterialTheme.typography.labelMedium)
+            TopicProvenance(it, provenanceEvidence, onOpenEvidence)
+        }
+        listOf("Purpose" to topic.purpose, "Outcome" to topic.outcome, "Scope" to topic.boundaries).forEach { (label, value) ->
+            if (value.isNotBlank()) Text("$label: $value", style = MaterialTheme.typography.bodySmall)
+        }
+        topic.raw.obj("facet_provenance")?.let { facets ->
+            listOf("platforms", "lifecycle", "priority").forEach { key ->
+                val assessed = if (key == "platforms") ChiefOfStaffHierarchy.platforms(topic).isNotEmpty()
+                    else topic.facets.string(key)?.let { it != "unknown" } == true
+                facets.obj(key)?.takeIf { assessed }?.let { provenance ->
+                    Text("${key.replaceFirstChar { it.uppercase() }} · ${ChiefOfStaffHierarchy.authority(provenance)}", style = MaterialTheme.typography.labelSmall)
+                    TopicProvenance(provenance, provenanceEvidence, onOpenEvidence)
+                }
+            }
+        }
+        val outgoing = topic.relationships.map { topic to it }
+        val incoming = allTopics.filter { it.id != topic.id }.flatMap { source -> source.relationships.filter { it.string("target_topic_id") == topic.id }.map { source to it } }
+        (outgoing + incoming).forEach { (source, relationship) ->
+            val target = allTopics.firstOrNull { it.id == relationship.string("target_topic_id") }
+            val other = if (source.id == topic.id) target else source
+            val type = relationship.string("type")
+            Text("${if (type == "contributes_to") { if (source.id == topic.id) "Contributes to" else "Contribution from" } else if (type == "related") "Related" else "Relationship needs review"} · ${ChiefOfStaffHierarchy.authority(relationship)}", style = MaterialTheme.typography.labelMedium)
+            if (other != null) TextButton(onClick = { onSelectTopic(other.id) }) { Text(other.name) }
+            else Text("Linked topic unavailable", style = MaterialTheme.typography.bodySmall)
+            TopicProvenance(relationship, provenanceEvidence, onOpenEvidence)
         }
         notice?.let { Text(it, color = amb.primary, style = MaterialTheme.typography.bodySmall) }
 
@@ -1247,5 +1363,39 @@ private fun ChiefOfStaffTopicDetail(
             },
             dismissButton = { TextButton(onClick = { showMerge = false }) { Text("Cancel") } },
         )
+    }
+}
+
+@Composable
+private fun TopicFilter(label: String, selected: String?, values: List<String>, onSelect: (String?) -> Unit, valueLabel: (String) -> String = { it.ifBlank { "Unspecified" } }) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        OutlinedButton(onClick = { open = true }, modifier = Modifier.testTag("chiefOfStaff.filter.$label")) { Text("$label: ${selected?.let(valueLabel) ?: "All"}") }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            DropdownMenuItem(text = { Text("All") }, onClick = { onSelect(null); open = false })
+            values.forEach { value -> DropdownMenuItem(text = { Text(valueLabel(value)) }, onClick = { onSelect(value); open = false }) }
+        }
+    }
+}
+
+@Composable
+private fun TopicProvenance(provenance: JsonObject, evidence: List<ChiefOfStaffEvidence>, onOpen: (ChiefOfStaffEvidence) -> Unit) {
+    val refs = provenance["source_refs"] as? kotlinx.serialization.json.JsonArray
+    if (refs.isNullOrEmpty()) {
+        Text("Supporting source not supplied", style = MaterialTheme.typography.labelSmall)
+    } else {
+        refs.forEach { ref ->
+            val source = ref as? JsonObject
+            val type = source?.string("source_type")
+            val id = lowerUUID(source?.string("record_id"))
+            val existing = evidence.firstOrNull { it.sourceType == type && it.recordId == id }
+            if (type in studio.otherstuff.ambulando.core.chiefofstaff.ChiefOfStaffContract.SOURCE_TYPES && id != null) {
+                val ev = existing ?: ChiefOfStaffEvidence("provenance:$id", "", type!!, id,
+                    channelId = lowerUUID(source?.string("channel_id")), threadId = lowerUUID(source?.string("thread_id")),
+                    sourceRevision = source?.string("source_revision"))
+                TextButton(onClick = { onOpen(ev) }) { Text(existing?.sourceTitle?.ifBlank { null } ?: "Open supporting ${type?.replace('_', ' ')}") }
+                source?.string("source_revision")?.let { Text("Source revision $it", style = MaterialTheme.typography.labelSmall) }
+            } else Text("Supporting source unavailable in this client", style = MaterialTheme.typography.labelSmall)
+        }
     }
 }

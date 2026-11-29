@@ -545,8 +545,15 @@ class ChiefOfStaffTest {
                 })
             })
         }
+        val futureCorrection = buildJsonObject {
+            put("id", "future-correction"); put("kind", "future_kind")
+            put("created_by_npub", ownerNpub); put("created_at", "2026-11-28T00:00:00Z")
+            put("future", buildJsonObject { put("authority", "future_authority"); put("priority", "future_priority") })
+        }
+        val futureRoot = buildJsonObject { put("nested", buildJsonArray { add(JsonPrimitive("keep")) }) }
         var corrBytes = ChiefOfStaffEnvelope.encode(
-            ChiefOfStaffCorrections(wsA, ownerNpub, appNpub, ChiefOfStaffContract.cohortId(ownerNpub, agentNpub, 2), 2, emptyList(), "2026-11-28T01:00:00Z").toJson(),
+            ChiefOfStaffCorrections(wsA, ownerNpub, appNpub, ChiefOfStaffContract.cohortId(ownerNpub, agentNpub, 2), 2,
+                listOf(ChiefOfStaffCorrection.parse(futureCorrection)), "2026-11-28T01:00:00Z", extra = mapOf("future_root" to futureRoot)).toJson(),
         )
         var corrVer = ver1
         val jobBytes = ChiefOfStaffEnvelope.encode(jobDoc)
@@ -666,8 +673,11 @@ class ChiefOfStaffTest {
             ),
         )
         assertEquals(2, versionPosts)
-        assertEquals(1, saved.corrections.size)
-        assertEquals("Android Launch", saved.corrections.single().name)
+        assertEquals(2, saved.corrections.size)
+        assertEquals("Android Launch", saved.corrections.last().name)
+        val savedWire = ChiefOfStaffEnvelope.decode(corrBytes)
+        assertEquals(futureCorrection, (savedWire["corrections"] as JsonArray).first())
+        assertEquals(futureRoot, savedWire["future_root"])
     }
 
     @Test fun assignmentSaveThroughCasPreservesUnknownTopLevelAndBindingFields() = runBlocking {

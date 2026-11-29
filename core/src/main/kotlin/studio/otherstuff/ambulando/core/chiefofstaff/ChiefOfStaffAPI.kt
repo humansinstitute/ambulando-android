@@ -72,7 +72,7 @@ sealed interface CohortLoadResult {
         val correctionsVersionId: String,
     ) : CohortLoadResult {
         val applied: ChiefOfStaffAppliedOntology
-            get() = ChiefOfStaffOntologyLogic.applyCorrections(ontology.topics, ontology.evidence, corrections.corrections)
+            get() = ontology.applyCorrections(corrections.corrections)
     }
 }
 

@@ -1,3 +1,4 @@
+import { organisationDefaults } from './organisation.mjs';
 import { Database } from 'bun:sqlite';
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
@@ -16,6 +17,7 @@ export class LocalOntologyStore {
     this.db = new Database(dbPath, { create: true });
     this.db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
     this.initSchema();
+    this.ensureOrganisationColumns();
   }
 
   initSchema() {
@@ -123,6 +125,16 @@ export class LocalOntologyStore {
     }
   }
 
+  // Additive JSON columns preserve the full application-owned topic/evidence contract.
+  ensureOrganisationColumns() {
+    const sourceCols=this.db.query('PRAGMA table_info(sources)').all().map(r=>r.name);
+    for(const col of ['source_event_at','source_edited_at','source_author_npub','first_ingested_at']) if(!sourceCols.includes(col)) this.db.exec(`ALTER TABLE sources ADD COLUMN ${col} TEXT`);
+    for (const table of ['topics','evidence_links']) {
+      const cols=this.db.query(`PRAGMA table_info(${table})`).all().map(r=>r.name);
+      if(!cols.includes('payload_json')) this.db.exec(`ALTER TABLE ${table} ADD COLUMN payload_json TEXT`);
+    }
+  }
+
   close() {
     this.db.close();
   }
@@ -200,6 +212,7 @@ export class LocalOntologyStore {
     const tx = this.db.transaction(() => {
       for (const item of items) {
         const key = `${item.source_type}:${item.record_id}`;
+        const firstIngested=getSource.get(key) ? null : ts;
         upsertSource.run(
           key,
           item.source_type,
@@ -216,8 +229,8 @@ export class LocalOntologyStore {
           item.status ?? 'active',
           ts,
         );
+        this.db.query('UPDATE sources SET source_event_at = COALESCE(?, source_event_at), source_edited_at = COALESCE(?, source_edited_at), source_author_npub = COALESCE(?, source_author_npub), first_ingested_at = COALESCE(first_ingested_at, ?) WHERE source_key = ?').run(item.source_event_at ?? null,item.source_edited_at ?? null,item.source_author_npub ?? null,firstIngested,key);
       }
-
       const touchedThreads = new Map();
       for (const tr of threadRecords) {
         touchedThreads.set(tr.id, tr);
@@ -317,6 +330,10 @@ export class LocalOntologyStore {
     tx();
   }
 
+  setVerifiedSourceProvenance(sourceType,recordId,{eventAt,editedAt,authorNpub}) {
+    this.db.query('UPDATE sources SET source_event_at = ?, source_edited_at = ?, source_author_npub = ? WHERE source_key = ?').run(eventAt ?? null,editedAt ?? null,authorNpub ?? null,`${sourceType}:${recordId}`);
+  }
+
   markSourceStatus(sourceType, recordId, status, now = new Date()) {
     const key = `${sourceType}:${recordId}`;
     const ts = now.toISOString();
@@ -401,8 +418,8 @@ export class LocalOntologyStore {
     const tx = this.db.transaction(() => {
       this.db.exec('DELETE FROM topics; DELETE FROM topics_fts; DELETE FROM evidence_links;');
       const insertTopic = this.db.query(`
-        INSERT INTO topics(id, name, kind, description, aliases_json, source_origin, archived, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO topics(id, name, kind, description, aliases_json, source_origin, archived, updated_at, payload_json)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
       const insertFts = this.db.query(`
         INSERT INTO topics_fts(topic_id, name, aliases, description, kind)
@@ -411,8 +428,8 @@ export class LocalOntologyStore {
       const insertEv = this.db.query(`
         INSERT INTO evidence_links(
           id, topic_id, source_type, record_id, channel_id, thread_id,
-          source_revision, source_title, explanation, score, status, pinned, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          source_revision, source_title, explanation, score, status, pinned, updated_at, payload_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
 
       for (const t of topics) {
@@ -425,9 +442,10 @@ export class LocalOntologyStore {
           t.source_origin || 'discovered',
           t.archived ? 1 : 0,
           t.updated_at,
+          JSON.stringify(organisationDefaults(t)),
         );
         if (!t.archived) {
-          insertFts.run(t.id, t.name, (t.aliases || []).join(' '), t.description || '', t.kind || '');
+          insertFts.run(t.id, t.name, (t.aliases || []).join(' '), [t.description,t.purpose,t.outcome,t.boundaries].filter(Boolean).join(' '), [t.kind,t.role,...(t.facets?.platforms || [])].filter(Boolean).join(' '));
         }
       }
       for (const e of evidence) {
@@ -445,10 +463,24 @@ export class LocalOntologyStore {
           e.status ?? 'active',
           e.pinned ? 1 : 0,
           e.updated_at,
+          JSON.stringify(e),
         );
       }
     });
     tx();
+  }
+
+  broaderPath(topicId) {
+    const result=[], seen=new Set(); let id=topicId;
+    while(id && !seen.has(id)) {
+      seen.add(id);const row=this.db.query('SELECT payload_json FROM topics WHERE id = ?').get(id);
+      const t=JSON.parse(row?.payload_json || '{}');id=t.broader_topic_id;
+      if(id) { const p=this.db.query('SELECT id,name,payload_json FROM topics WHERE id = ?').get(id); if(p) result.unshift({id:p.id,name:p.name,role:JSON.parse(p.payload_json || '{}').role || 'review'}); }
+    }
+    return result;
+  }
+  childrenOf(topicId) {
+    return this.db.query('SELECT id,name,payload_json FROM topics WHERE archived = 0').all().filter(r=>JSON.parse(r.payload_json || '{}').broader_topic_id===topicId).map(r=>({id:r.id,name:r.name,role:JSON.parse(r.payload_json).role || 'review'}));
   }
 
   lookup(queryText, { topicLimit = 10, evidenceLimit = 15, includeArchived = false, includeInactiveEvidence = false } = {}) {
@@ -456,7 +488,7 @@ export class LocalOntologyStore {
     let matchedTopics = [];
     if (!trimmed) {
       matchedTopics = this.db
-        .query(`SELECT * FROM topics ${includeArchived ? '' : 'WHERE archived = 0'} ORDER BY name ASC LIMIT ?`)
+        .query(`SELECT * FROM topics WHERE ${includeArchived ? '1=1' : 'archived = 0'} AND (payload_json IS NULL OR (json_extract(payload_json, '$.broader_topic_id') IS NULL AND COALESCE(json_extract(payload_json, '$.role'), 'review') != 'activity')) ORDER BY name ASC LIMIT ?`)
         .all(topicLimit);
     } else {
       const tokens = trimmed
@@ -516,6 +548,7 @@ export class LocalOntologyStore {
 
     return matchedTopics.map((t) => {
       const evidence = evQuery.all(t.id, evidenceLimit).map((e) => ({
+        ...JSON.parse(e.payload_json || '{}'),
         id: e.id,
         topic_id: e.topic_id,
         source_type: e.source_type,
@@ -531,6 +564,10 @@ export class LocalOntologyStore {
         updated_at: e.updated_at,
       }));
       return {
+        ...organisationDefaults(JSON.parse(t.payload_json || '{}')),
+        broader_path: this.broaderPath(t.id),
+        children: this.childrenOf(t.id),
+        query_relevance: t.rank ?? null,
         id: t.id,
         name: t.name,
         kind: t.kind,

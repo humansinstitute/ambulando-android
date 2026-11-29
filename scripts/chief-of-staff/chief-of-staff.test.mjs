@@ -1140,7 +1140,8 @@ describe('Chief of Staff Engine — ACL, provenance, dual auth, bounded batch qu
     expect(jobs[0].pipelineDefinitionId).toBe(DEFAULT_PIPELINE_ID);
     expect(jobs[0].cronExpression).toBe(DEFAULT_CRON_EXPRESSION);
     expect(jobs[0].cronExpression).toBe('0 * * * *');
-    expect(jobs[0].flightdeckContext).toEqual({ ownerNpub: OWNER_NPUB, subscriptionId: SUBSCRIPTION_ID, workspaceId: WS_A });
+    expect(JSON.parse(jobs[0].pipelineInputJson)).toMatchObject({workspace_id:WS_A,workspace_owner_npub:OWNER_NPUB,subscription_id:SUBSCRIPTION_ID,assigned_agent_npub:AGENT_A_NPUB});
+    expect(jobs[0].flightdeckContext).toBeUndefined();
 
     // The subscription a reconcile may use comes only from the authoritative assignment's binding for its agent.
     const bindingFor = (agentNpub, subscriptionId = SUBSCRIPTION_ID) => ({
@@ -1192,7 +1193,7 @@ describe('Chief of Staff Engine — ACL, provenance, dual auth, bounded batch qu
     expect(bScheduled.created).toBe(true);
     expect(jobs.length).toBe(2);
     expect(jobs[1].botNpub).toBe(AGENT_B_NPUB);
-    expect(jobs[1].flightdeckContext.subscriptionId).toBe(B_SUBSCRIPTION);
+    expect(JSON.parse(jobs[1].pipelineInputJson).subscription_id).toBe(B_SUBSCRIPTION);
     const bAgain = await reconcileSchedule(schedulerClient, bOpts);
     expect(bAgain).toMatchObject({ schedule_state: 'scheduled', created: false, updated: false, autopilot_job_id: jobs[1].id });
     expect(jobs.length).toBe(2);
@@ -1243,7 +1244,7 @@ describe('Chief of Staff Engine — ACL, provenance, dual auth, bounded batch qu
     expect(goldenDecoded.runtime_binding.owner_npub).toBe(G.workspace_owner_npub);
     expect(goldenDecoded.runtime_binding.workspace_id).toBe(G.workspace_id);
     expect(goldenDecoded.runtime_binding.reconcile_pipeline_id).toBe('chief-of-staff-reconcile.v1');
-    expect(goldenDecoded.runtime_binding.ontology_pipeline_id).toBe(DEFAULT_PIPELINE_ID);
+    expect(goldenDecoded.runtime_binding.ontology_pipeline_id).toBe('chief-of-staff-ontology.v1'); // installed v1 assignments remain readable
     expect(goldenDecoded.runtime_binding.subscription_id).toBe('44444444-4444-4444-8444-444444444444');
     expect(goldenDecoded.runtime_binding.future_option).toEqual({ example: true });
     const goldenReencoded = M.decodeEnvelope(M.encodeEnvelope(goldenDecoded));
@@ -1332,4 +1333,122 @@ describe('Chief of Staff Engine — ACL, provenance, dual auth, bounded batch qu
     expect(reconcileSpec.steps.length).toBe(1);
     expect(reconcileSpec.steps[0].assign).toBe('$.reconciled');
   });
+});
+
+// Full staged-publication failure fixtures use the same ACL/CAS server as incremental tests.
+for (const failure of ['correction','assignment','source_acl','source_revision','ontology_cas']) {
+  test(`staged organisation aborts ${failure} without replacing retrieval/cursors or losing candidate`,async()=>{
+    const {stageOrganisation,publishOrganisation}=await import('./organisation-workflow.mjs');
+    const tower=createMockTower(),owner=tower.clientAs(OWNER_NPUB),agent=tower.clientAs(AGENT_A_NPUB);
+    const context={workspaceId:WS_A,ownerNpub:OWNER_NPUB,appNpub:APP_NPUB,agentNpub:AGENT_A_NPUB};
+    await Sync.setupAssignmentChannel(owner,{...context,scopeId:SCOPE_HOME});
+    const epoch=(await Sync.setAssignment(owner,context)).assignment.assignment_revision;
+    await Sync.setupCohortChannel(owner,{...context,scopeId:SCOPE_HOME,assignmentEpoch:epoch});
+    const live=await Sync.readCohortState(agent,{...context,assignmentEpoch:epoch});
+    const store=new LocalOntologyStore(':memory:');
+    try {
+      const source=tower.state.messages.get(CH_PROJECT).find(m=>m.id===MSG_COS_1_ID);
+      const src={source_type:'message',record_id:source.id,channel_id:CH_PROJECT,text_body:source.body,title:source.body,revision:String(source.row_version),updated_at:source.updated_at,content_hash:M.sha256Hex(Buffer.from(source.body)),status:'active'};
+      store.commitSyncPage({syncState:store.getSyncState(),items:[src]});
+      const topic={id:'fixture-subject',name:'Workspace indexing',kind:'capability',aliases:[],description:'Find authorized work',updated_at:source.updated_at};
+      const ev={id:'fixture-evidence',topic_id:topic.id,source_type:'message',record_id:source.id,channel_id:CH_PROJECT,source_revision:src.revision,source_title:src.title,explanation:'The message specifies workspace indexing.',score:1,status:'active',updated_at:src.updated_at};
+      store.replaceIndex([{...topic,name:'Previously published'}],[ev]);
+      store.setMeta('organisation_candidate',{sources_verified_at:new Date().toISOString(),base_version_id:live.ontology.versionId,corrections_version_id:live.corrections.versionId,assignment_epoch:epoch,snapshot:{...live.ontology.document,topics:[topic],evidence:[ev]},classified_ids:[],source_hashes:{},created_at:source.updated_at});
+      const stage=stageOrganisation(store,{classifications:[{id:topic.id,role:'capability',purpose:'Find authorized workspace sources',classification:{source_refs:[{source_type:'message',record_id:source.id}],rationale:'Actual specification'},facets:{platforms:[],lifecycle:'unknown',priority:'unknown'}}]});
+      let writes=0;const wrapped={...agent,async createVersion(...args){writes++;if(failure==='ontology_cas'){const e=Error('409 stale_base_version');e.status=409;throw e;}return agent.createVersion(...args);}};
+      if(failure==='correction')await Sync.appendCorrection(owner,{...context,assignmentEpoch:epoch,correction:{kind:'rename',topic_id:topic.id,name:'New human label',created_by_npub:OWNER_NPUB}});
+      if(failure==='assignment')await Sync.setAssignment(owner,{...context,agentNpub:AGENT_B_NPUB});
+      if(failure==='source_acl')tower.state.revokedChannels.add(CH_PROJECT);
+      if(failure==='source_revision')source.row_version++;
+      await expect(publishOrganisation(wrapped,store,context,{reviewDigest:stage.review_digest})).rejects.toThrow();
+      expect(writes).toBe(failure==='ontology_cas'?1:0);
+      expect(store.lookup('Previously published')[0]?.name).toBe('Previously published');
+      expect(store.getMeta('organisation_candidate').review_digest).toBe(stage.review_digest);
+      expect(store.countPendingExtractionSources()).toBe(1);
+    } finally {store.close();}
+  });
+}
+
+test('pipeline input subscription must match the authoritative assignment before source scan',async()=>{
+ const tower=createMockTower(),owner=tower.clientAs(OWNER_NPUB),agent=tower.clientAs(AGENT_A_NPUB);
+ const context={workspaceId:WS_A,ownerNpub:OWNER_NPUB,appNpub:APP_NPUB,agentNpub:AGENT_A_NPUB};
+ await Sync.setupAssignmentChannel(owner,{...context,scopeId:SCOPE_HOME});
+ await Sync.setAssignment(owner,{...context,runtimeBinding:{autopilot_origin:'https://autopilot.example.invalid',reconcile_pipeline_id:'chief-of-staff-reconcile.v1',ontology_pipeline_id:DEFAULT_PIPELINE_ID,subscription_id:SUBSCRIPTION_ID,owner_npub:OWNER_NPUB,workspace_id:WS_A,agent_npub:AGENT_A_NPUB}});
+ const store=new LocalOntologyStore(':memory:');try{
+ const result=await Sync.syncSourcesAndPrepareBatch(agent,store,{...context,subscriptionId:'66666666-6666-4666-8666-666666666666'});
+ expect(result.ok).toBe(false);expect(result.reason).toBe('subscription_binding_mismatch');expect(store.listActiveSources().length).toBe(0);
+ expect((await Sync.assertActiveAssignment(agent,{...context,subscriptionId:SUBSCRIPTION_ID})).ok).toBe(true);
+ }finally{store.close();}
+});
+
+test('bounded source verification checks selected channel access and final boundary checks all evidence channels',async()=>{
+ const tower=createMockTower(),agent=tower.clientAs(AGENT_A_NPUB),store=new LocalOntologyStore(':memory:');
+ const context={workspaceId:WS_A,ownerNpub:OWNER_NPUB,appNpub:APP_NPUB,agentNpub:AGENT_A_NPUB};
+ const a=tower.state.messages.get(CH_PROJECT)[0],b=tower.state.messages.get(CH_REVOKED)[0];
+ const source=(r)=>({source_type:'message',record_id:r.id,channel_id:r.channel_id,text_body:r.body,title:r.body,revision:String(r.row_version),updated_at:r.updated_at,content_hash:M.sha256Hex(Buffer.from(r.body)),status:'active'});
+ try {
+ store.commitSyncPage({syncState:store.getSyncState(),items:[source(a),source(b)]});
+ const evidence=[a,b].map((r,i)=>({id:'fixture'+i,topic_id:'topic'+i,source_type:'message',record_id:r.id,channel_id:r.channel_id}));
+ tower.state.revokedChannels.add(CH_REVOKED);
+ const paths=[];const wrapped={...agent,async request(method,path,body){paths.push(path);return agent.request(method,path,body);}};
+ const first=await Sync.verifyPublicationSources(wrapped,store,context,evidence,{verificationId:'bounded-fixture',maxSources:1});
+ expect(first.complete).toBe(false);expect(first.verified).toBe(1);expect(paths.some(p=>p.includes(`/channels/${CH_REVOKED}`))).toBe(false);
+ await expect(Sync.verifyPublicationSources(wrapped,store,context,evidence,{verificationId:'bounded-fixture'})).rejects.toThrow();
+ expect(paths.some(p=>p.includes(`/channels/${CH_REVOKED}`))).toBe(true);
+ }finally{store.close();}
+});
+
+test('staged publication replays actual evidence rejection, prunes inferred role and retains correction on next incremental run',async()=>{
+ const {stageOrganisation,publishOrganisation}=await import('./organisation-workflow.mjs');
+ const tower=createMockTower(),owner=tower.clientAs(OWNER_NPUB),agent=tower.clientAs(AGENT_A_NPUB);
+ const context={workspaceId:WS_A,ownerNpub:OWNER_NPUB,appNpub:APP_NPUB,agentNpub:AGENT_A_NPUB};
+ await Sync.setupAssignmentChannel(owner,{...context,scopeId:SCOPE_HOME});const epoch=(await Sync.setAssignment(owner,context)).assignment.assignment_revision;
+ await Sync.setupCohortChannel(owner,{...context,scopeId:SCOPE_HOME,assignmentEpoch:epoch});
+ const tid=M.stableTopicId('Chief of Staff');
+ await Sync.appendCorrection(owner,{...context,assignmentEpoch:epoch,correction:{kind:'reject_evidence',topic_id:tid,source_type:'message',record_id:MSG_COS_1_ID,created_by_npub:OWNER_NPUB}});
+ const live=await Sync.readCohortState(agent,{...context,assignmentEpoch:epoch});const store=new LocalOntologyStore(':memory:');
+ try{
+ const msg=tower.state.messages.get(CH_PROJECT)[0];const source={source_type:'message',record_id:msg.id,channel_id:CH_PROJECT,text_body:msg.body,title:msg.body,revision:String(msg.row_version),updated_at:msg.updated_at,content_hash:M.sha256Hex(Buffer.from(msg.body)),status:'active'};
+ store.commitSyncPage({syncState:store.getSyncState(),items:[source]});
+ const topic={id:tid,name:'Chief of Staff',kind:'capability',aliases:[],description:'Find authorized work',updated_at:msg.updated_at};
+ const ev={id:'fixture-rejected',topic_id:tid,source_type:'message',record_id:msg.id,channel_id:CH_PROJECT,source_revision:source.revision,source_title:source.title,explanation:'The source describes indexing.',score:1,status:'active',updated_at:source.updated_at};
+ store.setMeta('organisation_candidate',{sources_verified_at:new Date().toISOString(),base_version_id:live.ontology.versionId,corrections_version_id:live.corrections.versionId,assignment_epoch:epoch,snapshot:{...live.ontology.document,topics:[topic],evidence:[ev]},classified_ids:[],source_hashes:{},created_at:msg.updated_at});
+ const stage=stageOrganisation(store,{classifications:[{id:tid,role:'capability',purpose:'Find authorized work',classification:{source_refs:[{source_type:'message',record_id:msg.id}],rationale:'Actual source specification'},facets:{platforms:[],lifecycle:'unknown',priority:'unknown'}}]});
+ const published=await publishOrganisation(agent,store,context,{reviewDigest:stage.review_digest});expect(published.ok).toBe(true);
+ const after=await Sync.readCohortState(agent,{...context,assignmentEpoch:epoch});expect(after.ontology.document.topics[0].role).toBe('review');expect(after.ontology.document.evidence.length).toBe(0);expect(after.ontology.document.correction_replay.evidence.length).toBe(1);
+ const seed=after.ontology.document.correction_replay;
+ expect(()=>M.validateOntology({...after.ontology.document,correction_replay:{...seed,topics:[...seed.topics,...seed.topics]}})).toThrow('duplicate');
+ expect(()=>M.validateOntology({...after.ontology.document,correction_replay:{...seed,evidence:[...seed.evidence,{...seed.evidence[0],id:'different-link-id'}]}})).toThrow('duplicate');
+ expect(()=>M.validateOntology({...after.ontology.document,correction_replay:{...seed,evidence:[{...seed.evidence[0],topic_id:'missing'}]}})).toThrow('dangling');
+ expect(()=>M.validateOntology({...after.ontology.document,correction_replay:{schema_version:1,topics:'invalid',evidence:[]}})).toThrow('Malformed');
+expect(after.corrections.versionId).toBe(live.corrections.versionId);
+ const next=await Sync.runIncrementalSync(agent,store,{...context,extractor:makeStructuredExtractor()});expect(next.ok).toBe(true);
+ const again=await Sync.readCohortState(agent,{...context,assignmentEpoch:epoch});expect(again.corrections.versionId).toBe(live.corrections.versionId);expect(again.ontology.document.evidence.some(e=>e.topic_id===tid&&e.record_id===MSG_COS_1_ID)).toBe(false);
+ await Sync.appendCorrection(owner,{...context,assignmentEpoch:epoch,now:new Date('2027-01-01T00:00:00.000Z'),correction:{kind:'pin_evidence',topic_id:tid,source_type:'message',record_id:MSG_COS_1_ID,created_by_npub:OWNER_NPUB}});
+ const restored=await Sync.runIncrementalSync(agent,store,{...context,extractor:makeStructuredExtractor()});expect(restored.ok).toBe(true);
+ const latest=await Sync.readCohortState(agent,{...context,assignmentEpoch:epoch});expect(latest.ontology.document.evidence.find(e=>e.topic_id===tid&&e.record_id===MSG_COS_1_ID)?.pinned).toBe(true);
+ }finally{store.close();}
+});
+
+test('explicit migration proof age preserves current ACL checks and normal thirty minute refresh',async()=>{
+ const tower=createMockTower(),agent=tower.clientAs(AGENT_A_NPUB),store=new LocalOntologyStore(':memory:');
+ const context={workspaceId:WS_A,ownerNpub:OWNER_NPUB,appNpub:APP_NPUB,agentNpub:AGENT_A_NPUB};
+ const r=tower.state.messages.get(CH_PROJECT)[0],hash=M.sha256Hex(Buffer.from(r.body));
+ const evidence=[{id:'proof',topic_id:'topic',source_type:'message',record_id:r.id,channel_id:r.channel_id}];
+ try {
+ store.commitSyncPage({syncState:store.getSyncState(),items:[{source_type:'message',record_id:r.id,channel_id:r.channel_id,text_body:r.body,title:r.body,revision:String(r.row_version),updated_at:r.updated_at,content_hash:hash,status:'active'}]});
+ await expect(Sync.verifyPublicationSources(agent,store,context,evidence,{maxVerificationAgeMs:Infinity})).rejects.toThrow();
+ await expect(Sync.verifyPublicationSources(agent,store,context,evidence,{maxVerificationAgeMs:3600001})).rejects.toThrow();
+ const proof={hash,revision:String(r.row_version),at:new Date(Date.now()-45*60*1000).toISOString()};
+ store.setMeta('source_verification:age',{['message:'+r.id]:proof});
+ const paths=[],wrapped={...agent,async request(method,path,body){paths.push(path);return agent.request(method,path,body);}};
+ await Sync.verifyPublicationSources(wrapped,store,context,evidence,{verificationId:'age',maxVerificationAgeMs:60*60*1000});
+ expect(paths.some(p=>p.endsWith('/messages/'+r.id))).toBe(false);
+ expect(paths.some(p=>p.includes('/channels/'+CH_PROJECT))).toBe(true);
+ paths.length=0;
+ await Sync.verifyPublicationSources(wrapped,store,context,evidence,{verificationId:'age'});
+ expect(paths.some(p=>p.endsWith('/messages/'+r.id))).toBe(true);
+ tower.state.revokedChannels.add(CH_PROJECT);
+ await expect(Sync.verifyPublicationSources(wrapped,store,context,evidence,{verificationId:'age',maxVerificationAgeMs:60*60*1000})).rejects.toThrow();
+ }finally{store.close();}
 });

@@ -1,3 +1,10 @@
+## 0.9.83 (111)
+
+- Browse topic products and capabilities with expandable children and folded activities; view lasting aims separately with contribution links.
+- Search saved activities and evidence with their subject paths, filter kind and platform independently, and sort by verified meaningful activity when supplied.
+- Show classification authority and supporting sources. Keep older, uncertain or broken placements in Unplaced / review.
+- Preserve additive and unknown correction data across edits; refresh visible topics through existing access checks when saved files change.
+
 ## 0.9.82 (110)
 
 - Show newly uploaded message images immediately using the exact local upload bytes.

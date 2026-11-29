@@ -2,8 +2,8 @@
  * Autopilot scheduled pipeline reconciliation for Ambulando Chief of Staff.
  *
  * Uses Autopilot's existing /api/scheduler/jobs contract with `actionType: 'pipeline'`
- * and exact `flightdeckContext` (ownerNpub, subscriptionId, workspaceId) validated by
- * Autopilot's `scheduler/session-context.ts`.
+ * and an exact owner/bot binding plus assignment-checked pipeline input.
+ * Installed Autopilot accepts flightdeckContext only for session actions, not pipelines.
  *
  * Enforces:
  * - One scheduled pipeline per (workspaceId, assignment).
@@ -13,7 +13,7 @@
  *   active Autopilot subscription/bot identity or pipeline definition matches.
  */
 
-export const DEFAULT_PIPELINE_ID = 'chief-of-staff-ontology.v1';
+export const DEFAULT_PIPELINE_ID = 'chief-of-staff-ontology.v3';
 export const DEFAULT_CRON_EXPRESSION = '0 * * * *'; // 60-minute periodic cadence (configurable 15-60 min)
 
 export function jobNameFor(workspaceId, agentNpub) {
@@ -124,7 +124,8 @@ export async function reconcileSchedule(
       job.botNpub === assignedAgentNpub &&
       job.userNpub === ownerNpub &&
       (job.flightdeckContext?.workspaceId === workspaceId || parsedInput?.workspace_id === workspaceId) &&
-      (!subscriptionId || job.flightdeckContext?.subscriptionId === subscriptionId || parsedInput?.subscription_id === subscriptionId);
+      parsedInput?.workspace_owner_npub === ownerNpub && parsedInput?.assigned_agent_npub === assignedAgentNpub && parsedInput?.app_npub === appNpub &&
+      (!subscriptionId || parsedInput?.subscription_id === subscriptionId);
     if (exactMatch) {
       targetMatches.push(job);
     } else if (job.enabled) {
@@ -199,11 +200,6 @@ export async function reconcileSchedule(
       pipelineInputJson: expectedInputJson,
       pipelineAgent,
       enabled: true,
-      flightdeckContext: {
-        ownerNpub,
-        subscriptionId,
-        workspaceId,
-      },
     });
     return {
       schedule_state: 'scheduled',

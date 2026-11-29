@@ -1,4 +1,6 @@
 #!/usr/bin/env bun
+import { createBrokerSigner } from './broker.mjs';
+import * as Organisation from './organisation-workflow.mjs';
 /**
  * Ambulando Chief of Staff & Living Topic Ontology CLI.
  * Uses Autopilot capability broker signing exclusively (never raw keys).
@@ -6,7 +8,6 @@
 import os from 'node:os';
 import path from 'node:path';
 import { readFile } from 'node:fs/promises';
-import { execFileSync } from 'node:child_process';
 import { LocalOntologyStore } from './store.mjs';
 import * as M from './model.mjs';
 import * as Sync from './sync.mjs';
@@ -44,49 +45,22 @@ function defaultDbPath(workspaceId, agentNpub) {
 
 async function createTowerClient(opts) {
   const solRoot = process.env.AMBULANDO_SOL || path.join(os.homedir(), 'code', 'ambulando', 'sol');
-  const { brokerSigner, towerClient } = await import(path.join(solRoot, 'scripts', 'html-artifact', 'tower.mjs'));
+  const { towerClient, brokerSessionContext } = await import(path.join(solRoot, 'scripts', 'html-artifact', 'tower.mjs'));
   const towerUrl = opts.tower || process.env.FLIGHTDECK_TOWER_URL || process.env.TOWER_URL;
   if (!towerUrl) throw new Error('--tower is required');
-  return towerClient({ baseUrl: towerUrl, workspaceId: opts.workspace, sign: brokerSigner() });
+  const sign=await createBrokerSigner();
+  sign.sessionContext=brokerSessionContext();
+  return towerClient({ baseUrl: towerUrl, workspaceId: opts.workspace, sign });
 }
 
-function createAutopilotSchedulerClient(autopilotRepo, ownerNpub) {
-  const cli = path.join(autopilotRepo, 'clis', 'scheduler.ts');
-  const runJson = (args) => {
-    const full = [cli, ...args, '--bot-crypto', '--json'];
-    if (ownerNpub) full.push('--owner', ownerNpub);
-    const out = execFileSync('bun', full, { encoding: 'utf8' });
-    return JSON.parse(out);
-  };
+async function createAutopilotSchedulerClient(autopilotRepo, ownerNpub) {
+  const {buildAuthConfig,requestJsonWithAuth}=await import(path.join(autopilotRepo,'clis/lib/auth.ts'));
+  const config=buildAuthConfig(undefined,undefined,true);
+  const root=`/api/owners/${encodeURIComponent(ownerNpub)}/scheduler/jobs`;
   return {
-    async listJobs() {
-      const res = runJson(['list']);
-      return Array.isArray(res) ? res : res.jobs || [];
-    },
-    async createJob(input) {
-      const res = runJson([
-        'create',
-        '--name', input.name,
-        '--action-type', 'pipeline',
-        '--pipeline-definition-id', input.pipelineDefinitionId,
-        '--pipeline-input-json', input.pipelineInputJson,
-        '--pipeline-agent', input.pipelineAgent || 'codex',
-        '--bot-npub', input.botNpub,
-        '--trigger-type', 'cron',
-        '--cron', input.cronExpression,
-        '--timezone', input.timezone,
-        '--enabled', 'true',
-      ]);
-      return res.job || res;
-    },
-    async updateJob(id, patch) {
-      const args = ['update', id];
-      if (patch.enabled !== undefined) args.push('--enabled', String(patch.enabled));
-      if (patch.cronExpression) args.push('--cron', patch.cronExpression);
-      if (patch.timezone) args.push('--timezone', patch.timezone);
-      if (patch.pipelineInputJson) args.push('--pipeline-input-json', patch.pipelineInputJson);
-      return runJson(args);
-    },
+    async listJobs() {const r=await requestJsonWithAuth(config,'GET',root);return Array.isArray(r) ? r : r.jobs || [];},
+    async createJob(input) {const r=await requestJsonWithAuth(config,'POST',root,input);return r.job || r;},
+    async updateJob(id,patch) {return requestJsonWithAuth(config,'PATCH',`${root}/${encodeURIComponent(id)}`,patch);},
   };
 }
 
@@ -262,6 +236,20 @@ async function main() {
     return;
   }
 
+  if (['prepare-organisation','stage-organisation','publish-organisation'].includes(command)) {
+    need(opts,'agent');
+    const store=new LocalOntologyStore(opts.db || defaultDbPath(opts.workspace,opts.agent));
+    const context={workspaceId:opts.workspace,ownerNpub:opts.owner,appNpub:opts.app,agentNpub:opts.agent};
+    try {
+      let res;
+      if(command==='prepare-organisation') res=await Organisation.prepareOrganisation(client,store,context,{limit:Number(opts.limit || 25)});
+      if(command==='stage-organisation') { need(opts,'proposals'); res=Organisation.stageOrganisation(store,JSON.parse(await readFile(opts.proposals,'utf8'))); }
+      if(command==='publish-organisation') { need(opts,'review-digest'); res=await Organisation.publishOrganisation(client,store,context,{reviewDigest:opts['review-digest']}); }
+      console.log(JSON.stringify(res,null,2));
+    } finally {store.close();}
+    return;
+  }
+
   if (command === 'prepare-batch') {
     need(opts, 'agent');
     const dbPath = opts.db || defaultDbPath(opts.workspace, opts.agent);
@@ -272,6 +260,7 @@ async function main() {
         ownerNpub: opts.owner,
         appNpub: opts.app,
         agentNpub: opts.agent,
+        subscriptionId: opts.subscription || null,
         limits: {
           pageLimit: Number(opts['page-limit'] || 50),
           maxPagesPerRun: Number(opts['max-pages'] || 3),
@@ -322,6 +311,7 @@ async function main() {
         appNpub: opts.app,
         agentNpub: opts.agent,
         assignmentEpoch: epoch,
+        subscriptionId: opts.subscription || null,
         proposals,
         coverage,
         expectedBatchDigest: opts['batch-digest'] || null,
@@ -398,7 +388,7 @@ async function main() {
     const binding = assignment.assignment?.runtime_binding ?? null;
     const requestedSubscription = typeof opts.subscription === 'string' && opts.subscription.trim() ? opts.subscription.trim() : null;
     const bound = resolveBoundSubscription(assignment.assignment, requestedSubscription);
-    const schedulerClient = createAutopilotSchedulerClient(autopilot, opts.owner);
+    const schedulerClient = await createAutopilotSchedulerClient(autopilot, opts.owner);
     const result = await reconcileSchedule(schedulerClient, {
       workspaceId: opts.workspace,
       ownerNpub: opts.owner,
@@ -408,7 +398,7 @@ async function main() {
       subscriptionId: bound.subscriptionId,
       workingDirectory: opts.cwd || process.cwd(),
       scriptPath: path.resolve(new URL('./cli.mjs', import.meta.url).pathname),
-      pipelineDefinitionId: opts.pipeline || binding?.ontology_pipeline_id || DEFAULT_PIPELINE_ID,
+      pipelineDefinitionId: opts.pipeline || (binding?.ontology_pipeline_id && !['chief-of-staff-ontology.v1','chief-of-staff-ontology.v2'].includes(binding.ontology_pipeline_id) ? binding.ontology_pipeline_id : DEFAULT_PIPELINE_ID),
       cronExpression: opts.cron || binding?.cron_expression || '0 * * * *',
       timezone: opts.timezone || binding?.timezone || 'Australia/Perth',
     });
@@ -444,6 +434,6 @@ async function main() {
 }
 
 main().catch((err) => {
-  console.error(err.message);
+  console.error(JSON.stringify({ok:false,error:err.message,...(Number.isFinite(err.retryAfterMs)?{retryAfterMs:err.retryAfterMs}:{} )}));
   process.exitCode = 1;
 });

@@ -667,6 +667,17 @@ data class ChiefOfStaffTopic(
     val archived: Boolean = false,
     val sourceOrigin: String = "discovered",
     val updatedAt: String = "",
+    val role: String = "review",
+    val broaderTopicId: String? = null,
+    val relationships: List<JsonObject> = emptyList(),
+    val facets: JsonObject = JsonObject(emptyMap()),
+    val classification: JsonObject = JsonObject(emptyMap()),
+    val meaningfulActivityAt: String? = null,
+    val raw: JsonObject = JsonObject(emptyMap()),
+    val purpose: String = raw.string("purpose").orEmpty(),
+    val outcome: String = raw.string("outcome").orEmpty(),
+    val boundaries: String = raw.string("boundaries").orEmpty(),
+    val organisationRulesVersion: Int? = flexibleInt(raw["organisation_rules_version"]),
 )
 
 data class ChiefOfStaffEvidence(
@@ -698,7 +709,20 @@ data class ChiefOfStaffOntology(
     val coverage: ChiefOfStaffCoverage,
     val topics: List<ChiefOfStaffTopic>,
     val evidence: List<ChiefOfStaffEvidence>,
+    val correctionReplayTopics: List<ChiefOfStaffTopic>? = null,
+    val correctionReplayEvidence: List<ChiefOfStaffEvidence>? = null,
+    /** Immutable verified input, never rewritten from the reduced client projection. */
+    val raw: JsonObject = JsonObject(emptyMap()),
 ) {
+    val hasCorrectionReplay: Boolean get() = correctionReplayTopics != null && correctionReplayEvidence != null
+
+    fun applyCorrections(corrections: List<ChiefOfStaffCorrection>): ChiefOfStaffAppliedOntology =
+        ChiefOfStaffOntologyLogic.applyCorrections(
+            if (hasCorrectionReplay) correctionReplayTopics!! else topics,
+            if (hasCorrectionReplay) correctionReplayEvidence!! else evidence,
+            corrections,
+        )
+
     companion object {
         fun parse(doc: JsonObject, expected: ExpectedWorkspaceContext? = null): ChiefOfStaffOntology {
             require(doc.string("schema") == ChiefOfStaffContract.SCHEMA_ONTOLOGY && flexibleInt(doc["schema_version"]) == 1) {
@@ -739,6 +763,13 @@ data class ChiefOfStaffOntology(
                     archived = o.bool("archived") == true,
                     sourceOrigin = o.string("source_origin") ?: "discovered",
                     updatedAt = o.string("updated_at") ?: generatedAt,
+                    role = o.string("role") ?: "review",
+                    broaderTopicId = o.string("broader_topic_id"),
+                    relationships = o.objects("relationships").orEmpty(),
+                    facets = o.obj("facets") ?: JsonObject(emptyMap()),
+                    classification = o.obj("classification") ?: JsonObject(emptyMap()),
+                    meaningfulActivityAt = o.string("meaningful_activity_at")?.takeIf(ChiefOfStaffContract::isIsoTimestamp),
+                    raw = o,
                 )
             }
 
@@ -775,6 +806,31 @@ data class ChiefOfStaffOntology(
                 require(appNpub == expected.appNpub) { "Ontology app mismatch." }
             }
 
+            val replay = doc["correction_replay"]?.let { value ->
+                val seed = value as? JsonObject ?: throw IllegalArgumentException("Invalid correction replay seed.")
+                val version = seed["schema_version"] as? JsonPrimitive
+                val number = version?.takeIf { !it.isString }?.content?.toDoubleOrNull()
+                require(number != null && number.isFinite() && number % 1.0 == 0.0 && kotlin.math.abs(number) <= 9007199254740991.0) {
+                    "Invalid correction replay version."
+                }
+                seed.takeIf { number == 1.0 }
+            }
+            val replaySeed = replay?.let { seed ->
+                require(seed["topics"] is JsonArray && seed["evidence"] is JsonArray) { "Invalid correction replay seed." }
+                // Parse sparse rows with the same strict parser, without recursively accepting another replay seed.
+                val sparse = parse(JsonObject((doc - "correction_replay") + mapOf("topics" to seed.getValue("topics"), "evidence" to seed.getValue("evidence"))), expected)
+                require(topics.map { it.id }.toSet().size == topics.size && sparse.topics.map { it.id }.toSet().size == sparse.topics.size) {
+                    "Duplicate correction replay topic identity."
+                }
+                fun sourceKey(e: ChiefOfStaffEvidence): String = "${e.topicId}::${e.sourceType}::${e.recordId}"
+                require(sparse.evidence.map(::sourceKey).toSet().size == sparse.evidence.size) { "Duplicate correction replay evidence identity." }
+                val allTopics = LinkedHashMap<String, ChiefOfStaffTopic>()
+                (topics + sparse.topics).forEach { allTopics[it.id] = it }
+                val allEvidence = LinkedHashMap<String, ChiefOfStaffEvidence>()
+                (evidence + sparse.evidence).forEach { allEvidence[sourceKey(it)] = it }
+                require(allEvidence.values.all { it.topicId in allTopics }) { "Correction replay evidence has an unavailable topic." }
+                sparse.copy(topics = allTopics.values.toList(), evidence = allEvidence.values.toList())
+            }
             return ChiefOfStaffOntology(
                 workspaceId = workspaceId,
                 workspaceOwnerNpub = ownerNpub,
@@ -788,6 +844,9 @@ data class ChiefOfStaffOntology(
                 coverage = ChiefOfStaffCoverage.parse(coverageObj),
                 topics = topics,
                 evidence = evidence,
+                correctionReplayTopics = replaySeed?.topics,
+                correctionReplayEvidence = replaySeed?.evidence,
+                raw = doc,
             )
         }
     }
@@ -809,8 +868,10 @@ data class ChiefOfStaffCorrection(
     val recordId: String? = null,
     val archived: Boolean? = null,
     val reason: String? = null,
+    /** Existing entries are append-only; retain their exact wire fields, including unknown future values. */
+    val raw: JsonObject? = null,
 ) {
-    fun toJson(): JsonObject = buildJsonObject {
+    fun toJson(): JsonObject = raw ?: buildJsonObject {
         put("id", id)
         put("kind", kind)
         put("created_by_npub", createdByNpub)
@@ -831,7 +892,7 @@ data class ChiefOfStaffCorrection(
     companion object {
         fun parse(o: JsonObject): ChiefOfStaffCorrection {
             val id = o.string("id")?.takeIf { it.isNotBlank() } ?: throw IllegalArgumentException("Invalid correction id.")
-            val kind = o.string("kind")?.takeIf { it in ChiefOfStaffContract.CORRECTION_KINDS }
+            val kind = o.string("kind")?.takeIf { it.isNotBlank() }
                 ?: throw IllegalArgumentException("Invalid correction kind.")
             val createdBy = o.string("created_by_npub")?.takeIf(ChiefOfStaffContract::isValidNpub)
                 ?: throw IllegalArgumentException("Invalid correction created_by_npub.")
@@ -852,8 +913,9 @@ data class ChiefOfStaffCorrection(
                 targetTopicId = o.string("target_topic_id"),
                 sourceType = o.string("source_type"),
                 recordId = lowerUUID(o.string("record_id")),
-                archived = o["archived"]?.jsonPrimitive?.booleanOrNull,
+                archived = (o["archived"] as? JsonPrimitive)?.booleanOrNull,
                 reason = o.string("reason"),
+                raw = o,
             )
         }
     }
@@ -867,8 +929,10 @@ data class ChiefOfStaffCorrections(
     val assignmentEpoch: Int,
     val corrections: List<ChiefOfStaffCorrection>,
     val updatedAt: String,
+    val extra: Map<String, JsonElement> = emptyMap(),
 ) {
     fun toJson(): JsonObject = buildJsonObject {
+        extra.forEach { (k, v) -> put(k, v) }
         put("schema", ChiefOfStaffContract.SCHEMA_CORRECTIONS)
         put("schema_version", 1)
         put("workspace_id", workspaceId)
@@ -909,6 +973,7 @@ data class ChiefOfStaffCorrections(
                 assignmentEpoch = flexibleInt(doc["assignment_epoch"]) ?: 1,
                 corrections = list,
                 updatedAt = updatedAt,
+                extra = doc.filterKeys { it !in setOf("schema", "schema_version", "workspace_id", "workspace_owner_npub", "app_npub", "cohort_id", "assignment_epoch", "corrections", "updated_at") },
             )
         }
     }
@@ -1223,7 +1288,14 @@ object ChiefOfStaffOntologyLogic {
                     val tid = c.topicId?.let(::resolveId) ?: continue
                     val kind = c.topicKind?.trim()?.takeIf { it.isNotEmpty() } ?: continue
                     val t = topicMap[tid] ?: continue
-                    topicMap[tid] = t.copy(kind = kind, sourceOrigin = "corrected", updatedAt = c.createdAt)
+                    val role = ChiefOfStaffHierarchy.roleForKind(c.topicKind ?: kind)
+                    val classification = JsonObject(mapOf(
+                        "authority" to JsonPrimitive("human_confirmed"),
+                        "source_refs" to (t.classification["source_refs"] ?: JsonArray(emptyList())),
+                        "rationale" to JsonPrimitive("Durable set_kind correction ${c.id}"),
+                        "correction_id" to JsonPrimitive(c.id),
+                    ))
+                    topicMap[tid] = t.copy(kind = kind, role = role, classification = classification, sourceOrigin = "corrected", updatedAt = c.createdAt)
                 }
                 "merge_topics" -> {
                     val srcId = c.sourceTopicId?.let(::resolveId) ?: continue
@@ -1292,7 +1364,19 @@ object ChiefOfStaffOntologyLogic {
             }
         }
 
-        val sortedTopics = topicMap.values.sortedWith(compareBy<ChiefOfStaffTopic> { it.archived }.thenBy { it.name.lowercase() })
+        val redirectedTopics = topicMap.values.map { t ->
+            t.copy(
+                broaderTopicId = t.broaderTopicId?.let(::resolveId),
+                relationships = t.relationships.map { r ->
+                    val target = r.string("target_topic_id")
+                    if (target == null) r else JsonObject(r + ("target_topic_id" to JsonPrimitive(resolveId(target))))
+                },
+            )
+        }
+        val confirmedRoleCorrections = ordered.filter { it.kind == "set_kind" && !it.topicKind.isNullOrBlank() && it.topicId != null }
+            .map { "${resolveId(it.topicId!!)}::${it.id}::${ChiefOfStaffHierarchy.roleForKind(it.topicKind!!)}" }.toSet()
+        val sortedTopics = pruneChiefOfStaffOrganisation(redirectedTopics, deduped.values.toList(), confirmedRoleCorrections)
+            .sortedWith(compareBy<ChiefOfStaffTopic> { it.archived }.thenBy { it.name.lowercase() })
         val sortedEvidence = deduped.values.sortedWith(
             compareByDescending<ChiefOfStaffEvidence> { it.pinned }
                 .thenByDescending { it.score }
