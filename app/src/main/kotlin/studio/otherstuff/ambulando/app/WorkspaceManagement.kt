@@ -72,7 +72,7 @@ internal data class ManagementTarget(val route: AdminRoute, val boundaryId: Stri
 @Composable private fun ScopeChannelManagement(model: AppModel, done: () -> Unit, openChannelAccess: (String) -> Unit, openScopeAccess: (String) -> Unit) {
     androidx.activity.compose.BackHandler(onBack = done)
     val c = model.connection ?: return; val w = model.workspace ?: return
-    val manager = remember(model, model.activeBoundaryId) { ScopeChannelManager(model.store, model.identity, model.workspaceTransport) }
+    val manager = remember(model, model.activeBoundaryId) { ScopeChannelManager(model.store, model.identity, model.workspaceTransport, model.active?.appData) }
     var name by remember { mutableStateOf("") }
     var description by remember { mutableStateOf("") }
     var prompt by remember { mutableStateOf("") }

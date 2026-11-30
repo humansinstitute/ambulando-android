@@ -47,7 +47,7 @@ internal fun ScopeSetupPage(model: AppModel, back: () -> Unit) {
     val current = { model.activeBoundaryId == boundaryId }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val setup = remember(boundaryId) { ScopeSetup(ScopeChannelManager(runtime.store, model.identity, runtime.directTransport), runtime.store, c, w, current) }
+    val setup = remember(boundaryId) { ScopeSetup(ScopeChannelManager(runtime.store, model.identity, runtime.directTransport, runtime.appData), runtime.store, c, w, current) }
     val draft = remember(boundaryId) { mutableStateMapOf<String, String>() }
     var loaded by remember(boundaryId) { mutableStateOf(false) }
     var status by remember(boundaryId) { mutableStateOf<Pair<String, Boolean>?>(null) }

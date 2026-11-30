@@ -244,11 +244,22 @@ suspend fun StoreWriter.upsertPins(connectionId: String, workspaceId: String, re
     changed
 }
 
-internal fun WriteTx.writePins(connectionId: String, workspaceId: String, rows: List<PinRecord>, complete: Boolean): Int = replace(
-    "pins", listOf("id", "resource_type", "resource_id", "channel_id", "scope_id", "pinned", "row_version", "updated_at", "raw"),
-    rows.map { listOf(it.id, it.resourceType.wire, it.resourceId, it.channelId, it.scopeId, it.pinned, it.rowVersion, it.updatedAt, canonical(it.raw)) },
-    rows.map { it.id }, workspaceId, connectionId, partition = null, missing = if (complete) Missing.DELETE else Missing.KEEP,
-)
+internal fun WriteTx.writePins(connectionId: String, workspaceId: String, rows: List<PinRecord>, complete: Boolean): Int {
+    var changed = 0
+    // One row per resource: the same pin can arrive under another row id when a workspace's pins move between the typed
+    // and the App Data tables, and a stale twin must not outlive the row that replaced it.
+    for (pin in rows) {
+        changed += db.run(
+            "DELETE FROM pins WHERE connection_id = ? AND workspace_id = ? AND resource_type = ? AND resource_id = ? AND id <> ?",
+            connectionId, workspaceId, pin.resourceType.wire, pin.resourceId, pin.id,
+        )
+    }
+    return changed + replace(
+        "pins", listOf("id", "resource_type", "resource_id", "channel_id", "scope_id", "pinned", "row_version", "updated_at", "raw"),
+        rows.map { listOf(it.id, it.resourceType.wire, it.resourceId, it.channelId, it.scopeId, it.pinned, it.rowVersion, it.updatedAt, canonical(it.raw)) },
+        rows.map { it.id }, workspaceId, connectionId, partition = null, missing = if (complete) Missing.DELETE else Missing.KEEP,
+    )
+}
 
 // MARK: Reader
 

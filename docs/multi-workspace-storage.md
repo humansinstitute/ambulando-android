@@ -100,6 +100,14 @@ Android decides when background work runs; there is no background SSE and no for
 Unsent work is sent only for a workspace whose access was revalidated and only while the identity is unlocked in memory. The
 optional read-only credential is pinned to one Tower origin, so with the app locked only that Tower's workspaces refresh.
 
+## Generic App Data families
+
+A workspace may serve some personal families (pins, read positions, scope order) through NStack App Data instead of the typed
+routes, possibly on a second Tower connection with the same identity. The route is part of the boundary's runtime
+(`WorkspaceRuntime.appData`), negotiated per family, kept in that partition only, and applied to reads, queued writes and
+direct scope-order saves of that boundary alone. The boundary guard admits only that boundary's own `/api/v5/` client routes.
+See `docs/app-data.md`.
+
 ## Limits
 
 Verified with synthetic Towers and an emulator; not a statement about a live Tower or a physical phone. Presigned object-store

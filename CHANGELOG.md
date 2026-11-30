@@ -1,3 +1,11 @@
+## 0.9.85 (113)
+
+- Avoid repeatedly downloading the full unread/read-state list while catching up several pages of updates. Keep failed refreshes replayable and cached data intact.
+- Mark a conversation read using a lookup of that resource instead of scanning every migrated read position, including when another device changes it at the same time.
+- Keep workspaces that share one Tower, identity and application fully separate: cached content, queued writes, drafts, files and event cursors stay with their own workspace when switching, pausing or losing access, with regression tests.
+- Use NStack App Data for pins, read positions and scope order in a workspace that advertises and serves them, while Home and every other workspace stay on the existing routes. Each workspace and family is negotiated separately and a Tower that does not advertise App Data is never sent a request.
+- Keep a second Tower connection (same identity, different origin) fully separate: queued writes, routes, cursors and caches never cross it.
+
 ## 0.9.84 (112)
 
 - Tap any chat sender or conversation participant avatar to see that exact person's or agent's profile card, including fallback initials.

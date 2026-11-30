@@ -178,7 +178,7 @@ internal suspend fun AppModel.openChiefOfStaffDirectMessage(entry: WorkspaceEntr
     }
 
     // 3. Create viewer's own DM only via existing ScopeChannelManager.createDirectMessage.
-    val manager = ScopeChannelManager(runtime.store, identity, runtime.directTransport)
+    val manager = ScopeChannelManager(runtime.store, identity, runtime.directTransport, runtime.appData)
     val created = try {
         withContext(Dispatchers.IO) { manager.createDirectMessage(c, w, dmScope.id, agentNpub) }
     } catch (e: CancellationException) {

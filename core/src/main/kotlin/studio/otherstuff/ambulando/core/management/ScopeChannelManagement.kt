@@ -4,6 +4,15 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import studio.otherstuff.ambulando.core.appdata.AppDataApi
+import studio.otherstuff.ambulando.core.appdata.AppDataCapabilities
+import studio.otherstuff.ambulando.core.appdata.AppDataCodecs
+import studio.otherstuff.ambulando.core.appdata.AppDataError
+import studio.otherstuff.ambulando.core.appdata.AppDataFamily
+import studio.otherstuff.ambulando.core.appdata.AppDataFormatError
+import studio.otherstuff.ambulando.core.appdata.AppDataMutation
+import studio.otherstuff.ambulando.core.appdata.AppDataPlan
+import studio.otherstuff.ambulando.core.appdata.AppDataRoute
 import studio.otherstuff.ambulando.core.crypto.IdentityService
 import studio.otherstuff.ambulando.core.nostr.NostrKeys
 import studio.otherstuff.ambulando.core.transport.ChannelRecord
@@ -327,7 +336,42 @@ class ScopeChannelApi(
     private val signerNpub: String,
     private val client: TowerClient,
     val workspace: WorkspaceRecord,
+    /** The runtime's App Data routes; absent (typed) for every other caller and for any Tower without App Data. */
+    private val appData: AppDataCapabilities? = null,
 ) {
+    private fun genericScopeOrder(): Boolean = when (appData?.route(AppDataFamily.SCOPE_ORDER, workspace.id, workspace.appNpub)) {
+        AppDataRoute.GENERIC -> true
+        // Held: the family was generic and cannot be confirmed now. Never the typed route; the caller sees a retryable failure.
+        AppDataRoute.HELD -> throw ManagementError.Offline("Scope order is waiting for Tower to confirm this workspace's App Data.")
+        else -> false
+    }
+
+    /** One App Data call for the scope order, with the same locked/offline/refusal classification as [send]. */
+    private suspend fun <T> generic(block: suspend (AppDataApi) -> T): T {
+        try {
+            identity.requireSigner(signerNpub)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            throw ManagementError.Locked
+        }
+        try {
+            return block(AppDataApi(client, workspace.id, workspace.appNpub))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: ManagementError) {
+            throw e
+        } catch (e: AppDataError.Http) {
+            throw ManagementError.classify(e.failure.status, JsonObject(mapOf("code" to JsonPrimitive(e.failure.code ?: ""))), ManagementOperation.SCOPE_ORDER)
+        } catch (e: AppDataError) {
+            throw ManagementError.Unexpected("Tower's scope order reply could not be read. Nothing was changed.")
+        } catch (e: AppDataFormatError) {
+            throw ManagementError.Unexpected("Tower's scope order reply could not be read. Nothing was changed.")
+        } catch (e: Exception) {
+            throw ManagementError.Offline(e.message ?: e.toString())
+        }
+    }
+
     /** Runs one signed request: [ManagementError.Locked] before anything is sent, otherwise Tower's classified answer. */
     suspend fun send(request: ManagementRequest): JsonObject {
         try {
@@ -397,7 +441,33 @@ class ScopeChannelApi(
         send(ScopeChannelRequests.archiveScope(workspace.id, scopeId))
     }
 
-    suspend fun readScopeOrder(): ScopeOrder = scopeOrder(send(ScopeChannelRequests.readScopeOrder(workspace.id)), lenient = true)
+    suspend fun readScopeOrder(): ScopeOrder =
+        if (genericScopeOrder()) readGenericScopeOrder() else scopeOrder(send(ScopeChannelRequests.readScopeOrder(workspace.id)), lenient = true)
+
+    private suspend fun readGenericScopeOrder(): ScopeOrder = generic { api ->
+        api.queryAll(AppDataFamily.SCOPE_ORDER).firstOrNull { !it.tombstone }?.let { AppDataCodecs.scopeOrderFromRow(it) } ?: ScopeOrder(emptyList(), 0)
+    }
+
+    /**
+     * App Data form of [saveScopeOrder]: the row's current version is the compare-and-set guard, so another session's newer
+     * order is a conflict (reported, never overwritten), exactly as the typed `scope_order_conflict`.
+     */
+    private suspend fun saveGenericScopeOrder(scopeIds: List<String>, onConflict: suspend (List<String>) -> Unit): List<String> = generic { api ->
+        val data = try { AppDataCodecs.scopeOrderData(scopeIds) } catch (e: AppDataFormatError) { throw ManagementError.Invalid("That scope order can't be saved.") }
+        val current = api.queryAll(AppDataFamily.SCOPE_ORDER).firstOrNull { !it.tombstone }
+        val plan = if (current == null) AppDataPlan(AppDataPlan.Op.INSERT, AppDataFamily.SCOPE_ORDER, AppDataCodecs.newScopeOrderKey(), "0", data, newRequestId())
+        else AppDataPlan(AppDataPlan.Op.UPDATE, AppDataFamily.SCOPE_ORDER, current.id, current.rowVersionText, data, newRequestId())
+        when (val result = api.mutate(plan)) {
+            is AppDataMutation.Committed -> result.row?.let { AppDataCodecs.scopeOrderFromRow(it).scopeIds } ?: scopeIds
+            is AppDataMutation.Conflict -> {
+                val fresh = runCatching { api.queryAll(AppDataFamily.SCOPE_ORDER).firstOrNull { !it.tombstone }?.let { AppDataCodecs.scopeOrderFromRow(it) } }.getOrNull()
+                if (fresh != null) runCatching { onConflict(fresh.scopeIds) }
+                throw ManagementError.Conflict("Your scope order changed in another session. Try your move again.")
+            }
+            is AppDataMutation.Failed ->
+                throw ManagementError.classify(result.status, JsonObject(mapOf("code" to JsonPrimitive(result.code ?: ""))), ManagementOperation.SCOPE_ORDER)
+        }
+    }
 
     /**
      * Saves the member's personal scope order. The current `row_version` is read from Tower first (the stored order may
@@ -406,6 +476,7 @@ class ScopeChannelApi(
      * Nothing is replayed over the other edit. Returns the saved order.
      */
     suspend fun saveScopeOrder(scopeIds: List<String>, onConflict: suspend (List<String>) -> Unit = {}): List<String> {
+        if (genericScopeOrder()) return saveGenericScopeOrder(scopeIds, onConflict)
         val current = readScopeOrder()
         try {
             return scopeOrder(send(ScopeChannelRequests.saveScopeOrder(workspace.id, scopeIds, current.rowVersion)), lenient = false).scopeIds

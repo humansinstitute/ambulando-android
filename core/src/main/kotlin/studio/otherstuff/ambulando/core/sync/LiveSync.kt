@@ -303,8 +303,9 @@ internal suspend fun WorkspaceSync.runEvents(connection: ConnectionRecord, works
 }
 
 /**
- * Reads event pages from the stored cursor, applying and saving after each page. Stops at a short page, after [pages]
- * pages (gap recovery) or on cancellation (progress so far is kept).
+ * Reads event pages from the stored cursor, applying and saving after each page. Inbox hints share one full snapshot
+ * at the end of this bounded poll. From the first deferred hint, cursor progress waits for that snapshot to succeed.
+ * Stops at a short page, after [pages] pages (gap recovery) or on cancellation (confirmed progress is kept).
  */
 internal suspend fun WorkspaceSync.pollEvents(connection: ConnectionRecord, workspace: WorkspaceRecord, pages: Int): EventCatchUp {
     val api = api(connection)
@@ -315,6 +316,15 @@ internal suspend fun WorkspaceSync.pollEvents(connection: ConnectionRecord, work
     }
     var read = 0
     var events = 0
+    var pendingInbox = false
+    suspend fun finishInbox() {
+        if (pendingInbox) {
+            applyEventPlan(EventPlan().apply { refreshes.add(EventPlan.Refresh.Inbox) }, connection, workspace)
+            checkCancelled()
+            store.writer.saveEventCursor(connection.id, workspace.id, requireNotNull(cursor))
+            pendingInbox = false
+        }
+    }
     while (read < pages) {
         checkCancelled()
         val page = try {
@@ -335,16 +345,26 @@ internal suspend fun WorkspaceSync.pollEvents(connection: ConnectionRecord, work
         }
         checkCancelled()
         read += 1
-        if (page.events.isNotEmpty()) applyEvents(page.events, connection, workspace)
+        // Each hint asks for the same current workspace-wide listing, not an event-specific historical snapshot.
+        // Keep materializing other records per page, but never acknowledge a deferred hint before its read succeeds.
+        val plan = EventPlan.make(page.events, workspace.id)
+        if (plan.refreshes.remove(EventPlan.Refresh.Inbox)) {
+            pendingInbox = true
+        }
+        if (page.events.isNotEmpty()) applyEventPlan(plan, connection, workspace)
         events += page.events.size
         val next = page.nextCursor
         if (next != null && next != cursor) {
-            store.writer.saveEventCursor(connection.id, workspace.id, next)
+            if (!pendingInbox) store.writer.saveEventCursor(connection.id, workspace.id, next)
             cursor = next
         }
-        if (page.events.size + page.skipped < EVENT_PAGE_LIMIT) return EventCatchUp(read, events, complete = true)
+        if (page.events.size + page.skipped < EVENT_PAGE_LIMIT) {
+            finishInbox()
+            return EventCatchUp(read, events, complete = true)
+        }
     }
-    // Backlog larger than the budget: skip to the head and catch the lists up directly (bounded, background).
+    // Backlog larger than the budget: existing gap recovery catches all lists up, including the deferred inbox.
+    // Do not download that full listing here as well as in the retrying inbox job scheduled by reseed.
     reseed(connection, workspace, api)
     return EventCatchUp(read, events, gapRecovered = true, complete = true)
 }
@@ -378,7 +398,10 @@ internal suspend fun WorkspaceSync.reseed(connection: ConnectionRecord, workspac
  * Throws if a record could not be read, so the caller keeps the cursor and the batch is replayed.
  */
 suspend fun WorkspaceSync.applyEvents(events: List<TowerEvent>, connection: ConnectionRecord, workspace: WorkspaceRecord) {
-    val plan = EventPlan.make(events, workspace.id)
+    applyEventPlan(EventPlan.make(events, workspace.id), connection, workspace)
+}
+
+private suspend fun WorkspaceSync.applyEventPlan(plan: EventPlan, connection: ConnectionRecord, workspace: WorkspaceRecord) {
     store.writer.applyTombstones(workspace.id, plan.tombstones)
     val visible = live.feed(workspace.id).visibleChannelId
     val ordered = plan.refreshes.sortedBy { liveRank(it, visible) }

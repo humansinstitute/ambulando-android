@@ -74,6 +74,26 @@ class TowerAPI(
 ) {
     var goalsRelational: studio.otherstuff.ambulando.core.goals.GoalsRelational? = null
 
+    /**
+     * The runtime's per-boundary App Data capabilities. Null (every API not made by a workspace runtime, and always for a
+     * Tower that does not advertise App Data) means every family is typed.
+     */
+    var appData: studio.otherstuff.ambulando.core.appdata.AppDataCapabilities? = null
+
+    /**
+     * True only when this exact workspace and application resolved [family] to NStack App Data. Throws
+     * [studio.otherstuff.ambulando.core.appdata.AppDataError.Unresolved] while the family is held, so no caller can slip
+     * into the typed route for a family that is (or was) generic.
+     */
+    fun isGeneric(family: studio.otherstuff.ambulando.core.appdata.AppDataFamily, workspaceId: String, appNpub: String): Boolean =
+        when (appData?.route(family, workspaceId, appNpub)) {
+            studio.otherstuff.ambulando.core.appdata.AppDataRoute.GENERIC -> true
+            studio.otherstuff.ambulando.core.appdata.AppDataRoute.HELD -> throw studio.otherstuff.ambulando.core.appdata.AppDataError.Unresolved
+            else -> false
+        }
+
+    fun appDataApi(workspaceId: String, appNpub: String) = studio.otherstuff.ambulando.core.appdata.AppDataApi(client, workspaceId, appNpub)
+
     companion object {
         const val WORKSPACES_PATH = "/api/v4/flightdeck-pg/workspaces"
 

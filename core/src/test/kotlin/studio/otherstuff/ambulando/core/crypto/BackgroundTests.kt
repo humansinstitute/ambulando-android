@@ -44,6 +44,10 @@ class BackgroundReaderTests {
         assertFalse("explicit other port", policy.allows(template("https://tower.example.com:8443/api/v4/flightdeck-pg/workspaces")))
         assertFalse("credentials", policy.allows(template("https://u:p@tower.example.com/api/v4/flightdeck-pg/workspaces")))
         assertFalse("outside flightdeck-pg", policy.allows(template("$origin/api/v4/storage/$w/content")))
+        // App Data reads are POSTs (query, sync). The credential is never widened for them: locked, generic families do not refresh.
+        assertFalse("app data sync", policy.allows(template("$origin/api/v5/workspaces/$w/apps/${TestKeys.NPUB}/sync", method = "POST", payload = true)))
+        assertFalse("app data query", policy.allows(template("$origin/api/v5/workspaces/$w/apps/${TestKeys.NPUB}/tables/personal_pins/query", method = "POST", payload = true)))
+        assertFalse("app data row read", policy.allows(template("$origin/api/v5/workspaces/$w/apps/${TestKeys.NPUB}/tables/personal_pins/rows/x")))
         assertFalse("path traversal", policy.allows(template("$base/$w/../other")))
         assertFalse("prefix lookalike", policy.allows(template("$origin/api/v4/flightdeck-pg/workspacesX")))
         assertFalse(

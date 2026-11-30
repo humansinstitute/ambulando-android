@@ -37,6 +37,8 @@ data class ConnectionRecord(
 object StoreStateKeys {
     /** Personal scope ordering within a workspace. */
     fun scopeOrder(workspaceId: String): String = "scope-order:$workspaceId"
+    /** The last resolved App Data route per family of one workspace (typed or generic). */
+    fun appDataRoutes(workspaceId: String): String = "appdata.routes:$workspaceId"
     /** Per-connection live event cursor of one workspace. */
     fun eventCursor(connectionId: String, workspaceId: String): String = "events.cursor:$connectionId:$workspaceId"
 }

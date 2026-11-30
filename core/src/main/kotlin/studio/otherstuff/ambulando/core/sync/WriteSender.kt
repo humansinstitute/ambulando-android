@@ -51,6 +51,7 @@ import studio.otherstuff.ambulando.core.store.upsertPins
 import studio.otherstuff.ambulando.core.store.updateWritePayload
 import studio.otherstuff.ambulando.core.store.writeItem
 import studio.otherstuff.ambulando.core.store.writes
+import studio.otherstuff.ambulando.core.appdata.AppDataFamily
 import studio.otherstuff.ambulando.core.surfaces.PinRecord
 import studio.otherstuff.ambulando.core.surfaces.personalPins
 import studio.otherstuff.ambulando.core.transport.CommentRecord
@@ -125,7 +126,11 @@ class WriteSender(
     private val random: () -> Double = { Math.random() },
     /** The one workspace this queue belongs to (a runtime's): a request made for another is refused instead of queued here. */
     private val boundary: studio.otherstuff.ambulando.core.workspaces.WorkspaceBoundary? = null,
+    /** Set on a workspace runtime: which of its families NStack App Data serves. Absent everywhere else (all typed). */
+    private val appData: studio.otherstuff.ambulando.core.appdata.AppDataCapabilities? = null,
 ) {
+    private val genericWrites = GenericPersonalWrites(store)
+
     /**
      * Called when Tower accepted a "create and link" document, before the write is retired: whoever owns the source document puts
      * the new page's id into its link. Throwing keeps the write queued (the page's location is kept on it), and the retry finds
@@ -166,6 +171,7 @@ class WriteSender(
             is LeaseError, is LeaseException, is FileTransferError, is DocumentEditError ->
                 WriteOutcome.Permanent(null, null, error.message ?: "Not saved.")
             is TowerError.Malformed -> WriteOutcome.Retryable(null, null, "Tower's ${error.what} reply could not be read; will check again.")
+            is studio.otherstuff.ambulando.core.appdata.AppDataError, is studio.otherstuff.ambulando.core.appdata.AppDataFormatError -> GenericPersonalWrites.failedFor(error, attempts)
             else -> WriteOutcome.Retryable(null, null, OutboxSender.networkMessage(error))
         }
 
@@ -198,7 +204,7 @@ class WriteSender(
         if (state !is IdentityState.Unlocked || state.npub != connection.signerNpub) return
         val npub = state.npub
         val client = TowerClient(TowerOrigin(connection.origin), transport, identity)
-        val api = TowerAPI(client, transfers)
+        val api = TowerAPI(client, transfers).also { it.appData = appData }
         val blocked = HashSet<String>()
         var nextRetry: Int? = null
         for (item in store.reader.writes(connection.id, npub)) {
@@ -506,6 +512,7 @@ class WriteSender(
             }
 
             WriteKind.VIEW_MARK -> {
+                if (api.isGeneric(AppDataFamily.RESOURCE_VIEW_STATE, w, app)) return genericWrites.markViewed(item, api.appDataApi(w, app))
                 val resources = p.objects("resources") ?: emptyList()
                 if (resources.isEmpty()) return WriteOutcome.Done(WriteAcknowledgement())
                 val single = resources.singleOrNull()
@@ -534,6 +541,7 @@ class WriteSender(
             }
 
             WriteKind.PIN_ORDER -> {
+                if (api.isGeneric(AppDataFamily.PERSONAL_PIN, w, app)) return genericWrites.orderPins(item, api.appDataApi(w, app))
                 val r = send("POST", base + "/me/pin-order", JsonObject(p.filterKeys { it in setOf("resource_type", "resource_id", "expected_row_version", "before", "mutation_id") }))
                 if (ok(r)) {
                     // Refresh the whole set: moving one pin can renumber all positions.
@@ -548,7 +556,8 @@ class WriteSender(
                 }
                 return classify(r.status, r.body, attempts, "reorder pins")
             }
-            WriteKind.PIN_SET -> return setPin(item, api, ::send)
+            WriteKind.PIN_SET ->
+                return if (api.isGeneric(AppDataFamily.PERSONAL_PIN, w, app)) genericWrites.setPin(item, api.appDataApi(w, app)) else setPin(item, api, ::send)
             WriteKind.NOTIFICATION_STATE -> return performNotificationState(item, api, attempts)
             WriteKind.NOTIFICATION_BULK -> return performNotificationBulk(item, api, attempts)
 

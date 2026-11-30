@@ -66,10 +66,12 @@ class WorkspaceSync(
      * runtime that learns its access may have changed asks the catalog instead of rewriting its own workspace list.
      */
     val discoveryHook: DiscoveryHook? = null,
+    /** Set on a workspace runtime: which of its families NStack App Data serves. Absent everywhere else (all typed). */
+    val appData: studio.otherstuff.ambulando.core.appdata.AppDataCapabilities? = null,
 ) {
     /** A Tower API over [origin], signed by the identity (or unsigned for the public descriptor). */
     fun api(origin: TowerOrigin, signed: Boolean = true): TowerAPI =
-        TowerAPI(TowerClient(origin, transport, if (signed) identity else null), transfers)
+        TowerAPI(TowerClient(origin, transport, if (signed) identity else null), transfers).also { it.appData = appData }
 
     /** The API of a stored connection (its pinned origin). */
     fun api(connection: ConnectionRecord): TowerAPI = api(TowerOrigin(connection.origin))

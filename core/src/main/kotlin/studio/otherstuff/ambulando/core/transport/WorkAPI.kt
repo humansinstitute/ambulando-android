@@ -173,8 +173,17 @@ suspend fun TowerAPI.storageContent(objectId: String): ByteArray =
 // MARK: Inbox
 
 suspend fun TowerAPI.viewStates(workspaceId: String, appNpub: String): List<ViewStateRecord> {
-    val rows = pages(TowerAPI.base(workspaceId) + "/resource-view-states", appNpub, "states")
-    return rows.mapNotNull { runCatching { ViewStateRecord.parse(it) }.getOrNull() }.filter { it.workspaceId == workspaceId }
+    suspend fun typed(): List<ViewStateRecord> {
+        val rows = pages(TowerAPI.base(workspaceId) + "/resource-view-states", appNpub, "states")
+        return rows.mapNotNull { runCatching { ViewStateRecord.parse(it) }.getOrNull() }.filter { it.workspaceId == workspaceId }
+    }
+    if (!isGeneric(studio.otherstuff.ambulando.core.appdata.AppDataFamily.RESOURCE_VIEW_STATE, workspaceId, appNpub)) return typed()
+    // Watermarks live in App Data; the activity and attention counters stay the typed listing's (server-derived, not in the
+    // generic row). If that listing cannot be read the refresh fails: a watermark-only list would replace the stored
+    // counters (the inbox refresh is a complete replace) and silently clear every unread mark.
+    val generic = studio.otherstuff.ambulando.core.appdata.AppDataReads.viewed(appDataApi(workspaceId, appNpub), workspaceId)
+    val counters = typed()
+    return studio.otherstuff.ambulando.core.appdata.AppDataReads.mergeViewed(counters, generic)
 }
 
 // MARK: Messages and reactions

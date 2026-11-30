@@ -11,6 +11,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import studio.otherstuff.ambulando.core.appdata.AppDataCapabilities
+import studio.otherstuff.ambulando.core.appdata.AppDataRouteStore
 import studio.otherstuff.ambulando.core.chat.ComposerUploadTransfer
 import studio.otherstuff.ambulando.core.chat.ComposerUploads
 import studio.otherstuff.ambulando.core.chat.OutboxSender
@@ -21,6 +23,9 @@ import studio.otherstuff.ambulando.core.profiles.ProfileSource
 import studio.otherstuff.ambulando.core.profiles.ProfileSync
 import studio.otherstuff.ambulando.core.store.ConnectionRecord
 import studio.otherstuff.ambulando.core.store.LocalStore
+import studio.otherstuff.ambulando.core.store.StoreStateKeys
+import studio.otherstuff.ambulando.core.store.state
+import studio.otherstuff.ambulando.core.store.setState
 import studio.otherstuff.ambulando.core.store.markWorkspaceAccessRemoved
 import studio.otherstuff.ambulando.core.store.resetInterruptedSends
 import studio.otherstuff.ambulando.core.store.resetInterruptedWrites
@@ -95,6 +100,16 @@ class BoundaryGuardTransport(private val base: HttpTransport, private val bounda
             if (!exact || uri.rawQuery != null || uri.rawFragment != null || uri.scheme != "https" || uri.rawUserInfo != null || appHeader != null) {
                 throw BoundaryViolation("autopilot pipeline path")
             }
+            return
+        }
+        if (path.startsWith("/api/v5/")) {
+            // NStack App Data: the exact workspace and application of this boundary, on its own origin, and nothing but the
+            // client routes (registration and manifest management never pass).
+            if (!TowerOrigin.APP_DATA_PATH.matches(path)) throw BoundaryViolation("app data path")
+            if (uri.host?.lowercase() != origin.host || (uri.port.takeIf { it >= 0 && it != 443 }) != origin.port) throw BoundaryViolation("origin")
+            val parts = path.removePrefix("/api/v5/workspaces/").split('/')
+            if (!parts[0].equals(boundary.workspaceId, ignoreCase = true)) throw BoundaryViolation("workspace")
+            if (parts[2] != boundary.appNpub) throw BoundaryViolation("application")
             return
         }
         if (!path.startsWith("/api/v4/")) return
@@ -183,10 +198,19 @@ class WorkspaceRuntime(
     val directTransport: HttpTransport = WorkspaceHttpTransport(readTransport, writeActivity) { studio.otherstuff.ambulando.core.sync.WritesNotReady() }
     private val transfers: ObjectTransfers? = env.transfers?.let { BoundaryTransfers(it, boundary) }
 
-    val sync = WorkspaceSync(store, engine, env.identity, readTransport, transfers = transfers, discoveryHook = env.discovery)
+    /**
+     * Which of this boundary's families NStack App Data serves. Typed until the Tower advertises App Data and this exact
+     * workspace answers for the family; remembered in the partition so a restart offline keeps the last answer.
+     */
+    val appData = AppDataCapabilities(boundary, object : AppDataRouteStore {
+        override suspend fun load(): String? = store.reader.state(StoreStateKeys.appDataRoutes(boundary.workspaceId))
+        override suspend fun save(value: String) { store.writer.setState(StoreStateKeys.appDataRoutes(boundary.workspaceId), value) }
+    })
+
+    val sync = WorkspaceSync(store, engine, env.identity, readTransport, transfers = transfers, discoveryHook = env.discovery, appData = appData)
     val stream = LiveStream(sync, WorkspaceEventStreamTransport(BoundaryGuardEventTransport(env.events, boundary), activity))
     val outbox = OutboxSender(store, engine, env.identity, writeTransport, env.attachmentsStaging, transfers, boundary = boundary)
-    val writes = WriteSender(store, engine, env.identity, writeTransport, env.uploadsStaging, transfers, boundary = boundary)
+    val writes = WriteSender(store, engine, env.identity, writeTransport, env.uploadsStaging, transfers, boundary = boundary, appData = appData)
     val documents = DocumentSaveRunner(store, engine, env.identity, writeTransport, transfers)
     init {
         env.afterWikiCreate?.let { hook -> writes.afterWikiCreate = { c, item, created -> hook(this, c, item, created) } }
@@ -260,6 +284,9 @@ class WorkspaceRuntime(
                             env.discovery.discover(connection, SyncPriority.BACKGROUND, true)
                             return@validation
                         }
+                        // Routes are settled before the first read or send, so no personal write is ever sent to the wrong transport.
+                        engine.perform("app-data-routes", SyncPriority.VISIBLE) { appData.resolve(sync.api(connection), force = true) }
+                        activity.check(lease)
                         sync.refreshWorkspace(connection, workspace, SyncPriority.VISIBLE)
                         val caught = LocalStages.trace(Stage.CATCH_UP) { sync.catchUpEventsAndWait(connection, workspace, priority = SyncPriority.VISIBLE) }
                         if (!activity.isCurrent(lease)) return@validation

@@ -69,6 +69,9 @@ suspend fun TowerAPI.members(workspaceId: String, appNpub: String): List<MemberR
 
 /** The actor's own scope order (`GET /me/scope-order`); scopes not listed keep their default order after these. */
 suspend fun TowerAPI.scopeOrder(workspaceId: String, appNpub: String): List<String> {
+    if (isGeneric(studio.otherstuff.ambulando.core.appdata.AppDataFamily.SCOPE_ORDER, workspaceId, appNpub)) {
+        return studio.otherstuff.ambulando.core.appdata.AppDataReads.scopeOrder(appDataApi(workspaceId, appNpub))
+    }
     val data = client.request(path = TowerAPI.base(workspaceId) + "/me/scope-order", appNpub = appNpub)
     val order = parseJsonObject(data, "scope order").obj("scope_order") ?: throw TowerError.Malformed("scope order")
     return (order.strings("scope_ids") ?: emptyList()).filter { isUUID(it) }.map { it.lowercase() }

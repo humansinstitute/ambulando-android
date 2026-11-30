@@ -6,6 +6,8 @@ import kotlinx.serialization.json.JsonPrimitive
 import studio.otherstuff.ambulando.core.nostr.Sha256Hex
 import studio.otherstuff.ambulando.core.transport.DocumentBodyError
 import studio.otherstuff.ambulando.core.transport.ListResult
+import studio.otherstuff.ambulando.core.appdata.AppDataFamily
+import studio.otherstuff.ambulando.core.appdata.AppDataReads
 import studio.otherstuff.ambulando.core.transport.TowerAPI
 import studio.otherstuff.ambulando.core.transport.TowerError
 import studio.otherstuff.ambulando.core.transport.TowerTime
@@ -203,6 +205,7 @@ data class PersonalPins(val pins: List<PinRecord>, val deleted: List<String>)
  * continuation (`409 auxiliary_cursor_invalid`) restarts one fresh pass.
  */
 suspend fun TowerAPI.personalPins(workspaceId: String, appNpub: String, maxPages: Int = 20): PersonalPins {
+    if (isGeneric(AppDataFamily.PERSONAL_PIN, workspaceId, appNpub)) return AppDataReads.pins(appDataApi(workspaceId, appNpub), workspaceId)
     val path = TowerAPI.base(workspaceId) + "/record-sync/priority"
     var pins = LinkedHashMap<String, PinRecord>()
     var deleted = LinkedHashSet<String>()
@@ -256,6 +259,8 @@ suspend fun TowerAPI.personalPins(workspaceId: String, appNpub: String, maxPages
 
 /** Capability is advertised by the main record-sync envelope, not its priority feed. */
 suspend fun TowerAPI.supportsPinOrdering(workspaceId: String, appNpub: String): Boolean {
+    // Generic pins are ordered by CAS row writes (atomic batch, or one row at a time): always available.
+    if (isGeneric(AppDataFamily.PERSONAL_PIN, workspaceId, appNpub)) return true
     val page = obj(client.request(path = TowerAPI.base(workspaceId) + "/record-sync", query = listOf("protocol_version" to "1", "limit" to "1"), appNpub = appNpub), "record sync capabilities")
     return (page["personal_pin_order_version"] as? JsonPrimitive)?.content == "1"
 }

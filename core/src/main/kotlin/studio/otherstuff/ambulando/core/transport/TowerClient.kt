@@ -78,11 +78,20 @@ class TowerOrigin(value: String) {
          */
         val AUTOPILOT_OWNER_PIPELINE_RUN_PATH =
             Regex("^/api/owners/npub1[023456789acdefghjklmnpqrstuvwxyz]{58}/pipelines/definitions/[A-Za-z0-9._-]{1,128}/runs$")
+        /**
+         * The only NStack App Data v5 routes a client may sign: row read/write, table query, sync and atomic batch for one
+         * workspace and application. Registration and manifest management are administrator operations and stay refused.
+         */
+        val APP_DATA_PATH = Regex(
+            "^/api/v5/workspaces/[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}/apps/npub1[023456789acdefghjklmnpqrstuvwxyz]+/" +
+                "(?:sync|batch|capabilities|tables/[a-z][a-z0-9_]*/(?:query|rows/[A-Za-z0-9._:-]{1,128}))$",
+        )
     }
 
     /** Absolute URL for an exact API path plus optional query items (encoded once, here). */
     fun url(path: String, query: List<Pair<String, String>> = emptyList()): String {
         val allowed = path.startsWith("/api/v4/") ||
+            APP_DATA_PATH.matches(path) ||
             path == "/.well-known/nstack.json" ||
             path in AUTOPILOT_ACTIVATION_PATHS ||
             AUTOPILOT_PIPELINE_RUN_PATH.matches(path) ||

@@ -35,11 +35,13 @@ class ScopeChannelManager(
     private val store: LocalStore,
     private val identity: IdentityService,
     private val transport: HttpTransport,
+    /** The runtime's App Data routes (absent: every family typed). */
+    private val appData: studio.otherstuff.ambulando.core.appdata.AppDataCapabilities? = null,
 ) {
     private fun client(connection: ConnectionRecord) = TowerClient(TowerOrigin(connection.origin), transport, identity)
 
     private fun api(connection: ConnectionRecord, workspace: WorkspaceRecord) =
-        ScopeChannelApi(identity, connection.signerNpub, client(connection), workspace)
+        ScopeChannelApi(identity, connection.signerNpub, client(connection), workspace, appData)
 
     private fun refuseUnresolved(vararg texts: String?) {
         if (texts.any { UploadToken.containsAny(it ?: "") }) throw ComposerUploadException(ComposerUploadError.UNRESOLVED)

@@ -513,10 +513,10 @@ suspend fun StoreReader.folders(workspaceId: String, channelId: String): List<Fo
 
 suspend fun StoreReader.viewStates(workspaceId: String): List<ViewStateRecord> = read { viewStateRows(workspaceId) }
 
-private fun SqlConnection.viewStateRows(workspaceId: String): List<ViewStateRecord> = query(
+private fun SqlConnection.viewStateRows(workspaceId: String, type: ViewStateRecord.ResourceType? = null, id: String? = null): List<ViewStateRecord> = query(
     """SELECT resource_type, resource_id, scope_id, channel_id, activity_version, viewed_activity_version, attention_activity_version, row_version, updated_at
-       FROM view_states WHERE workspace_id = ? ORDER BY updated_at DESC""",
-    workspaceId,
+       FROM view_states WHERE workspace_id = ? ${if (type != null) "AND resource_type = ? AND resource_id = ?" else ""} ORDER BY updated_at DESC""",
+    *if (type == null) arrayOf(workspaceId) else arrayOf(workspaceId, type.wire, requireNotNull(id)),
 ) {
     val type = ViewStateRecord.ResourceType.from(it.text(0)) ?: return@query null
     ViewStateRecord(workspaceId, type, it.text(1)!!, it.text(2), it.text(3), it.long(4), it.long(5), if (it.isNull(6)) null else it.long(6),
@@ -524,7 +524,7 @@ private fun SqlConnection.viewStateRows(workspaceId: String): List<ViewStateReco
 }.filterNotNull()
 
 suspend fun StoreReader.viewState(workspaceId: String, type: ViewStateRecord.ResourceType, id: String): ViewStateRecord? =
-    viewStates(workspaceId).firstOrNull { it.resourceType == type && it.resourceId == id }
+    read { viewStateRows(workspaceId, type, id).singleOrNull() }
 
 /** Channels with unread or attention-needing activity (any resource in them), for the sidebar. */
 suspend fun StoreReader.unreadChannelIds(workspaceId: String): Set<String> = read {

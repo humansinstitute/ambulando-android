@@ -258,7 +258,7 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
     }
     val textAttachments: TextAttachmentService get() = textAttachments(requireNotNull(connection), requireNotNull(workspace).id)
     /** A Tower API for direct reads and writes of the workspace in front: its own guarded, write-gated transport only. */
-    fun towerAPI(c: ConnectionRecord) = bindGoals(TowerAPI(TowerClient(TowerOrigin(c.origin), workspaceTransport, identity), transfers), c)
+    fun towerAPI(c: ConnectionRecord) = bindGoals(TowerAPI(TowerClient(TowerOrigin(c.origin), workspaceTransport, identity), transfers).also { it.appData = active?.appData }, c)
     /** Bumped whenever the account or workspace in front changes, so a slow wiki step cannot act in the wrong place. */
     var wikiContextEpoch = 0; private set
 
