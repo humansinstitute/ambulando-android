@@ -47,6 +47,7 @@ import studio.otherstuff.ambulando.core.store.freezeWrite
 import studio.otherstuff.ambulando.core.store.markWrite
 import studio.otherstuff.ambulando.core.store.message
 import studio.otherstuff.ambulando.core.store.retryWrite
+import studio.otherstuff.ambulando.core.store.upsertMessages
 import studio.otherstuff.ambulando.core.store.upsertPins
 import studio.otherstuff.ambulando.core.store.updateWritePayload
 import studio.otherstuff.ambulando.core.store.writeItem
@@ -467,7 +468,15 @@ class WriteSender(
                 if (ok(r)) record(r.body, "message", MessageRecord::parse)?.let { return WriteOutcome.Done(WriteAcknowledgement(messages = listOf(it))) }
                 if (r.status == 409) {
                     val current = api.message(w, app, messageId)
-                    if (current != null && current.body == wantedBody) return WriteOutcome.Done(WriteAcknowledgement(messages = listOf(current)))
+                    if (current != null) {
+                        // Reconcile the local view even when the pending edit cannot safely be applied.
+                        store.writer.upsertMessages(listOf(current))
+                        val currentMentions = current.raw["mentions"] ?: current.raw.obj("metadata")?.get("mentions") ?: JsonArray(emptyList())
+                        fun actorIds(value: JsonElement): Set<Pair<String?, String?>> = (value as? JsonArray).orEmpty()
+                            .mapNotNull { it as? JsonObject }.map { it.string("type") to it.string("npub") }.toSet()
+                        if (current.body == wantedBody && actorIds(currentMentions) == actorIds(p["mentions"] ?: JsonArray(emptyList())))
+                            return WriteOutcome.Done(WriteAcknowledgement(messages = listOf(current)))
+                    }
                     return WriteOutcome.Conflict("This message changed on another device. Your edit was not applied.")
                 }
                 if (r.status == 403) return WriteOutcome.Permanent(403, "message_author_required", "Only the author can edit this message.")

@@ -1,3 +1,16 @@
+## 0.9.90 (118)
+
+- Tag the nominated chief of staff from your own message menu using the current workspace assignment and profile name.
+- Preserve message content and mentions, avoid repeat tags, and refresh concurrent edits without overwriting them.
+
+## 0.9.89 (117)
+
+- Tasks: search, sort (Updated, Size, Title) and group (Status, Size, Assignee, Channel, None) with the choice remembered on this device; collapsible groups with counts; a status ring and one tidy row per task. A long press offers open, edit, status, size, assignee, add subtask, select and archive; selecting several tasks shows a bar for status, size, assignee and archive (archive asks first). Changes are sent one task at a time, and any that fail stay selected.
+- New task is a compact composer: title, description and Status, Size, Assignee and Channel chips, a group's + starts it in that status, and Create more keeps the chips.
+- The task screen shows status, size, who made it and when it was created and updated together.
+- Docs and Files: search, sort and group (Docs by channel or recency; Files by channel or kind), remembered on this device. The file screen shows the file itself: images, the first pages of a PDF, and text with line numbers; large files wait for Show preview.
+- Task order is not saved or shared; Docs have no bulk archive.
+
 ## 0.9.88 (116)
 
 - Task size and priority chips and goal status pills are neutral, so the violet accent is kept for interaction and unread. Urgent priority keeps its warning colours.

@@ -104,14 +104,14 @@ class TaskHierarchyStatesTest {
         show(snapshot(mapOf(1 to emptyList()), mapOf(1 to state(1, restricted = true))), Intents(RelationshipStatus.RESTRICTED))
         compose.onNodeWithTag("task.subtasks.count").performScrollTo().assertTextEquals("Subtasks 0+")
         compose.onNodeWithTag("task.subtasks.state").assertTextContains("may not be visible", substring = true)
-        compose.onNodeWithTag("task.subtasks.state").assertIsDisplayed()
+        compose.onNodeWithTag("task.subtasks.state").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("No subtasks.").assertDoesNotExist()
     }
 
     @Test fun aConfirmedEmptyListSaysNoSubtasks() {
         show(snapshot(mapOf(1 to emptyList()), mapOf(1 to state(1, complete = true, pages = 1))), Intents(RelationshipStatus.COMPLETE))
         compose.onNodeWithTag("task.subtasks.count").performScrollTo().assertTextEquals("Subtasks 0")
-        compose.onNodeWithText("No subtasks.").assertIsDisplayed()
+        compose.onNodeWithText("No subtasks.").performScrollTo().assertIsDisplayed()
     }
 
     @Test fun anExpandedChildLoadsItsOwnDirectListAndShowsItsOwnState() {

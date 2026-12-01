@@ -264,15 +264,16 @@ fun SampleLabel() {
 fun ContentTextEntry(
     text: String, onChange: (String) -> Unit, placeholder: String, modifier: Modifier = Modifier,
     minLines: Int = 1, maxLines: Int = 5, enabled: Boolean = true,
+    textStyle: androidx.compose.ui.text.TextStyle = MaterialTheme.typography.bodyLarge,
 ) {
     val amb = Amb.colors
     BasicTextField(
         value = text, onValueChange = onChange, enabled = enabled, minLines = minLines, maxLines = maxLines,
-        textStyle = MaterialTheme.typography.bodyLarge.copy(color = amb.foreground), cursorBrush = SolidColor(amb.primary),
+        textStyle = textStyle.copy(color = amb.foreground), cursorBrush = SolidColor(amb.primary),
         modifier = modifier.semantics { contentDescription = placeholder },
         decorationBox = { inner ->
             Box {
-                if (text.isEmpty()) Text(placeholder, style = MaterialTheme.typography.bodyLarge, color = amb.mutedForeground)
+                if (text.isEmpty()) Text(placeholder, style = textStyle, color = amb.mutedForeground)
                 inner()
             }
         },

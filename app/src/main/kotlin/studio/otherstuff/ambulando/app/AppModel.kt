@@ -384,6 +384,34 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
             catch (e: Exception) { notice = ConnectionFailure.userMessage(e); done(false) }
         }
     }
+    /** Ordered with composer edits; resolve fresh assignment and message before making an append-only edit. */
+    internal fun tagChiefOfStaff(message: MessageRecord, done: (String?) -> Unit) {
+        val entry = activeEntry ?: return done("Workspace is not open.")
+        composerCommands.trySend {
+            try {
+                val runtime = requireNotNull(entry.runtime)
+                val c = entry.connection; val w = entry.workspace
+                suspend fun checkAccess(current: MessageRecord) {
+                    check(activeEntry === entry && entry.enabled && !w.accessRemoved && identityState is IdentityState.Unlocked && identityState?.npub == c.signerNpub) { "Unlock the original workspace to save." }
+                    check(message.workspaceId == w.id && current.workspaceId == w.id && current.channelId == message.channelId &&
+                        canTagChiefMessage(message, c.signerNpub) && canTagChiefMessage(current, c.signerNpub)) { "This message cannot be edited." }
+                    check(!runtime.store.reader.isAccessRemoved(w.id, FlaggedTable.CHANNELS, current.channelId) && (message.effectiveThreadId ?: message.threadId)?.let { !runtime.store.reader.isAccessRemoved(w.id, FlaggedTable.THREADS, it) } != false) { "This conversation is no longer available." }
+                }
+                checkAccess(message)
+                check(runtime.store.reader.workspaceWrites(c.id, w.id, message.id).none { it.kind == WriteKind.MESSAGE_EDIT }) { "Resolve the queued edit before tagging this message again." }
+                val loaded = refreshChiefOfStaffAssignment(runtime, w, priority = SyncPriority.USER)
+                val assignment = (loaded as? studio.otherstuff.ambulando.core.chiefofstaff.AssignmentLoadResult.Ready)?.assignment
+                val npub = assignment?.assignedNpub ?: error("No Chief of Staff is currently assigned in this workspace.")
+                val current = withContext(Dispatchers.IO) { towerAPI(c).message(w.id, w.appNpub, message.id) } ?: error("This message is no longer available.")
+                checkAccess(current)
+                val label = chiefTagName(npub, runtime.store.reader.people(c.id, w.id).person(npub), assignment.assignedDisplayName)
+                runtime.store.writer.upsertMessages(listOf(current))
+                chiefTagIntent(current, Mention(MentionType.AGENT, npub, label))?.let { runtime.writes.submit(it, c, w) }
+                done(null)
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { done(e.message ?: "Could not save the tag. The original message is unchanged.") }
+        }
+    }
     /** The composer's staged text attachments are read in the same ordered step, so none added just before Send is missed. */
     fun send(target: ChatTarget, text: String, connection: ConnectionRecord, workspace: WorkspaceRecord, mentions: List<Mention> = emptyList(), prepareArtefacts: suspend () -> String? = { null }, sendFinished: () -> Unit = {}, sendFailed: ((Exception) -> Unit)? = null, enqueued: (String) -> Unit = {}, accepted: () -> Unit) {
         composerCommands.trySend {

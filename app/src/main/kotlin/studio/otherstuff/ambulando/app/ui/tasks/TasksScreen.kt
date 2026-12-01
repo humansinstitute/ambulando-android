@@ -2,11 +2,13 @@ package studio.otherstuff.ambulando.app.ui.tasks
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -29,7 +31,14 @@ import androidx.compose.material.icons.outlined.Checklist
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.ViewColumn
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.OutlinedTextField
+import studio.otherstuff.ambulando.app.ui.theme.TextButton
+import studio.otherstuff.ambulando.app.ui.work.FilterField
+import studio.otherstuff.ambulando.app.ui.work.ListMenuButton
+import studio.otherstuff.ambulando.app.ui.work.ListPrefs
+import studio.otherstuff.ambulando.app.ui.work.rememberListPref
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -80,29 +89,137 @@ fun TasksScreen(state: TasksScreenState, scope: ScreenScope, intents: TasksInten
     TasksContent(snapshot, state.context, scope, intents)
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 fun TasksContent(snapshot: LiveQueryState<TasksSnapshot>, context: WorkContext, scope: ScreenScope, intents: TasksIntents) {
     var board by rememberSaveable { mutableStateOf(false) }
     var creating by remember { mutableStateOf(false) }
+    var createIn by remember { mutableStateOf<TaskState?>(null) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var sortWire by rememberListPref(ListPrefs.key(scope.workspaceId, "tasks", "sort"), TaskSort.UPDATED.wire)
+    var groupWire by rememberListPref(ListPrefs.key(scope.workspaceId, "tasks", "group"), TaskGroup.STATUS.wire)
+    var foldedKeys by rememberListPref(ListPrefs.key(scope.workspaceId, "tasks", "folded"), "")
+    var selected by remember { mutableStateOf(emptySet<String>()) }
+    var selecting by remember { mutableStateOf(false) }
+    var action by remember { mutableStateOf<Pair<TaskRow, TaskRowAction>?>(null) }
+    var archiveRows by remember { mutableStateOf<List<TaskRow>?>(null) }
+    var notice by remember { mutableStateOf<String?>(null) }
     val amb = Amb.colors
+    val value = snapshot.value
+    val sort = TaskSort.from(sortWire)
+    val group = TaskGroup.from(groupWire)
+    val folded = remember(foldedKeys) { foldedKeys.split('\n').filter { it.isNotEmpty() }.toSet() }
+    val visible = remember(value.rows, query, value.names, value.choice) {
+        TaskListing.listed(value.rows).filter { row ->
+            TaskListing.matches(row, query, row.assignee?.let { displayName(it, value.names, scope.signerNpub) }, value.choice.channelName(row.task.channelId))
+        }
+    }
+    val sections = remember(visible, group, sort, value.names, value.choice) {
+        TaskListing.sections(visible, group, sort, { displayName(it, value.names, scope.signerNpub) }, { value.choice.channelName(it) ?: "channel" })
+    }
+    val byId = remember(value.rows) { value.rows.associateBy { it.id } }
+    // A task that leaves the list (archived, access removed or deleted) cannot stay ticked.
+    val ticked = remember(selected, byId) { selected.filter { it in byId }.toSet() }
+    val isSelecting = selecting || ticked.isNotEmpty()
+    fun editableTicked() = ticked.mapNotNull { byId[it] }.filter { !it.task.accessRemoved }
+    // Each ticked task is its own write with its own version check, so some can fail while others are sent: the failures stay ticked.
+    fun bulk(rows: List<TaskRow>, change: (TaskRow) -> Boolean?) {
+        val failed = rows.filter { change(it) == false }.map { it.id }.toSet()
+        selected = failed; selecting = failed.isNotEmpty()
+        val sent = rows.size - failed.size
+        notice = if (failed.isEmpty()) "Sent $sent change${if (sent == 1) "" else "s"}, one at a time. A failed change is marked on its task."
+        else "$sent sent, ${failed.size} not queued and still selected. Changes are sent one at a time, not all or nothing."
+    }
     Column(Modifier.fillMaxSize().background(amb.background)) {
         ListHeaderBar {
-            Spacer(Modifier.weight(1f))
-            Row(Modifier.testTag("tasks.layout").background(amb.muted, RoundedCornerShape(Amb.radiusControl)).padding(2.dp)) {
-                LayoutSegment(Icons.AutoMirrored.Outlined.List, "List", !board, "tasks.layout.list") { board = false }
-                LayoutSegment(Icons.Outlined.ViewColumn, "Board", board, "tasks.layout.board") { board = true }
-            }
-            IconButton(onClick = { creating = true }, modifier = Modifier.testTag("tasks.new").semantics { contentDescription = "New task" }) {
+            FilterField(query, { query = it }, "Search tasks", Modifier.weight(1f), tag = "tasks.search")
+            IconButton(onClick = { createIn = null; creating = true }, modifier = Modifier.testTag("tasks.new").semantics { contentDescription = "New task" }) {
                 Icon(Icons.Filled.AddCircle, contentDescription = null, tint = amb.primary, modifier = Modifier.size(30.dp))
             }
         }
+        ListHeaderBar {
+            FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp), itemVerticalAlignment = Alignment.CenterVertically) {
+                if (!board) {
+                    ListMenuButton("Sort", TaskSort.entries.map { it.wire to it.label }, sort.wire, { sortWire = it }, "tasks.sort")
+                    ListMenuButton("Group", TaskGroup.entries.map { it.wire to it.label }, group.wire, { groupWire = it }, "tasks.group")
+                }
+                Row(Modifier.testTag("tasks.layout").background(amb.muted, RoundedCornerShape(Amb.radiusControl)).padding(2.dp)) {
+                    LayoutSegment(Icons.AutoMirrored.Outlined.List, "List", !board, "tasks.layout.list") { board = false }
+                    LayoutSegment(Icons.Outlined.ViewColumn, "Board", board, "tasks.layout.board") { board = true }
+                }
+            }
+        }
+        notice?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = amb.secondaryForeground,
+                modifier = Modifier.fillMaxWidth().background(amb.canvas).clickable { notice = null }.padding(horizontal = 16.dp, vertical = 8.dp).testTag("tasks.notice"))
+        }
         var refreshing by remember { mutableStateOf(false) }
-        PullToRefreshBox(isRefreshing = refreshing, onRefresh = { intents.refresh(force = true) }, modifier = Modifier.fillMaxSize()) {
-            if (board) TaskBoard(snapshot.value, scope, intents) else TaskList(snapshot, scope, intents)
+        PullToRefreshBox(isRefreshing = refreshing, onRefresh = { intents.refresh(force = true) }, modifier = Modifier.weight(1f).fillMaxWidth()) {
+            if (board) TaskBoard(value.copy(rows = visible), scope, intents)
+            else TaskListBody(
+                snapshot, sections, group, query, hideChannel = context.channelId != null, scope = scope, intents = intents,
+                collapsed = folded, onToggleGroup = { key -> foldedKeys = (if (key in folded) folded - key else folded + key).joinToString("\n") },
+                onAddIn = { state -> createIn = state; creating = true },
+                selected = ticked, selecting = isSelecting,
+                onToggleSelect = { id -> selected = if (id in ticked) ticked - id else ticked + id; selecting = true },
+                onRowAction = { row, what ->
+                    when (what) {
+                        TaskRowAction.SELECT -> { selected = ticked + row.id; selecting = true }
+                        TaskRowAction.ARCHIVE -> archiveRows = listOf(row)
+                        else -> action = row to what
+                    }
+                },
+            )
+        }
+        if (isSelecting && !board) TaskBulkBar(
+            count = ticked.size, members = value.members,
+            onStatus = { s -> bulk(editableTicked()) { if (it.taskState == s) null else intents.setState(it, s) } },
+            onSize = { p -> bulk(editableTicked()) { if (it.priority == p.wire) null else intents.setPriority(it, p) } },
+            onAssignee = { npub -> bulk(editableTicked()) { if (it.assignee == npub) null else intents.assign(it, npub) } },
+            onArchive = { archiveRows = editableTicked().takeIf { it.isNotEmpty() } },
+            onClose = { selected = emptySet(); selecting = false },
+        )
+    }
+    if (creating) TaskCreateSheet(value.choice, value.members, context, intents, initialState = createIn, onDismiss = { creating = false })
+    action?.let { (row, what) ->
+        val current = byId[row.id] ?: row
+        when (what) {
+            TaskRowAction.EDIT -> TaskEditSheet(current, intents, onDismiss = { action = null })
+            TaskRowAction.SUBTASK -> AddSubtaskDialog(current, intents, onDismiss = { action = null })
+            else -> action = null
         }
     }
-    if (creating) TaskCreateSheet(snapshot.value.choice, snapshot.value.members, context, intents, onDismiss = { creating = false })
+    archiveRows?.let { rows ->
+        AlertDialog(
+            onDismissRequest = { archiveRows = null },
+            title = { Text(if (rows.size == 1) "Archive this task?" else "Archive ${rows.size} tasks?") },
+            text = { Text("They are marked archived and leave the list and the board.") },
+            confirmButton = { TextButton(onClick = {
+                val toArchive = rows.filter { !it.task.accessRemoved }
+                archiveRows = null
+                bulk(toArchive) { intents.setState(it, TaskState.ARCHIVE) }
+            }, modifier = Modifier.testTag("tasks.archive.confirm")) { Text("Archive", color = amb.destructive) } },
+            dismissButton = { TextButton(onClick = { archiveRows = null }, modifier = Modifier.testTag("tasks.archive.cancel")) { Text("Cancel") } },
+        )
+    }
+}
+
+/** A one-line dialog for a subtask title, queued as an ordinary task create under the parent. */
+@Composable
+private fun AddSubtaskDialog(parent: TaskRow, intents: TasksIntents, onDismiss: () -> Unit) {
+    var title by rememberSaveable(parent.id) { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Add subtask") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Under “${parent.title}”", style = MaterialTheme.typography.bodySmall, color = Amb.colors.mutedForeground)
+                OutlinedTextField(title, { title = it }, label = { Text("Title") }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("subtask.title"))
+            }
+        },
+        confirmButton = { TextButton(onClick = { if (intents.addSubtask(parent, title)) onDismiss() }, enabled = title.isNotBlank(), modifier = Modifier.testTag("subtask.add")) { Text("Add") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }
 
 @Composable
@@ -114,64 +231,6 @@ private fun LayoutSegment(icon: ImageVector, label: String, active: Boolean, tag
             .semantics { contentDescription = label; selected = active }.testTag(tag),
         contentAlignment = Alignment.Center,
     ) { Icon(icon, contentDescription = null, tint = if (active) amb.primary else amb.mutedForeground, modifier = Modifier.size(18.dp)) }
-}
-
-@Composable
-private fun TaskList(snapshot: LiveQueryState<TasksSnapshot>, scope: ScreenScope, intents: TasksIntents) {
-    val amb = Amb.colors
-    val value = snapshot.value
-    val services = LocalAppServices.current
-    if (snapshot.loaded && value.rows.isEmpty() && value.creating.isEmpty()) {
-        EmptyNote("No tasks", Icons.Outlined.Checklist, if (services.unlocked) "Tasks in this scope appear here. Tap + to add one." else "Unlock to load tasks.")
-        return
-    }
-    LazyColumn(Modifier.fillMaxSize().background(amb.canvas).testTag("tasks.list")) {
-        if (value.creating.isNotEmpty()) {
-            item(key = "creating.header") { SectionHeader("Creating") }
-            items(value.creating, key = { "creating." + it.id }) { item ->
-                Column(Modifier.fillMaxWidth().background(amb.card).padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(item.string("title") ?: "Task", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = amb.foreground)
-                    WriteStatusLine(item, "New task", intents)
-                }
-            }
-        }
-        value.columns.filter { it.second.isNotEmpty() }.forEach { (state, rows) ->
-            item(key = "header." + state.wire) { SectionHeader("${state.label} · ${rows.size}") }
-            items(rows, key = { it.id }) { row ->
-                TaskListRow(row, value, scope, intents)
-                HorizontalDivider(Modifier.padding(start = 16.dp), thickness = 0.5.dp, color = amb.border)
-            }
-        }
-    }
-}
-
-@Composable
-private fun SectionHeader(text: String) {
-    Text(text, style = MaterialTheme.typography.labelLarge, color = Amb.colors.mutedForeground,
-        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 18.dp, bottom = 6.dp))
-}
-
-/** A list row: opens the task; a long press offers the iOS swipe actions (Start, Done). */
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun TaskListRow(row: TaskRow, snapshot: TasksSnapshot, scope: ScreenScope, intents: TasksIntents) {
-    val services = LocalAppServices.current
-    var menu by remember { mutableStateOf(false) }
-    Box {
-        Box(
-            Modifier.fillMaxWidth().background(Amb.colors.card)
-                .combinedClickable(onClick = { services.open(WorkRoute.Task(scope.workspaceId, row.id)) }, onLongClick = { menu = true })
-                .padding(horizontal = 16.dp, vertical = 10.dp).testTag("task.${row.title}"),
-        ) { TaskRowView(row, snapshot, scope.signerNpub) }
-        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-            if (row.taskState != TaskState.IN_PROGRESS && !row.task.accessRemoved) {
-                DropdownMenuItem(text = { Text("Start") }, onClick = { menu = false; intents.setState(row, TaskState.IN_PROGRESS) })
-            }
-            if (row.taskState != TaskState.DONE && !row.task.accessRemoved) {
-                DropdownMenuItem(text = { Text("Done") }, onClick = { menu = false; intents.setState(row, TaskState.DONE) })
-            }
-        }
-    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)

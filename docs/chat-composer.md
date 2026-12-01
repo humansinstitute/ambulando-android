@@ -60,3 +60,11 @@ large-paste/file-content workflow.
 These fixture tests prove Android delivery and canonical mutation construction, not live authenticated Tower acceptance
 or a particular third-party keyboard's UI. Release upgrades must separately verify the stable certificate and retained
 application data.
+
+## Tag the nominated chief of staff
+
+The message menu offers `Tag: <name>` for the viewer's own active editable messages when the current workspace/app has a nominated chief of staff. The label uses the existing profile directory, with the assignment display name as fallback. Inherited, read-only, deleted and inaccessible messages cannot be tagged.
+
+The action refreshes the assignment and current message before appending the canonical agent token and matching structured mention through the existing signed revision edit queue. It preserves existing body content and mention entries; attachments and other metadata remain server-owned and are omitted from the PATCH. An already complete mention is a no-op. A queued edit blocks another tag attempt; failed saves retain the original message and the normal message edit retry/discard status. A concurrent server edit produces a conflict and refreshes the local message rather than overwriting it.
+
+Android validation includes focused intent/eligibility and signed stale-edit reconciliation tests. Live edit routing and client interaction evidence must be recorded separately for each release; passing local tests does not establish an authenticated human UI interaction.

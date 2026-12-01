@@ -22,6 +22,7 @@ import studio.otherstuff.ambulando.app.ui.theme.IconButton
 import studio.otherstuff.ambulando.app.ui.theme.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.graphics.asImageBitmap
 import studio.otherstuff.ambulando.app.media.readBounded
@@ -90,15 +91,25 @@ import java.util.UUID
             FileDetail(model, selected, channelNames, cache, version = exactVersion, onPreview = { file, type -> preview = file to type })
         }
     } else GroupedSurface(Modifier.fillMaxSize()) {
+        var query by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
+        var sortWire by rememberListPref(ListPrefs.key(w.id, "files", "sort"), FileSort.UPDATED.wire)
+        var groupWire by rememberListPref(ListPrefs.key(w.id, "files", "group"), FileGroup.CHANNEL.wire)
+        val sort = FileSort.from(sortWire)
+        val group = FileGroup.from(groupWire)
         ListHeaderBar {
-            Spacer(Modifier.weight(1f))
+            FilterField(query, { query = it }, "Search files", Modifier.weight(1f), tag = "files.search")
             IconButton(enabled = !w.accessRemoved, onClick = startUpload, modifier = Modifier.testTag("files.upload")) {
                 Icon(Icons.Filled.AddCircle, "Upload", Modifier.size(28.dp), tint = Amb.colors.primary)
             }
         }
-        val shownFolders = folders.filter { it.parentFolderId == folder && !it.deleted }
-        val shownFiles = loadedRows.filter { it.folderId == folder || model.context.channelId == null }
-        val byChannel = shownFiles.groupBy { it.channelId }
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ListMenuButton("Sort", FileSort.entries.map { it.wire to it.label }, sort.wire, { sortWire = it }, "files.sort")
+            ListMenuButton("Group", FileGroup.entries.map { it.wire to it.label }, group.wire, { groupWire = it }, "files.group")
+        }
+        val searching = query.isNotBlank()
+        val shownFolders = if (searching) emptyList() else folders.filter { it.parentFolderId == folder && !it.deleted }
+        val shownFiles = loadedRows.filter { (searching || it.folderId == folder || model.context.channelId == null) && FileListing.matches(it, query, channelNames[it.channelId]) }
+        val sections = FileListing.sections(shownFiles, sort, group) { channelNames[it] ?: "channel" }
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(bottom = 24.dp)) {
             groupedSection("Uploading", pending, key = { "upload:${it.id}" }) { item, first, last ->
                 GroupedRow(first, last) {
@@ -125,13 +136,13 @@ import java.util.UUID
                     Text(item.title, fontSize = AmbType.body, color = Amb.colors.foreground)
                 }
             }
-            byChannel.entries.sortedBy { channelNames[it.key] ?: "" }.forEach { (channelId, files) ->
-                groupedSection("#" + (channelNames[channelId] ?: "channel"), files, key = { it.id }) { file, first, last ->
+            sections.forEach { section ->
+                groupedSection(section.header, section.files, key = { it.id }) { file, first, last ->
                     GroupedRow(first, last, onClick = { services.open(studio.otherstuff.ambulando.app.ui.nav.WorkRoute.File(w.id, file.id)) }, chevron = true, tag = "files.row") {
                         Icon(fileIcon(file.contentType), null, Modifier.size(22.dp), tint = Amb.colors.mutedForeground)
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(file.displayName, fontSize = AmbType.subheadline, color = Amb.colors.foreground, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            val caption = listOf(byteLabel(file.sizeBytes), studio.otherstuff.ambulando.app.ui.chat.ChatTime.label(file.updatedAt)).filter { it.isNotBlank() }.joinToString(" · ")
+                            val caption = listOf(FileListing.kind(file), byteLabel(file.sizeBytes), studio.otherstuff.ambulando.app.ui.chat.ChatTime.label(file.updatedAt)).filter { it.isNotBlank() }.joinToString(" · ")
                             if (caption.isNotEmpty()) Text(caption, fontSize = AmbType.caption, color = Amb.colors.mutedForeground)
                             if (file.accessRemoved) AccessRemovedNote()
                         }
@@ -139,7 +150,8 @@ import java.util.UUID
                 }
             }
             if (shownFiles.isEmpty() && shownFolders.isEmpty() && pending.isEmpty()) item(key = "empty") {
-                EmptyNote("No files", Icons.Outlined.Folder, if (services.unlocked) "Files in this scope appear here. Tap + to upload." else "Unlock to load files.")
+                if (searching) EmptyNote("No matches", Icons.Outlined.Folder, "No file matches “${query.trim()}”.")
+                else EmptyNote("No files", Icons.Outlined.Folder, if (services.unlocked) "Files in this scope appear here. Tap + to upload." else "Unlock to load files.")
             }
         }
     }
@@ -198,12 +210,30 @@ internal fun fileIcon(contentType: String?): androidx.compose.ui.graphics.vector
     val save = rememberFileSave(file.displayName, attachmentMimeType(file.displayName, file.contentType)) {
         sync.downloadForExport(c, w, file, cache, version)
     }
+    fun startDownload() {
+        downloading = true; failure = null
+        model.act {
+            try { model.sync.download(c, w, file, cache, version) }
+            catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) { failure = e.message ?: "The download failed." }
+            finally { downloading = false }
+        }
+    }
+    val previewKind = PreviewKind.of(file.contentType, file.displayName)
+    val small = (file.sizeBytes ?: 0L) <= PREVIEW_AUTO_LIMIT_BYTES
+    var wantPreview by remember(file.id) { mutableStateOf(small) }
+    var autoTried by remember(file.id) { mutableStateOf(false) }
+    val canFetch = !file.accessRemoved && !w.accessRemoved && services.unlocked
+    // Small previewable files are fetched on opening (the same checked download as the Download row); a failure is shown once, not retried.
+    LaunchedEffect(file.id, local, wantPreview, canFetch) {
+        if (previewKind != PreviewKind.NONE && local == null && wantPreview && canFetch && !autoTried && !downloading) { autoTried = true; startDownload() }
+    }
     GroupedSurface(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 12.dp)) {
         GroupedRow(first = true, last = false) {
             Icon(fileIcon(file.contentType), null, Modifier.size(34.dp), tint = amb.mutedForeground)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(file.displayName, fontSize = AmbType.body, fontWeight = FontWeight.SemiBold, color = amb.foreground)
-                val caption = listOfNotNull(file.contentType, byteLabel(file.sizeBytes).takeIf { it.isNotBlank() }).joinToString(" · ")
+                val caption = listOfNotNull(FileListing.kind(file), byteLabel(file.sizeBytes).takeIf { it.isNotBlank() }).joinToString(" · ")
                 if (caption.isNotEmpty()) Text(caption, fontSize = AmbType.footnote, color = amb.mutedForeground)
             }
         }
@@ -212,6 +242,21 @@ internal fun fileIcon(contentType: String?): androidx.compose.ui.graphics.vector
         file.description?.takeIf { it.isNotBlank() }?.let { GroupedRow(first = false, last = true) { Text(it, fontSize = AmbType.footnote, color = amb.foreground) } }
         if (file.accessRemoved) AccessRemovedNote(Modifier.padding(horizontal = 32.dp, vertical = 8.dp))
         Spacer(Modifier.height(16.dp))
+        if (previewKind != PreviewKind.NONE) {
+            val cached = local
+            Column(Modifier.padding(horizontal = 16.dp)) {
+                when {
+                    cached != null -> FileInlinePreview(cached, previewKind, file.displayName)
+                    !services.unlocked -> Text("Unlock to preview.", fontSize = AmbType.footnote, color = amb.mutedForeground, modifier = Modifier.testTag("file.preview.locked"))
+                    downloading -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        androidx.compose.material3.CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp); Text("Loading preview…", fontSize = AmbType.footnote, color = amb.mutedForeground)
+                    }
+                    !wantPreview -> androidx.compose.material3.OutlinedButton(onClick = { wantPreview = true }, modifier = Modifier.testTag("file.preview.show")) { Text("Show preview (${byteLabel(file.sizeBytes)})") }
+                    else -> Unit
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+        }
         val disabled = file.accessRemoved || w.accessRemoved
         GroupedRow(first = true, last = true, onClick = save.start,
             enabled = !disabled && !save.busy && (local != null || services.unlocked), tag = "files.save") {
@@ -221,15 +266,7 @@ internal fun fileIcon(contentType: String?): androidx.compose.ui.graphics.vector
         save.message?.let { GroupedFooter(it) }
         Spacer(Modifier.height(12.dp))
         if (local == null) {
-            GroupedRow(first = true, last = true, onClick = {
-                downloading = true; failure = null
-                model.act {
-                    try { model.sync.download(c, w, file, cache, version) }
-                    catch (e: kotlinx.coroutines.CancellationException) { throw e }
-                    catch (e: Exception) { failure = e.message ?: "The download failed." }
-                    finally { downloading = false }
-                }
-            }, enabled = !disabled && !downloading && services.unlocked, tag = "files.download") {
+            GroupedRow(first = true, last = true, onClick = { startDownload() }, enabled = !disabled && !downloading && services.unlocked, tag = "files.download") {
                 if (downloading) { androidx.compose.material3.CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp); Text("Downloading…", color = amb.mutedForeground) }
                 else { Icon(Icons.Outlined.Download, null, Modifier.size(20.dp), tint = amb.primary); Text("Download", color = amb.primaryText) }
             }

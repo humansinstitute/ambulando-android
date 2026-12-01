@@ -123,6 +123,13 @@ import studio.otherstuff.ambulando.core.transport.MessageRecord
     var failure by remember(message?.id) { mutableStateOf<String?>(null) }
     var branching by remember(message?.id) { mutableStateOf(false) }
     val branchRequestId = remember(message?.id) { "branch:${java.util.UUID.randomUUID()}" }
+    var tagging by remember(c.id, w.id, message?.id) { mutableStateOf(false) }
+    val people by remember(c.id, w.id) { model.store.liveQuery({ it.workspaceId == w.id || it.table == StoreTable.PROFILES }) { model.store.reader.people(c.id, w.id) } }.collectAsState(null)
+    val chief = model.chiefOfStaffAssignment?.takeIf { it.workspaceId == w.id && it.appNpub == w.appNpub && it.isAssigned }
+    val chiefName = chief?.assignedNpub?.let { chiefTagName(it, people?.person(it), chief.assignedDisplayName) }
+    val edits by remember(c.id, w.id, message?.id) { model.store.liveQuery({ it.table == StoreTable.WRITES }) {
+        message?.let { model.store.reader.workspaceWrites(c.id, w.id, it.id).any { write -> write.kind == WriteKind.MESSAGE_EDIT } } ?: false
+    } }.collectAsState(false)
     val writable = enabled && services.unlocked && message?.accessRemoved != true
     val canMutate = writable && message?.readOnly != true
     fun copy(text: String) { context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(label, text)) }
@@ -173,6 +180,12 @@ import studio.otherstuff.ambulando.core.transport.MessageRecord
                 modifier = Modifier.testTag("$prefix.menu.ref"))
             if (onRename != null) DropdownMenuItem({ Text("Rename thread") }, enabled = writable, onClick = { expanded = false; onRename() },
                 modifier = Modifier.testTag("$prefix.menu.rename"))
+            if (chiefName != null && message != null && canTagChiefMessage(message, c.signerNpub)) DropdownMenuItem(
+                { Text(if (tagging) "Saving tag…" else "Tag: $chiefName") }, enabled = canMutate && !w.accessRemoved && !tagging && !edits,
+                onClick = {
+                    expanded = false; tagging = true
+                    model.tagChiefOfStaff(message) { error -> tagging = false; if (error != null) failure = error }
+                }, modifier = Modifier.testTag("$prefix.menu.tagChiefOfStaff"))
             if (onEdit != null && message?.readOnly != true) DropdownMenuItem({ Text("Edit message") }, enabled = canMutate,
                 onClick = { expanded = false; onEdit() }, modifier = Modifier.testTag("$prefix.menu.edit"))
             if (message != null && !message.deleted && message.senderNpub == c.signerNpub && !message.readOnly) DropdownMenuItem({ Text("Delete message") }, enabled = writable,

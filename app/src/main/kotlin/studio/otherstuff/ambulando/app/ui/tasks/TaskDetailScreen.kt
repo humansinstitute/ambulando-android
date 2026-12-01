@@ -44,6 +44,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import studio.otherstuff.ambulando.app.ui.chat.ChatTime
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -131,13 +134,39 @@ private fun Header(row: TaskRow, value: TaskDetailSnapshot, scope: ScreenScope, 
                 style = MaterialTheme.typography.bodySmall, color = amb.mutedForeground)
         }
         if (row.task.accessRemoved) AccessRemovedNote()
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        PropertyGrid(row, value, scope, intents, editable)
+        AssigneeTypeahead(row.assignee, value.members, value.people, editable) { intents.assign(row, it) }
+    }
+}
+
+/** Status and size as menus, then where the task lives and who made it and when: two columns, wrapping at large text sizes. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PropertyGrid(row: TaskRow, value: TaskDetailSnapshot, scope: ScreenScope, intents: TasksIntents, editable: Boolean) {
+    val amb = Amb.colors
+    Column(Modifier.fillMaxWidth().ambCard(amb).padding(12.dp).testTag("task.properties"), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             MenuChip(row.taskState?.label ?: row.state, Icons.Outlined.TripOrigin, "task.state", editable,
                 (TaskState.board + listOf(TaskState.BACKLOG, TaskState.ARCHIVE)).map { s -> s.label to { intents.setState(row, s); Unit } })
             MenuChip(TaskPriority.from(row.priority)?.label ?: row.priority, Icons.Outlined.Flag, "task.priority", editable,
                 TaskPriority.editable.map { p -> p.label to { intents.setPriority(row, p); Unit } })
         }
-        AssigneeTypeahead(row.assignee, value.members, value.people, editable) { intents.assign(row, it) }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            val creator = row.task.createdByNpub
+            Property("Created by", creator?.let { displayName(it, value.names, scope.signerNpub) })
+            Property("Created", ChatTime.label(row.task.createdAt).takeIf { it.isNotBlank() })
+            Property("Updated", ChatTime.label(row.task.updatedAt).takeIf { it.isNotBlank() })
+        }
+    }
+}
+
+@Composable
+private fun Property(label: String, value: String?) {
+    if (value == null) return
+    val amb = Amb.colors
+    Column(Modifier.semantics(mergeDescendants = true) {}) {
+        Text(label, style = MaterialTheme.typography.labelSmall, color = amb.mutedForeground)
+        Text(value, style = MaterialTheme.typography.bodyMedium, color = amb.foreground)
     }
 }
 
