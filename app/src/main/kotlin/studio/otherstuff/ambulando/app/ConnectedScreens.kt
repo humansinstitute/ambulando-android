@@ -33,6 +33,9 @@ import androidx.compose.material.icons.outlined.*
 import androidx.compose.foundation.border
 import androidx.compose.ui.draw.shadow
 import androidx.compose.material3.*
+import studio.otherstuff.ambulando.app.ui.theme.Button
+import studio.otherstuff.ambulando.app.ui.theme.TextButton
+import studio.otherstuff.ambulando.app.ui.theme.IconButton
 import androidx.compose.runtime.*
 import studio.otherstuff.ambulando.app.media.readBounded
 import androidx.compose.ui.platform.testTag
@@ -286,7 +289,7 @@ internal class ComposeOnly(val channelId: String, val onEnqueued: (String) -> Un
     val composerFocus = remember(target) { androidx.compose.ui.focus.FocusRequester() }
     val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
     val pills = remember(mentions, amb) {
-        studio.otherstuff.ambulando.app.ui.chat.MentionPills(mentions, androidx.compose.ui.text.SpanStyle(color = amb.primary, background = amb.muted, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold))
+        studio.otherstuff.ambulando.app.ui.chat.MentionPills(mentions, androidx.compose.ui.text.SpanStyle(color = amb.primaryText, background = amb.muted, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold))
     }
     val listState = remember(target) { androidx.compose.foundation.lazy.LazyListState() }
     SideEffect { artefacts?.checkpointChat = {
@@ -583,7 +586,7 @@ internal class ComposeOnly(val channelId: String, val onEnqueued: (String) -> Un
                 // The paper: white, 4dp corners, a hairline and a soft shadow, as on the iPhone's reader.
                 Column(Modifier.fillMaxWidth().shadow(3.dp, androidx.compose.foundation.shape.RoundedCornerShape(4.dp), ambientColor = amb.primary.copy(alpha = 0.06f), spotColor = amb.primary.copy(alpha = 0.06f))
                     .background(androidx.compose.ui.graphics.Color.White, androidx.compose.foundation.shape.RoundedCornerShape(4.dp))
-                    .border(1.dp, androidx.compose.ui.graphics.Color(0xFFE4DFF0), androidx.compose.foundation.shape.RoundedCornerShape(4.dp)).padding(horizontal = 14.dp, vertical = 12.dp).testTag("doc.paper"),
+                    .border(1.dp, androidx.compose.ui.graphics.Color(0xFFDCDCE1), androidx.compose.foundation.shape.RoundedCornerShape(4.dp)).padding(horizontal = 14.dp, vertical = 12.dp).testTag("doc.paper"),
                     verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     record?.let { doc ->
                         val place = model.channels.firstOrNull { it.id == doc.channelId }

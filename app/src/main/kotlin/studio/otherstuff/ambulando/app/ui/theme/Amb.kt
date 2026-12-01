@@ -7,7 +7,6 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -15,8 +14,6 @@ import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.WarningAmber
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -29,30 +26,50 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /**
- * Ambulando "perspective passage" tokens, copied from the web client's `ambulando-tokens.css` (light / dark) and
- * applied the way its `styles.css` does: pages, header, chat feed, sidebar and section bar on `--card`.
+ * Ambulando visual-foundations tokens: the UX lab's Phase 1 palette (final values, Linear dark), neutral surfaces with a
+ * single violet accent. See `docs/visual-foundations.md` for the mapping and the contrast adjustments.
  */
 @Immutable
 data class AmbColors(
-    /** Page surface (`--card`): white in light mode. */
+    /** Page surface: white in light mode, Linear's level-1 grey in dark. */
     val background: Color,
-    /** `--background`: the recessed grey kept for grouped forms and nested cards. */
+    /** Recessed grey for grouped forms and nested cards (the window chrome in dark mode). */
     val canvas: Color,
     val foreground: Color,
     val card: Color,
     val muted: Color,
+    /** Supporting content you still read: previews, snippets. */
+    val secondaryForeground: Color,
+    /** Metadata you scan. */
     val mutedForeground: Color,
+    /** Hints, placeholders, empty states. 4.5:1 or more on the page and card surfaces only. */
+    val faint: Color,
     val border: Color,
+    /** A firmer line for focused fields and popover edges. */
+    val borderStrong: Color,
+    /** The one accent: controls, focus, cursor, mentions and unread. Never headings. */
     val primary: Color,
     val primaryForeground: Color,
+    /** Filled primary-button container; in dark a step deeper than [primary] so the white label reaches 4.5:1. */
+    val primaryButton: Color,
     val accent: Color,
     val accentForeground: Color,
+    /** Accent used as text or a small label: `primary` in light, the soft-accent ink in dark (`primary` is 4.4:1 on dark cards). */
+    val primaryText: Color,
+    val sidebar: Color,
+    val raised: Color,
+    /** Hover and pressed overlay: black 4% / white 5%, so it sits one quiet step above any surface. */
+    val hoverFill: Color,
+    val selectedFill: Color,
+    /** Fallback avatars and property chips: neutral, so they do not read as buttons. */
+    val monogram: Color,
+    val monogramForeground: Color,
+    val link: Color,
     val destructive: Color,
     val destructiveBackground: Color,
     val success: Color,
@@ -62,35 +79,39 @@ data class AmbColors(
     val info: Color,
     val infoBackground: Color,
 ) {
-    /** Link ink uses the accessible blue palette in each appearance. Underlines provide a non-colour cue. */
-    val link get() = info
-
-    /** Selected row (`.sidebar-scope-channel-row.active`): muted fill, bold primary text. */
-    val selectedFill get() = muted
-    val selectedForeground get() = primary
+    /** Selected rows are shaded, with ink text. */
+    val selectedForeground get() = foreground
 }
 
 private fun c(hex: Long) = Color(0xFF000000 or hex)
 
 val AmbLight = AmbColors(
-    background = c(0xFFFFFF), canvas = c(0xF6F6FA), foreground = c(0x10162B), card = c(0xFFFFFF),
-    muted = c(0xEEEFF5), mutedForeground = c(0x596174), border = c(0xD7D9E2),
-    primary = c(0x2B1B3C), primaryForeground = c(0xFFFFFF), accent = c(0xEEE8FA), accentForeground = c(0x2B1B3C),
+    background = c(0xFFFFFF), canvas = c(0xF7F7F8), foreground = c(0x1B1C1F), card = c(0xFFFFFF),
+    muted = c(0xF0F0F2), secondaryForeground = c(0x45474D), mutedForeground = c(0x6B6E75), faint = c(0x72757C),
+    border = c(0xEBEBEE), borderStrong = c(0xDCDCE1),
+    primary = c(0x6E56CF), primaryForeground = c(0xFFFFFF), primaryButton = c(0x6E56CF),
+    accent = c(0xF0EDFC), accentForeground = c(0x5A43B8), primaryText = c(0x6E56CF),
+    sidebar = c(0xF7F7F8), raised = c(0xFFFFFF), hoverFill = Color(0x0A000000), selectedFill = c(0xE9E9ED),
+    monogram = c(0xE4E4E8), monogramForeground = c(0x3A3B40), link = c(0x0B5CC7),
     destructive = c(0xB42318), destructiveBackground = c(0xFEECEB), success = c(0x25613E), successBackground = c(0xE6F2E9),
     warning = c(0x805400), warningBackground = c(0xFFF3D6), info = c(0x215C85), infoBackground = c(0xE8F1F9),
 )
 
 val AmbDark = AmbColors(
-    background = c(0x1A2238), canvas = c(0x10162B), foreground = c(0xF5F3FC), card = c(0x1A2238),
-    muted = c(0x26314A), mutedForeground = c(0xBDC4D6), border = c(0x48546D),
-    primary = c(0xCBB8FF), primaryForeground = c(0x20123C), accent = c(0x302447), accentForeground = c(0xE5DAFF),
+    background = c(0x0F1011), canvas = c(0x08090A), foreground = c(0xF7F8F8), card = c(0x141516),
+    muted = c(0x191A1B), secondaryForeground = c(0xD0D6E0), mutedForeground = c(0x8A8F98), faint = c(0x7A7F88),
+    border = c(0x23252A), borderStrong = c(0x34343A),
+    primary = c(0x7C6AE6), primaryForeground = c(0xFFFFFF), primaryButton = c(0x6E5BDC),
+    accent = c(0x24203A), accentForeground = c(0xC6BBFF), primaryText = c(0xC6BBFF),
+    sidebar = c(0x08090A), raised = c(0x1C1C1F), hoverFill = Color(0x0DFFFFFF), selectedFill = c(0x232326),
+    monogram = c(0x2A2B30), monogramForeground = c(0xD0D1D6), link = c(0x8CC4FF),
     destructive = c(0xFCA59D), destructiveBackground = c(0x411710), success = c(0xA4D1B5), successBackground = c(0x203D2C),
     warning = c(0xF3CF80), warningBackground = c(0x40331C), info = c(0xADD2F0), infoBackground = c(0x20384C),
 )
 
 object Amb {
-    /** Around a document's white page: faint lavender in both appearances. */
-    val paperSurround = c(0xF5F3FB)
+    /** Around a document's white page: a faint neutral grey in both appearances. */
+    val paperSurround = c(0xF4F4F6)
     /** Ink on the white document page in both appearances. */
     val paperInk = c(0x10162B)
     val brandOrange = c(0xBF4D0D)
@@ -98,7 +119,19 @@ object Amb {
 
     val radiusPanel = 10.dp    // --radius-panel 0.625rem
     val radiusControl = 6.dp   // --radius-control 0.375rem
-    val touchTarget = 44.dp    // --touch-target 2.75rem
+    /** Mobile hit target; the UX lab's 44pt, raised to Android's 48dp. */
+    val touchTarget = 48.dp
+
+    /** Spacing scale (dp). New and reworked views use these instead of literal paddings. */
+    object Space {
+        val xxs = 2.dp
+        val xs = 4.dp
+        val s = 8.dp
+        val m = 12.dp
+        val l = 16.dp
+        val xl = 24.dp
+        val xxl = 32.dp
+    }
 
     val colors: AmbColors @Composable get() = LocalAmbColors.current
 }
@@ -128,45 +161,31 @@ fun AmbulandoTheme(appearance: AppearancePreference = AppearancePreference.SYSTE
         darkColorScheme(
             primary = amb.primary, onPrimary = amb.primaryForeground, secondary = amb.primary, onSecondary = amb.primaryForeground,
             background = amb.background, onBackground = amb.foreground, surface = amb.card, onSurface = amb.foreground,
-            surfaceVariant = amb.muted, onSurfaceVariant = amb.mutedForeground, outline = amb.border, outlineVariant = amb.border,
-            error = amb.destructive, onError = amb.primaryForeground, errorContainer = amb.destructiveBackground,
-            secondaryContainer = amb.muted, onSecondaryContainer = amb.primary, primaryContainer = amb.accent,
-            onPrimaryContainer = amb.accentForeground, surfaceContainer = amb.card, surfaceContainerHigh = amb.card,
+            surfaceVariant = amb.muted, onSurfaceVariant = amb.mutedForeground, outline = amb.borderStrong, outlineVariant = amb.border,
+            error = amb.destructive, onError = amb.destructiveBackground, errorContainer = amb.destructiveBackground,
+            secondaryContainer = amb.selectedFill, onSecondaryContainer = amb.foreground, primaryContainer = amb.accent,
+            onPrimaryContainer = amb.accentForeground, surfaceContainer = amb.card, surfaceContainerHigh = amb.raised,
             surfaceContainerLow = amb.card, surfaceContainerLowest = amb.card, surfaceContainerHighest = amb.muted,
         )
     } else {
         lightColorScheme(
             primary = amb.primary, onPrimary = amb.primaryForeground, secondary = amb.primary, onSecondary = amb.primaryForeground,
             background = amb.background, onBackground = amb.foreground, surface = amb.card, onSurface = amb.foreground,
-            surfaceVariant = amb.muted, onSurfaceVariant = amb.mutedForeground, outline = amb.border, outlineVariant = amb.border,
+            surfaceVariant = amb.muted, onSurfaceVariant = amb.mutedForeground, outline = amb.borderStrong, outlineVariant = amb.border,
             error = amb.destructive, onError = amb.primaryForeground, errorContainer = amb.destructiveBackground,
-            secondaryContainer = amb.muted, onSecondaryContainer = amb.primary, primaryContainer = amb.accent,
-            onPrimaryContainer = amb.accentForeground, surfaceContainer = amb.card, surfaceContainerHigh = amb.card,
+            secondaryContainer = amb.selectedFill, onSecondaryContainer = amb.foreground, primaryContainer = amb.accent,
+            onPrimaryContainer = amb.accentForeground, surfaceContainer = amb.card, surfaceContainerHigh = amb.raised,
             surfaceContainerLow = amb.card, surfaceContainerLowest = amb.card, surfaceContainerHighest = amb.muted,
         )
     }
     CompositionLocalProvider(LocalAmbColors provides amb) {
-        MaterialTheme(colorScheme = scheme, content = content)
+        MaterialTheme(colorScheme = scheme, typography = AmbTypography, content = content)
     }
 }
 
-/** Editorial serif heading (`--font-editorial`). */
-val EditorialStyle @Composable get() = MaterialTheme.typography.titleLarge.copy(fontFamily = FontFamily.Serif, fontWeight = FontWeight.SemiBold)
-val CodeStyle @Composable get() = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace, fontSize = 13.sp)
-
-@Composable
-fun PrimaryButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
-    val amb = Amb.colors
-    Button(
-        onClick = onClick, enabled = enabled,
-        modifier = modifier.fillMaxWidth().heightIn(min = Amb.touchTarget),
-        shape = RoundedCornerShape(Amb.radiusControl),
-        colors = ButtonDefaults.buttonColors(
-            containerColor = amb.primary, contentColor = amb.primaryForeground,
-            disabledContainerColor = amb.primary.copy(alpha = 0.4f), disabledContentColor = amb.primaryForeground,
-        ),
-    ) { Text(text, fontWeight = FontWeight.SemiBold) }
-}
+/** Editorial heading (`--font-editorial`): Geist semibold; the lab's type system has one sans everywhere. */
+val EditorialStyle @Composable get() = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold)
+val CodeStyle @Composable get() = MaterialTheme.typography.bodySmall.copy(fontFamily = GeistMono, fontSize = 13.sp)
 
 fun Modifier.ambCard(colors: AmbColors): Modifier = this
     .background(colors.card, RoundedCornerShape(Amb.radiusPanel))

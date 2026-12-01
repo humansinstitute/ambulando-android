@@ -1,5 +1,6 @@
 package studio.otherstuff.ambulando.app
 
+import studio.otherstuff.ambulando.app.ui.theme.Amb
 import androidx.activity.compose.BackHandler
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.ui.text.style.TextOverflow
@@ -9,6 +10,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
+import studio.otherstuff.ambulando.app.ui.theme.TextButton
+import studio.otherstuff.ambulando.app.ui.theme.IconButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -567,7 +570,7 @@ private data class HtmlArtefactRead(
                 Icon(
                     imageVector = if (commentMode) Icons.Outlined.Close else Icons.Outlined.AddComment,
                     contentDescription = if (commentMode) "Exit comment mode" else "Comment mode",
-                    tint = if (commentMode) MaterialTheme.colorScheme.primary else LocalContentColor.current,
+                    tint = if (commentMode) Amb.colors.primary else LocalContentColor.current,
                 )
             }
             // Threads button with open count.

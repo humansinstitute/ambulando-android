@@ -25,10 +25,10 @@ import androidx.compose.material.icons.outlined.TripOrigin
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import studio.otherstuff.ambulando.app.ui.theme.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import studio.otherstuff.ambulando.app.ui.theme.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -166,7 +166,7 @@ private fun Comments(value: TaskDetailSnapshot, scope: ScreenScope, intents: Tas
     val amb = Amb.colors
     val actions = workRichActions()
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("Comments", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = amb.primary)
+        Text("Comments", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = amb.foreground)
         value.comments.forEach { c ->
             CommentRow(c, personFor(value.people, c.authorNpub(value.members), scope.signerNpub, value.names), actions)
         }
@@ -242,7 +242,7 @@ private fun Hierarchy(row: TaskRow, value: TaskDetailSnapshot, intents: TasksInt
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Subtasks " + TaskHierarchy.countLabel(direct.size, TaskHierarchy.isConfirmed(kind)), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold,
-                color = amb.primary, modifier = Modifier.weight(1f).testTag("task.subtasks.count"))
+                color = amb.primaryText, modifier = Modifier.weight(1f).testTag("task.subtasks.count"))
             TextButton(onClick = { refresh += 1 }, modifier = Modifier.testTag("task.subtasks.refresh")) { Text("Refresh") }
             TextButton(onClick = { adding = true }, enabled = editable, modifier = Modifier.testTag("task.subtask.add")) { Text("Add subtask") }
         }

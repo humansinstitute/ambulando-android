@@ -9,7 +9,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import studio.otherstuff.ambulando.app.ui.theme.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -177,7 +177,7 @@ private fun WorkspacePage(session: AdministrationSession, workspace: WorkspaceRe
         Text("Address: ${workspace.slug ?: "unavailable"}", style = MaterialTheme.typography.bodySmall)
         Text("Owner: ${workspace.ownerNpub ?: "unavailable"}", style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("admin.owner"))
         TextButton(onClick = { push(AdminRoute.Profile) }, enabled = session.canAdminister, modifier = Modifier.testTag("admin.profile.open")) { Text("Edit name, address, description and avatar") }
-        TextButton(onClick = { push(AdminRoute.DeleteWorkspace) }, enabled = session.canAdminister, modifier = Modifier.testTag("admin.delete.open")) { Text("Delete workspace…") }
+        TextButton(destructive = true, onClick = { push(AdminRoute.DeleteWorkspace) }, enabled = session.canAdminister, modifier = Modifier.testTag("admin.delete.open")) { Text("Delete workspace…") }
     }
 }
 

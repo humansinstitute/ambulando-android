@@ -1,3 +1,7 @@
+## 0.9.86 (114)
+
+- Calmer, consistent look in light and dark: neutral surfaces, a single violet interaction accent, ink headings, four text levels, softer borders and one set of primary, secondary, ghost and icon controls. Geist and Geist Mono are bundled (SIL OFL 1.1) and text follows the system font size. Danger, success, warning and link colours, workspace identity cues and 48dp touch targets are unchanged, and text contrast is checked at 4.5:1 or better on the surfaces it is used on.
+
 ## 0.9.85 (113)
 
 - Avoid repeatedly downloading the full unread/read-state list while catching up several pages of updates. Keep failed refreshes replayable and cached data intact.

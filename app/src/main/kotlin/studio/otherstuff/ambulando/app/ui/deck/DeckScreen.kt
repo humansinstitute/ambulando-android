@@ -166,7 +166,7 @@ internal val LocalDeckBottomInset = androidx.compose.runtime.compositionLocalOf 
 private fun DeckNewThreadButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
     val amb = Amb.colors
     Box(
-        modifier.size(DeckNewThreadButtonSize).shadow(6.dp, CircleShape).background(amb.primary, CircleShape).clip(CircleShape)
+        modifier.size(DeckNewThreadButtonSize).shadow(6.dp, CircleShape).background(amb.primaryButton, CircleShape).clip(CircleShape)
             .clickable(role = Role.Button, onClick = onClick)
             .semantics { contentDescription = "New thread" }.testTag("deck.fab.new"),
         contentAlignment = Alignment.Center,

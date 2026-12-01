@@ -4,6 +4,9 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
+import studio.otherstuff.ambulando.app.ui.theme.Button
+import studio.otherstuff.ambulando.app.ui.theme.OutlinedButton
+import studio.otherstuff.ambulando.app.ui.theme.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier

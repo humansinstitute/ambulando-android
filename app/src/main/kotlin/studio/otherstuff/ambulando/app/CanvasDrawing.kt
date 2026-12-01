@@ -16,6 +16,8 @@ import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.OpenInFull
 import androidx.compose.material3.*
+import studio.otherstuff.ambulando.app.ui.theme.TextButton
+import studio.otherstuff.ambulando.app.ui.theme.IconButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -228,7 +230,7 @@ private val arrowheads = listOf("none", "arrow", "triangle", "diamond", "circle"
 @Composable private fun ElementOptions(e: CanvasElement, scene: CanvasScene, edits: CanvasEdits, state: CanvasDrawingState) {
     var menu by remember(e.id) { mutableStateOf(false) }
     val amb = Amb.colors
-    IconButton(onClick = { menu = true }, modifier = Modifier.size(36.dp).background(amb.card, CircleShape).testTag("canvas.element.options")) { Icon(Icons.Outlined.MoreVert, "Drawing options") }
+    IconButton(onClick = { menu = true }, modifier = Modifier.size(Amb.touchTarget).background(amb.card, CircleShape).testTag("canvas.element.options")) { Icon(Icons.Outlined.MoreVert, "Drawing options") }
     fun set(key: String, value: JsonPrimitive) { menu = false; edits.run { edits.editor.updateElement(edits.canvasId, e, data = mapOf(key to value)) } }
     fun next(list: List<String>, current: String) = list[(list.indexOf(current) + 1).mod(list.size)]
     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {

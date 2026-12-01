@@ -21,9 +21,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import studio.otherstuff.ambulando.app.ui.theme.OutlinedButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import studio.otherstuff.ambulando.app.ui.theme.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue

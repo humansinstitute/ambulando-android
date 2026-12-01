@@ -1,5 +1,6 @@
 package studio.otherstuff.ambulando.app
 
+import studio.otherstuff.ambulando.app.ui.theme.GeistMono
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -12,14 +13,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
+import studio.otherstuff.ambulando.app.ui.theme.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import studio.otherstuff.ambulando.app.ui.theme.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import studio.otherstuff.ambulando.app.ui.theme.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -78,7 +79,7 @@ import studio.otherstuff.ambulando.core.docs.PreservedDocumentSnapshot
                         else SelectionContainer {
                             Column(Modifier.heightIn(max = 280.dp).verticalScroll(rememberScrollState()).testTag("doc.review.diff")) {
                                 lines.forEach { line ->
-                                    Text(line.prefix + " " + line.text, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall,
+                                    Text(line.prefix + " " + line.text, fontFamily = GeistMono, style = MaterialTheme.typography.bodySmall,
                                         color = when (line.prefix) { "+" -> Color(0xFF1B7F3B); "−" -> Color(0xFFB3261E); else -> MaterialTheme.colorScheme.onSurface })
                                 }
                             }

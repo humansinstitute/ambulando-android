@@ -46,7 +46,7 @@ fun NotificationSettingsContent(state: NotificationSettingsState, syncPhase: Not
             NotificationSettingsState.NotSupported -> Line("This Tower does not have the notification inbox yet, so there is nothing to set.", "settings.notifications.unsupported")
             is NotificationSettingsState.Failed -> {
                 Line("Could not load notification settings: ${state.message}", "settings.notifications.failed")
-                androidx.compose.material3.TextButton(onClick = actions::reload) { Text("Retry") }
+                studio.otherstuff.ambulando.app.ui.theme.TextButton(onClick = actions::reload) { Text("Retry") }
             }
             is NotificationSettingsState.Ready -> {
                 state.inboxStarted?.let { Line("Inbox started ${startedLabel(it)}. Earlier activity is not imported.", "settings.notifications.started") }

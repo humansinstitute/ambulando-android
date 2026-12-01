@@ -1,5 +1,6 @@
 package studio.otherstuff.ambulando.app
 
+import studio.otherstuff.ambulando.app.ui.theme.GeistMono
 import studio.otherstuff.ambulando.core.sync.attentionPreference
 import studio.otherstuff.ambulando.core.sync.refreshAttentionPreference
 import studio.otherstuff.ambulando.core.sync.setAttentionType
@@ -9,6 +10,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
+import studio.otherstuff.ambulando.app.ui.theme.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -57,7 +59,7 @@ import studio.otherstuff.ambulando.core.sync.setNotificationInbox
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(me?.name ?: "You", fontSize = AmbType.body, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold, color = amb.foreground)
                             Text(nameSourceLine(me), fontSize = AmbType.caption, color = amb.mutedForeground)
-                            Text(shortNpub(npub), fontSize = AmbType.caption, color = amb.mutedForeground, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+                            Text(shortNpub(npub), fontSize = AmbType.caption, color = amb.mutedForeground, fontFamily = studio.otherstuff.ambulando.app.ui.theme.GeistMono)
                         }
                     }
                 }

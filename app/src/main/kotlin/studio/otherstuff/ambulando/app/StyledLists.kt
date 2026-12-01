@@ -11,7 +11,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddCircle
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import studio.otherstuff.ambulando.app.ui.theme.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -110,7 +110,7 @@ import studio.otherstuff.ambulando.core.transport.obj
     GroupedRow(first, last, onClick = onOpen, chevron = true, tag = "docs.row") {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Outlined.Description, null, Modifier.size(18.dp), tint = amb.primary)
+                Icon(Icons.Outlined.Description, null, Modifier.size(18.dp), tint = amb.mutedForeground)
                 Text(doc.title, fontSize = AmbType.subheadline, fontWeight = FontWeight.SemiBold, color = amb.foreground, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -150,7 +150,7 @@ import studio.otherstuff.ambulando.core.transport.obj
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = 12.dp, bottom = 24.dp)) {
             item(key = "goals") {
                 GroupedRow(true, true, onClick = { services.open(WorkRoute.Goals(w.id)) }, enabled = services.unlocked && !w.accessRemoved, tag = "apps.goals") {
-                    Icon(Icons.Outlined.Flag, null, Modifier.size(22.dp), tint = Amb.colors.primary)
+                    Icon(Icons.Outlined.Flag, null, Modifier.size(22.dp), tint = Amb.colors.mutedForeground)
                     Column {
                         Text("Goals", fontSize = AmbType.subheadline, fontWeight = FontWeight.SemiBold, color = Amb.colors.foreground)
                         Text("Personal · Your aims, checkpoints and linked work", fontSize = AmbType.caption, color = Amb.colors.mutedForeground)
@@ -161,7 +161,7 @@ import studio.otherstuff.ambulando.core.transport.obj
             item(key = "napplet:generic") { GenericApps(model) }
             item(key = "napplet:workspace-report") {
                 GroupedRow(true, true, onClick = { services.open(WorkRoute.WorkspaceReport(w.id)) }, enabled = services.unlocked && !w.accessRemoved, tag = "apps.workspaceReport") {
-                    Icon(Icons.Outlined.Widgets, null, Modifier.size(22.dp), tint = Amb.colors.primary)
+                    Icon(Icons.Outlined.Widgets, null, Modifier.size(22.dp), tint = Amb.colors.mutedForeground)
                     Column {
                         Text("Workspace Report", fontSize = AmbType.subheadline, fontWeight = FontWeight.SemiBold, color = Amb.colors.foreground)
                         Text("Napplet · Your accessible workspace activity", fontSize = AmbType.caption, color = Amb.colors.mutedForeground)
@@ -171,7 +171,7 @@ import studio.otherstuff.ambulando.core.transport.obj
             }
             item(key = "napplet:daily-tracker") {
                 GroupedRow(true, true, onClick = { services.open(WorkRoute.DailyMetrics(w.id)) }, enabled = services.unlocked && !w.accessRemoved, tag = "apps.dailyMetrics") {
-                    Icon(Icons.Outlined.Widgets, null, Modifier.size(22.dp), tint = Amb.colors.primary)
+                    Icon(Icons.Outlined.Widgets, null, Modifier.size(22.dp), tint = Amb.colors.mutedForeground)
                     Column {
                         Text("Daily Metrics", fontSize = AmbType.subheadline, fontWeight = FontWeight.SemiBold, color = Amb.colors.foreground)
                         Text("Napplet · Your private daily tracker", fontSize = AmbType.caption, color = Amb.colors.mutedForeground)
@@ -182,7 +182,7 @@ import studio.otherstuff.ambulando.core.transport.obj
             groupedSection(null, rows ?: emptyList(), key = { it.id }, footer = footer) { app, first, last ->
                 val url = app.safeLaunchURL
                 GroupedRow(first, last, onClick = url?.let { u -> { services.openUrl(u.toString()) } }, enabled = url != null, alpha = if (url != null) 1f else 0.6f, tag = "toolbox.app") {
-                    Box(Modifier.width(28.dp), contentAlignment = Alignment.Center) { Icon(Icons.Outlined.Widgets, null, Modifier.size(22.dp), tint = Amb.colors.primary) }
+                    Box(Modifier.width(28.dp), contentAlignment = Alignment.Center) { Icon(Icons.Outlined.Widgets, null, Modifier.size(22.dp), tint = Amb.colors.mutedForeground) }
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(app.title, fontSize = AmbType.subheadline, fontWeight = FontWeight.SemiBold, color = Amb.colors.foreground)
                         app.description?.takeIf { it.isNotBlank() }?.let { Text(it, fontSize = AmbType.caption, color = Amb.colors.mutedForeground, maxLines = 2, overflow = TextOverflow.Ellipsis) }
@@ -230,7 +230,7 @@ import studio.otherstuff.ambulando.core.transport.obj
             } else agents.forEachIndexed { index, agent ->
                 item(key = "agent:${agent.id}") {
                     GroupedRow(index == 0, index == agents.lastIndex, tag = "agents.row") {
-                        Box(Modifier.width(24.dp), contentAlignment = Alignment.Center) { Icon(Icons.Outlined.AutoAwesome, null, Modifier.size(20.dp), tint = amb.primary) }
+                        Box(Modifier.width(24.dp), contentAlignment = Alignment.Center) { Icon(Icons.Outlined.AutoAwesome, null, Modifier.size(20.dp), tint = amb.mutedForeground) }
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(agentName(agent.agentNpub), fontSize = AmbType.subheadline, fontWeight = FontWeight.SemiBold, color = amb.foreground)
                             Text((listOf(agent.agentNpub.take(12) + "…") + agent.capabilities.take(3)).joinToString(" · "), fontSize = AmbType.caption, color = amb.mutedForeground, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -298,7 +298,7 @@ private fun activityState(item: AgentActivityRecord): String =
                 scopes.forEachIndexed { index, scope ->
                     item(key = scope.id) {
                         GroupedRow(index == 0, index == scopes.lastIndex, onClick = { model.selectContext(scope.id, null) }, chevron = true, tag = "context.scope") {
-                            Icon(Icons.Outlined.AccountTree, null, Modifier.size(20.dp), tint = amb.primary)
+                            Icon(Icons.Outlined.AccountTree, null, Modifier.size(20.dp), tint = amb.mutedForeground)
                             Text(scope.name, fontSize = AmbType.body, color = amb.foreground)
                         }
                     }
@@ -346,7 +346,7 @@ private fun filterContext(nodes: List<ContextNode>, query: String): List<Context
             .padding(start = (16 + depth * 20).dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Icon(if (node.children.isEmpty()) Icons.Outlined.CropSquare else Icons.Outlined.Layers, null, Modifier.size(20.dp), tint = amb.primary)
+        Icon(if (node.children.isEmpty()) Icons.Outlined.CropSquare else Icons.Outlined.Layers, null, Modifier.size(20.dp), tint = amb.mutedForeground)
         Text(node.component.title, fontSize = AmbType.body, color = amb.foreground, modifier = Modifier.weight(1f))
         if (node.children.isNotEmpty() || references.isNotEmpty()) Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null, Modifier.size(18.dp), tint = amb.mutedForeground)
     }

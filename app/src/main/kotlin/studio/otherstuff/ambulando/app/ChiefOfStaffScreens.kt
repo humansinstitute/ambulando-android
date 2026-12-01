@@ -23,7 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import studio.otherstuff.ambulando.app.ui.theme.IconButton
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -31,11 +31,11 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import studio.otherstuff.ambulando.app.ui.theme.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import studio.otherstuff.ambulando.app.ui.theme.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -363,7 +363,7 @@ internal fun ChiefOfStaffAdminPage(
             Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("admin.chiefOfStaff.error"))
         }
         statusMessage?.let {
-            Text(it, color = Amb.colors.primary, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("admin.chiefOfStaff.status"))
+            Text(it, color = Amb.colors.primaryText, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("admin.chiefOfStaff.status"))
         }
 
         // Current assignment summary card
@@ -502,7 +502,7 @@ internal fun ChiefOfStaffAdminPage(
             modifier = Modifier.fillMaxWidth().testTag("admin.chiefOfStaff.subscriptionId"),
         )
         reconcileStatus?.let {
-            Text(it, color = Amb.colors.primary, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("admin.chiefOfStaff.reconcileStatus"))
+            Text(it, color = Amb.colors.primaryText, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("admin.chiefOfStaff.reconcileStatus"))
         }
         reconcileError?.let {
             Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("admin.chiefOfStaff.reconcileError"))
@@ -882,7 +882,7 @@ internal fun ChiefOfStaffTopicsContent(
 
         correctionNotice?.let { msg ->
             item("notice") {
-                Text(msg, color = amb.primary, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("chiefOfStaff.notice"))
+                Text(msg, color = amb.primaryText, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("chiefOfStaff.notice"))
             }
         }
 
@@ -1042,7 +1042,7 @@ internal fun ChiefOfStaffTopicsContent(
                                         verticalArrangement = Arrangement.spacedBy(2.dp),
                                     ) {
                                         Text(topic.name, fontWeight = FontWeight.SemiBold)
-                                        Text("${ChiefOfStaffHierarchy.roleLabel(topic)} · ${ChiefOfStaffHierarchy.authority(topic.classification)}", style = MaterialTheme.typography.labelSmall, color = amb.primary)
+                                        Text("${ChiefOfStaffHierarchy.roleLabel(topic)} · ${ChiefOfStaffHierarchy.authority(topic.classification)}", style = MaterialTheme.typography.labelSmall, color = amb.primaryText)
                                     }
                                 } else Text("Activities", style = MaterialTheme.typography.labelMedium)
                             }
@@ -1181,7 +1181,7 @@ private fun ChiefOfStaffTopicDetail(
             else Text("Linked topic unavailable", style = MaterialTheme.typography.bodySmall)
             TopicProvenance(relationship, provenanceEvidence, onOpenEvidence)
         }
-        notice?.let { Text(it, color = amb.primary, style = MaterialTheme.typography.bodySmall) }
+        notice?.let { Text(it, color = amb.primaryText, style = MaterialTheme.typography.bodySmall) }
 
         // Durable correction actions
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1228,8 +1228,8 @@ private fun ChiefOfStaffTopicDetail(
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(ev.sourceType.uppercase(), style = MaterialTheme.typography.labelSmall, color = amb.primary, fontWeight = FontWeight.SemiBold)
-                    if (ev.pinned) Text("Pinned", style = MaterialTheme.typography.labelSmall, color = amb.primary)
+                    Text(ev.sourceType.uppercase(), style = MaterialTheme.typography.labelSmall, color = amb.primaryText, fontWeight = FontWeight.SemiBold)
+                    if (ev.pinned) Text("Pinned", style = MaterialTheme.typography.labelSmall, color = amb.primaryText)
                     if (ev.status != "active") Text(ev.status, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
                 }
                 Text(

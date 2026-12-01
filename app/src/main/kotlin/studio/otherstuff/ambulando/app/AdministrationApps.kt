@@ -7,7 +7,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import studio.otherstuff.ambulando.app.ui.theme.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -64,8 +64,8 @@ internal fun AppsPage(session: AdministrationSession, nav: AdminNavigation, push
                 TextButton(onClick = { push(AdminRoute.Rotation(row.id)) }, enabled = admin, modifier = Modifier.testTag("admin.publishing.rotate.${row.id}")) { Text("Rotate key") }
             }
             if (admin) Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                TextButton(onClick = { pending = Triple("Disable publishing?", REMOVE_NOTE) { session.write(AdministrationCommand.DisablePublishing(row.id)) } }, modifier = Modifier.testTag("admin.publishing.disable.${row.id}")) { Text("Disable") }
-                TextButton(onClick = { pending = Triple("Revoke publishing and open links?", REMOVE_NOTE) { session.write(AdministrationCommand.RevokePublishing(row.id)) } }, modifier = Modifier.testTag("admin.publishing.revoke.${row.id}")) { Text("Revoke") }
+                TextButton(destructive = true, onClick = { pending = Triple("Disable publishing?", REMOVE_NOTE) { session.write(AdministrationCommand.DisablePublishing(row.id)) } }, modifier = Modifier.testTag("admin.publishing.disable.${row.id}")) { Text("Disable") }
+                TextButton(destructive = true, onClick = { pending = Triple("Revoke publishing and open links?", REMOVE_NOTE) { session.write(AdministrationCommand.RevokePublishing(row.id)) } }, modifier = Modifier.testTag("admin.publishing.revoke.${row.id}")) { Text("Revoke") }
             }
         }
         if (publishing.isEmpty()) Text("No saved publishing installations", style = MaterialTheme.typography.bodySmall)
@@ -78,7 +78,7 @@ internal fun AppsPage(session: AdministrationSession, nav: AdminNavigation, push
             for ((key, values) in row.filters.entries.sortedBy { it.key }) {
                 Text(key.replace('_', ' ').replaceFirstChar { it.uppercase() } + ": " + values.joinToString(", ") { filterLabel(it, key, nav) }, style = MaterialTheme.typography.bodySmall)
             }
-            if (admin) TextButton(onClick = { pending = Triple("Revoke this delegation?", REMOVE_NOTE) { session.write(AdministrationCommand.RevokeDelegation(row.id)) } }, modifier = Modifier.testTag("admin.delegation.revoke.${row.id}")) { Text("Revoke delegation") }
+            if (admin) TextButton(destructive = true, onClick = { pending = Triple("Revoke this delegation?", REMOVE_NOTE) { session.write(AdministrationCommand.RevokeDelegation(row.id)) } }, modifier = Modifier.testTag("admin.delegation.revoke.${row.id}")) { Text("Revoke delegation") }
         }
         if (delegations.isEmpty()) Text("No saved delegations", style = MaterialTheme.typography.bodySmall)
 
@@ -90,7 +90,7 @@ internal fun AppsPage(session: AdministrationSession, nav: AdminNavigation, push
             val may = admin || (actor != null && AdministrationAuthority.hasInstallationDelegation(actor, row.id, delegations, row))
             if (may) Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 TextButton(onClick = { session.write(AdministrationCommand.Installation(row.id, revoke = false)) }, enabled = session.phase !is Phase.Working, modifier = Modifier.testTag("admin.installation.reconcile.${row.id}")) { Text("Reconcile installation") }
-                TextButton(onClick = { pending = Triple("Revoke this installation?", REMOVE_NOTE) { session.write(AdministrationCommand.Installation(row.id, revoke = true)) } }, modifier = Modifier.testTag("admin.installation.revoke.${row.id}")) { Text("Revoke installation") }
+                TextButton(destructive = true, onClick = { pending = Triple("Revoke this installation?", REMOVE_NOTE) { session.write(AdministrationCommand.Installation(row.id, revoke = true)) } }, modifier = Modifier.testTag("admin.installation.revoke.${row.id}")) { Text("Revoke installation") }
             } else Text("Management needs an administrator or an active delegation for this exact installation.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("admin.installation.noauthority.${row.id}"))
         }
         if (installations.isEmpty()) Text("No saved installations", style = MaterialTheme.typography.bodySmall)

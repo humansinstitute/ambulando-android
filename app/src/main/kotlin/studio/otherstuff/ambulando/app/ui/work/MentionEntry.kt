@@ -42,7 +42,7 @@ fun MentionTextEntry(
         ?.takeIf { query -> mentions.none { text.text.startsWith(it.visible, query.start) } }
     val results = if (localLookup == null) studio.otherstuff.ambulando.app.ui.chat.rememberMentionLookup(active?.query, lookupBoundary, lookup)
         else studio.otherstuff.ambulando.app.ui.chat.rememberMentionLookup(active?.query, lookupBoundary, localLookup, lookup)
-    val pills = remember(mentions, amb) { MentionPills(mentions, SpanStyle(color = amb.primary, background = amb.muted, fontWeight = FontWeight.SemiBold)) }
+    val pills = remember(mentions, amb) { MentionPills(mentions, SpanStyle(color = amb.primaryText, background = amb.muted, fontWeight = FontWeight.SemiBold)) }
     // [modifier] places the whole entry (a weight in a row, for instance); [fieldModifier] dresses the text field itself.
     Column(modifier) {
         if (enabled && active != null) results.let { result ->

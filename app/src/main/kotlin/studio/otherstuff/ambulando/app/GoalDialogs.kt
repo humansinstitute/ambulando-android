@@ -20,6 +20,8 @@ import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material3.*
+import studio.otherstuff.ambulando.app.ui.theme.TextButton
+import studio.otherstuff.ambulando.app.ui.theme.IconButton
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment

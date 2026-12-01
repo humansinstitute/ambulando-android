@@ -38,7 +38,7 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import studio.otherstuff.ambulando.app.ui.theme.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -366,7 +366,7 @@ private fun TopBar(section: AppSection, chrome: ShellChromeState, actions: Shell
                     Icon(Icons.Outlined.Notifications, null)
                 }
                 chrome.notificationBadge?.let { badge -> Text(badge, style = MaterialTheme.typography.labelSmall, color = amb.primaryForeground,
-                    modifier = Modifier.padding(top = 6.dp, end = 4.dp).background(amb.primary, CircleShape).padding(horizontal = 4.dp).testTag("notifications.badge")) }
+                    modifier = Modifier.padding(top = 6.dp, end = 4.dp).background(amb.primaryButton, CircleShape).padding(horizontal = 4.dp).testTag("notifications.badge")) }
             }
             pinControl(route)
             Box(contentAlignment = Alignment.TopEnd) {
@@ -374,7 +374,7 @@ private fun TopBar(section: AppSection, chrome: ShellChromeState, actions: Shell
                     Icon(Icons.Outlined.Public, null)
                 }
                 if (chrome.browserTabs > 0) Text("${chrome.browserTabs}", style = MaterialTheme.typography.labelSmall, color = amb.primaryForeground,
-                    modifier = Modifier.padding(top = 6.dp, end = 6.dp).background(amb.primary, CircleShape).padding(horizontal = 4.dp))
+                    modifier = Modifier.padding(top = 6.dp, end = 6.dp).background(amb.primaryButton, CircleShape).padding(horizontal = 4.dp))
             }
             Box(Modifier.size(40.dp).clickable(onClick = actions::settings).semantics { contentDescription = "Settings" }.testTag("settings"), contentAlignment = Alignment.Center) {
                 val me = chrome.me

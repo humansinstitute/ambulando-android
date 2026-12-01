@@ -1,5 +1,6 @@
 package studio.otherstuff.ambulando.app
 
+import studio.otherstuff.ambulando.app.ui.theme.Amb
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -20,7 +21,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import studio.otherstuff.ambulando.app.ui.theme.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -81,7 +82,7 @@ internal fun PhaseBar(session: AdministrationSession) {
             LinearProgressIndicator(Modifier.fillMaxWidth())
             Text(p.label, style = MaterialTheme.typography.bodySmall)
         }
-        is Phase.Done -> Text(p.message, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.testTag("admin.status.done"))
+        is Phase.Done -> Text(p.message, color = Amb.colors.primaryText, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.testTag("admin.status.done"))
         is Phase.Failed -> Column(Modifier.testTag("admin.status.failed"), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(p.message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
             Text("Your entries are kept.", style = MaterialTheme.typography.bodySmall)

@@ -12,6 +12,8 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material3.*
+import studio.otherstuff.ambulando.app.ui.theme.TextButton
+import studio.otherstuff.ambulando.app.ui.theme.IconButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -179,7 +181,7 @@ import studio.otherstuff.ambulando.core.transport.MessageRecord
     }
     if (gettingItDone && message != null && rootId != null) GetItDoneDialog(model, message, rootId, conversationThreadId, writable) { gettingItDone = false }
     if (deleting && message != null) AlertDialog(onDismissRequest = { deleting = false }, title = { Text("Delete this message for everyone?") },
-        confirmButton = { TextButton(enabled = writable, modifier = Modifier.testTag("$prefix.delete.confirm"), onClick = {
+        confirmButton = { TextButton(destructive = true, enabled = writable, modifier = Modifier.testTag("$prefix.delete.confirm"), onClick = {
             if (model.submit(WriteIntent(WriteKind.MESSAGE_DELETE, message.id, buildJsonObject {
                 put("channel_id", message.channelId); put("row_version", message.rowVersion); message.threadId?.let { put("thread_id", it) }
             }))) deleting = false

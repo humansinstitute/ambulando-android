@@ -14,6 +14,10 @@ import androidx.compose.material.icons.outlined.DragIndicator
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.OpenInFull
 import androidx.compose.material3.*
+import studio.otherstuff.ambulando.app.ui.theme.Button
+import studio.otherstuff.ambulando.app.ui.theme.OutlinedButton
+import studio.otherstuff.ambulando.app.ui.theme.TextButton
+import studio.otherstuff.ambulando.app.ui.theme.IconButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -199,7 +203,7 @@ internal fun nextLayout(scene: CanvasScene): CanvasLayout {
                     })
                 Text(naplet.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                 Box {
-                    IconButton(onClick = { menu = true }, modifier = Modifier.size(32.dp).testTag("canvas.item.options.${naplet.id}")) { Icon(Icons.Outlined.MoreVert, "Item options") }
+                    IconButton(onClick = { menu = true }, modifier = Modifier.size(Amb.touchTarget).testTag("canvas.item.options.${naplet.id}")) { Icon(Icons.Outlined.MoreVert, "Item options") }
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                         val open = openNaplet(model, canvasId, naplet, services)
                         if (open != null) DropdownMenuItem(text = { Text("Open") }, onClick = { menu = false; open() })

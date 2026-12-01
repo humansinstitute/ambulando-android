@@ -23,6 +23,9 @@ import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.outlined.PlayCircleOutline
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material3.*
+import studio.otherstuff.ambulando.app.ui.theme.Button
+import studio.otherstuff.ambulando.app.ui.theme.TextButton
+import studio.otherstuff.ambulando.app.ui.theme.IconButton
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -313,7 +316,7 @@ private fun Modifier.pointerInputDrag(enabled: Boolean, id: String, onStart: (Fl
     ) {
         shown.forEach { cp ->
             Box(Modifier.size(12.dp).background(amb.card, CircleShape).then(
-                when { cp.reached -> Modifier.background(amb.primary, CircleShape); cp.id == next -> Modifier.border(3.5.dp, amb.primary, CircleShape); else -> Modifier.border(1.5.dp, amb.mutedForeground, CircleShape) }))
+                when { cp.reached -> Modifier.background(amb.primaryButton, CircleShape); cp.id == next -> Modifier.border(3.5.dp, amb.primary, CircleShape); else -> Modifier.border(1.5.dp, amb.mutedForeground, CircleShape) }))
         }
         if (goal.checkpoints.size > shown.size) Text("+${goal.checkpoints.size - shown.size}", fontSize = AmbType.caption2, color = amb.mutedForeground)
     }

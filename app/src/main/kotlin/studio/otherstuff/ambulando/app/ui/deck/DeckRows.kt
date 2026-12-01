@@ -26,7 +26,7 @@ import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Drafts
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import studio.otherstuff.ambulando.app.ui.theme.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -112,7 +112,7 @@ internal fun deckKicker(item: DeckActivity.Item, channelLabels: Map<String, Stri
                 Text(if (item.kind == DeckActivity.Kind.CHAT) item.subtitle else item.reason, fontSize = AmbType.caption, color = amb.mutedForeground, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (item.isWorking) Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Outlined.AutoAwesome, null, Modifier.size(12.dp), tint = amb.primary)
-                    Text("Agent working", fontSize = AmbType.caption2, color = amb.primary)
+                    Text("Agent working", fontSize = AmbType.caption2, color = amb.primaryText)
                 }
                 if (removed) AccessRemovedNote()
             }
@@ -182,7 +182,7 @@ internal fun deckKicker(item: DeckActivity.Item, channelLabels: Map<String, Stri
     ) {
         logo()
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(title, fontSize = AmbType.subheadline, fontWeight = FontWeight.Bold, color = amb.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(title, fontSize = AmbType.subheadline, fontWeight = FontWeight.Bold, color = amb.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(subtitle, fontSize = AmbType.caption, color = amb.mutedForeground, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
         Icon(Icons.Outlined.ChevronRight, null, Modifier.size(18.dp), tint = amb.mutedForeground)

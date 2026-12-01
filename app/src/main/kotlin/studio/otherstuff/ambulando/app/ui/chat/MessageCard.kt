@@ -84,7 +84,7 @@ fun RepliesBar(count: Int, lastReply: String?, modifier: Modifier = Modifier) {
         HorizontalDivider(thickness = 1.dp, color = amb.border)
         Row(Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.AutoMirrored.Outlined.Chat, null, Modifier.size(16.dp), tint = amb.primary)
-            Text(if (count == 1) "1 reply" else "$count replies", fontSize = AmbType.caption, fontWeight = FontWeight.Bold, color = amb.primary)
+            Text(if (count == 1) "1 reply" else "$count replies", fontSize = AmbType.caption, fontWeight = FontWeight.Bold, color = amb.primaryText)
             lastReply?.let { Text("· last ${ChatTime.label(it)}", fontSize = AmbType.caption, color = amb.mutedForeground, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis) } ?: Box(Modifier.weight(1f))
             Icon(Icons.Outlined.ChevronRight, null, Modifier.size(16.dp), tint = amb.mutedForeground)
         }

@@ -19,7 +19,7 @@ import androidx.compose.material.icons.outlined.UnfoldMore
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import studio.otherstuff.ambulando.app.ui.theme.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -139,7 +139,7 @@ internal fun DeckNewThread(
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Text("To", fontSize = AmbType.subheadline, color = amb.mutedForeground)
-                    Text(selected?.let { "#" + navigation.label(it) } ?: "Choose channel", fontSize = AmbType.body, color = amb.primary)
+                    Text(selected?.let { "#" + navigation.label(it) } ?: "Choose channel", fontSize = AmbType.body, color = amb.primaryText)
                     Icon(Icons.Outlined.UnfoldMore, null, tint = amb.primary)
                 }
                 HorizontalDivider(thickness = 0.5.dp, color = amb.border)

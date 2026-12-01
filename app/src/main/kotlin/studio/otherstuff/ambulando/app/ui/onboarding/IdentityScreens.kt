@@ -72,7 +72,7 @@ fun BrandHeader(subtitle: String?) {
     val amb = Amb.colors
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (studio.otherstuff.ambulando.app.BuildConfig.GRANDPARENT_CHAT) Image(painterResource(R.drawable.family_mark), "Grandparent Chat", Modifier.size(64.dp)) else PassageMark(64.dp)
-        Text(if (studio.otherstuff.ambulando.app.BuildConfig.GRANDPARENT_CHAT) "Grandparent Chat" else "Ambulando", style = MaterialTheme.typography.headlineMedium.copy(fontFamily = FontFamily.Serif, fontWeight = FontWeight.SemiBold), color = amb.foreground)
+        Text(if (studio.otherstuff.ambulando.app.BuildConfig.GRANDPARENT_CHAT) "Grandparent Chat" else "Ambulando", style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.SemiBold), color = amb.foreground)
         (if (studio.otherstuff.ambulando.app.BuildConfig.GRANDPARENT_CHAT) "One conversation for your family." else subtitle)?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = amb.mutedForeground, textAlign = TextAlign.Center) }
     }
 }
@@ -125,21 +125,21 @@ fun ImportIdentityScreen(notice: String?, onImport: suspend (nsec: String, pin: 
         Spacer(Modifier.height(32.dp))
         BrandHeader("Solvitur ambulando — it is solved by walking.")
         Column(Modifier.ambCard(amb), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(if (creating) "Create your identity" else if (recovering) "Recover from a hosted backup" else if (family) "Sign in" else "Import your identity", style = EditorialStyle, color = amb.primary)
+            Text(if (creating) "Create your identity" else if (recovering) "Recover from a hosted backup" else if (family) "Sign in" else "Import your identity", style = EditorialStyle, color = amb.foreground)
             Text(
                 if (creating) "Create a new Nostr identity on this phone. It is saved immediately, encrypted with your PIN and Android Keystore. The secret is never displayed or copied." else if (recovering) "Enter the NStack, the username and the backup password you chose when you backed up this identity. The password is used on this phone only; it is never sent anywhere. Then choose a PIN for this phone." else if (family) "Use the sign-in key you use with Ambulando, then choose a PIN for this phone." else "Paste the nsec you use with Ambulando. It is encrypted on this device with your PIN and a key held by the " +
                     "Android Keystore, and never leaves this app.",
                 style = MaterialTheme.typography.bodySmall, color = amb.mutedForeground,
             )
             if (family) {
-                androidx.compose.material3.TextButton(onClick = { securityDetails = !securityDetails }) { Text("About your sign-in") }
+                studio.otherstuff.ambulando.app.ui.theme.TextButton(onClick = { securityDetails = !securityDetails }) { Text("About your sign-in") }
                 if (securityDetails) Text("Your sign-in key stays encrypted on this device with your PIN and Android Keystore. Keep your own backup; this app cannot recover a forgotten PIN.", style = MaterialTheme.typography.bodySmall)
             }
             if (onCreate != null && !family) {
-                androidx.compose.material3.TextButton(enabled = !working, modifier = Modifier.testTag("identity.mode"), onClick = {
+                studio.otherstuff.ambulando.app.ui.theme.TextButton(enabled = !working, modifier = Modifier.testTag("identity.mode"), onClick = {
                     creating = !creating; recovering = false; nsec = ""; pin = ""; confirm = ""; failure = null
                 }) { Text(if (creating) "Use an existing nsec instead" else "Create a new identity on this phone") }
-                if (onRecover != null && !creating) androidx.compose.material3.TextButton(enabled = !working, modifier = Modifier.testTag("identity.recover.mode"), onClick = {
+                if (onRecover != null && !creating) studio.otherstuff.ambulando.app.ui.theme.TextButton(enabled = !working, modifier = Modifier.testTag("identity.recover.mode"), onClick = {
                     recovering = !recovering; nsec = ""; pin = ""; confirm = ""; backupPassword = ""; failure = null
                 }) { Text(if (recovering) "Use an existing nsec instead" else "Recover from a hosted backup") }
             }
@@ -205,8 +205,8 @@ fun LockScreen(npub: String?, notice: String?, onUnlock: suspend (pin: String) -
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
             PassageMark(88.dp)
-            Text("Ambulando", style = MaterialTheme.typography.headlineMedium.copy(fontFamily = FontFamily.Serif, fontWeight = FontWeight.SemiBold), color = amb.foreground)
-            Text("Locked", style = MaterialTheme.typography.titleMedium, color = amb.primary, modifier = Modifier.testTag("lock.screen"))
+            Text("Ambulando", style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.SemiBold), color = amb.foreground)
+            Text("Locked", style = MaterialTheme.typography.titleMedium, color = amb.foreground, modifier = Modifier.testTag("lock.screen"))
             npub?.let { Text(shortNpub(it), style = CodeStyle, color = amb.mutedForeground) }
         }
         Column(Modifier.widthIn(max = 360.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -237,7 +237,7 @@ fun IdentityUnavailableScreen(damaged: Boolean, onRetry: suspend () -> Unit) {
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(24.dp, Alignment.CenterVertically),
     ) {
         PassageMark(88.dp)
-        Text("Your identity is on this device", style = MaterialTheme.typography.titleMedium, color = amb.primary,
+        Text("Your identity is on this device", style = MaterialTheme.typography.titleMedium, color = amb.foreground,
             modifier = Modifier.testTag("identity.unavailable"))
         Text(
             if (damaged) "The identity file on this device could not be opened: it looks damaged. It has been left exactly as it is, " +

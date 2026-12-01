@@ -89,7 +89,7 @@ internal fun <T> LazyListScope.groupedSection(
 }
 
 /** The leading glyph of a grouped row: an icon in a fixed-width frame. */
-@Composable internal fun RowGlyph(icon: ImageVector, tint: Color = Amb.colors.primary, width: Dp = 24.dp, size: Dp = 20.dp) {
+@Composable internal fun RowGlyph(icon: ImageVector, tint: Color = Amb.colors.mutedForeground, width: Dp = 24.dp, size: Dp = 20.dp) {
     Box(Modifier.width(width), contentAlignment = Alignment.Center) { Icon(icon, null, Modifier.size(size), tint = tint) }
 }
 
@@ -127,8 +127,8 @@ internal fun <T> LazyListScope.groupedSection(
         decorationBox = { inner ->
             Row(Modifier.fillMaxWidth().heightIn(min = 36.dp).background(amb.muted, shape).padding(horizontal = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Outlined.Search, null, Modifier.size(20.dp), tint = amb.mutedForeground)
-                Box(Modifier.weight(1f)) { if (value.isEmpty()) Text(placeholder, fontSize = AmbType.body, color = amb.mutedForeground); inner() }
+                Icon(Icons.Outlined.Search, null, Modifier.size(20.dp), tint = amb.secondaryForeground)
+                Box(Modifier.weight(1f)) { if (value.isEmpty()) Text(placeholder, fontSize = AmbType.body, color = amb.secondaryForeground); inner() }
             }
         },
     )

@@ -11,6 +11,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material3.*
+import studio.otherstuff.ambulando.app.ui.theme.TextButton
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -71,7 +72,7 @@ import studio.otherstuff.ambulando.core.chat.AutopilotSessionLink
 @Composable internal fun ChatMessageDeleteDialog(model: AppModel, delete: MessageRecord?, onDeleteDone: () -> Unit) {
     model.workspace ?: return
     fun payload(block: JsonObjectBuilder.() -> Unit) = buildJsonObject(block)
-    delete?.takeUnless { it.readOnly }?.let { message -> AlertDialog(onDismissRequest = { onDeleteDone() }, title = { Text("Delete message?") }, confirmButton = { TextButton(onClick = {
+    delete?.takeUnless { it.readOnly }?.let { message -> AlertDialog(onDismissRequest = { onDeleteDone() }, title = { Text("Delete message?") }, confirmButton = { TextButton(destructive = true, onClick = {
         model.submit(WriteIntent(WriteKind.MESSAGE_DELETE, message.id, payload { put("channel_id", message.channelId); put("row_version", message.rowVersion); message.threadId?.let { put("thread_id", it) } })); onDeleteDone()
     }) { Text("Delete") } }, dismissButton = { TextButton(onClick = { onDeleteDone() }) { Text("Cancel") } }) }
 }

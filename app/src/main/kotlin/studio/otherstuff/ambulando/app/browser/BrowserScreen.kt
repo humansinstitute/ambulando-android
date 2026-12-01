@@ -1,5 +1,6 @@
 package studio.otherstuff.ambulando.app.browser
 
+import studio.otherstuff.ambulando.app.ui.theme.GeistMono
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
@@ -50,14 +51,14 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import studio.otherstuff.ambulando.app.ui.theme.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
+import studio.otherstuff.ambulando.app.ui.theme.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import studio.otherstuff.ambulando.app.ui.theme.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -205,10 +206,10 @@ private fun BottomBar(browser: BrowserModel, tab: BrowserTab?) {
                         .padding(horizontal = 10.dp).testTag("browser.addressLabel"),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    if (tab?.origin != null) Icon(Icons.Outlined.Lock, contentDescription = "Secure", tint = amb.mutedForeground, modifier = Modifier.size(14.dp))
+                    if (tab?.origin != null) Icon(Icons.Outlined.Lock, contentDescription = "Secure", tint = amb.secondaryForeground, modifier = Modifier.size(14.dp))
                     Text(
                         tab?.url?.takeUnless { tab.isBlank }?.let { BrowserURLPolicy.navigationAddress(it)?.host ?: it.takeIf { value -> value == "about:blank" } } ?: "Search or enter address",
-                        style = MaterialTheme.typography.bodyMedium, color = if (tab?.isBlank != false) amb.mutedForeground else amb.foreground,
+                        style = MaterialTheme.typography.bodyMedium, color = if (tab?.isBlank != false) amb.secondaryForeground else amb.foreground,
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                 }
@@ -325,7 +326,7 @@ fun NostrApprovalSheet(prompt: NIP07Prompt, decide: (NIP07Decision) -> Unit) {
                 Icon(Icons.Outlined.Lock, null, tint = amb.foreground, modifier = Modifier.size(18.dp))
                 Text(host, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.testTag("nostr.origin"))
             }
-            Text(prompt.context.origin, style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace), color = amb.mutedForeground)
+            Text(prompt.context.origin, style = MaterialTheme.typography.labelSmall.copy(fontFamily = GeistMono), color = amb.mutedForeground)
             Text(
                 if (connect) "$host wants to see your Nostr public key. Signing, encryption and decryption have separate permissions."
                 else if (cipher != null) "$host wants to ${action.lowercase()} a message using your active Nostr account. Encryption and decryption have separate permissions."
@@ -339,9 +340,9 @@ fun NostrApprovalSheet(prompt: NIP07Prompt, decide: (NIP07Decision) -> Unit) {
                 Labeled("Kind", "${event.kind} · ${kindName(event.kind)}")
                 Labeled("Time", DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.MEDIUM).format(Date(event.createdAt * 1000)))
                 if (event.content.isEmpty()) Text("No content", color = amb.mutedForeground)
-                else Text(event.content.take(4000), style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                else Text(event.content.take(4000), style = MaterialTheme.typography.bodySmall.copy(fontFamily = GeistMono),
                     modifier = Modifier.fillMaxWidth().background(amb.muted, RoundedCornerShape(Amb.radiusControl)).padding(8.dp).testTag("nostr.content"))
-                event.tags.take(20).forEach { tag -> Text(tag.joinToString(" · "), style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace), maxLines = 2, overflow = TextOverflow.Ellipsis) }
+                event.tags.take(20).forEach { tag -> Text(tag.joinToString(" · "), style = MaterialTheme.typography.labelSmall.copy(fontFamily = GeistMono), maxLines = 2, overflow = TextOverflow.Ellipsis) }
                 if (event.tags.size > 20) Text("and ${event.tags.size - 20} more", style = MaterialTheme.typography.labelSmall, color = amb.mutedForeground)
             }
             if (cipher != null) Labeled("Peer key", cipher.peer)

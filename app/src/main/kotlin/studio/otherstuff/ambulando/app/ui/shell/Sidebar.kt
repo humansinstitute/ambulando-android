@@ -39,7 +39,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import studio.otherstuff.ambulando.app.ui.theme.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
@@ -182,7 +182,7 @@ fun SidebarContent(state: SidebarState, actions: SidebarActions, modifier: Modif
                         Text(
                             group.scope.name, maxLines = 1, overflow = TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.ExtraBold,
-                            color = if (scopeActive) amb.primary else amb.mutedForeground,
+                            color = if (scopeActive) amb.foreground else amb.mutedForeground,
                             modifier = Modifier.weight(1f).heightIn(min = 32.dp)
                                 .background(if (scopeActive) amb.selectedFill else Color.Transparent, RoundedCornerShape(Amb.radiusControl))
                                 .clickable { actions.chooseScope(group.id) }
@@ -230,7 +230,7 @@ fun SidebarContent(state: SidebarState, actions: SidebarActions, modifier: Modif
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Icon(Icons.Outlined.Tune, null, tint = amb.primary, modifier = Modifier.size(18.dp))
-                    Text("Manage workspace", color = amb.primary, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+                    Text("Manage workspace", color = amb.primaryText, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
                 }
             }
         }
@@ -263,15 +263,15 @@ private fun ChannelRow(
             .padding(start = 28.dp, end = 10.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        if (SidebarNavigation.isDirectMessageChannel(channel)) Icon(Icons.Outlined.People, null, tint = amb.mutedForeground, modifier = Modifier.size(14.dp))
-        else Text("#", color = amb.mutedForeground, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.width(14.dp))
+        if (SidebarNavigation.isDirectMessageChannel(channel)) Icon(Icons.Outlined.People, null, tint = if (active) amb.secondaryForeground else amb.mutedForeground, modifier = Modifier.size(14.dp))
+        else Text("#", color = if (active) amb.secondaryForeground else amb.mutedForeground, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.width(14.dp))
         Text(
             label, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium,
             fontWeight = when { active -> FontWeight.Bold; unread -> FontWeight.SemiBold; else -> FontWeight.Normal },
             color = when { active -> amb.selectedForeground; unread -> amb.foreground; else -> amb.mutedForeground },
             modifier = Modifier.weight(1f, fill = source == null),
         )
-        if (source != null) Text(source.label, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall, color = amb.mutedForeground,
+        if (source != null) Text(source.label, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall, color = if (active) amb.secondaryForeground else amb.mutedForeground,
             modifier = Modifier.weight(1f, fill = false))
         val dot = (source?.colour ?: dotColour)?.let { WorkspaceTint.navigation(it, dark) } ?: Amb.brandOrange
         if (unread) Box(Modifier.size(7.dp).background(dot, CircleShape))
@@ -293,10 +293,10 @@ private fun WorkspaceFooter(state: SidebarState, actions: SidebarActions) {
             ) {
                 WorkspaceAvatar(state.workspaceLabel, 32.dp)
                 Column(Modifier.weight(1f)) {
-                    Text(if (state.stacked.size > 1) "Workspaces" else "Workspace", style = MaterialTheme.typography.labelSmall, color = amb.mutedForeground)
+                    Text(if (state.stacked.size > 1) "Workspaces" else "Workspace", style = MaterialTheme.typography.labelSmall, color = amb.secondaryForeground)
                     Text(if (state.stacked.size > 1) "${state.stacked.size} enabled" else state.workspaceLabel, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = amb.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                Icon(Icons.Outlined.UnfoldMore, null, tint = amb.mutedForeground, modifier = Modifier.size(18.dp))
+                Icon(Icons.Outlined.UnfoldMore, null, tint = amb.secondaryForeground, modifier = Modifier.size(18.dp))
             }
         }
     }
@@ -491,7 +491,7 @@ private fun StatusMessage(fg: Color, bg: Color, text: String, tag: String, retry
             "Topics",
             style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.SemiBold,
-            color = amb.primary,
+            color = amb.primaryText,
             modifier = Modifier
                 .clickable(onClick = onOpenTopics)
                 .semantics { contentDescription = "Open Chief of Staff topics" }

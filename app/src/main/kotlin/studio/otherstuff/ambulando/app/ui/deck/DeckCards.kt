@@ -35,7 +35,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import studio.otherstuff.ambulando.app.ui.theme.TextButton
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedTextField
 import kotlinx.coroutines.launch
@@ -127,16 +127,16 @@ import studio.otherstuff.ambulando.core.store.LocalStore
     }
     DeckCardFrame(channel?.let { "Inbox: #${navigation.label(it)}" } ?: "Inbox", "inbox", actions = {
         channel?.let { PinButton(studio.otherstuff.ambulando.core.surfaces.PinRecord.ResourceType.CHANNEL, it.id, "#" + navigation.label(it), pins, onSetPinned = { on -> intents.setPinned(on, studio.otherstuff.ambulando.core.surfaces.PinRecord.ResourceType.CHANNEL, it.id) }) }
-        androidx.compose.material3.IconButton(onClick = intents::openGoals, modifier = Modifier.testTag("deck.inbox.goals")) {
+        studio.otherstuff.ambulando.app.ui.theme.IconButton(onClick = intents::openGoals, modifier = Modifier.testTag("deck.inbox.goals")) {
             androidx.compose.material3.Icon(Icons.Outlined.Flag, "Goals")
         }
         onNewThread?.let { open ->
-            androidx.compose.material3.IconButton(onClick = open, modifier = Modifier.testTag("deck.inbox.new")) {
+            studio.otherstuff.ambulando.app.ui.theme.IconButton(onClick = open, modifier = Modifier.testTag("deck.inbox.new")) {
                 androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.Filled.Add, "New thread")
             }
         }
         androidx.compose.foundation.layout.Box {
-            androidx.compose.material3.IconButton(onClick = { readMenu = true }, modifier = Modifier.testTag("deck.inbox.readMenu")) { androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.Outlined.MoreHoriz, "Inbox options") }
+            studio.otherstuff.ambulando.app.ui.theme.IconButton(onClick = { readMenu = true }, modifier = Modifier.testTag("deck.inbox.readMenu")) { androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.Outlined.MoreHoriz, "Inbox options") }
             androidx.compose.material3.DropdownMenu(readMenu, { readMenu = false }) {
                 if (channel != null && onChannelOptions != null) {
                     androidx.compose.material3.DropdownMenuItem({ Text("Channel options") }, onClick = {
@@ -366,7 +366,7 @@ private fun unavailablePin(type: String): String = when (type) {
         }) { Text("Create") }
     }, dismissButton = { TextButton(onClick = { creating = false }) { Text("Cancel") } })
     DeckCardFrame("Canvas", "canvas", actions = {
-        androidx.compose.material3.IconButton(onClick = { title = ""; creating = true }, enabled = !working, modifier = Modifier.testTag("canvas.new")) {
+        studio.otherstuff.ambulando.app.ui.theme.IconButton(onClick = { title = ""; creating = true }, enabled = !working, modifier = Modifier.testTag("canvas.new")) {
             if (working) androidx.compose.material3.CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
             else androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.Filled.Add, "New canvas")
         }

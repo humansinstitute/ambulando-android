@@ -19,10 +19,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import studio.otherstuff.ambulando.app.ui.theme.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import studio.otherstuff.ambulando.app.ui.theme.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -124,7 +124,7 @@ private fun OriginStep(model: AppModel, initialOrigin: String?, chosen: (TowerOr
     var linkText by remember { mutableStateOf("") }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Column(Modifier.ambCard(amb), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("Set up with an invitation", style = EditorialStyle, color = amb.primary)
+            Text("Set up with an invitation", style = EditorialStyle, color = amb.foreground)
             Text(
                 "Choose the NStack that gave you the invitation. Setup is signed with the identity already on this device; nothing is sent until you confirm a review screen.",
                 style = MaterialTheme.typography.bodySmall, color = amb.mutedForeground,
@@ -210,7 +210,7 @@ private val WAITING = setOf(OnboardingPhase.AwaitingPayment, OnboardingPhase.Pro
 private fun Card(title: String, content: @Composable () -> Unit) {
     val amb = Amb.colors
     Column(Modifier.ambCard(amb).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(title, style = EditorialStyle, color = amb.primary, modifier = Modifier.semantics { heading() })
+        Text(title, style = EditorialStyle, color = amb.foreground, modifier = Modifier.semantics { heading() })
         content()
     }
 }

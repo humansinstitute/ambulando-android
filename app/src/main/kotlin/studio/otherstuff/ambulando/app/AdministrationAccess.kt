@@ -5,7 +5,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import studio.otherstuff.ambulando.app.ui.theme.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
@@ -108,7 +108,7 @@ internal fun ChannelAccessPage(session: AdministrationSession, nav: AdminNavigat
                     if (s.canManage) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (!custom) TextButton(onClick = { push(AdminRoute.ChannelGrant(channelId, type, id)) }, modifier = Modifier.testTag("admin.grant.change.$id")) { Text("Change access") }
                         else Text("Custom permissions are preserved. Add access separately, or explicitly revoke this grant.", style = MaterialTheme.typography.bodySmall)
-                        TextButton(onClick = { pending = row }, modifier = Modifier.testTag("admin.grant.revoke.$id")) { Text("Revoke") }
+                        TextButton(destructive = true, onClick = { pending = row }, modifier = Modifier.testTag("admin.grant.revoke.$id")) { Text("Revoke") }
                     }
                 }
                 if (s.grants.isEmpty()) Text("No individual grants. Access may come from groups.", style = MaterialTheme.typography.bodySmall)
@@ -204,7 +204,7 @@ internal fun ScopeAccessPage(session: AdministrationSession, nav: AdminNavigatio
                 RowSummary(session.personRow(row), "admin.scopeRole.${row.id}")
                 if (manage) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TextButton(onClick = { push(AdminRoute.ScopeGrant(scopeId, type, id, current.revision)) }, modifier = Modifier.testTag("admin.scopeRole.change.$id")) { Text("Change role") }
-                    TextButton(onClick = { pending = row }, modifier = Modifier.testTag("admin.scopeRole.revoke.$id")) { Text("Revoke role grants") }
+                    TextButton(destructive = true, onClick = { pending = row }, modifier = Modifier.testTag("admin.scopeRole.revoke.$id")) { Text("Revoke role grants") }
                 }
             }
             if (current.grants.isEmpty()) Text("No scope role grants", style = MaterialTheme.typography.bodySmall)

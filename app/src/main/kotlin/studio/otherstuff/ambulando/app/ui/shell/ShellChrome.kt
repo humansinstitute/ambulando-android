@@ -120,10 +120,10 @@ private fun SectionButton(title: String, icon: ImageVector, active: Boolean, tag
             .testTag(tag).padding(horizontal = 2.dp, vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center,
     ) {
-        Icon(icon, null, tint = if (active) amb.primary else amb.mutedForeground, modifier = Modifier.size(24.dp).testTag("$tag.icon"))
+        Icon(icon, null, tint = if (active) amb.foreground else amb.mutedForeground, modifier = Modifier.size(24.dp).testTag("$tag.icon"))
         Text(title, modifier = Modifier.testTag("$tag.label"), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
             fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-            color = if (active) amb.primary else amb.mutedForeground)
+            color = if (active) amb.foreground else amb.mutedForeground)
     }
 }
 
@@ -131,8 +131,8 @@ private fun SectionButton(title: String, icon: ImageVector, active: Boolean, tag
 @Composable
 fun WorkspaceAvatar(label: String, size: androidx.compose.ui.unit.Dp = 26.dp) {
     val amb = Amb.colors
-    Box(Modifier.size(size).background(amb.primary, RoundedCornerShape(size * 0.25f)), contentAlignment = Alignment.Center) {
-        Text(label.trim().firstOrNull()?.uppercase() ?: "A", color = amb.primaryForeground, fontWeight = FontWeight.SemiBold, fontSize = with(androidx.compose.ui.platform.LocalDensity.current) { (size * 0.5f).toSp() })
+    Box(Modifier.size(size).background(amb.monogram, RoundedCornerShape(size * 0.25f)), contentAlignment = Alignment.Center) {
+        Text(label.trim().firstOrNull()?.uppercase() ?: "A", color = amb.monogramForeground, fontWeight = FontWeight.SemiBold, fontSize = with(androidx.compose.ui.platform.LocalDensity.current) { (size * 0.5f).toSp() })
     }
 }
 
@@ -200,8 +200,8 @@ private fun describe(scope: String?, channel: String?): String = when {
 fun InitialsAvatar(name: String, size: androidx.compose.ui.unit.Dp, container: androidx.compose.ui.graphics.Color? = null, content: androidx.compose.ui.graphics.Color? = null) {
     val amb = Amb.colors
     val initials = studio.otherstuff.ambulando.core.profiles.PersonInitials.of(name)
-    Box(Modifier.size(size).background(container ?: amb.primary, CircleShape), contentAlignment = Alignment.Center) {
-        Text(initials, color = content ?: amb.primaryForeground, fontSize = with(androidx.compose.ui.platform.LocalDensity.current) { (size * 0.4f).toSp() }, fontWeight = FontWeight.SemiBold)
+    Box(Modifier.size(size).background(container ?: amb.monogram, CircleShape), contentAlignment = Alignment.Center) {
+        Text(initials, color = content ?: amb.monogramForeground, fontSize = with(androidx.compose.ui.platform.LocalDensity.current) { (size * 0.4f).toSp() }, fontWeight = FontWeight.SemiBold)
     }
 }
 

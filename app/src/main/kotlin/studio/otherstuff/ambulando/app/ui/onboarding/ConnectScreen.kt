@@ -111,7 +111,7 @@ fun ConnectScreen(
         Spacer(Modifier.height(32.dp))
         BrandHeader(npub?.let { "Signed in as ${shortNpub(it)}" })
         Column(Modifier.ambCard(amb), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(if (family) "Connect to your family" else "Connect your nStack", style = EditorialStyle, color = amb.primary)
+            Text(if (family) "Connect to your family" else "Connect your nStack", style = EditorialStyle, color = amb.foreground)
             Text(
                 if (family) "Enter the connection address your family gave you. We will check which family chats you can join." else "Paste workspace QR text or enter the HTTPS address of your Tower. Ambulando reads its public service descriptor first, then lists the " +
                     "workspaces your identity can access.",

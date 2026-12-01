@@ -14,6 +14,8 @@ import androidx.compose.ui.unit.dp
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
+import studio.otherstuff.ambulando.app.ui.theme.TextButton
+import studio.otherstuff.ambulando.app.ui.theme.IconButton
 import androidx.compose.runtime.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -79,7 +81,7 @@ import java.util.UUID
         val author = row.authorNpub(members)
         Column(Modifier.padding(start = if (reply) 14.dp else 0.dp, top = if (reply) 6.dp else 0.dp).testTag("doc.comment.${row.id}"), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             val quote = row.raw.obj("metadata")?.let { studio.otherstuff.ambulando.core.docs.DocumentAnchor.fromMetadata(it) }?.quote
-            if (quote != null) Text("“" + quote.take(160) + "”", fontSize = studio.otherstuff.ambulando.app.ui.theme.AmbType.footnote, color = amb.primary, maxLines = 4,
+            if (quote != null) Text("“" + quote.take(160) + "”", fontSize = studio.otherstuff.ambulando.app.ui.theme.AmbType.footnote, color = amb.primaryText, maxLines = 4,
                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.testTag("doc.comment.quote"))
             studio.otherstuff.ambulando.app.ui.work.CommentRow(row, studio.otherstuff.ambulando.app.ui.work.personFor(people, author, c.signerNpub, names), actions)
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -91,7 +93,7 @@ import java.util.UUID
         }
     }
     Column(Modifier.fillMaxWidth().padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("Comments", fontSize = studio.otherstuff.ambulando.app.ui.theme.AmbType.body, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold, color = amb.primary)
+        Text("Comments", fontSize = studio.otherstuff.ambulando.app.ui.theme.AmbType.body, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold, color = amb.primaryText)
         if (roots.isEmpty() && pending.isEmpty()) Text("No comments yet.", fontSize = studio.otherstuff.ambulando.app.ui.theme.AmbType.footnote, color = amb.mutedForeground)
         roots.forEach { root ->
             Column(Modifier.fillMaxWidth().background(amb.muted, androidx.compose.foundation.shape.RoundedCornerShape(8.dp)).padding(10.dp)) {

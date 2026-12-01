@@ -3,7 +3,7 @@ package studio.otherstuff.ambulando.app
 import androidx.activity.compose.BackHandler
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import studio.otherstuff.ambulando.app.ui.theme.TextButton
 import androidx.compose.runtime.*
 import studio.otherstuff.ambulando.app.ui.nav.LocalAppServices
 import studio.otherstuff.ambulando.app.ui.nav.WorkRoute

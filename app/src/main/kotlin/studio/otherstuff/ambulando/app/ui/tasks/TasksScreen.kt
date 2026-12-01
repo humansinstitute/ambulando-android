@@ -34,7 +34,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import studio.otherstuff.ambulando.app.ui.theme.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -186,7 +186,7 @@ private fun TaskBoard(snapshot: TasksSnapshot, scope: ScreenScope, intents: Task
                     .testTag("board.${state.wire}"),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text("${state.label} · ${rows.size}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = amb.primary)
+                Text("${state.label} · ${rows.size}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = amb.foreground)
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     rows.forEach { row ->
                         var menu by remember(row.id) { mutableStateOf(false) }

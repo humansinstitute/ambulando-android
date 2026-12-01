@@ -6,6 +6,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
+import studio.otherstuff.ambulando.app.ui.theme.TextButton
+import studio.otherstuff.ambulando.app.ui.theme.IconButton
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.Icons
@@ -540,7 +542,7 @@ internal suspend fun routeThreadReference(kind: String, id: String, state: Threa
                 } catch (e: Exception) { state.failure = "Tab kept open: ${e.message}" }
                 finally { state.busy = false }
             } }, enabled = !state.busy && tab.open) { Text("Close view") }
-            if (tab.attached) TextButton(onClick = { state.removeMember?.invoke(tab) }, enabled = !state.busy, modifier = Modifier.testTag("thread.artefacts.remove.${tab.id}")) { Text(if (target.threadId == null) "Remove selection" else "Remove from thread") }
+            if (tab.attached) TextButton(destructive = true, onClick = { state.removeMember?.invoke(tab) }, enabled = !state.busy, modifier = Modifier.testTag("thread.artefacts.remove.${tab.id}")) { Text(if (target.threadId == null) "Remove selection" else "Remove from thread") }
             else TextButton(onClick = { state.open(tab.kind, tab.id, tab.title) }, enabled = !state.busy) { Text("Add back to thread") }
         } } } } }
     }, confirmButton = { TextButton(onClick = { state.listing = false; state.browsing = true }) { Text("+ Browse") } }, dismissButton = { TextButton(onClick = { state.listing = false }) { Text("Done") } })

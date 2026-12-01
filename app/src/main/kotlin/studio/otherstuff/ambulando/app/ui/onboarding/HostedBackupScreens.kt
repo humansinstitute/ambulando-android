@@ -12,7 +12,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import studio.otherstuff.ambulando.app.ui.theme.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -78,7 +78,7 @@ internal fun HostedBackupCard(backup: HostedBackupController, run: (suspend () -
     Column(Modifier.ambCard(amb).fillMaxWidth().testTag("backup.card"), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(
             if (s.stage == HostedBackupStage.CONFIRMED) "Identity backup saved" else "Back up your new identity",
-            style = EditorialStyle, color = amb.primary, modifier = Modifier.semantics { heading() },
+            style = EditorialStyle, color = amb.foreground, modifier = Modifier.semantics { heading() },
         )
         if (s.stage == HostedBackupStage.CONFIRMED) {
             Notice(NoticeTone.SUCCESS, "Your encrypted backup is saved on this NStack as ${s.username} and was checked: it opens with your password and belongs to this identity.",

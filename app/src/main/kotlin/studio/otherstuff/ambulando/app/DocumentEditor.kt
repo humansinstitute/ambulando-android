@@ -18,6 +18,8 @@ import androidx.compose.foundation.rememberScrollState
 import studio.otherstuff.ambulando.core.chat.*
 import studio.otherstuff.ambulando.app.media.readBounded
 import androidx.compose.material3.*
+import studio.otherstuff.ambulando.app.ui.theme.TextButton
+import studio.otherstuff.ambulando.app.ui.theme.IconButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -444,7 +446,7 @@ internal data class FormatState(
     val amb = studio.otherstuff.ambulando.app.ui.theme.Amb.colors
     Box(Modifier.defaultMinSize(44.dp, 44.dp).clickable(enabled = enabled, role = androidx.compose.ui.semantics.Role.Button, onClick = onClick)
         .semantics { contentDescription = label; selected = on }.testTag(tag), contentAlignment = androidx.compose.ui.Alignment.Center) {
-        Box(Modifier.size(30.dp, 28.dp).background(if (on) amb.primary else androidx.compose.ui.graphics.Color.Transparent, androidx.compose.foundation.shape.RoundedCornerShape(6.dp)), contentAlignment = androidx.compose.ui.Alignment.Center) {
+        Box(Modifier.size(30.dp, 28.dp).background(if (on) amb.primaryButton else androidx.compose.ui.graphics.Color.Transparent, androidx.compose.foundation.shape.RoundedCornerShape(6.dp)), contentAlignment = androidx.compose.ui.Alignment.Center) {
             Icon(icon, null, Modifier.size(20.dp), tint = when { !enabled -> amb.mutedForeground.copy(alpha = 0.5f); on -> amb.primaryForeground; else -> amb.foreground })
         }
     }

@@ -15,6 +15,8 @@ import studio.otherstuff.ambulando.app.ui.theme.NoticeTone
 import studio.otherstuff.ambulando.app.ui.theme.Notice
 import studio.otherstuff.ambulando.app.ui.work.EmptyNote
 import androidx.compose.material3.*
+import studio.otherstuff.ambulando.app.ui.theme.TextButton
+import studio.otherstuff.ambulando.app.ui.theme.IconButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext

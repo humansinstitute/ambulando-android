@@ -26,7 +26,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import studio.otherstuff.ambulando.app.ui.theme.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -141,7 +141,7 @@ fun MentionLookahead(candidates: List<MentionCandidate>, onPick: (Mention) -> Un
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Box(Modifier.widthIn(min = 40.dp).background(amb.muted, RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 3.dp), contentAlignment = Alignment.Center) {
-                        Text(candidate.badge ?: candidate.mention.type.badge(), fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = amb.primary, maxLines = 1)
+                        Text(candidate.badge ?: candidate.mention.type.badge(), fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = amb.primaryText, maxLines = 1)
                     }
                     Column(Modifier.weight(1f)) {
                         Text(candidate.mention.label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -198,7 +198,7 @@ fun ComposerControls(enabled: Boolean, onPick: () -> Unit, onPaste: () -> Unit, 
 fun SendButton(enabled: Boolean, onSend: () -> Unit) {
     val amb = Amb.colors
     IconButton(onClick = onSend, enabled = enabled, modifier = Modifier.size(48.dp).testTag("chat.send")) {
-        Box(Modifier.size(30.dp).background(if (enabled) amb.primary else amb.border, CircleShape), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(30.dp).background(if (enabled) amb.primaryButton else amb.border, CircleShape), contentAlignment = Alignment.Center) {
             Icon(Icons.Filled.ArrowUpward, "Send", tint = if (enabled) amb.primaryForeground else amb.card, modifier = Modifier.size(18.dp))
         }
     }

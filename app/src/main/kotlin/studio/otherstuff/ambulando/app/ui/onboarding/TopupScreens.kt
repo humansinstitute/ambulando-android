@@ -21,10 +21,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import studio.otherstuff.ambulando.app.ui.theme.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import studio.otherstuff.ambulando.app.ui.theme.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -112,7 +112,7 @@ internal fun TopupScreen(controller: TopupController, launch: (suspend () -> Uni
         local?.let { Notice(NoticeTone.INFO, it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }.testTag("topup.local")) }
         if (s.unreadable) return@Column
         Column(Modifier.ambCard(Amb.colors).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("Add credit to your hosted account", style = EditorialStyle, color = Amb.colors.primary, modifier = Modifier.semantics { heading() })
+            Text("Add credit to your hosted account", style = EditorialStyle, color = Amb.colors.foreground, modifier = Modifier.semantics { heading() })
             Text(
                 "This only adds credit. It does not create a workspace, use an invitation or start any agent. Credit counts only when NStack itself confirms the payment; coming back from the payment page or opening a wallet does not add it.",
                 style = MaterialTheme.typography.bodyMedium, color = Amb.colors.mutedForeground, modifier = Modifier.testTag("topup.explain"),
@@ -152,7 +152,7 @@ internal fun TopupScreen(controller: TopupController, launch: (suspend () -> Uni
             if (s.busy) CircularProgressIndicator()
         }
         Column(Modifier.ambCard(Amb.colors).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Credited by NStack", style = EditorialStyle, color = Amb.colors.primary, modifier = Modifier.semantics { heading() })
+            Text("Credited by NStack", style = EditorialStyle, color = Amb.colors.foreground, modifier = Modifier.semantics { heading() })
             val credited = s.topups?.credited.orEmpty()
             if (credited.isEmpty()) Text("Nothing has been credited by a top-up yet.", style = MaterialTheme.typography.bodyMedium, color = Amb.colors.mutedForeground, modifier = Modifier.testTag("topup.none"))
             credited.forEach { Text("${OnboardingFunding.label(it.amountCents)} · ${it.settledAt?.take(10) ?: ""}", Modifier.testTag("topup.credited"), style = MaterialTheme.typography.bodyMedium) }

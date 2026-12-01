@@ -1,5 +1,6 @@
 package studio.otherstuff.ambulando.app
 
+import studio.otherstuff.ambulando.app.ui.theme.GeistMono
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -10,6 +11,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
+import studio.otherstuff.ambulando.app.ui.theme.Button
+import studio.otherstuff.ambulando.app.ui.theme.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -45,7 +48,7 @@ import studio.otherstuff.ambulando.core.transport.MessageAttachment
                 val meta = listOfNotNull(sizeBytes?.let { TextAttachments.formatSize(it) }, lines?.let { if (it == 1) "1 line" else "$it lines" }).joinToString(" · ")
                 if (meta.isNotEmpty()) Text(meta, style = MaterialTheme.typography.labelSmall)
             }
-            if (!preview.isNullOrEmpty()) Text(preview, fontFamily = FontFamily.Monospace, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.testTag("$tag.preview"))
+            if (!preview.isNullOrEmpty()) Text(preview, fontFamily = GeistMono, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.testTag("$tag.preview"))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(status.orEmpty(), style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f))
                 if (onOpen != null) TextButton(onClick = onOpen, modifier = Modifier.testTag("$tag.open")) { Text("Open") }
@@ -160,7 +163,7 @@ import studio.otherstuff.ambulando.core.transport.MessageAttachment
 @Composable private fun ChunkViewer(doc: ChunkedText, modifier: Modifier) {
     LazyColumn(modifier.testTag("text.viewer")) {
         itemsIndexed(doc.chunks, key = { index, _ -> index }) { _, chunk ->
-            Text(chunk, fontFamily = FontFamily.Monospace, fontSize = 13.sp, lineHeight = 18.sp)
+            Text(chunk, fontFamily = GeistMono, fontSize = 13.sp, lineHeight = 18.sp)
         }
     }
 }
@@ -263,7 +266,7 @@ internal class ChunkPageEdit(private val doc: ChunkedText, private val page: Int
             LaunchedEffect(Unit) { if (wantsFocus) focus.requestFocus() }
             OutlinedTextField(
                 field, { value -> field = edit.apply(value, field) },
-                textStyle = androidx.compose.ui.text.TextStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp),
+                textStyle = androidx.compose.ui.text.TextStyle(fontFamily = GeistMono, fontSize = 13.sp),
                 modifier = Modifier.fillMaxWidth().weight(1f).testTag("text.editor").focusRequester(focus).onFocusChanged { if (it.isFocused) wantsFocus = true },
             )
         }

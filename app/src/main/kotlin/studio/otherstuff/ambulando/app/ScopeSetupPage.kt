@@ -1,5 +1,6 @@
 package studio.otherstuff.ambulando.app
 
+import studio.otherstuff.ambulando.app.ui.theme.Amb
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -13,7 +14,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import studio.otherstuff.ambulando.app.ui.theme.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -128,7 +129,7 @@ internal fun ScopeSetupPage(model: AppModel, back: () -> Unit) {
         Text("You receive scope management. Use Permissions to grant scope roles and channel access.", style = MaterialTheme.typography.bodySmall)
         if (working) LinearProgressIndicator(Modifier.fillMaxWidth())
         status?.let { (text, failed) ->
-            Text(text, color = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary, modifier = Modifier.testTag(if (failed) "admin.scopeSetup.failed" else "admin.scopeSetup.status"))
+            Text(text, color = if (failed) MaterialTheme.colorScheme.error else Amb.colors.primaryText, modifier = Modifier.testTag(if (failed) "admin.scopeSetup.failed" else "admin.scopeSetup.status"))
             if (failed) Text("Your entries and progress are kept.", style = MaterialTheme.typography.bodySmall)
         }
     }

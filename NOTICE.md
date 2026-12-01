@@ -24,6 +24,7 @@ or colour was redrawn, and non-pixel PNG metadata was removed.
   driver (Apache 2.0; SQLite itself is public domain), and Bouncy Castle 1.86 (Bouncy Castle Licence,
   https://www.bouncycastle.org/licence.html), used for the NIP-44 ChaCha20 stream primitive.
 
+- Geist and Geist Mono typefaces (`app/src/main/res/font`), (c) The Geist Project Authors, SIL Open Font License 1.1 (`app/src/main/assets/notices/GEIST_OFL.txt`). Used for interface text; the fonts are not modified.
 - UnifiedPush Android connector 3.3.5 and Google Tink cryptography (Apache 2.0), used for local RFC8291 Web Push decryption. No Firebase or Play Services SDK is bundled. Upstream: https://codeberg.org/UnifiedPush/android-connector and https://github.com/tink-crypto/tink-java .
 
 ## Garmin companion integration

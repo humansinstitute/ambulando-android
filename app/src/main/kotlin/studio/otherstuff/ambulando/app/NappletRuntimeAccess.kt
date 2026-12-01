@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
+import studio.otherstuff.ambulando.app.ui.theme.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -67,7 +68,7 @@ import studio.otherstuff.ambulando.core.surfaces.*
         Text("Removal",style=MaterialTheme.typography.titleMedium)
         Text("Keep data retains collections and history for reinstall. Delete data removes this app's collection payloads and history only when you own every collection. Source Files and their histories are preserved.")
         TextButton(enabled=!busy,onClick={removal=false},modifier=Modifier.testTag("runtime.removeKeep")) {Text("Remove and keep data")}
-        TextButton(enabled=!busy,onClick={removal=true},modifier=Modifier.testTag("runtime.removeDelete")) {Text("Remove and delete data")}
+        TextButton(destructive = true, enabled=!busy,onClick={removal=true},modifier=Modifier.testTag("runtime.removeDelete")) {Text("Remove and delete data")}
         error?.let {Text(it)}
         TextButton(enabled=!busy,onClick=onChanged) {Text("Back to app")}
     }

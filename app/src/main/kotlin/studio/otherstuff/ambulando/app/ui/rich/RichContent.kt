@@ -1,5 +1,6 @@
 package studio.otherstuff.ambulando.app.ui.rich
 
+import studio.otherstuff.ambulando.app.ui.theme.GeistMono
 import android.content.ClipData
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -73,9 +74,9 @@ private data class CodePalette(val background: Color, val foreground: Color, val
 
 @Composable
 private fun codePalette(): CodePalette = if (Amb.colors == studio.otherstuff.ambulando.app.ui.theme.AmbDark) {
-    CodePalette(Color(0xFF111D29), Color(0xFFE8EEF2), Color(0xFF223442), Color(0xFFB3C2C9))
+    CodePalette(Color(0xFF191A1B), Color(0xFFF7F8F8), Color(0xFF232326), Color(0xFFA3A8B0))
 } else {
-    CodePalette(Color(0xFFF1F5F3), Color(0xFF16354B), Color(0xFFE5EDE8), Color(0xFF52645C))
+    CodePalette(Color(0xFFF0F0F2), Color(0xFF1B1C1F), Color(0xFFE9E9ED), Color(0xFF5B5E65))
 }
 
 /** Callbacks the renderer needs from its screen. */
@@ -222,7 +223,7 @@ private fun CodeBlock(language: String, text: String) {
                 .padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(language.ifEmpty { "code" }.lowercase(), color = palette.muted, style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold), modifier = Modifier.weight(1f))
+            Text(language.ifEmpty { "code" }.lowercase(), color = palette.muted, style = MaterialTheme.typography.labelSmall.copy(fontFamily = GeistMono, fontWeight = FontWeight.SemiBold), modifier = Modifier.weight(1f))
             Row(
                 Modifier.clickable {
                     scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("code", text))) }
@@ -235,7 +236,7 @@ private fun CodeBlock(language: String, text: String) {
             }
         }
         Box(Modifier.horizontalScroll(rememberScrollState())) {
-            Text(text, color = palette.foreground, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+            Text(text, color = palette.foreground, style = MaterialTheme.typography.bodySmall.copy(fontFamily = GeistMono),
                 softWrap = false, modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp).testTag("rich.code.text"))
         }
     }
@@ -286,7 +287,7 @@ fun RichImage(source: String, alt: String, actions: RichActions) {
             horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(Icons.Outlined.Image, contentDescription = null, tint = amb.primary, modifier = Modifier.size(16.dp))
-            Text(if (alt.isEmpty()) "Web image (not loaded)" else "$alt — web image (not loaded)", color = amb.primary, style = MaterialTheme.typography.bodySmall, maxLines = 2)
+            Text(if (alt.isEmpty()) "Web image (not loaded)" else "$alt — web image (not loaded)", color = amb.primaryText, style = MaterialTheme.typography.bodySmall, maxLines = 2)
         }
         else -> ImageNotice(if (alt.isEmpty()) "Image unavailable" else "Image: $alt", "image.error")
     }
@@ -314,7 +315,7 @@ object InlineText {
             var style = SpanStyle(
                 fontWeight = if (run.bold) FontWeight.Bold else null,
                 fontStyle = if (run.italic) FontStyle.Italic else null,
-                fontFamily = if (run.code) FontFamily.Monospace else null,
+                fontFamily = if (run.code) GeistMono else null,
                 background = if (run.code) amb.muted else Color.Unspecified,
                 textDecoration = listOfNotNull(
                     TextDecoration.LineThrough.takeIf { run.strike },
@@ -326,7 +327,7 @@ object InlineText {
             when {
                 run.mention -> {
                     val person = kind == null || kind == "person" || kind == "agent"
-                    style = style.merge(SpanStyle(color = if (person) amb.primary else amb.info, background = amb.accent, fontWeight = FontWeight.Bold))
+                    style = style.merge(SpanStyle(color = if (person) amb.primaryText else amb.info, background = amb.accent, fontWeight = FontWeight.Bold))
                     if (kind != null && id != null) {
                         withLink(LinkAnnotation.Clickable("mention:$kind:$id", TextLinkStyles(style)) { actions.openMention(kind, id) }) { append(run.text) }
                     } else withStyle(style) { append(run.text) }
@@ -350,7 +351,7 @@ object InlineText {
                     style = style.merge(SpanStyle(color = amb.link, textDecoration = linkDecoration(style)))
                     withLink(LinkAnnotation.Clickable(url, TextLinkStyles(style)) { actions.openUrl(url) }) { append(run.text) }
                 }
-                run.`object` -> withStyle(style.merge(SpanStyle(color = amb.primary, background = amb.accent))) { append(run.text) }
+                run.`object` -> withStyle(style.merge(SpanStyle(color = amb.primaryText, background = amb.accent))) { append(run.text) }
                 else -> withStyle(style) { append(run.text) }
             }
         }

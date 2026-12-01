@@ -12,6 +12,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
+import studio.otherstuff.ambulando.app.ui.theme.Button
+import studio.otherstuff.ambulando.app.ui.theme.OutlinedButton
+import studio.otherstuff.ambulando.app.ui.theme.TextButton
+import studio.otherstuff.ambulando.app.ui.theme.IconButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -125,7 +129,7 @@ import java.util.UUID
 
 @Composable private fun StatusPill(status: GoalStatus) {
     Text(
-        if (status == GoalStatus.COMPLETED) "Completed" else "Archived", fontSize = AmbType.caption2, color = Amb.colors.primary,
+        if (status == GoalStatus.COMPLETED) "Completed" else "Archived", fontSize = AmbType.caption2, color = Amb.colors.primaryText,
         modifier = Modifier.background(Amb.colors.accent, RoundedCornerShape(20.dp)).padding(horizontal = 8.dp, vertical = 2.dp).testTag("goal.status"),
     )
 }
@@ -416,7 +420,7 @@ private fun openLink(services: studio.otherstuff.ambulando.app.ui.nav.AppService
         val dotColor = if (cp.reached) Amb.colors.primary else Amb.colors.border
         Box(
             Modifier.padding(top = 3.dp).size(22.dp)
-                .then(if (cp.reached) Modifier.background(Amb.colors.primary, CircleShape) else Modifier.border(if (next) 6.dp else 1.5.dp, if (next) Amb.colors.primary else dotColor, CircleShape))
+                .then(if (cp.reached) Modifier.background(Amb.colors.primaryButton, CircleShape) else Modifier.border(if (next) 6.dp else 1.5.dp, if (next) Amb.colors.primary else dotColor, CircleShape))
                 .clickable(enabled = !readOnly, onClick = onToggle)
                 .semantics { contentDescription = if (cp.reached) "Reached. Tap to mark not reached" else "Not reached. Tap to mark reached" }.testTag("goal.reach"),
             contentAlignment = Alignment.Center,
@@ -425,12 +429,12 @@ private fun openLink(services: studio.otherstuff.ambulando.app.ui.nav.AppService
             GoalFormat.short(cp.date)?.let { Text(it, fontSize = AmbType.caption, color = Amb.colors.mutedForeground) }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(cp.title, fontSize = AmbType.body, fontWeight = FontWeight.Medium, color = Amb.colors.foreground, modifier = Modifier.testTag("goal.checkpoint.title"))
-                if (next) Text("Next", fontSize = AmbType.caption2, color = Amb.colors.primary, modifier = Modifier.padding(start = 8.dp).background(Amb.colors.accent, RoundedCornerShape(20.dp)).padding(horizontal = 8.dp, vertical = 2.dp))
+                if (next) Text("Next", fontSize = AmbType.caption2, color = Amb.colors.primaryText, modifier = Modifier.padding(start = 8.dp).background(Amb.colors.accent, RoundedCornerShape(20.dp)).padding(horizontal = 8.dp, vertical = 2.dp))
             }
             cp.description?.let { Text(it, fontSize = AmbType.footnote, color = Amb.colors.mutedForeground) }
         }
         if (!readOnly) Box {
-            IconButton(onClick = { menu = true }, modifier = Modifier.size(36.dp).testTag("goal.checkpoint.menu")) { Icon(Icons.Outlined.MoreVert, "Checkpoint options") }
+            IconButton(onClick = { menu = true }, modifier = Modifier.size(Amb.touchTarget).testTag("goal.checkpoint.menu")) { Icon(Icons.Outlined.MoreVert, "Checkpoint options") }
             DropdownMenu(menu, { menu = false }) {
                 DropdownMenuItem(text = { Text("Edit") }, onClick = { menu = false; onEdit() }, modifier = Modifier.testTag("goal.checkpoint.edit"))
                 DropdownMenuItem(text = { Text("Move up") }, enabled = !first, onClick = { menu = false; onUp() }, modifier = Modifier.testTag("goal.checkpoint.up"))
@@ -461,7 +465,7 @@ private fun openLink(services: studio.otherstuff.ambulando.app.ui.nav.AppService
                     val sub = listOfNotNull(r.location, r.detail, if (r.automatic) "From goal discussion" else null).joinToString(" · ").ifEmpty { if (r.available) null else "Removed, restricted or not synced yet" }
                     sub?.let { Text(it, fontSize = AmbType.caption, color = Amb.colors.mutedForeground) }
                 }
-                if (!readOnly && !r.automatic) IconButton(onClick = { onUnlink(r) }, modifier = Modifier.size(40.dp).testTag("goal.unlink")) { Icon(Icons.Outlined.LinkOff, "Remove link to ${r.title ?: "this item"}") }
+                if (!readOnly && !r.automatic) IconButton(onClick = { onUnlink(r) }, modifier = Modifier.size(Amb.touchTarget).testTag("goal.unlink")) { Icon(Icons.Outlined.LinkOff, "Remove link to ${r.title ?: "this item"}") }
             }
         }
         if (type != GoalLinkType.FILE) HorizontalDivider(color = Amb.colors.border)

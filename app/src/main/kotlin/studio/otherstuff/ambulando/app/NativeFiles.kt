@@ -18,6 +18,8 @@ import studio.otherstuff.ambulando.app.ui.work.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
+import studio.otherstuff.ambulando.app.ui.theme.IconButton
+import studio.otherstuff.ambulando.app.ui.theme.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -119,14 +121,14 @@ import java.util.UUID
             if (shownFolders.isNotEmpty()) item(key = "folders-gap") { Spacer(Modifier.height(12.dp)) }
             groupedSection(null, shownFolders, key = { "folder:${it.id}" }) { item, first, last ->
                 GroupedRow(first, last, onClick = { folder = item.id }, chevron = true, tag = "files.folder") {
-                    Icon(Icons.Outlined.Folder, null, Modifier.size(22.dp), tint = Amb.colors.primary)
+                    Icon(Icons.Outlined.Folder, null, Modifier.size(22.dp), tint = Amb.colors.mutedForeground)
                     Text(item.title, fontSize = AmbType.body, color = Amb.colors.foreground)
                 }
             }
             byChannel.entries.sortedBy { channelNames[it.key] ?: "" }.forEach { (channelId, files) ->
                 groupedSection("#" + (channelNames[channelId] ?: "channel"), files, key = { it.id }) { file, first, last ->
                     GroupedRow(first, last, onClick = { services.open(studio.otherstuff.ambulando.app.ui.nav.WorkRoute.File(w.id, file.id)) }, chevron = true, tag = "files.row") {
-                        Icon(fileIcon(file.contentType), null, Modifier.size(22.dp), tint = Amb.colors.primary)
+                        Icon(fileIcon(file.contentType), null, Modifier.size(22.dp), tint = Amb.colors.mutedForeground)
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(file.displayName, fontSize = AmbType.subheadline, color = Amb.colors.foreground, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             val caption = listOf(byteLabel(file.sizeBytes), studio.otherstuff.ambulando.app.ui.chat.ChatTime.label(file.updatedAt)).filter { it.isNotBlank() }.joinToString(" · ")
@@ -198,7 +200,7 @@ internal fun fileIcon(contentType: String?): androidx.compose.ui.graphics.vector
     }
     GroupedSurface(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 12.dp)) {
         GroupedRow(first = true, last = false) {
-            Icon(fileIcon(file.contentType), null, Modifier.size(34.dp), tint = amb.primary)
+            Icon(fileIcon(file.contentType), null, Modifier.size(34.dp), tint = amb.mutedForeground)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(file.displayName, fontSize = AmbType.body, fontWeight = FontWeight.SemiBold, color = amb.foreground)
                 val caption = listOfNotNull(file.contentType, byteLabel(file.sizeBytes).takeIf { it.isNotBlank() }).joinToString(" · ")
@@ -214,7 +216,7 @@ internal fun fileIcon(contentType: String?): androidx.compose.ui.graphics.vector
         GroupedRow(first = true, last = true, onClick = save.start,
             enabled = !disabled && !save.busy && (local != null || services.unlocked), tag = "files.save") {
             Icon(Icons.Outlined.Download, null, Modifier.size(20.dp), tint = amb.primary)
-            Text(if (save.busy) "Saving…" else "Save to Files", color = amb.primary)
+            Text(if (save.busy) "Saving…" else "Save to Files", color = amb.primaryText)
         }
         save.message?.let { GroupedFooter(it) }
         Spacer(Modifier.height(12.dp))
@@ -229,17 +231,17 @@ internal fun fileIcon(contentType: String?): androidx.compose.ui.graphics.vector
                 }
             }, enabled = !disabled && !downloading && services.unlocked, tag = "files.download") {
                 if (downloading) { androidx.compose.material3.CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp); Text("Downloading…", color = amb.mutedForeground) }
-                else { Icon(Icons.Outlined.Download, null, Modifier.size(20.dp), tint = amb.primary); Text("Download", color = amb.primary) }
+                else { Icon(Icons.Outlined.Download, null, Modifier.size(20.dp), tint = amb.primary); Text("Download", color = amb.primaryText) }
             }
         } else {
             GroupedRow(first = true, last = false, onClick = { onPreview(local!!, attachmentMimeType(file.displayName, file.contentType)) }, tag = "files.preview") {
-                Icon(Icons.Outlined.Visibility, null, Modifier.size(20.dp), tint = amb.primary); Text("Preview", color = amb.primary)
+                Icon(Icons.Outlined.Visibility, null, Modifier.size(20.dp), tint = amb.primary); Text("Preview", color = amb.primaryText)
             }
             GroupedRow(first = false, last = true, onClick = {
                 val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", local!!)
                 val send = Intent(Intent.ACTION_SEND).setType(attachmentMimeType(file.displayName, file.contentType)).putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 context.startActivity(Intent.createChooser(send, "Share ${file.displayName}"))
-            }, tag = "files.share") { Icon(Icons.Outlined.Share, null, Modifier.size(20.dp), tint = amb.primary); Text("Share", color = amb.primary) }
+            }, tag = "files.share") { Icon(Icons.Outlined.Share, null, Modifier.size(20.dp), tint = amb.primary); Text("Share", color = amb.primaryText) }
         }
         if (local == null && !services.unlocked) GroupedFooter("Unlock to download.")
         failure?.let { GroupedFooter(it, color = amb.destructive) }

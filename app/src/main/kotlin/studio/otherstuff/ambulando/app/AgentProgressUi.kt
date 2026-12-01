@@ -65,7 +65,7 @@ internal class AgentProgressDisclosure {
             }
             if (expanded) {
                 Column(Modifier.padding(start = 20.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    if (activity.historyBefore != null) Text("Earlier updates", fontSize = AmbType.caption, color = amb.primary,
+                    if (activity.historyBefore != null) Text("Earlier updates", fontSize = AmbType.caption, color = amb.primaryText,
                         modifier = Modifier.clickable(role = Role.Button, onClick = loadEarlier).padding(vertical = 4.dp))
                     history.forEach { entry ->
                         Text(entry.body, fontSize = AmbType.caption, color = if (live) amb.foreground else amb.mutedForeground,

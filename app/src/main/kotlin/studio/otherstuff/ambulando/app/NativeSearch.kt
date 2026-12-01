@@ -1,9 +1,11 @@
 package studio.otherstuff.ambulando.app
 
+import studio.otherstuff.ambulando.app.ui.theme.Amb
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
+import studio.otherstuff.ambulando.app.ui.theme.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -61,7 +63,7 @@ import studio.otherstuff.ambulando.core.store.*
                 }; done()
             }) { Column(Modifier.fillMaxWidth()) {
                 Text(hit.title, maxLines = 1); if (hit.snippet.isNotBlank()) Text(hit.snippet, style = MaterialTheme.typography.bodySmall, maxLines = 2)
-                place(hit)?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, maxLines = 1) }
+                place(hit)?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = Amb.colors.primaryText, maxLines = 1) }
                 if (hit.accessRemoved) Text("No longer available to you")
             } } }
         } }
