@@ -285,22 +285,35 @@ suspend fun StoreWriter.upsertFolders(workspaceId: String, channelId: String, re
  * Stores Tower's view states. A newer local read position (marked on this device, not yet confirmed) is kept. With
  * `complete`, view states Tower no longer returns are removed (inbox bookkeeping, not record content).
  */
-suspend fun StoreWriter.upsertViewStates(workspaceId: String, records: List<ViewStateRecord>, complete: Boolean = false): Int = write {
+suspend fun StoreWriter.upsertViewStates(
+    workspaceId: String, records: List<ViewStateRecord>, complete: Boolean = false, authoritative: Boolean = false,
+): Int = write {
     val rows = records.filter { it.workspaceId == workspaceId }
     var changed = 0
+    // Tower's inbox state replaces ours only when it is newer. A write's own reply or a conflict's current state
+    // (`authoritative`) also replaces an equal version, which is how an optimistic local change is confirmed.
+    val take = "(excluded.inbox_version IS NOT NULL AND excluded.inbox_version ${if (authoritative) ">=" else ">"} COALESCE(view_states.inbox_version, -1))"
     db.prepare(
         """INSERT INTO view_states(workspace_id, resource_type, resource_id, scope_id, channel_id, activity_version, viewed_activity_version,
-                                   attention_activity_version, row_version, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)
+                                   attention_activity_version, row_version, updated_at, inbox_version, inbox_dismissed_activity_version,
+                                   inbox_unread_activity_version, inbox_dismissed, inbox_local) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,0)
            ON CONFLICT(workspace_id, resource_type, resource_id) DO UPDATE SET scope_id=excluded.scope_id, channel_id=excluded.channel_id,
              activity_version=MAX(view_states.activity_version, excluded.activity_version),
              viewed_activity_version=MAX(view_states.viewed_activity_version, excluded.viewed_activity_version),
-             attention_activity_version=excluded.attention_activity_version, row_version=excluded.row_version, updated_at=excluded.updated_at
+             attention_activity_version=excluded.attention_activity_version, row_version=excluded.row_version, updated_at=excluded.updated_at,
+             inbox_dismissed_activity_version=CASE WHEN $take THEN excluded.inbox_dismissed_activity_version ELSE view_states.inbox_dismissed_activity_version END,
+             inbox_unread_activity_version=CASE WHEN $take THEN excluded.inbox_unread_activity_version ELSE view_states.inbox_unread_activity_version END,
+             inbox_dismissed=CASE WHEN $take THEN excluded.inbox_dismissed ELSE view_states.inbox_dismissed END,
+             inbox_local=CASE WHEN $take THEN 0 ELSE view_states.inbox_local END,
+             inbox_version=CASE WHEN $take THEN excluded.inbox_version ELSE view_states.inbox_version END
            WHERE excluded.row_version <> view_states.row_version OR excluded.activity_version <> view_states.activity_version
              OR excluded.viewed_activity_version > view_states.viewed_activity_version
-             OR excluded.attention_activity_version IS NOT view_states.attention_activity_version""",
+             OR excluded.attention_activity_version IS NOT view_states.attention_activity_version
+             OR $take""",
     ).use { s ->
         for (r in rows) changed += s.run(workspaceId, r.resourceType.wire, r.resourceId, r.scopeId, r.channelId, r.activityVersion,
-            r.viewedActivityVersion, r.attentionActivityVersion, r.rowVersion, r.updatedAt)
+            r.viewedActivityVersion, r.attentionActivityVersion, r.rowVersion, r.updatedAt, r.inboxVersion, r.inboxDismissedActivityVersion,
+            r.inboxUnreadActivityVersion, if (r.inboxDismissed) 1 else 0)
     }
     if (complete) {
         val keep = rows.mapTo(HashSet()) { it.id }
@@ -312,6 +325,54 @@ suspend fun StoreWriter.upsertViewStates(workspaceId: String, records: List<View
     }
     if (changed > 0) emit(StoreTable.VIEW_STATES, workspaceId)
     changed
+}
+
+/** What the viewer did to a card's personal inbox state; applied locally at once, then sent to Tower. */
+sealed class InboxChange {
+    /** Done with this card: dismiss it through the activity version it showed. */
+    data class Dismiss(val throughActivityVersion: Long) : InboxChange()
+    /** Bring back a card dismissed a moment ago, without changing whether it is read (Undo). */
+    data object Restore : InboxChange()
+    /** Mark unread: Tower also clears any dismissal in the same step. */
+    data object MarkUnread : InboxChange()
+}
+
+/**
+ * Applies an inbox change on this device before Tower confirms it. The compare-and-set version moves on by one, as
+ * Tower's does, and the row stays "local" until Tower's reply or a newer state replaces it.
+ */
+suspend fun StoreWriter.applyInboxLocally(workspaceId: String, type: ViewStateRecord.ResourceType, id: String, change: InboxChange) = write {
+    val sets = when (change) {
+        is InboxChange.Dismiss -> "inbox_dismissed = 1, inbox_dismissed_activity_version = MAX(COALESCE(inbox_dismissed_activity_version, 0), ${change.throughActivityVersion})"
+        InboxChange.Restore -> "inbox_dismissed = 0, inbox_dismissed_activity_version = NULL"
+        InboxChange.MarkUnread -> "inbox_dismissed = 0, inbox_dismissed_activity_version = NULL, inbox_unread_activity_version = activity_version"
+    }
+    val touched = db.run(
+        "UPDATE view_states SET $sets, inbox_version = inbox_version + 1, inbox_local = 1 WHERE workspace_id = ? AND resource_type = ? AND resource_id = ? AND inbox_version IS NOT NULL",
+        workspaceId, type.wire, id,
+    )
+    if (touched > 0) emit(StoreTable.VIEW_STATES, workspaceId)
+}
+
+/**
+ * A read on this device ends a "marked unread" (Tower clears it on any view write at or after its version) and is kept
+ * ahead of the next refresh.
+ */
+suspend fun StoreWriter.clearInboxUnreadLocally(workspaceId: String, resources: List<ViewedResource>) = write {
+    db.prepare(
+        """UPDATE view_states SET inbox_unread_activity_version = NULL
+           WHERE workspace_id = ? AND resource_type = ? AND resource_id = ? AND inbox_version IS NOT NULL AND inbox_unread_activity_version IS NOT NULL""",
+    ).use { s -> for (r in resources) s.run(workspaceId, r.type.wire, r.id) }
+    emit(StoreTable.VIEW_STATES, workspaceId)
+}
+
+/** Drops an optimistic inbox change Tower refused, so the next refresh shows Tower's state. */
+suspend fun StoreWriter.revertInboxLocally(workspaceId: String, type: ViewStateRecord.ResourceType, id: String) = write {
+    val touched = db.run(
+        "UPDATE view_states SET inbox_version = -1, inbox_local = 0 WHERE workspace_id = ? AND resource_type = ? AND resource_id = ? AND inbox_local = 1",
+        workspaceId, type.wire, id,
+    )
+    if (touched > 0) emit(StoreTable.VIEW_STATES, workspaceId)
 }
 
 /** A resource read on this device: its type, id and the activity version seen. */
@@ -514,13 +575,16 @@ suspend fun StoreReader.folders(workspaceId: String, channelId: String): List<Fo
 suspend fun StoreReader.viewStates(workspaceId: String): List<ViewStateRecord> = read { viewStateRows(workspaceId) }
 
 private fun SqlConnection.viewStateRows(workspaceId: String, type: ViewStateRecord.ResourceType? = null, id: String? = null): List<ViewStateRecord> = query(
-    """SELECT resource_type, resource_id, scope_id, channel_id, activity_version, viewed_activity_version, attention_activity_version, row_version, updated_at
+    """SELECT resource_type, resource_id, scope_id, channel_id, activity_version, viewed_activity_version, attention_activity_version, row_version, updated_at,
+              inbox_version, inbox_dismissed_activity_version, inbox_unread_activity_version, inbox_dismissed, inbox_local
        FROM view_states WHERE workspace_id = ? ${if (type != null) "AND resource_type = ? AND resource_id = ?" else ""} ORDER BY updated_at DESC""",
     *if (type == null) arrayOf(workspaceId) else arrayOf(workspaceId, type.wire, requireNotNull(id)),
 ) {
     val type = ViewStateRecord.ResourceType.from(it.text(0)) ?: return@query null
     ViewStateRecord(workspaceId, type, it.text(1)!!, it.text(2), it.text(3), it.long(4), it.long(5), if (it.isNull(6)) null else it.long(6),
-        it.long(7), it.text(8)!!)
+        it.long(7), it.text(8)!!,
+        inboxVersion = if (it.isNull(9)) null else it.long(9), inboxDismissedActivityVersion = if (it.isNull(10)) null else it.long(10),
+        inboxUnreadActivityVersion = if (it.isNull(11)) null else it.long(11), inboxDismissed = it.bool(12), inboxLocal = it.bool(13))
 }.filterNotNull()
 
 suspend fun StoreReader.viewState(workspaceId: String, type: ViewStateRecord.ResourceType, id: String): ViewStateRecord? =

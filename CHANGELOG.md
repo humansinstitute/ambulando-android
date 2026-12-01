@@ -1,3 +1,18 @@
+## 0.9.92 (120)
+
+- Deck's Inbox and Home's Latest updates now show the same cards from the latest five days. Home follows the whole workspace; Deck follows the scope or channel you picked.
+- Every card says where it comes from (Thread, Task, Document or File, then the channel) and what changed. A channel you cannot see shows a neutral label.
+- A new Activity card in Deck keeps the full history, 50 at a time.
+- Done and Mark unread on a card, for you only: Done hides the update from your Home and Deck, never changes the task or anyone else's inbox, and can be undone or restored from Dismissed. New activity brings a dismissed update back. These appear once your Tower supports them.
+
+## 0.9.91 (119)
+
+- Faster under sync: an open conversation no longer re-reads when other channels, tasks, docs or read state change, and Docs, Files, the task tree, people names and navigation re-read only for their own records. Deletions, access loss and inherited thread history still refresh them at once.
+- Home and the Chat list stop reading while another section is in front, and read fresh when you return.
+- Reactions and queued edits on screen are read once per conversation instead of once per message.
+- Messages keep their parsed text and layout while you type or new data arrives; images scrolled back into view do not decode again.
+- Returning to a conversation shows its messages straight away, at the same reading position and with the draft kept; nothing is kept in memory after lock or a workspace switch, or after a deletion or access loss.
+
 ## 0.9.90 (118)
 
 - Tag the nominated chief of staff from your own message menu using the current workspace assignment and profile name.

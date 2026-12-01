@@ -320,7 +320,11 @@ class SampleWorkTower(
     val fileCount: Int get() = synchronized(lock) { state.count("files") }
     fun files(): List<JsonObject> = synchronized(lock) { state.rows("files").mapNotNull { json(it) } }
 
-    fun seedViewState(type: String, resource: String, scope: String?, channel: String?, activity: Int, viewed: Int, attention: Int? = null) = mutate {
+    /**
+     * `inbox` adds the viewer's personal inbox state (Tower capability `pg_resource_inbox_state`); without it the row is
+     * what an older Tower serves, so a client must offer no Done or Mark unread for it.
+     */
+    fun seedViewState(type: String, resource: String, scope: String?, channel: String?, activity: Int, viewed: Int, attention: Int? = null, inbox: Boolean = false) = mutate {
         val row: Row = linkedMapOf(
             "workspace_id" to workspaceId, "viewer_actor_id" to "sample", "resource_type" to type, "resource_id" to resource, "scope_id" to scope,
             "channel_id" to channel, "activity_version" to activity.toLong(), "viewed_activity_version" to viewed.toLong(), "unread" to (activity > viewed),
@@ -331,8 +335,45 @@ class SampleWorkTower(
             row["attention_activity_version"] = attention.toLong()
             row["attention_unread"] = attention > viewed
         }
+        if (inbox) {
+            row["inbox_version"] = 0L; row["inbox_dismissed_activity_version"] = null; row["inbox_unread_activity_version"] = null
+            refreshInbox(row)
+        }
         state.put("view_states", "$type:$resource", row)
     }
+
+    /** New activity on a resource (what another person doing something does to the viewer's counters). */
+    fun bumpActivity(type: String, resource: String, activity: Int, attention: Int? = null) = mutate {
+        val row = state.row("view_states", "$type:$resource") ?: return@mutate
+        row["activity_version"] = activity.toLong()
+        val viewed = row["viewed_activity_version"].asInt() ?: 0
+        row["unread"] = activity > viewed
+        if (attention != null) { row["attention_activity_version"] = attention.toLong(); row["attention_unread"] = attention > viewed }
+        refreshInbox(row)
+        state.put("view_states", "$type:$resource", row)
+    }
+
+    /** Tower's derived inbox fields: hidden while nothing newer than the dismissal has happened; unread while attention or an override stands. */
+    private fun refreshInbox(row: Row) {
+        if (row["inbox_version"] == null) return
+        val through = row["inbox_dismissed_activity_version"].asInt()
+        val current = row["attention_activity_version"].asInt() ?: row["activity_version"].asInt() ?: 0
+        row["inbox_dismissed"] = through != null && current <= through
+        row["inbox_unread"] = row["attention_unread"] == true || row["inbox_unread_activity_version"] != null
+    }
+
+    /** A view write at or after the override's version ends it, and moves the inbox version on. */
+    private fun clearInboxOverride(row: Row) {
+        if (row["inbox_version"] == null) return
+        val override = row["inbox_unread_activity_version"].asInt()
+        if (override != null && (row["viewed_activity_version"].asInt() ?: 0) >= override) {
+            row["inbox_unread_activity_version"] = null
+            row["inbox_version"] = ((row["inbox_version"].asInt() ?: 0) + 1).toLong()
+        }
+        refreshInbox(row)
+    }
+
+    fun viewStates(): List<JsonObject> = synchronized(lock) { state.rows("view_states").onEach { refreshInbox(it) }.mapNotNull { json(it) } }
 
     fun viewState(type: String, resource: String): JsonObject? = synchronized(lock) { json(state.row("view_states", "$type:$resource")) }
 
@@ -769,7 +810,35 @@ class SampleWorkTower(
             }
 
             method == "GET" && n == 1 && head == "resource-view-states" ->
-                indexPage(state.rows("view_states").sortedBy { it["resource_id"] as? String ?: "" }, "states", url, mapOf("baseline_created" to false))
+                indexPage(state.rows("view_states").onEach { refreshInbox(it) }.sortedBy { it["resource_id"] as? String ?: "" }, "states", url, mapOf("baseline_created" to false))
+            method == "PUT" && n == 4 && head == "resource-view-states" && p[3] == "inbox" -> {
+                val key = "${p[1]}:${p[2]}"
+                val row = state.row("view_states", key) ?: return errorReply(404, "resource_not_found")
+                if (row["inbox_version"] == null) return errorReply(404, "inbox_state_not_supported")
+                val expected = o["expected_inbox_version"].asInt() ?: return errorReply(400, "validation_error")
+                if (expected < 0) return errorReply(400, "validation_error")
+                val hasDismissal = o.containsKey("dismissed_activity_version")
+                val dismissal = o["dismissed_activity_version"].asInt()
+                val unread = o["unread"] as? Boolean
+                val viewedBody = o["viewed_activity_version"].asInt()
+                if (unread == true && (dismissal != null || viewedBody != null)) return errorReply(400, "validation_error")
+                if (unread == false && viewedBody == null) return errorReply(400, "validation_error")
+                if (expected != (row["inbox_version"].asInt() ?: 0)) { refreshInbox(row); return errorReply(409, "inbox_version_conflict", linkedMapOf("state" to row)) }
+                val activity = row["activity_version"].asInt() ?: 0
+                if (dismissal != null && dismissal > activity) return errorReply(409, "activity_version_ahead")
+                if (hasDismissal) row["inbox_dismissed_activity_version"] = dismissal?.let { maxOf(it, row["inbox_dismissed_activity_version"].asInt() ?: 0).toLong() }
+                if (unread == true) { row["inbox_dismissed_activity_version"] = null; row["inbox_unread_activity_version"] = activity.toLong() }
+                if (viewedBody != null) {
+                    if (viewedBody > activity) return errorReply(409, "activity_version_ahead")
+                    row["viewed_activity_version"] = maxOf(viewedBody, row["viewed_activity_version"].asInt() ?: 0).toLong()
+                    row["unread"] = activity > (row["viewed_activity_version"].asInt() ?: 0)
+                }
+                row["inbox_version"] = ((row["inbox_version"].asInt() ?: 0) + 1).toLong()
+                if (viewedBody != null) clearInboxOverride(row) else refreshInbox(row)
+                row["updated_at"] = now()
+                state.put("view_states", key, row)
+                200 to linkedMapOf("state" to row, "changed" to true)
+            }
             method == "PUT" && n == 3 && head == "resource-view-states" -> {
                 val key = "${p[1]}:${p[2]}"
                 val row = state.row("view_states", key) ?: return errorReply(404, "resource_not_found")
@@ -782,6 +851,7 @@ class SampleWorkTower(
                 row["unread"] = activity > viewed
                 row["attention_activity_version"].asInt()?.let { row["attention_unread"] = it > viewed }
                 row["row_version"] = ((row["row_version"].asInt() ?: 1) + 1).toLong()
+                clearInboxOverride(row)
                 state.put("view_states", key, row)
                 200 to linkedMapOf("state" to row, "changed" to true)
             }
@@ -795,6 +865,7 @@ class SampleWorkTower(
                     row["unread"] = false
                     row["attention_unread"] = false
                     row["row_version"] = ((row["row_version"].asInt() ?: 1) + 1).toLong()
+                    clearInboxOverride(row)
                     state.put("view_states", key, row)
                     states.add(row)
                 }

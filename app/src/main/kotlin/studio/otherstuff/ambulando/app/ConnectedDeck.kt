@@ -36,11 +36,8 @@ import studio.otherstuff.ambulando.core.transport.ViewStateRecord
             }
         }
         override fun refreshInbox(context: WorkContext) { model.refresh() }
-        override fun markRead(resources: List<ViewStateRecord>) {
-            resources.chunked(500).forEach { batch -> model.submit(WriteIntent(WriteKind.VIEW_MARK, null, buildJsonObject {
-                put("resources", JsonArray(batch.map { row -> buildJsonObject { put("resource_type", row.resourceType.wire); put("resource_id", row.resourceId); put("viewed_activity_version", row.activityVersion) } }))
-            })) }
-        }
+        override fun markRead(resources: List<ViewStateRecord>) = model.markViewed(resources)
+        override fun changeInbox(state: ViewStateRecord, change: InboxChange) = model.changeInbox(state, change)
         override fun markDone(taskId: String) { model.submit(WriteIntent(WriteKind.TASK_STATE, taskId, buildJsonObject { put("state", "done") })) }
         override fun openInChat(channelId: String, threadId: String?) {
             services.open(threadId?.let { WorkRoute.Thread(w.id, channelId, it) }
@@ -79,4 +76,32 @@ import studio.otherstuff.ambulando.core.transport.ViewStateRecord
             DeckNewThread(model.store, opened, current, navigation, close, onRetry = { id -> model.act { model.outbox.retry(id, c) } }, onCreated = { channelId, threadId -> intents.openInChat(channelId, threadId) },
                 composer = { channelId, onEnqueued -> ConnectedChat(model, null, ComposeOnly(channelId, onEnqueued)) })
         })
+}
+
+/** Marks records read (Deck and Home share it): shown read at once, then the viewed positions are written in batches of up to 500. */
+internal fun AppModel.markViewed(resources: List<ViewStateRecord>) {
+    resources.chunked(500).forEach { batch -> submit(WriteIntent(WriteKind.VIEW_MARK, null, buildJsonObject {
+        put("resources", JsonArray(batch.map { row -> buildJsonObject { put("resource_type", row.resourceType.wire); put("resource_id", row.resourceId); put("viewed_activity_version", row.activityVersion) } }))
+    })) }
+    val seen = resources.map { ViewedResource(it.resourceType, it.resourceId, it.activityVersion) }
+    val id = workspace?.id ?: return
+    act { store.writer.markViewedLocally(id, seen); store.writer.clearInboxUnreadLocally(id, seen) }
+}
+
+/**
+ * Done, Undo or Mark unread on a card: shown at once, then one compare-and-set write against the inbox version the card
+ * showed. Without Tower's inbox state (an older Tower) nothing is changed, so a control can never act on nothing.
+ */
+internal fun AppModel.changeInbox(state: ViewStateRecord, change: InboxChange) {
+    val version = state.inboxVersion ?: return
+    val id = workspace?.id ?: return
+    val sent = submit(WriteIntent(WriteKind.INBOX_STATE, state.resourceId, buildJsonObject {
+        put("resource_type", state.resourceType.wire); put("resource_id", state.resourceId); put("expected_inbox_version", maxOf(0L, version))
+        when (change) {
+            is InboxChange.Dismiss -> put("dismissed_activity_version", change.throughActivityVersion)
+            InboxChange.Restore -> put("dismissed_activity_version", JsonNull)
+            InboxChange.MarkUnread -> put("unread", true)
+        }
+    }))
+    if (sent) act { store.writer.applyInboxLocally(id, state.resourceType, state.resourceId, change) }
 }

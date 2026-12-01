@@ -59,6 +59,14 @@ object Schema {
             "CREATE INDEX task_relationship_children ON task_relationship_members(workspace_id, child_id)",
         )),
         Migration(9, conversationIndex()),
+        Migration(11, listOf(
+            // The viewer's personal Home/Deck inbox state (dismissed through a version, version-bound unread override).
+            "ALTER TABLE view_states ADD COLUMN inbox_version INTEGER",
+            "ALTER TABLE view_states ADD COLUMN inbox_dismissed_activity_version INTEGER",
+            "ALTER TABLE view_states ADD COLUMN inbox_unread_activity_version INTEGER",
+            "ALTER TABLE view_states ADD COLUMN inbox_dismissed INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE view_states ADD COLUMN inbox_local INTEGER NOT NULL DEFAULT 0",
+        )),
         Migration(8, listOf(
             """CREATE TABLE thread_message_members(workspace_id TEXT NOT NULL, thread_id TEXT NOT NULL,
               message_id TEXT NOT NULL, PRIMARY KEY(workspace_id, thread_id, message_id))""",

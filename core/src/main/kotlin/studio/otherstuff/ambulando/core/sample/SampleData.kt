@@ -23,6 +23,15 @@ import java.util.zip.Deflater
  * prefix, every person is fictional (their npubs are repeated-byte placeholders, not keys anyone holds) and every host is
  * under `.invalid`. Labels say "sample" so screens visibly show sample data.
  */
+/**
+ * "Now" for the synthetic sample workspace, whose records are dated 2026-10-24 and earlier. The five-day Deck and Home
+ * window counts back from this instead of the device clock while sample data is shown, so the sample always has recent
+ * activity. Sample data is debug-only.
+ */
+object SampleClock {
+    val NOW_MILLIS: Long = java.time.Instant.parse("2026-10-25T00:00:00Z").toEpochMilli()
+}
+
 object SampleIds {
     const val STUDIO = "5a000000-0000-4000-8000-000000000001"
     const val LAB = "5a000000-0000-4000-8000-000000000002"

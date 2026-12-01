@@ -276,6 +276,20 @@ data class ViewStateRecord(
     val attentionActivityVersion: Long? = null,
     val rowVersion: Long = 1,
     val updatedAt: String,
+    /**
+     * The viewer's personal Home/Deck inbox state (Tower capability `pg_resource_inbox_state`); null from a Tower without
+     * it, which is also how the client knows not to offer Done or Mark unread. It is the compare-and-set token of
+     * `PUT .../inbox`, separate from the monotonic viewed cursor.
+     */
+    val inboxVersion: Long? = null,
+    /** The activity version the viewer dismissed the card through; null when never dismissed or restored. */
+    val inboxDismissedActivityVersion: Long? = null,
+    /** The version-bound "mark unread" override; null once a later read clears it. */
+    val inboxUnreadActivityVersion: Long? = null,
+    /** Tower's verdict: the card is hidden from Home and Deck (never from Activity, chat badges or notifications). */
+    val inboxDismissed: Boolean = false,
+    /** True while this device holds an optimistic inbox change Tower has not confirmed yet. */
+    val inboxLocal: Boolean = false,
 ) {
     enum class ResourceType(val wire: String) {
         TASK("task"), DOCUMENT("document"), THREAD("thread");
@@ -289,6 +303,15 @@ data class ViewStateRecord(
     val unread: Boolean get() = activityVersion > viewedActivityVersion
     val needsAttention: Boolean get() = (attentionActivityVersion ?: 0) > viewedActivityVersion
 
+    /** Home and Deck can offer Done and Mark unread for this resource. */
+    val supportsInbox: Boolean get() = inboxVersion != null
+
+    /**
+     * Unread as Home and Deck show it: new activity since the last read, or marked unread by the viewer. The override stands
+     * until a read clears it (Tower nulls `inbox_unread_activity_version` then), so a read position alone never hides it.
+     */
+    val inboxUnread: Boolean get() = unread || inboxUnreadActivityVersion != null
+
     companion object {
         fun parse(raw: JsonObject): ViewStateRecord {
             val w = lowerUUID(raw.string("workspace_id"))
@@ -301,6 +324,10 @@ data class ViewStateRecord(
                 viewedActivityVersion = flexibleLong(raw["viewed_activity_version"]) ?: 0,
                 attentionActivityVersion = flexibleLong(raw["attention_activity_version"]),
                 rowVersion = flexibleLong(raw["row_version"]) ?: 0, updatedAt = raw.string("updated_at") ?: "",
+                inboxVersion = flexibleLong(raw["inbox_version"]),
+                inboxDismissedActivityVersion = flexibleLong(raw["inbox_dismissed_activity_version"]),
+                inboxUnreadActivityVersion = flexibleLong(raw["inbox_unread_activity_version"]),
+                inboxDismissed = raw.bool("inbox_dismissed") ?: false,
             )
         }
     }

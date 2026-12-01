@@ -82,6 +82,8 @@ class StoreClosedException : kotlinx.coroutines.CancellationException("The works
 class WriteTx internal constructor(val db: SqlConnection) {
     internal val keys = LinkedHashSet<ChangeKey>()
     fun emit(table: StoreTable, workspaceId: String? = null) { keys.add(ChangeKey(table, workspaceId)) }
+    /** A change confined to one channel's rows (messages or threads); see [ChangeKey.channelId]. */
+    fun emitChannel(table: StoreTable, workspaceId: String, channelId: String) { keys.add(ChangeKey(table, workspaceId, channelId)) }
     fun emit(keys: Collection<ChangeKey>) { this.keys.addAll(keys) }
 }
 

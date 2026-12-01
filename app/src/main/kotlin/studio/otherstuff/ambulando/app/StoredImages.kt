@@ -19,10 +19,14 @@ import studio.otherstuff.ambulando.core.store.*
 import studio.otherstuff.ambulando.core.sync.*
 
 @Composable internal fun storedRichActions(model: AppModel, allowRead: Boolean = true, wiki: studio.otherstuff.ambulando.core.docs.WikiLinkController? = null): RichActions {
-    val services = LocalAppServices.current
+    val services by rememberUpdatedState(LocalAppServices.current)
     val scope = rememberCoroutineScope()
-    return RichActions(services.openMention, { url -> if (allowRead || !url.startsWith("storage://")) services.openUrl(url) }, { id, alt -> StoredImage(model, id, alt, allowRead) },
-        openWiki = wiki?.let { w -> { target -> scope.launch { w.activate(target) }; Unit } })
+    // One instance per screen and access state: a new one on every recomposition would make each rich text on screen
+    // rebuild its styled string and measure again (for example on every keystroke in the composer).
+    return remember(model, allowRead, wiki, scope) {
+        RichActions({ kind, id -> services.openMention(kind, id) }, { url -> if (allowRead || !url.startsWith("storage://")) services.openUrl(url) }, { id, alt -> StoredImage(model, id, alt, allowRead) },
+            openWiki = wiki?.let { w -> { target -> scope.launch { w.activate(target) }; Unit } })
+    }
 }
 
 @Composable internal fun StoredImage(model: AppModel, id: String, alt: String, allowRead: Boolean) {
@@ -39,16 +43,68 @@ import studio.otherstuff.ambulando.core.sync.*
     val w = model.workspace ?: return null
     val cache = remember(model.activeBoundaryId) { model.fileCache() }
     val local by remember(cache, w.id, id) { model.store.liveQuery({ it.workspaceId == w.id && it.table == StoreTable.FILES }) { cache.attachment(w.id, id) } }.collectAsState(null)
-    var bitmap by remember(cache, w.id, id) { mutableStateOf<ImageBitmap?>(null) }
-    LaunchedEffect(cache, w.id, id, allowRead, w.accessRemoved) { if (allowRead && !w.accessRemoved) model.sync.downloadAttachment(model.connection!!, w, id, cache) }
-    LaunchedEffect(cache, local, maxSide) { bitmap = local?.let { file -> withContext(Dispatchers.IO) {
-        val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        android.graphics.BitmapFactory.decodeFile(file.path, bounds)
-        var sample = 1
-        while (maxOf(bounds.outWidth, bounds.outHeight) / sample > maxSide) sample *= 2
-        android.graphics.BitmapFactory.decodeFile(file.path, android.graphics.BitmapFactory.Options().apply { inSampleSize = sample })?.asImageBitmap()
-    } } }
-    return bitmap
+    val readable = allowRead && !w.accessRemoved
+    val key = remember(cache, w.id, id, maxSide) { StoredBitmapCache.Key(cache, w.id, id, maxSide) }
+    // A row scrolled back into view draws its image at once instead of a placeholder and a second decode.
+    var bitmap by remember(key) { mutableStateOf(if (readable) StoredBitmapCache.get(key) else null) }
+    val readableNow by rememberUpdatedState(readable)
+    LaunchedEffect(cache, w.id, id, allowRead, w.accessRemoved) { if (readable) model.sync.downloadAttachment(model.connection!!, w, id, cache) }
+    // Restarts (cancelling an in-flight decode) whenever access, the file or the image changes; nothing is read when denied.
+    LaunchedEffect(key, local, readable) {
+        if (!readable) { bitmap = null; return@LaunchedEffect }
+        val file = local ?: return@LaunchedEffect // still looking for the file: a cached image stays
+        bitmap = StoredBitmapCache.load(key, { readableNow }) { withContext(Dispatchers.IO) { decodeSampled(file, maxSide) } }
+    }
+    return bitmap.takeIf { readable }
+}
+
+private fun decodeSampled(file: java.io.File, maxSide: Int): ImageBitmap? {
+    val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    android.graphics.BitmapFactory.decodeFile(file.path, bounds)
+    var sample = 1
+    while (maxOf(bounds.outWidth, bounds.outHeight) / sample > maxSide) sample *= 2
+    return android.graphics.BitmapFactory.decodeFile(file.path, android.graphics.BitmapFactory.Options().apply { inSampleSize = sample })?.asImageBitmap()
+}
+
+/**
+ * Decoded stored images of the workspace in front, bounded by bitmap bytes. A key holds its file cache instance by
+ * identity (weakly), so another cache, even one at the same address after collection, never matches. Lock and a
+ * workspace switch clear it and start a new epoch: a decode in flight across the clear is returned to nobody and not kept.
+ */
+internal object StoredBitmapCache {
+    class Key(owner: Any, val workspaceId: String, val objectId: String, val maxSide: Int) {
+        private val owner = java.lang.ref.WeakReference(owner)
+        private val ownerHash = System.identityHashCode(owner)
+        override fun equals(other: Any?): Boolean = other is Key && other.workspaceId == workspaceId && other.objectId == objectId &&
+            other.maxSide == maxSide && owner.get().let { it != null && it === other.owner.get() }
+        override fun hashCode(): Int = ((ownerHash * 31 + workspaceId.hashCode()) * 31 + objectId.hashCode()) * 31 + maxSide
+    }
+
+    private val maxBytes = (Runtime.getRuntime().maxMemory() / 8).coerceAtMost(64L * 1024 * 1024).toInt()
+    private val cache = object : android.util.LruCache<Key, ImageBitmap>(maxBytes) {
+        override fun sizeOf(key: Key, value: ImageBitmap): Int = value.width * value.height * 4
+    }
+    @Volatile private var epoch = 0L
+
+    fun get(key: Key): ImageBitmap? = cache.get(key)
+
+    /**
+     * The cached image or a fresh decode, if the image may still be read before and after decoding and no clear happened
+     * meanwhile; otherwise null, and nothing is kept.
+     */
+    suspend fun load(key: Key, readable: () -> Boolean, decode: suspend () -> ImageBitmap?): ImageBitmap? {
+        if (!readable()) return null
+        get(key)?.let { return it }
+        val started = epoch
+        val decoded = decode() ?: return null
+        synchronized(this) {
+            if (!readable() || epoch != started) return null
+            cache.put(key, decoded)
+        }
+        return decoded
+    }
+
+    fun clear() = synchronized(this) { epoch += 1; cache.evictAll() }
 }
 
 /** The full-screen overlay for one stored image, decoded at a higher resolution than the inline preview. */

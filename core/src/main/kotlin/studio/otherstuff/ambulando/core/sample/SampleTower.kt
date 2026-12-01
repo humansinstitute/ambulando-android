@@ -891,9 +891,9 @@ internal object SampleSeed {
         val markdown = "# Release board\n\nThe palette as it ships:\n\n![Palette board](storage://$image)\n\n| Step | Owner |\n| --- | --- |\n| Build | Orbit |\n| Review | Ana |\n"
         w.seedDoc(scope = a, channel = design, title = "Release board (Markdown)", body = markdown.toByteArray(), contentType = "text/markdown")
 
-        w.seedViewState("task", review, a, general, activity = 3, viewed = 1, attention = 3)
-        w.seedViewState("document", plan, a, general, activity = 2, viewed = 1)
-        w.seedViewState("thread", SampleIds.thread(39), a, general, activity = 4, viewed = 2)
+        w.seedViewState("task", review, a, general, activity = 3, viewed = 1, attention = 3, inbox = true)
+        w.seedViewState("document", plan, a, general, activity = 2, viewed = 1, inbox = true)
+        w.seedViewState("thread", SampleIds.thread(39), a, general, activity = 4, viewed = 2, inbox = true)
         w.markSeeded()
     }
 

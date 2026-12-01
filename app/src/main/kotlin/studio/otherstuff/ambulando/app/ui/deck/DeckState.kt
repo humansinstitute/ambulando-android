@@ -149,9 +149,12 @@ object DeckInbox {
 
     /**
      * Reads the Inbox for `context` from the store. `channelIds` are the context's channels (null for Home), which bound
-     * the conversation and agent activity reads.
+     * the conversation and agent activity reads. `windowed` limits the list to the latest five days (Deck and Home);
+     * Activity reads the full history.
      */
-    suspend fun load(store: LocalStore, workspaceId: String, viewerNpub: String?, context: WorkContext, channelIds: List<String>?): DeckInboxSnapshot =
+    suspend fun load(store: LocalStore, workspaceId: String, viewerNpub: String?, context: WorkContext, channelIds: List<String>?, windowed: Boolean = true,
+        now: Long = System.currentTimeMillis(),
+    ): DeckInboxSnapshot =
         coroutineScope {
             val r = store.reader
             val w = workspaceId
@@ -178,7 +181,11 @@ object DeckInbox {
                 files = fileRows.map {
                     DeckActivity.FileRow(it.id, it.scopeId, it.channelId, it.displayName, it.description, it.contentType, it.archived, it.createdAt, it.updatedAt)
                 },
-                viewStates = stateRows.map { DeckActivity.ViewStateRow(it.resourceType.wire, it.resourceId, it.unread) },
+                viewStates = stateRows.map {
+                    // Dismissed only while nothing newer has happened: new activity brings the card back even before Tower says so.
+                    DeckActivity.ViewStateRow(it.resourceType.wire, it.resourceId, it.inboxUnread,
+                        it.inboxDismissed && it.activityVersion <= (it.inboxDismissedActivityVersion ?: -1))
+                },
                 taskComments = taskComments.await(),
                 docComments = docComments.await(),
                 activities = activities.await(),
@@ -190,7 +197,7 @@ object DeckInbox {
             docRows.filter { it.accessRemoved }.forEach { removed.add("document:${it.id}") }
             fileRows.filter { it.accessRemoved }.forEach { removed.add("file:${it.id}") }
             val flaggedThreads = removedThreads.await()
-            val items = DeckActivity.inbox(sources, context)
+            val items = DeckActivity.inbox(sources, context, now, windowed)
             for (item in items) {
                 if (item.kind == DeckActivity.Kind.CHAT && (item.recordId in flaggedThreads || item.channelId in removedChannels)) removed.add(item.id)
             }

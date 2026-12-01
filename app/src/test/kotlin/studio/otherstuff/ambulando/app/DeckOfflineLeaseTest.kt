@@ -18,7 +18,7 @@ class DeckOfflineLeaseTest {
             "activity_id":"synthetic","visibility":"user_visible","sequence":1,"state":"working",
             "lease_expires_at":"2026-10-01T00:00:01Z"
         }""").jsonObject)
-        val item = DeckActivity.Item(DeckActivity.Kind.CHAT, thread, activity.channelId, null, "Synthetic", "", "", "", false, true, null, searchText = "")
+        val item = DeckActivity.Item(DeckActivity.Kind.CHAT, thread, activity.channelId, null, "Synthetic", "", "", "", false, false, true, null, searchText = "")
         val cached = DeckInboxSnapshot(items = listOf(item), activities = listOf(activity))
         val now = Instant.parse("2026-10-01T00:00:00Z").toEpochMilli()
         assertTrue(cached.itemsAt(now).single().isWorking)

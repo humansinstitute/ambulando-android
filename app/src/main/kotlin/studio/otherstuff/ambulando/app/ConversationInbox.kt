@@ -45,21 +45,20 @@ import studio.otherstuff.ambulando.core.store.*
     var filter by rememberSaveable(c.id, w.id) { mutableStateOf(ConversationFilter.ALL) }
     var composing by rememberSaveable(c.id, w.id) { mutableStateOf(false) }
     val parsed = remember(query) { ConversationQuery.parse(query) }
-    val rows by key(c.id, w.id, ids, query, filter) {
-        remember(store, c.id, w.id, ids, query, filter) { store.liveQuery({ it.workspaceId == w.id && it.table in ConversationInvalidation.rows }) {
-            store.reader.conversations(w.id, ids, c.signerNpub, query, filter)
-        } }.collectAsState(null)
+    // The Chat list stays composed behind other sections: its reads run only while Chat is in front.
+    val rows = rememberShownQuery(store, null, c.id, w.id, ids, query, filter, matches = { it.workspaceId == w.id && it.table in ConversationInvalidation.rows }) {
+        store.reader.conversations(w.id, ids, c.signerNpub, query, filter)
     }
-    val people by remember(store, c.id, w.id) { store.liveQuery({ it.workspaceId == w.id || it.table == StoreTable.PROFILES }) {
+    val people = rememberShownQuery(store, studio.otherstuff.ambulando.core.profiles.PeopleDirectory(), c.id, w.id, matches = ScreenInvalidation.people(w.id)) {
         store.reader.people(c.id, w.id)
-    } }.collectAsState(studio.otherstuff.ambulando.core.profiles.PeopleDirectory())
-    val profiles by remember(store, c.id, w.id) { store.liveQuery({ it.table == StoreTable.PROFILES }) {
+    }
+    val profiles = rememberShownQuery(store, emptyList(), c.id, matches = { it.table == StoreTable.PROFILES }) {
         store.reader.profiles(c.id)
-    } }.collectAsState(emptyList())
+    }
     var coverageDetails by remember { mutableStateOf(false) }
-    val coverage by remember(w.id, ids) { store.liveQuery({ it.workspaceId == w.id && it.table in ConversationInvalidation.coverage }) {
+    val coverage = rememberShownQuery(store, 0 to 0L, w.id, ids, matches = { it.workspaceId == w.id && it.table in ConversationInvalidation.coverage }) {
         ids.count { store.reader.channelSync(w.id, it)?.complete == true } to store.reader.cachedConversationMessageCount(w.id, ids)
-    } }.collectAsState(0 to 0L)
+    }
     val sync by model.engine.status.collectAsState()
     val historyKeys = ids.map { studio.otherstuff.ambulando.core.sync.WorkspaceSync.messagesKey(w.id, it) }
     val downloading = historyKeys.any { key -> (sync.running + sync.queued).any { it.endsWith(key) } }

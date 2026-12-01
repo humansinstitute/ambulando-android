@@ -121,6 +121,7 @@ val LocalRouteExit = staticCompositionLocalOf<(() -> Unit)?> { null }
 internal class EditorNavigationState {
     var owner by mutableStateOf<Any?>(null)
 }
+/** Whether this section is the one in front; hidden section roots stay composed, and their reads pause (see `rememberShownQuery`). */
 internal val LocalEditorActive = staticCompositionLocalOf { true }
 internal val LocalEditorNavigation = staticCompositionLocalOf<EditorNavigationState?> { null }
 

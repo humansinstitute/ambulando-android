@@ -14,6 +14,7 @@ import studio.otherstuff.ambulando.core.surfaces.AgentActivityRecord
 /** Deck's Inbox and Recent cards follow the web's overview projection. */
 class DeckActivityTests {
     private val otherChannel = Ids.channel3
+    private val NOW = java.time.Instant.parse("2026-10-25T00:00:00Z").toEpochMilli()
 
     private fun sources() = DeckActivity.Sources(
         channelScopes = mapOf(Ids.channel1 to Ids.scopeA, Ids.channel2 to Ids.scopeA, otherChannel to Ids.scopeB),
@@ -36,7 +37,7 @@ class DeckActivityTests {
     )
 
     @Test fun homeShowsEverythingNewestFirstWithTheWebsTaskRules() {
-        val items = DeckActivity.inbox(sources(), WorkContext.HOME)
+        val items = DeckActivity.inbox(sources(), WorkContext.HOME, NOW)
         assertEquals("done tasks only while unread, archived never; comments move a task up",
             listOf("chat:t2", "task:k-open", "chat:t1", "task:k-done-unread", "document:d1", "file:f1"), items.map { it.id })
         val task = items.first { it.recordId == "k-open" }
@@ -50,14 +51,54 @@ class DeckActivityTests {
         assertEquals("1 message", items.first { it.recordId == "t2" }.reason)
     }
 
+    @Test fun onlyTheLatestFiveDaysAreShownAndTheBoundaryIsExact() {
+        val edge = "2026-10-20T00:00:00.000Z"
+        val s = DeckActivity.Sources(
+            threads = listOf(
+                DeckActivity.ThreadActivity("in", Ids.channel1, true, "Inside", null, "x", edge, 1),
+                DeckActivity.ThreadActivity("out", Ids.channel1, true, "Outside", null, "x", "2026-10-19T23:59:59.999Z", 1),
+                DeckActivity.ThreadActivity("bad", Ids.channel1, true, "Unreadable", null, "x", "not a time", 1),
+            ),
+            channelScopes = mapOf(Ids.channel1 to Ids.scopeA),
+        )
+        assertEquals(setOf("in", "bad"), DeckActivity.inbox(s, WorkContext.HOME, NOW).map { it.recordId }.toSet())
+        assertEquals("a record updated again moves back inside the window", true, DeckActivity.withinWindow("2026-10-24T00:00:00.000Z", NOW))
+        assertEquals("equal activity times keep a stable id order", listOf("chat:a", "chat:b"), DeckActivity.inbox(DeckActivity.Sources(
+            threads = listOf("b", "a").map { DeckActivity.ThreadActivity(it, Ids.channel1, true, it, null, "x", edge, 1) },
+            channelScopes = mapOf(Ids.channel1 to Ids.scopeA)), WorkContext.HOME, NOW).map { it.id })
+    }
+
+    @Test fun fullHistoryKeepsWhatDeckHidesAndSourceLabelsNameTheChannel() {
+        val old = DeckActivity.ThreadActivity("old", Ids.channel1, true, "Old talk", null, "bye", "2026-01-01T00:00:00.000Z", 4)
+        val s = sources().copy(threads = sources().threads + old)
+        assertTrue(DeckActivity.inbox(s, WorkContext.HOME, NOW).none { it.recordId == "old" })
+        val all = DeckActivity.inbox(s, WorkContext.HOME, NOW, windowed = false)
+        assertEquals("old", all.last().recordId)
+        val labels = mapOf(Ids.channel1 to "launch")
+        assertEquals("Thread · #launch", DeckActivity.sourceLabel(all.first { it.recordId == "t1" }, labels))
+        assertEquals("Task · Review · Unavailable channel", DeckActivity.sourceLabel(all.first { it.recordId == "k-open" }, labels))
+        assertEquals("Document · #launch", DeckActivity.sourceLabel(all.first { it.recordId == "d1" }, labels))
+        assertEquals("ok", DeckActivity.updateLine(all.first { it.recordId == "t1" }))
+        assertEquals("2 recent comments", DeckActivity.updateLine(all.first { it.recordId == "k-open" }))
+        assertEquals("1 unresolved comment · Draft", DeckActivity.updateLine(all.first { it.recordId == "d1" }))
+    }
+
+    @Test fun dismissedCardsStayInTheFeedMarkedSoTheViewerCanRestoreThem() {
+        val s = sources().copy(viewStates = sources().viewStates + listOf(DeckActivity.ViewStateRow("thread", "t1", false, dismissed = true), DeckActivity.ViewStateRow("task", "k-open", true)))
+        val items = DeckActivity.inbox(s, WorkContext(Ids.scopeA), NOW)
+        assertEquals(listOf("t1"), items.filter { it.isDismissed }.map { it.recordId })
+        assertTrue("a dismissal changes nothing about the record or the other cards", items.first { it.recordId == "k-open" }.isUnread && !items.first { it.recordId == "k-open" }.isDismissed)
+        assertEquals("order is the same with or without a dismissal", DeckActivity.inbox(sources(), WorkContext(Ids.scopeA), NOW).map { it.id }, items.map { it.id })
+    }
+
     @Test fun scopeAndChannelNarrowTheFeed() {
-        val scoped = DeckActivity.inbox(sources(), WorkContext(Ids.scopeA))
+        val scoped = DeckActivity.inbox(sources(), WorkContext(Ids.scopeA), NOW)
         assertEquals("a record without a scope id uses its channel's scope", setOf("k-open", "t1", "k-done-unread", "d1"), scoped.map { it.recordId }.toSet())
-        assertEquals(listOf("k-open"), DeckActivity.inbox(sources(), WorkContext(Ids.scopeA, Ids.channel2)).map { it.recordId })
+        assertEquals(listOf("k-open"), DeckActivity.inbox(sources(), WorkContext(Ids.scopeA, Ids.channel2), NOW).map { it.recordId })
     }
 
     @Test fun typeTogglesAndSearchCombine() {
-        val items = DeckActivity.inbox(sources(), WorkContext.HOME)
+        val items = DeckActivity.inbox(sources(), WorkContext.HOME, NOW)
         assertEquals(listOf("k-open", "k-done-unread"), DeckActivity.filter(items, setOf(DeckActivity.Kind.TASK), "").map { it.recordId })
         assertEquals(listOf("t2"), DeckActivity.filter(items, DeckActivity.Kind.entries.toSet(), "  OPS   sync ").map { it.recordId })
         assertTrue("all types hidden shows nothing", DeckActivity.filter(items, emptySet(), "").isEmpty())

@@ -36,6 +36,8 @@ enum class WriteKind(val wire: String) {
     REACTION_ADD("reaction.add"),
     REACTION_REMOVE("reaction.remove"),
     VIEW_MARK("view.mark"),
+    /** The viewer's personal Home/Deck inbox state: dismiss, restore or mark unread (`PUT /resource-view-states/:type/:id/inbox`). */
+    INBOX_STATE("inbox.state"),
     FILE_UPLOAD("file.upload"),
     /** Pin or unpin a thread, task, document or channel for this viewer (`PUT /me/pins/:type/:id`). */
     PIN_SET("pin.set"),
@@ -112,6 +114,8 @@ data class WriteAcknowledgement(
     val reactions: List<ReactionRecord> = emptyList(),
     val removedReactionIds: List<String> = emptyList(),
     val viewStates: List<ViewStateRecord> = emptyList(),
+    /** The view states are Tower's answer to this very write (or its conflict), so they confirm an equal inbox version. */
+    val viewStatesAuthoritative: Boolean = false,
     val files: List<FileRecord> = emptyList(),
     val docs: List<DocRecord> = emptyList(),
     val pins: List<PinRecord> = emptyList(),
@@ -212,7 +216,7 @@ suspend fun StoreWriter.acknowledgeWrite(id: String, workspaceId: String, ack: W
     // Rows with their own upsert rules (comments, files, view states) use them after the retire commit.
     if (ack.comments.isNotEmpty()) upsertComments(workspaceId, ack.comments)
     if (ack.files.isNotEmpty()) upsertFiles(workspaceId, ack.files)
-    if (ack.viewStates.isNotEmpty()) upsertViewStates(workspaceId, ack.viewStates)
+    if (ack.viewStates.isNotEmpty()) upsertViewStates(workspaceId, ack.viewStates, authoritative = ack.viewStatesAuthoritative)
 }
 
 /** Removes a pending write (never one that is `SENDING`). */

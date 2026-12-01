@@ -24,6 +24,17 @@ import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Checklist
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Drafts
+import androidx.compose.material.icons.outlined.MoreHoriz
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import studio.otherstuff.ambulando.core.store.InboxChange
+import studio.otherstuff.ambulando.core.transport.ViewStateRecord
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.Icon
 import studio.otherstuff.ambulando.app.ui.theme.IconButton
@@ -66,16 +77,8 @@ internal fun deckKindToggleLabel(kind: DeckActivity.Kind): String = when (kind) 
     DeckActivity.Kind.DOCUMENT -> "Show documents"; DeckActivity.Kind.FILE -> "Show files"
 }
 
-/** The Inbox kicker: type, then the channel or task state (iOS `kicker`). */
-internal fun deckKicker(item: DeckActivity.Item, channelLabels: Map<String, String>): String {
-    val channel = item.channelId?.let { channelLabels[it] }?.let { "#$it" }
-    return when (item.kind) {
-        DeckActivity.Kind.CHAT -> listOfNotNull("Chat", channel).joinToString(" · ")
-        DeckActivity.Kind.TASK -> "Task · ${item.subtitle}"
-        DeckActivity.Kind.DOCUMENT -> "Document"
-        DeckActivity.Kind.FILE -> listOfNotNull("File", channel).joinToString(" · ")
-    }
-}
+/** The Inbox kicker: what the record is and where it lives (core `DeckActivity.sourceLabel`). */
+internal fun deckKicker(item: DeckActivity.Item, channelLabels: Map<String, String>): String = DeckActivity.sourceLabel(item, channelLabels)
 
 /** A card row tinted by its kind at 6%, with an accent edge while unread (iOS `DeckRowStyle`). */
 @Composable internal fun Modifier.tintedDeckRow(tint: Color?, unread: Boolean): Modifier {
@@ -89,15 +92,26 @@ internal fun deckKicker(item: DeckActivity.Item, channelLabels: Map<String, Stri
 /** One Inbox row (iOS `DeckInboxCard.row`): kind tile, kicker and time, title, one-line detail, and the row's own actions. */
 @Composable internal fun DeckInboxRow(
     item: DeckActivity.Item, channelLabels: Map<String, String>, removed: Boolean, canMarkRead: Boolean,
-    pin: (@Composable () -> Unit)?, onMarkDone: (() -> Unit)?, onMarkRead: (() -> Unit)?, onOpen: () -> Unit,
+    pin: (@Composable () -> Unit)?, onMarkDone: (() -> Unit)?, onMarkRead: (() -> Unit)?,
+    /** Done with this update: dismisses the card for this viewer only (null: this Tower cannot keep that, so no control). */
+    onDone: (() -> Unit)? = null,
+    /** Mark unread, which also brings back a dismissed card. */
+    onMarkUnread: (() -> Unit)? = null,
+    onOpen: () -> Unit,
 ) {
     val amb = Amb.colors
     val tint = deckKindTint(item.kind)
     val kicker = deckKicker(item, channelLabels)
     Row(Modifier.tintedDeckRow(tint, item.isUnread), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(
-            Modifier.weight(1f).testTag("deck.inbox.item").clickable(role = Role.Button, onClick = onOpen)
-                .semantics(mergeDescendants = true) { contentDescription = "$kicker: ${item.title}" + if (item.isUnread) ", unread" else "" },
+            Modifier.weight(1f).testTag(deckTag("item")).clickable(role = Role.Button, onClick = onOpen)
+                .semantics(mergeDescendants = true) {
+                    contentDescription = "$kicker: ${item.title}" + (if (item.isUnread) ", unread" else "") + (if (item.isDismissed) ", dismissed" else "")
+                    customActions = listOfNotNull(
+                        onDone?.let { CustomAccessibilityAction("Done with this update") { it(); true } },
+                        onMarkUnread?.let { CustomAccessibilityAction("Mark unread") { it(); true } },
+                    )
+                },
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Box(Modifier.size(28.dp).background(tint.copy(alpha = 0.12f), RoundedCornerShape(7.dp)), contentAlignment = Alignment.Center) {
@@ -105,11 +119,11 @@ internal fun deckKicker(item: DeckActivity.Item, channelLabels: Map<String, Stri
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(kicker, Modifier.weight(1f), fontSize = AmbType.caption, fontWeight = FontWeight.SemiBold, color = tint, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(kicker, Modifier.weight(1f), fontSize = AmbType.caption, fontWeight = FontWeight.SemiBold, color = tint, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     Text(ChatTime.label(item.activityAt), fontSize = AmbType.caption2, color = amb.mutedForeground, maxLines = 1)
                 }
                 Text(item.title, fontSize = AmbType.subheadline, fontWeight = if (item.isUnread) FontWeight.SemiBold else FontWeight.Normal, color = amb.foreground, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Text(if (item.kind == DeckActivity.Kind.CHAT) item.subtitle else item.reason, fontSize = AmbType.caption, color = amb.mutedForeground, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(DeckActivity.updateLine(item), fontSize = AmbType.caption, color = amb.mutedForeground, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (item.isWorking) Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Outlined.AutoAwesome, null, Modifier.size(12.dp), tint = amb.primary)
                     Text("Agent working", fontSize = AmbType.caption2, color = amb.primaryText)
@@ -119,11 +133,23 @@ internal fun deckKicker(item: DeckActivity.Item, channelLabels: Map<String, Stri
         }
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             pin?.invoke()
-            if (onMarkDone != null) IconButton(onClick = onMarkDone, modifier = Modifier.size(Amb.touchTarget).testTag("deck.inbox.done")) {
-                Icon(Icons.Outlined.CheckBox, "Mark done", Modifier.size(20.dp), tint = amb.success)
+            if (onMarkDone != null) IconButton(onClick = onMarkDone, modifier = Modifier.size(Amb.touchTarget).testTag(deckTag("done"))) {
+                Icon(Icons.Outlined.CheckBox, "Mark task done", Modifier.size(20.dp), tint = amb.success)
             }
-            if (onMarkRead != null) IconButton(onClick = onMarkRead, modifier = Modifier.size(Amb.touchTarget).testTag("deck.inbox.read")) {
+            if (onMarkRead != null) IconButton(onClick = onMarkRead, modifier = Modifier.size(Amb.touchTarget).testTag(deckTag("read"))) {
                 Icon(Icons.Outlined.Drafts, "Mark read", Modifier.size(20.dp), tint = amb.info)
+            }
+            if (onDone != null || onMarkUnread != null) {
+                var menu by remember { mutableStateOf(false) }
+                Box {
+                    IconButton(onClick = { menu = true }, modifier = Modifier.size(Amb.touchTarget).testTag(deckTag("more"))) {
+                        Icon(Icons.Outlined.MoreHoriz, "Update actions", Modifier.size(20.dp), tint = amb.mutedForeground)
+                    }
+                    DropdownMenu(menu, { menu = false }) {
+                        if (onDone != null) DropdownMenuItem({ Text("Done with this update") }, onClick = { menu = false; onDone() }, modifier = Modifier.testTag(deckTag("done.update")))
+                        if (onMarkUnread != null) DropdownMenuItem({ Text("Mark unread") }, onClick = { menu = false; onMarkUnread() }, modifier = Modifier.testTag(deckTag("markUnread")))
+                    }
+                }
             }
         }
     }
@@ -136,7 +162,7 @@ internal fun deckKicker(item: DeckActivity.Item, channelLabels: Map<String, Stri
     Box(
         Modifier.defaultMinSize(Amb.touchTarget, Amb.touchTarget).clickable(role = Role.Checkbox, onClick = onToggle)
             .semantics { contentDescription = deckKindToggleLabel(kind); stateDescription = if (on) "Shown" else "Hidden"; selected = on }
-            .testTag("deck.inbox.type.${kind.wire}"),
+            .testTag(deckTag("type.${kind.wire}")),
         contentAlignment = Alignment.Center,
     ) {
         Box(Modifier.size(38.dp, 36.dp).background(if (on) amb.selectedFill else Color.Transparent, shape).border(0.8.dp, amb.border, shape), contentAlignment = Alignment.Center) {
@@ -151,7 +177,7 @@ internal fun deckKicker(item: DeckActivity.Item, channelLabels: Map<String, Stri
     val shape = RoundedCornerShape(Amb.radiusControl)
     BasicTextField(
         value, onChange, singleLine = true, textStyle = TextStyle(color = amb.foreground, fontSize = AmbType.body), cursorBrush = SolidColor(amb.primary),
-        modifier = modifier.heightIn(min = Amb.touchTarget).semantics { contentDescription = "Search Inbox" }.testTag("deck.inbox.search"),
+        modifier = modifier.heightIn(min = Amb.touchTarget).semantics { contentDescription = "Search Inbox" }.testTag(deckTag("search")),
         decorationBox = { inner ->
             Row(Modifier.fillMaxWidth().heightIn(min = 36.dp).background(amb.card, shape).border(0.8.dp, amb.border, shape).padding(horizontal = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -188,3 +214,57 @@ internal fun deckKicker(item: DeckActivity.Item, channelLabels: Map<String, Stri
         Icon(Icons.Outlined.ChevronRight, null, Modifier.size(18.dp), tint = amb.mutedForeground)
     }
 }
+
+/**
+ * Done / Mark unread for the cards of one Inbox read (Deck and Home share it). A card offers them only when Tower keeps
+ * the viewer's inbox state for it; a file has no read state, so it has none.
+ */
+internal class InboxRowActions(
+    private val snapshot: DeckInboxSnapshot,
+    private val change: (ViewStateRecord, InboxChange) -> Unit,
+    private val onDismissed: (DeckActivity.Item) -> Unit,
+) {
+    private fun state(item: DeckActivity.Item): ViewStateRecord? = snapshot.viewState(item)?.takeIf { it.supportsInbox }
+
+    fun done(item: DeckActivity.Item): (() -> Unit)? {
+        val state = state(item)?.takeIf { !item.isDismissed } ?: return null
+        return { change(state, InboxChange.Dismiss(state.activityVersion)); onDismissed(item) }
+    }
+
+    fun markUnread(item: DeckActivity.Item): (() -> Unit)? {
+        val state = state(item)?.takeIf { !item.isUnread || item.isDismissed } ?: return null
+        return { change(state, InboxChange.MarkUnread) }
+    }
+
+    /** Takes back a Done made a moment ago, leaving the card's read state as it was. */
+    fun undo(item: DeckActivity.Item) { state(item)?.let { change(it, InboxChange.Restore) } }
+}
+
+/** "Dismissed" notice with Undo for a few seconds after Done (iPhone and Mac Notifications do the same). */
+@Composable internal fun InboxUndoNotice(dismissed: DeckActivity.Item?, onUndo: (DeckActivity.Item) -> Unit, onExpire: () -> Unit) {
+    val amb = Amb.colors
+    androidx.compose.runtime.LaunchedEffect(dismissed?.id) { if (dismissed != null) { kotlinx.coroutines.delay(6000); onExpire() } }
+    if (dismissed == null) return
+    Row(Modifier.fillMaxWidth().background(amb.card, RoundedCornerShape(Amb.radiusPanel)).padding(start = 12.dp, end = 4.dp).testTag(deckTag("undoBar")),
+        verticalAlignment = Alignment.CenterVertically) {
+        Text("Dismissed from your inbox", Modifier.weight(1f), fontSize = AmbType.footnote, color = amb.foreground)
+        studio.otherstuff.ambulando.app.ui.theme.TextButton(onClick = { onUndo(dismissed); onExpire() }, modifier = Modifier.testTag(deckTag("undo"))) { Text("Undo") }
+    }
+}
+
+/** The dismissed cards of the latest five days, kept one tap away so Mark unread can bring any of them back. */
+@Composable internal fun DismissedHeader(count: Int, open: Boolean, onToggle: () -> Unit) {
+    val amb = Amb.colors
+    studio.otherstuff.ambulando.app.ui.theme.TextButton(
+        onClick = onToggle,
+        modifier = Modifier.semantics { stateDescription = if (open) "Shown" else "Hidden" }.testTag(deckTag("dismissedToggle")),
+    ) { Text((if (open) "Hide dismissed" else "Dismissed") + " ($count)", color = amb.mutedForeground, fontSize = AmbType.footnote) }
+}
+
+/**
+ * Prefix of the test tags and automation names of an Inbox-style list. Deck's Inbox and Activity cards, and Home's Latest
+ * updates, all stay composed at once, so each uses its own prefix and a tag is unique on screen.
+ */
+internal val LocalDeckTagPrefix = androidx.compose.runtime.compositionLocalOf { "deck.inbox" }
+
+@Composable internal fun deckTag(suffix: String): String = "${LocalDeckTagPrefix.current}.$suffix"

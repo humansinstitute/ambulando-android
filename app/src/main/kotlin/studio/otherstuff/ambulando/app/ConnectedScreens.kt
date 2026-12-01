@@ -72,7 +72,7 @@ internal class ComposeOnly(val channelId: String, val onEnqueued: (String) -> Un
     val w = model.workspace ?: return
     val c = model.connection ?: return
     val labels = channelLabels(model)
-    val threadChannel by remember(w.id, threadId) { model.store.liveQuery({ it.workspaceId == w.id }) { threadId?.let { model.store.reader.thread(w.id, it)?.channelId } } }.collectAsState(null)
+    val threadChannel by remember(w.id, threadId) { model.store.liveQuery(ScreenInvalidation.thread(w.id)) { threadId?.let { model.store.reader.thread(w.id, it)?.channelId } } }.collectAsState(null)
     LaunchedEffect(w.id, threadId) { if (threadId != null) model.sync.ensureThread(c, w, threadId) }
     val channel = if (threadId != null) threadChannel ?: channelOverride else composeOnly?.channelId ?: channelOverride ?: model.context.channelId
     if (channel == null) {
@@ -94,7 +94,7 @@ internal class ComposeOnly(val channelId: String, val onEnqueued: (String) -> Un
     val channel = target.channelId; val threadId = target.threadId
     val labels = channelLabels(model)
     val artefacts = LocalThreadArtefacts.current
-    val agentProgress by remember(target) { model.store.liveQuery({ it.workspaceId == w.id }) {
+    val agentProgress by remember(target) { model.store.liveQuery(ScreenInvalidation.agentProgress(w.id, channel)) {
         model.store.reader.conversationAgentActivities(w.id, channel, threadId).filter { activity ->
             activity.triggerMessageId?.let { model.store.reader.message(w.id, it) }?.let { activity.belongsToTrigger(it, threadId) } == true
         }
@@ -123,18 +123,44 @@ internal class ComposeOnly(val channelId: String, val onEnqueued: (String) -> Un
             windowEndOffset = model.store.reader.threadMessageWindowOffset(w.id, threadId, wantedMessageId) ?: 0
         }
     }
-    val threadCount by remember(target) { model.store.liveQuery({ it.workspaceId == w.id }) {
-        threadId?.let { model.store.reader.threadMessageCount(w.id, it) } ?: 0
-    } }.collectAsState(0)
+    // Channels whose rows this conversation shows: an effective thread may include inherited messages stored elsewhere.
+    val shownChannels = remember(target) { java.util.concurrent.atomic.AtomicReference(setOf(channel)) }
+    val conversationChanges = remember(target) { ScreenInvalidation.conversation(w.id, channel) { shownChannels.get() } }
+    // Returning to a conversation draws its last rows at once (same store and boundary, no access change since).
+    val snapshots = model.screenSnapshots
+    val boundary = model.activeBoundaryId
+    val countKey = "count|${target.draftKey}"
+    val threadCount by remember(target) { model.store.liveQuery(conversationChanges) {
+        val ticket = snapshots.ticket(model.store)
+        (threadId?.let { model.store.reader.threadMessageCount(w.id, it) } ?: 0).also { snapshots.put(model.store, boundary, countKey, it, ticket) }
+    } }.collectAsState(remember(target) { snapshots.get<Int>(model.store, boundary, countKey) ?: 0 })
     // One Messages list (no separate Threads view): channel posts carry their thread's reply count and open the thread.
-    val feed by remember(target, visibleMessageLimit, windowEndOffset) { model.store.liveQuery({ it.workspaceId == w.id }) {
-        if (threadId == null) model.store.reader.channelFeed(w.id, channel, 300) else model.store.reader.threadMessages(w.id, threadId, visibleMessageLimit, windowEndOffset).map { FeedPost(it, 0, null) }
-    } }.collectAsState(null)
+    val feedKey = "feed|${target.draftKey}|$visibleMessageLimit|$windowEndOffset"
+    val feed by remember(target, visibleMessageLimit, windowEndOffset) { model.store.liveQuery(conversationChanges) {
+        val ticket = snapshots.ticket(model.store)
+        (if (threadId == null) model.store.reader.channelFeed(w.id, channel, 300) else model.store.reader.threadMessages(w.id, threadId, visibleMessageLimit, windowEndOffset).map { FeedPost(it, 0, null) })
+            .also { rows ->
+                shownChannels.set(ScreenInvalidation.conversationChannels(model.store.reader, w.id, channel, threadId, rows.map { it.message }))
+                // Parse here, off the main thread, so composing rows (scrolling, typing) finds the blocks ready.
+                rows.forEach { if (!it.message.deleted && it.message.body.isNotBlank()) studio.otherstuff.ambulando.app.ui.rich.MarkdownCache.blocks(it.message.body) }
+                snapshots.put(model.store, boundary, feedKey, rows, ticket)
+            }
+    } }.collectAsState(remember(target, visibleMessageLimit, windowEndOffset) { snapshots.get<List<FeedPost>>(model.store, boundary, feedKey) })
     val posts = feed ?: emptyList()
     val earlierCount = (threadCount - posts.size - windowEndOffset).coerceAtLeast(0)
     val messages = posts.map { it.message }
-    val agentDirectory by remember(w.id) { model.store.liveQuery({ it.workspaceId == w.id }) { model.store.reader.workspaceAgents(w.id) } }.collectAsState(emptyList())
-    val people by remember(c.id, w.id) { model.store.liveQuery({ it.workspaceId == w.id || it.table == StoreTable.PROFILES }) { model.store.reader.people(c.id, w.id) } }.collectAsState(null)
+    val agentDirectory by remember(w.id) { model.store.liveQuery(ScreenInvalidation.agents(w.id)) { model.store.reader.workspaceAgents(w.id) } }.collectAsState(emptyList())
+    val people = rememberPeople(model, c.id, w.id)
+    // One read each for the reactions and queued writes of every post on screen, instead of one live query per row.
+    val postIds = remember(posts) { posts.map { it.id } }
+    val reactionsKey = "reactions|${target.draftKey}"
+    val reactionsByPost by remember(w.id, postIds) { model.store.liveQuery(ScreenInvalidation.reactions(w.id)) {
+        val ticket = snapshots.ticket(model.store)
+        model.store.reader.reactions(w.id, postIds).groupBy { it.targetId }.also { snapshots.put(model.store, boundary, reactionsKey, it, ticket) }
+    } }.collectAsState(remember(target) { snapshots.get<Map<String, List<ReactionRecord>>>(model.store, boundary, reactionsKey) })
+    val writesByTarget by remember(c.id, w.id) { model.store.liveQuery(ScreenInvalidation.writes(w.id)) {
+        model.store.reader.workspaceWrites(c.id, w.id).filter { it.targetId != null }.groupBy { it.targetId!! }
+    } }.collectAsState(null)
     val profileScope = "${c.id}:${w.id}:${target.draftKey}"
     val profiles by remember(c.id, w.id) { model.store.liveQuery({ it.table == StoreTable.PROFILES }) {
         model.store.reader.profiles(c.id)
@@ -161,7 +187,7 @@ internal class ComposeOnly(val channelId: String, val onEnqueued: (String) -> Un
         ?.takeIf { active -> mentions.none { field.value.text.startsWith(it.visible, active.start) } }
     val mentionLookup = studio.otherstuff.ambulando.app.ui.chat.rememberMentionLookup(activeMention?.query, model.activeBoundaryId to target, model::localMentionCandidates) { model.mentionCandidates(it) }
 
-    val threadRemoved by remember(w.id, threadId) { model.store.liveQuery({ it.workspaceId == w.id }) { threadId?.let { model.store.reader.isAccessRemoved(w.id, FlaggedTable.THREADS, it) } ?: false } }.collectAsState(false)
+    val threadRemoved by remember(w.id, threadId) { model.store.liveQuery(ScreenInvalidation.thread(w.id)) { threadId?.let { model.store.reader.isAccessRemoved(w.id, FlaggedTable.THREADS, it) } ?: false } }.collectAsState(false)
     var editing by remember(target) { mutableStateOf<MessageRecord?>(null) }
     var replyValue by remember(target) { mutableStateOf<androidx.compose.ui.text.input.TextFieldValue?>(null) }
     var replyMentions by remember(target) { mutableStateOf(emptyList<Mention>()) }
@@ -307,7 +333,7 @@ internal class ComposeOnly(val channelId: String, val onEnqueued: (String) -> Un
         ownsNavigationBar = threadId != null && artefacts == null,
         header = {
             Column {
-                if (threadId != null && !family) ThreadHeader(model, threadId, !removed)
+                if (threadId != null && !family) ThreadHeader(model, threadId, !removed, channel)
                 if (progressError && composeOnly == null) {
                     Text("Activity updates unavailable · retrying", style = MaterialTheme.typography.labelSmall, color = amb.mutedForeground,
                         modifier = Modifier.fillMaxWidth().background(amb.muted).padding(horizontal = 16.dp, vertical = 6.dp).testTag("chat.agent.recoveryError"))
@@ -345,8 +371,9 @@ internal class ComposeOnly(val channelId: String, val onEnqueued: (String) -> Un
                     if (message.inherited) Text("Inherited history · read only", style = MaterialTheme.typography.labelSmall,
                         modifier = Modifier.testTag("chat.inherited.${message.id}"))
                     if (message.deleted) Text("Message deleted", fontSize = AmbType.footnote, color = studio.otherstuff.ambulando.app.ui.theme.Amb.colors.mutedForeground) else {
-                        if (message.body.isNotBlank()) RichBlocks(DocumentRender.markdownBlocks(message.body), actions = richActions)
-                        MessageAttachment.from(message.raw).filter { it.isText }.forEach { attachment ->
+                        if (message.body.isNotBlank()) RichBlocks(remember(message.body) { studio.otherstuff.ambulando.app.ui.rich.MarkdownCache.blocks(message.body) }, actions = richActions)
+                        val attachments = remember(message.raw) { MessageAttachment.from(message.raw) }
+                        attachments.filter { it.isText }.forEach { attachment ->
                             val preview by produceState<String?>(null, c.id, c.origin, w.id, attachment.storageObjectId) {
                                 value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                                     scopedTextAttachments.cache.peek(attachment.storageObjectId, 8192)?.let { TextAttachments.firstLinePreview(String(it, Charsets.UTF_8)) }
@@ -359,7 +386,7 @@ internal class ComposeOnly(val channelId: String, val onEnqueued: (String) -> Un
                             )
                         }
                         // Attachments not already placed in the body (as on the web, an inline image is never shown twice).
-                        StorageMarkdown.standalone(MessageAttachment.from(message.raw), message.body).filter { !it.isText }.forEach { attachment ->
+                        StorageMarkdown.standalone(attachments, message.body).filter { !it.isText }.forEach { attachment ->
                             if (attachment.kind == "image" || attachment.mimeType?.startsWith("image/") == true) {
                                 StoredImage(model, attachment.storageObjectId, attachment.filename, !removed)
                             } else TextButton(onClick = { services.openUrl("storage://${attachment.storageObjectId}") }, enabled = !removed,
@@ -368,12 +395,14 @@ internal class ComposeOnly(val channelId: String, val onEnqueued: (String) -> Un
                     }
                         }
                         if (threadId == null && message.threadId != null && post.replyCount > 0) RepliesBar(post.replyCount, post.lastReplyAt, Modifier.testTag("chat.thread.${message.threadId}"))
-                        if (!family && !message.deleted) ChatMessageReactions(model, message, !removed, Modifier.padding(start = if (threadId != null && message.senderNpub == c.signerNpub) 16.dp else studio.otherstuff.ambulando.app.ui.chat.MessageTextInset, end = 16.dp), showActions = threadId == null)
+                        if (!family && !message.deleted) ChatMessageReactions(model, message, !removed, Modifier.padding(start = if (threadId != null && message.senderNpub == c.signerNpub) 16.dp else studio.otherstuff.ambulando.app.ui.chat.MessageTextInset, end = 16.dp), showActions = threadId == null,
+                            stored = reactionsByPost?.get(message.id) ?: emptyList())
                     }
                     if (!family) ChatMessageControls(model, message, !removed, onEdit = { beginEdit(it); composerFocus.requestFocus(); keyboard?.show() }, onDelete = { deleting = it },
+                        stored = writesByTarget?.get(message.id) ?: emptyList(),
                         modifier = Modifier.align(if (threadId != null && message.senderNpub == c.signerNpub) androidx.compose.ui.Alignment.TopStart else androidx.compose.ui.Alignment.TopEnd).padding(horizontal = 4.dp))
                 }
-                ChatMessageEditStatus(model, message)
+                ChatMessageEditStatus(model, message, writesByTarget?.get(message.id) ?: emptyList())
                 }
             }
             if (windowEndOffset > 0) item(key = "later-messages") {
@@ -540,8 +569,8 @@ internal class ComposeOnly(val channelId: String, val onEnqueued: (String) -> Un
     val w = model.workspace ?: return
     val services = LocalAppServices.current
     if (docId != null) {
-        val record by remember(w.id, docId) { model.store.liveQuery({ it.workspaceId == w.id }) { model.store.reader.doc(w.id, docId) } }.collectAsState(null)
-        val body by remember(w.id, docId) { model.store.liveQuery({ it.workspaceId == w.id }) { model.store.reader.docBody(w.id, docId) } }.collectAsState(null)
+        val record by remember(w.id, docId) { model.store.liveQuery(ScreenInvalidation.docBody(w.id)) { model.store.reader.doc(w.id, docId) } }.collectAsState(null)
+        val body by remember(w.id, docId) { model.store.liveQuery(ScreenInvalidation.docBody(w.id)) { model.store.reader.docBody(w.id, docId) } }.collectAsState(null)
         LaunchedEffect(w.id, docId) { model.sync.refreshDoc(model.connection!!, w, docId); model.markViewed(ViewStateRecord.ResourceType.DOCUMENT, docId) }
         // Edit as the default opening mode: start editing once per visit when the document can be edited.
         val editable = body != null && record?.accessRemoved == false && !w.accessRemoved
@@ -611,7 +640,7 @@ internal class ComposeOnly(val channelId: String, val onEnqueued: (String) -> Un
 
 @Composable internal fun ConnectedFiles(model: AppModel) {
     val w = model.workspace ?: return
-    val rows by remember(w.id, model.context) { model.store.liveQuery({ it.workspaceId == w.id }) { model.store.reader.files(w.id, model.context) } }.collectAsState(emptyList())
+    val rows by remember(w.id, model.context) { model.store.liveQuery(ScreenInvalidation.files(w.id)) { model.store.reader.files(w.id, model.context) } }.collectAsState(emptyList())
     LazyColumn(contentPadding = PaddingValues(16.dp)) { items(rows, key = { it.id }) { file ->
         Text(file.displayName); Text(file.contentType ?: "File", style = MaterialTheme.typography.labelSmall)
         if (file.accessRemoved) Text("No longer available to you")

@@ -30,9 +30,10 @@ import studio.otherstuff.ambulando.core.surfaces.PinRecord
 import studio.otherstuff.ambulando.core.chat.AutopilotSessionLink
 
 /** The message's top-right controls (iOS `messageControls`): the sync dot and the ⋮ menu holding every action, Edit and Delete included. */
-@Composable internal fun ChatMessageControls(model: AppModel, message: MessageRecord, enabled: Boolean, onEdit: (MessageRecord) -> Unit, onDelete: (MessageRecord) -> Unit, modifier: androidx.compose.ui.Modifier = androidx.compose.ui.Modifier) {
+/** `stored`: this message's queued writes when the screen already reads them for every row; otherwise the row reads its own. */
+@Composable internal fun ChatMessageControls(model: AppModel, message: MessageRecord, enabled: Boolean, onEdit: (MessageRecord) -> Unit, onDelete: (MessageRecord) -> Unit, modifier: androidx.compose.ui.Modifier = androidx.compose.ui.Modifier, stored: List<WriteItem>? = null) {
     val w = model.workspace ?: return; val c = model.connection ?: return
-    val writes by remember(message.id) { model.store.liveQuery({ it.table == StoreTable.WRITES }) { model.store.reader.workspaceWrites(c.id, w.id, message.id) } }.collectAsState(emptyList())
+    val writes = stored ?: messageWrites(model, c.id, w.id, message.id)
     var reacting by remember(message.id) { mutableStateOf(false) }
     androidx.compose.foundation.layout.Row(modifier, verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
         if (writes.isNotEmpty()) SyncDot(failed = writes.any { !it.isPending }, pending = writes.isNotEmpty(), modifier = androidx.compose.ui.Modifier.testTag("message.${message.id}.sync"))
@@ -48,25 +49,29 @@ import studio.otherstuff.ambulando.core.chat.AutopilotSessionLink
 }
 
 /** Queued edits keep the durable-write retry, conflict and discard controls beside the message. */
-@Composable internal fun ChatMessageEditStatus(model: AppModel, message: MessageRecord) {
+@Composable internal fun ChatMessageEditStatus(model: AppModel, message: MessageRecord, stored: List<WriteItem>? = null) {
     val w = model.workspace ?: return; val c = model.connection ?: return
-    val writes by remember(c.id, w.id, message.id) { model.store.liveQuery({ it.table == StoreTable.WRITES }) {
-        model.store.reader.workspaceWrites(c.id, w.id, message.id).filter { it.kind == WriteKind.MESSAGE_EDIT }
-    } }.collectAsState(emptyList())
+    val writes = (stored ?: messageWrites(model, c.id, w.id, message.id)).filter { it.kind == WriteKind.MESSAGE_EDIT }
+    if (writes.isEmpty()) return
     val actions = rememberWriteActions(model)
     writes.forEach { item -> studio.otherstuff.ambulando.app.ui.work.WriteStatusLine(item, "Message edit", actions, Modifier.padding(horizontal = 12.dp).testTag("message.${message.id}.edit.status")) }
 }
 
 /** Reactions already on the message, then the quick thumbs-up and "+" (iOS `ReactionBar`). Reactions go by wire name. */
-@Composable internal fun ChatMessageReactions(model: AppModel, message: MessageRecord, enabled: Boolean, modifier: androidx.compose.ui.Modifier = androidx.compose.ui.Modifier, showActions: Boolean = true) {
+/** `stored`: this message's reactions when the screen already reads them for every row; otherwise the row reads its own. */
+@Composable internal fun ChatMessageReactions(model: AppModel, message: MessageRecord, enabled: Boolean, modifier: androidx.compose.ui.Modifier = androidx.compose.ui.Modifier, showActions: Boolean = true, stored: List<ReactionRecord>? = null) {
     val w = model.workspace ?: return; val c = model.connection ?: return
-    val reactions by remember(message.id) { model.store.liveQuery({ it.workspaceId == w.id && it.table in setOf(StoreTable.REACTIONS, StoreTable.ACCESS) }) { model.store.reader.reactions(w.id, listOf(message.id)) } }.collectAsState(emptyList())
+    val reactions = stored ?: remember(message.id) { model.store.liveQuery(ScreenInvalidation.reactions(w.id)) { model.store.reader.reactions(w.id, listOf(message.id)) } }.collectAsState(emptyList()).value
     fun payload(block: JsonObjectBuilder.() -> Unit) = buildJsonObject(block)
     ReactionBar(reactions, c.signerNpub, enabled && !message.readOnly && !message.accessRemoved, modifier, showActions) { emoji, existing ->
         model.submit(if (existing == null) WriteIntent(WriteKind.REACTION_ADD, message.id, payload { put("target_type", "message"); put("emoji", emoji.wire) })
         else WriteIntent(WriteKind.REACTION_REMOVE, message.id, payload { put("reaction_id", existing.id) }))
     }
 }
+
+@Composable private fun messageWrites(model: AppModel, connectionId: String, workspaceId: String, messageId: String): List<WriteItem> =
+    remember(connectionId, workspaceId, messageId) { model.store.liveQuery(ScreenInvalidation.writes(workspaceId)) { model.store.reader.workspaceWrites(connectionId, workspaceId, messageId) } }
+        .collectAsState(emptyList()).value
 
 /** Delete confirmation belongs to the screen so scrolling its message away cannot dismiss it. */
 @Composable internal fun ChatMessageDeleteDialog(model: AppModel, delete: MessageRecord?, onDeleteDone: () -> Unit) {

@@ -33,8 +33,12 @@ enum class StoreTable {
     ACCESS,
 }
 
-/** A change notification key. `workspaceId == null` means "not workspace-scoped". */
-data class ChangeKey(val table: StoreTable, val workspaceId: String? = null)
+/**
+ * A change notification key. `workspaceId == null` means "not workspace-scoped". `channelId` narrows a message or thread
+ * change to the channel whose rows changed; `null` means the change may affect any channel of the workspace (deletions,
+ * access changes, inherited-history membership), so a channel-scoped observer must treat it as relevant.
+ */
+data class ChangeKey(val table: StoreTable, val workspaceId: String? = null, val channelId: String? = null)
 
 /**
  * Merges store change keys and delivers them to observers at most once per `intervalMillis` (default 100 ms, so ≤ 10 Hz
