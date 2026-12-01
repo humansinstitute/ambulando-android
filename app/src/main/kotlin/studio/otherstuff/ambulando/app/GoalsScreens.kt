@@ -129,8 +129,8 @@ import java.util.UUID
 
 @Composable private fun StatusPill(status: GoalStatus) {
     Text(
-        if (status == GoalStatus.COMPLETED) "Completed" else "Archived", fontSize = AmbType.caption2, color = Amb.colors.primaryText,
-        modifier = Modifier.background(Amb.colors.accent, RoundedCornerShape(20.dp)).padding(horizontal = 8.dp, vertical = 2.dp).testTag("goal.status"),
+        if (status == GoalStatus.COMPLETED) "Completed" else "Archived", fontSize = AmbType.caption2, color = Amb.colors.monogramForeground,
+        modifier = Modifier.background(Amb.colors.monogram, RoundedCornerShape(20.dp)).padding(horizontal = 8.dp, vertical = 2.dp).testTag("goal.status"),
     )
 }
 

@@ -27,7 +27,7 @@ Tokens live in `ui/theme/Amb.kt`; fonts in `res/font`. The Swift app follows the
 | `link` | #0B5CC7 | #8CC4FF | links, always underlined |
 | `destructive`, `success`, `warning`, `info` (+ `*Background`) | unchanged | unchanged | semantic state, never flattened |
 
-Ordinary unread (sidebar dot fallback, deck row edge, working/active agent state) uses `primary` or `primaryText`; a real workspace colour still tints its own dot. High-priority badges use the semantic `warning` on `warningBackground` (the old brand orange failed 4.5:1 on the dark badge fill). Headings are ink, never accent. Accent *text* uses `primaryText` (light `primary`; dark `accentForeground`). Unread has
+Ordinary unread (sidebar dot fallback, deck row edge, working/active agent state) uses `primary` or `primaryText`; a real workspace colour still tints its own dot. Passive property chips (task size, non-urgent priority, goal status) use the neutral `monogram` pair; interactive filters and pickers keep the accent fill. High-priority badges use the semantic `warning` on `warningBackground` (the old brand orange failed 4.5:1 on the dark badge fill). Headings are ink, never accent. Accent *text* uses `primaryText` (light `primary`; dark `accentForeground`). Unread has
 one signal: an accent dot. Workspace colours stay as small identity cues (workspace avatar, switcher); content is neutral.
 
 ## Typography

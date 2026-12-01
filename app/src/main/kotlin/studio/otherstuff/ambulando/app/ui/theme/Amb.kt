@@ -15,6 +15,7 @@ import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
@@ -179,7 +180,10 @@ fun AmbulandoTheme(appearance: AppearancePreference = AppearancePreference.SYSTE
         )
     }
     CompositionLocalProvider(LocalAmbColors provides amb) {
-        MaterialTheme(colorScheme = scheme, typography = AmbTypography, content = content)
+        MaterialTheme(colorScheme = scheme, typography = AmbTypography) {
+            // No Surface sits at the root, so without this the default content colour stays black (unreadable on the dark page).
+            CompositionLocalProvider(LocalContentColor provides amb.foreground, content = content)
+        }
     }
 }
 

@@ -4,6 +4,8 @@ import android.content.ContentValues
 import android.content.Intent
 import android.graphics.Bitmap
 import android.provider.MediaStore
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.test.core.app.ActivityScenario
@@ -59,8 +61,18 @@ class VisualCapture {
             val model = app.activeModel!!
             compose.runOnIdle { model.selectWorkspace(model.workspaces.first { it.id == SampleIds.STUDIO }) }
             compose.waitUntil(20_000) { model.channels.any { it.id == SampleIds.GENERAL } }
-            compose.runOnIdle { val c = model.channels.first { it.id == SampleIds.GENERAL }; model.selectContext(c.scopeId, c.id); model.section = AppSection.CHAT }
-            compose.waitUntil(20_000) { compose.onAllNodes(hasTestTag("chat.composer") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+            compose.runOnIdle { val c = model.channels.first { it.id == SampleIds.GENERAL }; model.selectContext(c.scopeId, c.id); model.section = AppSection.CHAT; model.showChat = true }
+            // Chat opens on the conversation inbox; the composer exists only inside an opened thread.
+            val inboxRow = SemanticsMatcher("Conversation row") { node -> node.config.getOrNull(SemanticsProperties.TestTag)?.startsWith("chat.inbox.row.") == true }
+            fun openThread() {
+                if (compose.onAllNodes(hasTestTag("chat.composer")).fetchSemanticsNodes().isNotEmpty()) return
+                compose.waitUntil(20_000) { compose.onAllNodes(inboxRow).fetchSemanticsNodes().isNotEmpty() }
+                compose.onAllNodes(inboxRow)[0].performClick()
+                compose.waitUntil(20_000) { compose.onAllNodes(hasTestTag("chat.composer") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+            }
+            compose.waitUntil(20_000) { compose.onAllNodes(inboxRow).fetchSemanticsNodes().isNotEmpty() }
+            shoot(tag, "chat-inbox")
+            openThread()
             compose.waitUntil(20_000) { compose.onAllNodes(hasTestTag("chat.messages")).fetchSemanticsNodes().isNotEmpty() }
             shoot(tag, "chat-general")
             compose.runOnIdle { model.section = AppSection.DECK }
@@ -82,7 +94,7 @@ class VisualCapture {
             compose.onNodeWithTag("deck.compose.cancel").performClick()
             // Chat composer at rest (its two-line starting height and tools).
             compose.runOnIdle { model.section = AppSection.CHAT }
-            compose.waitUntil(20_000) { compose.onAllNodes(hasTestTag("chat.composer") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+            openThread()
             shoot(tag, "chat-composer")
         }
     }

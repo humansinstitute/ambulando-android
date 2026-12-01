@@ -1,3 +1,7 @@
+## 0.9.88 (116)
+
+- Task size and priority chips and goal status pills are neutral, so the violet accent is kept for interaction and unread. Urgent priority keeps its warning colours.
+
 ## 0.9.87 (115)
 
 - Ordinary unread and working states use the single violet accent instead of orange; real workspace colours still mark their own items. High-priority badges use the readable warning colours in light and dark.

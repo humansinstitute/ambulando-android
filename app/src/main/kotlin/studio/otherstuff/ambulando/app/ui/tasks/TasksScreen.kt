@@ -242,7 +242,7 @@ fun PriorityBadge(priority: String) {
     val strong = priority == "rock" || priority == "urgent" || priority == "high"
     Text(
         (TaskPriority.from(priority)?.label ?: priority).uppercase(), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold,
-        color = if (strong) amb.warning else amb.accentForeground,
-        modifier = Modifier.background(if (strong) amb.warningBackground else amb.accent, CircleShape).padding(horizontal = 6.dp, vertical = 2.dp),
+        color = if (strong) amb.warning else amb.monogramForeground,
+        modifier = Modifier.background(if (strong) amb.warningBackground else amb.monogram, CircleShape).padding(horizontal = 6.dp, vertical = 2.dp),
     )
 }
