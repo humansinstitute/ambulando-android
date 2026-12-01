@@ -273,7 +273,7 @@ private fun ChannelRow(
         )
         if (source != null) Text(source.label, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall, color = if (active) amb.secondaryForeground else amb.mutedForeground,
             modifier = Modifier.weight(1f, fill = false))
-        val dot = (source?.colour ?: dotColour)?.let { WorkspaceTint.navigation(it, dark) } ?: Amb.brandOrange
+        val dot = (source?.colour ?: dotColour)?.let { WorkspaceTint.navigation(it, dark) } ?: amb.primary
         if (unread) Box(Modifier.size(7.dp).background(dot, CircleShape))
     }
 }

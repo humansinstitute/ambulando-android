@@ -1,3 +1,7 @@
+## 0.9.87 (115)
+
+- Ordinary unread and working states use the single violet accent instead of orange; real workspace colours still mark their own items. High-priority badges use the readable warning colours in light and dark.
+
 ## 0.9.86 (114)
 
 - Calmer, consistent look in light and dark: neutral surfaces, a single violet interaction accent, ink headings, four text levels, softer borders and one set of primary, secondary, ghost and icon controls. Geist and Geist Mono are bundled (SIL OFL 1.1) and text follows the system font size. Danger, success, warning and link colours, workspace identity cues and 48dp touch targets are unchanged, and text contrast is checked at 4.5:1 or better on the surfaces it is used on.

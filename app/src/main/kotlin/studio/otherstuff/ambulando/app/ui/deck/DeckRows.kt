@@ -77,12 +77,12 @@ internal fun deckKicker(item: DeckActivity.Item, channelLabels: Map<String, Stri
     }
 }
 
-/** A card row tinted by its kind at 6%, with an orange edge while unread (iOS `DeckRowStyle`). */
+/** A card row tinted by its kind at 6%, with an accent edge while unread (iOS `DeckRowStyle`). */
 @Composable internal fun Modifier.tintedDeckRow(tint: Color?, unread: Boolean): Modifier {
     val amb = Amb.colors
     val shape = RoundedCornerShape(Amb.radiusPanel)
     return fillMaxWidth().background(amb.card, shape).let { if (tint != null) it.background(tint.copy(alpha = 0.06f), shape) else it }
-        .border(BorderStroke(if (unread) 1.2.dp else 0.8.dp, if (unread) Amb.brandOrange.copy(alpha = 0.7f) else amb.border), shape)
+        .border(BorderStroke(if (unread) 1.2.dp else 0.8.dp, if (unread) Amb.colors.primary.copy(alpha = 0.7f) else amb.border), shape)
         .padding(horizontal = 12.dp, vertical = 10.dp)
 }
 

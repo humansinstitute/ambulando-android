@@ -115,7 +115,7 @@ fun Modifier.deckRow(colors: AmbColors, unread: Boolean = false): Modifier = thi
     .fillMaxWidth()
     .background(colors.card, RoundedCornerShape(Amb.radiusPanel))
     .border(
-        BorderStroke(if (unread) 1.2.dp else 0.8.dp, if (unread) Amb.brandOrange.copy(alpha = 0.7f) else colors.border),
+        BorderStroke(if (unread) 1.2.dp else 0.8.dp, if (unread) colors.primary.copy(alpha = 0.7f) else colors.border),
         RoundedCornerShape(Amb.radiusPanel),
     )
     .padding(horizontal = 12.dp, vertical = 10.dp)

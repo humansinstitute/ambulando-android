@@ -236,7 +236,7 @@ import studio.otherstuff.ambulando.core.transport.obj
                             Text((listOf(agent.agentNpub.take(12) + "…") + agent.capabilities.take(3)).joinToString(" · "), fontSize = AmbType.caption, color = amb.mutedForeground, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         val busy = agent.agentNpub in working
-                        Text(if (busy) "Working" else "Idle", fontSize = AmbType.caption, fontWeight = FontWeight.SemiBold, color = if (busy) Amb.brandOrange else amb.mutedForeground)
+                        Text(if (busy) "Working" else "Idle", fontSize = AmbType.caption, fontWeight = FontWeight.SemiBold, color = if (busy) amb.primaryText else amb.mutedForeground)
                     }
                 }
             }
@@ -282,7 +282,7 @@ private fun activityState(item: AgentActivityRecord): String =
 @Composable private fun activityColor(item: AgentActivityRecord): Color = when (item.state) {
     "failed", "cancelled" -> Amb.colors.warning
     "completed" -> Amb.colors.mutedForeground
-    else -> Amb.brandOrange
+    else -> Amb.colors.primaryText
 }
 
 /** Context: a scope picker, then the scope's components as an outline with its linked records (iOS `ContextTreeView`). */
