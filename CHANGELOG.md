@@ -1,4 +1,10 @@
-## 0.9.94 (122) — local candidate, publication held
+## 0.9.98 (126)
+
+- Task, thread and document updates in Home and Deck use the five-day inbox with Done, Undo and Mark unread kept for you only, and opening an item marks it read. Each action keeps the activity you saw, and an uncertain retry sends the same request again.
+- This release does not include file updates. File cards still show, but their Done, Undo and Mark unread controls stay unavailable until your Tower's file activity is activated.
+- Compatible with Towers that add the newer storage version; queued changes already waiting keep working across that change.
+
+## 0.9.94 (122) — not published
 
 - Verified generic workspaces use app-owned personal inbox commands and canonical state. Existing supported workspaces keep their compatible behavior.
 - Done, Undo and Mark unread retain the activity and inbox version you saw. Uncertain retries preserve the original request; concurrent changes are checked without overwriting another device's decision.

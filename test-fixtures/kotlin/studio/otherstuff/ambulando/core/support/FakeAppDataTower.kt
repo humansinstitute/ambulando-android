@@ -30,6 +30,8 @@ class FakeAppDataTower(
     var batchSupported: Boolean = true,
     var inboxProfile2: Boolean = false,
     val inboxIdentity: studio.otherstuff.ambulando.core.appdata.InboxProfiles.Identity = studio.otherstuff.ambulando.core.appdata.InboxProfiles.profile2,
+    /** Storage manifest when it differs from the read profile (an additive storage upgrade); null reports the read identity. */
+    var storageIdentity: studio.otherstuff.ambulando.core.appdata.InboxProfiles.Identity? = null,
 ) : HttpTransport {
     class Row(val table: String, val key: String, var data: JsonObject, var actor: String, var version: Long, var deletedAt: String?, val createdAt: String, var updatedAt: String)
 
@@ -140,7 +142,7 @@ class FakeAppDataTower(
             ))
         }
         return json(200, (if (inboxProfile2) mapOf(
-            "storage_manifest_version" to str(inboxIdentity.version), "storage_manifest_sha256" to str(inboxIdentity.checksum),
+            "storage_manifest_version" to str((storageIdentity ?: inboxIdentity).version), "storage_manifest_sha256" to str((storageIdentity ?: inboxIdentity).checksum),
             "read_profile" to JsonObject(mapOf("version" to str(inboxIdentity.version), "verified" to JsonPrimitive(true))),
         ) else emptyMap()) + mapOf(
             "contract" to str("app-data-v5"), "app_slug" to str("ambulando"), "manifest_version" to str(if (inboxProfile2) inboxIdentity.version else "1"), "manifest_sha256" to str(if (inboxProfile2) inboxIdentity.checksum else "0".repeat(64)),

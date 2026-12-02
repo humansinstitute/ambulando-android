@@ -98,3 +98,64 @@ saved entry, with its original date, after a successful read. Previous/next day 
 A failed access/hash/network check hides all prose and shows an error; it must not fall back to unverified cached
 history. The writer and each client need the same explicit-permission validation; repairing the scheduled helper
 alone cannot repair an installed reader that rejects `custom` grants.
+
+## Bounded source collection
+
+`scripts/briefing-collector.mjs` consumes the existing Autopilot heartbeat record-sync cache through a **read-only**
+SQLite connection. The existing heartbeat remains its only writer. It verifies the current broker's exact
+Tower/workspace/app/bot partition, certified snapshot and handover, complete task/comment/thread/message families,
+pending acknowledgements and the supported `readCacheAuthority` classification. Canonical deleted partitions are
+distinct from unavailable authority. Explicit lost partitions are excluded from every payload query.
+
+The plan selects unfinished tasks (`new`, `ready`, `in_progress`, `review`, `blocked`, `backlog`) regardless of age,
+tasks changed since the fixed cutoff, recent threads and selected tasks' linked discussions. Old finished/archived
+tasks and unrelated old threads are outside this plan. Channel metadata excludes Notes to Self before reading
+any source body. A missing channel is a coverage error. Index pages use keyset continuations, not directory walks.
+The full task descriptions, comments and nonfork message bodies come from certified payload rows, with no excerpt
+truncation or per-record network fan-out. Forked discussions use the current server's effective transcript route;
+ancestor ownership and inherited/read-only markers are retained and checked. Cross-channel lineage is refused.
+
+Run from the repository with an ignored, untracked journal path:
+
+```sh
+bun scripts/briefing-collector.mjs --workspace "$WORKSPACE" --cache "$HEARTBEAT_CACHE" \
+  --state "$IGNORED_JOURNAL" --since "$FIXED_SOURCE_CUTOFF" --max-requests 100
+```
+
+`--max-requests` bounds source page operations (including local reads), defaults to 20 and cannot exceed 100.
+The same command resumes the exact day/cutoff/plan/authority/checkpoint. Each successful page and continuation is
+saved together by atomic rename after file sync. A terminal page survives interruption before its final revision
+check. Process locks reject concurrent readers of the same journal; only a demonstrably dead PID is recovered.
+Ambiguous locks require inspection. Journals never write the heartbeat cache or its review-continuation tables.
+Each page is at most 1 MiB, a single snapshot body at most 900,000 bytes, and the journal at most 64 MiB. Oversized,
+saturated, duplicate or cross-boundary data fails explicitly; no source text is shortened to pass a bound.
+
+On the first broker/source rate limit, collection stops immediately and persists `retryAfterMs` as a not-before
+time. Resume only after that delay. A permanent denial remains blocked across restarts; there is no request cascade.
+A changed cache authority/checkpoint or plan requires a new journal and an explicit interrupted-coverage report;
+keep prior evidence. A newly refreshed sync is a new checkpoint, not permission to reuse old completion receipts.
+The scheduler should obtain a current certified checkpoint through the existing sync owner, then keep that
+checkpoint pinned during collection. A retained certificate alone does not establish current source authority.
+At the start of each daily run invoke the supported Autopilot `clis/heartbeat-wake.ts` once, with the same
+`--cache-dir`, explicit workspace, `--max-pages 10 --max-time-ms 45000` and an ignored `--output` receipt.
+Its existing writer lease prevents concurrent writers. A busy lease, incomplete refresh, unavailable authority,
+error or first rate limit defers the attempt with saved progress; no directory fallback or publication. Pin only
+after `syncComplete:true` and `certifiedBoundary:true`. Do not refresh while that collector checkpoint is pinned.
+
+The CLI exits 2 for bounded/incomplete collection, 1 for an invocation/index error and 0 only when selected sources
+are collected. Its receipt always says `narrativeReviewed:false` and `publicationReady:false`: body download is
+separate from human/agent inspection and private publication. Inspect all selected full bodies and resolve relevant
+links before writing. Certification and full cached payloads do not establish current semantic state. For every
+task/thread selected to support the narrative, verify its channel and read the full **current live** task/comments
+or effective discussion, with complete pagination and source revision checks. Keep that claim-review plan small
+and bounded; cached metadata selects leads and cannot substitute for this live verification. Stop on the first
+denial/rate limit and leave the affected claim unsupported. Saved Goals need the current actor-authorized Ambulando Goals reader (`native-ip/scripts/goals.mjs`
+`list`/`show`, with workspace/Tower/channel binding); legacy File rows do not prove current native-v1 Goals coverage.
+Missing goals, linked Docs/Files or source discussions remain explicit coverage gaps. A failed/partial collection
+must not invoke the writer or produce an apparently complete private briefing. The scheduled agent reviews evidence
+and only then uses the existing today-only writer, exact private canonical File and immutable-version readback.
+Keep the existing 05:30/06:00 schedules; changing a prompt is not publication verification.
+
+Validation: `bun test ./scripts/briefing-index.test.mjs ./scripts/briefing-collector.test.mjs ./scripts/briefing.test.mjs`.
+The SQLite integration test imports the installed supported Autopilot authority classifier via `AUTOPILOT_REPO`
+(default `~/code/wm/autopilot`); it creates and removes only its own disposable cache fixture.

@@ -1,12 +1,12 @@
 # Generic inbox activation gate
 
-The native source integration and signed synthetic device fixtures do not establish production availability. Production currently supports the exact profile-2 read/storage pair; its source-provider allowlist is empty. File cards remain visible with their personal controls held until an approved complete source capture is fresh. Existing authorized task, thread and document source reads remain independent.
+The native source integration and signed synthetic device fixtures do not establish production availability. Production supports exactly two profile-2 read pairs: storage 2, and the additive storage 3 (digest `835d0fa7…adbc`). Read profile 3 is not admitted and the source-provider allowlist is empty. File cards remain visible with their personal controls held until an approved complete source capture is fresh. Existing authorized task, thread and document source reads remain independent.
 
 ## Exact source change after approval
 
 The activation change has two code locations. Do not apply it from a draft catalogue, a source checkout, or a successful synthetic fixture:
 
-1. `InboxProfiles.kt`: add the approved profile-3 identity and approved read/storage pairs. New discovery must prefer the approved 3/3 pair to expose the source alias. Preserve the existing exact 2/2 pair. Resuming frozen profile-2 attempts against storage 3 requires an explicitly approved 2/3 pair; immutability of profile 2 alone does not approve that compatibility. The selected read profile remains part of each durable attempt.
+1. `InboxProfiles.kt`: the exact 2/3 pair (profile-2 read, storage 3) and the existing 2/2 pair are already approved, so frozen profile-2 attempts and new profile-2 writes survive the additive storage change with the same bytes, mutation IDs and `2` header. Activation adds only the approved read-profile-3 identity and a 3/3 pair, preferred for new discovery to expose the source alias. Never route a header-3 read to profile 2. The selected read profile remains part of each durable attempt.
 2. `SourceSnapshots.kt`: replace the empty `approvedInstallations` only with the reviewed file selection below. The current Android integration uses `file_revisions`; it does not need to admit the unused document provider. No route flag, user setting, intent, typed-inbox fallback or additional network owner is needed.
 
 Current reviewed draft identities, still **unapproved**, are:

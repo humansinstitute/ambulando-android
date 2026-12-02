@@ -57,6 +57,47 @@ class GenericInboxWritesTest {
             assertTrue(r.tower.typedRequests().isEmpty())
         }
     }
+    @Test fun frozenProfile2AttemptSurvivesAdditiveStorage3WithIdenticalBytesAndHeader() = runBlocking {
+        Rig().use { r ->
+            val item = r.queue()
+            r.tower.dropNextReplyFor = { it.method == "POST" && it.url.contains("/rows/") }
+            try { r.writes.send(item, r.client); fail("expected lost reply") } catch (_: java.io.IOException) { }
+            val frozen = r.store.reader.writeItem(item.id)!!.payloadObject["generic_inbox_attempt_0"]!!.jsonObject
+            // Server storage moves additively 2 -> 3 while the read profile stays the immutable profile 2.
+            r.tower.storageIdentity = InboxProfiles.storage3
+            r.reopen()
+            assertTrue(r.writes.send(r.store.reader.writeItem(item.id)!!, r.client) is WriteOutcome.Done)
+            assertEquals(frozen, r.store.reader.writeItem(item.id)!!.payloadObject["generic_inbox_attempt_0"]!!.jsonObject)
+            val requests = r.mutations()
+            assertEquals(2, requests.size)
+            assertArrayEquals(requests[0].body, requests[1].body)
+            assertEquals(requests[0].url, requests[1].url)
+            assertEquals(frozen.string("body"), requests[1].body!!.decodeToString())
+            assertEquals(1, r.tower.rowsOf("resource_view_states").size)
+            assertTrue(requests.all { it.header(AppDataApi.PROFILE_HEADER) == "2" })
+            assertTrue(r.tower.requests.none { it.header(AppDataApi.PROFILE_HEADER) == "3" })
+            assertTrue(r.tower.typedRequests().isEmpty())
+        }
+    }
+    @Test fun newPlanOnAdditiveStorage3StillUsesProfile2Header() = runBlocking {
+        Rig().use { r ->
+            r.tower.storageIdentity = InboxProfiles.storage3
+            val item = r.queue()
+            assertTrue(r.writes.send(item, r.client) is WriteOutcome.Done)
+            assertEquals("2", r.store.reader.writeItem(item.id)!!.payloadObject["generic_inbox_attempt_0"]!!.jsonObject.string("profile"))
+            assertTrue(r.tower.requests.filter { it.header(AppDataApi.PROFILE_HEADER) != null }.all { it.header(AppDataApi.PROFILE_HEADER) == "2" })
+        }
+    }
+    @Test fun unknownStorageDigestHoldsQueuedAttemptWithoutSending() = runBlocking {
+        Rig().use { r ->
+            val item = r.queue()
+            r.tower.storageIdentity = InboxProfiles.Identity("3", "0".repeat(64))
+            val outcome = runCatching { r.writes.send(item, r.client) }
+            assertTrue(outcome.isFailure || outcome.getOrNull() !is WriteOutcome.Done)
+            assertTrue(r.mutations().isEmpty())
+            assertTrue(r.tower.typedRequests().isEmpty())
+        }
+    }
     @Test fun unrelatedWatermarkConflictRebasesWithNewIdAndKeepsUnknownFields() = runBlocking {
         Rig().use { r ->
             r.tower.seed("resource_view_states", u(900), r.rowData())

@@ -32,10 +32,32 @@ class InboxProfilesTest {
         assertEquals(two, result.pair.read)
         assertEquals(InboxProfiles.Pair(two, two), InboxProfiles.verify(caps(two)))
     }
-    @Test fun immutableLegacyReadProfileDoesNotMakeStorage3AvailableToOldClient() {
-        held { InboxProfiles.discover(caps(one, three)) }
-        held { InboxProfiles.verify(caps(two, three)) }
+    @Test fun productionAdmitsExactlyTheTwoProfile2Pairs() {
+        assertEquals(listOf(InboxProfiles.Pair(two, three), InboxProfiles.Pair(two, two)), InboxProfiles.supported)
+        assertEquals(three, InboxProfiles.storage3)
+    }
+    @Test fun additiveStorage3KeepsProfile2ReadAndLegacyFirstDiscovery() {
+        // Discovery is headerless and proposes the immutable profile 2 read, never profile 3.
+        val discovered = InboxProfiles.discover(caps(one, three)) as InboxProfiles.Discovery.Verify
+        assertEquals(InboxProfiles.Pair(two, three), discovered.pair)
+        assertEquals(InboxProfiles.Pair(two, three), InboxProfiles.verify(caps(two, three)))
+        assertEquals(InboxProfiles.Pair(two, two), InboxProfiles.verify(caps(two)))
+        assertEquals(InboxProfiles.Discovery.LegacyWatermarkOnly, InboxProfiles.discover(caps(one, one)))
+    }
+    @Test fun readProfile3IsStillUnavailableInProduction() {
         held { InboxProfiles.verify(caps(three, three)) }
+        held { InboxProfiles.verify(caps(three, two)) }
+        held { InboxProfiles.verify(caps(one, three)) }
+        // Headerless discovery sees only storage 3 and proposes profile 2; the profile-2 read then reports read 3 and holds.
+        assertEquals(InboxProfiles.Pair(two, three), (InboxProfiles.discover(caps(three, three)) as InboxProfiles.Discovery.Verify).pair)
+        held { InboxProtocol.verify(caps(three, three)) }
+        InboxProtocol.verify(caps(two, three))
+    }
+    @Test fun unknownStorageDigestOrProfileHolds() {
+        held { InboxProfiles.discover(caps(one, three.copy(checksum = "0".repeat(64)))) }
+        held { InboxProfiles.discover(caps(one, InboxProfiles.Identity("4", three.checksum))) }
+        held { InboxProfiles.verify(caps(two, three.copy(checksum = "0".repeat(64)))) }
+        held { InboxProfiles.verify(caps(two, InboxProfiles.Identity("4", "f".repeat(64)))) }
     }
     @Test fun draftPairsRequireExplicitFixtureInjection() {
         assertEquals(InboxProfiles.Pair(two, three), InboxProfiles.verify(caps(two, three), fixturePairs))

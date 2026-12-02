@@ -1,23 +1,12 @@
 # Personal reminders
 
-The pinned **Reminders** shortcut opens a dedicated list immediately, without a signed request,
-board discovery or channel creation in the navigation path. It shows saved tasks while existing
-workspace discovery, directory and per-channel task sync refresh in the background. Cold loading,
-missing verified human membership and unavailable updates have explicit states. Empty sections
-refer to saved tasks, rather than claiming that an offline result is complete.
+The pinned **Reminders** shortcut opens a lightweight **Note to Self** list of the signed-in human's existing private channel tasks. It uses canonical task records and the existing task detail and completion actions. There is no second reminder store, task migration or scheduling change.
 
-Only New, Ready and In progress tasks assigned to the current human account appear, across all
-accessible channels in the current workspace. The human must match the authorized member directory;
-an agent signer never inherits the workspace owner's reminders. Selection excludes removed scopes,
-channels and tasks, archived/deleted records, other assignees, unassigned tasks and every other state.
-Primary and additional assignment rows are recognized without duplicate tasks. Pending assignment
-and status writes update selection immediately; failed/conflicting writes restore the saved value
-with the existing visible retry/discard controls. The local query has no 500-task prefilter cap.
+The default list includes all nonterminal tasks in that channel, including unassigned tasks and Backlog, Review and Blocked. **Show completed** includes Done; archived/deleted tasks remain hidden. Pending status writes update the list immediately; rejected changes restore the saved state and retain existing retry/discard controls. Unassigning a task does not remove it from its personal channel's list. The channel-scoped local query has no 500-task prefilter cap.
 
-Qualifying tasks from the existing private singleton-participant Note to Self DM appear first,
-then a horizontal divider and other tasks. Rows retain source channel context, task identity and
-the existing detail/actions. Back from a task opened here returns to the list. Account lock and
-workspace changes retain the normal runtime partition and navigation boundaries.
+The destination renders before network work. It does not change the shared navigation context, rediscover the workspace or refresh every channel's tasks. Local metadata resolves exactly one accessible DM with singleton `participant_npubs` matching the verified signed-in human; a matching display name supplies no authority. Missing membership, missing/ambiguous destinations, loading, empty and update failures have explicit states. Existing runtime discovery/realtime recovery continues independently.
+
+Only that channel's tasks refresh through the workspace's keyed scheduler. Successful reads are reused for 60 seconds across visits with an explicit workspace/account/channel freshness key; a queued overlapping visit rechecks freshness before fetching. **Refresh** bypasses freshness for that channel. Permissions and identity are rechecked after a suspended read. The serialized task writer also checks the captured local access/membership revision before applying the list, so revocation between the check and the database write cannot restore a task. No screen-owned polling loop or detached job is added; observers dispose with the screen. Account lock/workspace switching retain the existing runtime partition boundaries. Back from task detail returns to this list.
 
 The task detail assignee control shows the selected avatar/name and opens searchable people and
 agent choices from authorized workspace membership. It reuses the profile/avatar cache and initials

@@ -339,7 +339,7 @@ private fun Modifier.pointerInputDrag(enabled: Boolean, id: String, onStart: (Fl
 }
 
 /** Checkpoints as a line of dots, in the detail timeline's vocabulary: reached filled, next ringed, later open. */
-@Composable private fun CheckpointDots(goal: Goal) {
+@Composable internal fun CheckpointDots(goal: Goal) {
     val amb = Amb.colors
     val shown = goal.checkpoints.take(8)
     if (shown.isEmpty()) return

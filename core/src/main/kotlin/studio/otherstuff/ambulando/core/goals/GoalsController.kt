@@ -1,6 +1,11 @@
 package studio.otherstuff.ambulando.core.goals
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -40,7 +45,9 @@ class GoalsController(
     private val _state = MutableStateFlow(State())
     val state: StateFlow<State> = _state
     private val gate = Mutex()
+    private val refreshing = Mutex()
     @Volatile private var ownerOnly = false
+    @Volatile private var observedHeads: Map<String,FileRecord>? = null
 
     fun goal(fileId: String): GoalDocument? = _state.value.goals.firstOrNull { it.id == fileId }
 
@@ -48,20 +55,30 @@ class GoalsController(
     suspend fun hydrate() {
         if (local != null && current()) {
             val expected=_state.value
-            val saved=local.load()
-            val cached = saved ?: local.visible(expected)
+            val saved=withContext(Dispatchers.IO) { local.load() }
+            val content = saved ?: withContext(Dispatchers.IO) { local.visible(expected) }
+            val heads=observedHeads
+            val cached=if(heads==null)content else content.copy(goals=content.goals.filter { doc -> heads[doc.id]?.let { doc.matchesHead(it) }==true })
             if (current() && _state.compareAndSet(expected,cached.copy(loading=expected.loading))) {
                 (saved?.space as? GoalsSpaceState.Ready)?.let { ownerOnly=it.ownerOnly }
             }
         }
     }
-    suspend fun refresh() { hydrate(); refreshOnline() }
+    suspend fun refresh() {
+        hydrate()
+        // Entry, resume and store notifications can overlap. They share the current refresh,
+        // rather than serialising another whole-workspace fetch behind it.
+        if (!refreshing.tryLock()) return
+        try { refreshOnline() } finally { observedHeads=null; refreshing.unlock() }
+    }
     private suspend fun refreshOnline() = gate.withLock {
         _state.update { it.copy(loading = true) }
-        val localToken=local?.token()
+        var localToken=local?.token()
         try {
             check(current()) { "Unlock an accessible workspace to open goals." }
             val space = api.goalsSpace(workspace, app, viewer, ownerOnly)
+            check(current())
+            _state.update { it.copy(space=space) }
             val channels = linkedSetOf<String>()
             (space as? GoalsSpaceState.Ready)?.let { channels += it.channel.id }
             if (allAccessible) {
@@ -73,20 +90,69 @@ class GoalsController(
             val files = channels.flatMap { channel ->
                 check(current())
                 try { api.goalFiles(workspace, app, channel) }
-                catch (e: TowerError.Http) { if (e.status in setOf(403, 404)) emptyList() else throw e }
+                catch (e: TowerError.Http) {
+                    if (e.status !in setOf(403,404)) throw e
+                    val revoked=_state.value.goals.filter { it.file.channelId==channel }
+                    revoked.forEach { local?.remove(it.id) }
+                    _state.update { it.copy(goals=it.goals.filterNot { doc -> doc.file.channelId==channel }) }
+                    emptyList()
+                }
             }.distinctBy { it.id }
+            // The complete file list establishes removals before any slow content read. Only verified
+            // documents are added below; an old revision is never reused in place of a fresh read.
+            observedHeads=files.associateBy { it.id }
+            if (local!=null) {
+                val (matched,token)=withContext(Dispatchers.IO) { local.discardObsolete(files,localToken) }
+                if (!matched) { observedHeads=null; hydrate(); _state.update { it.copy(loading=false) }; return@withLock }
+                localToken=token
+            }
+            check(current())
+            _state.update { it.copy(space = space, goals = it.goals.filter { doc -> observedHeads?.get(doc.id)?.let { head -> doc.matchesHead(head) }==true }) }
             val goals = ArrayList<GoalDocument>(); val unreadable = ArrayList<Unreadable>()
-            for (file in files) {
-                check(current())
-                try { goals += api.readGoal(workspace, app, file) }
-                catch(e: TowerError.Http) { if(e.status in setOf(403,404)) local?.remove(file.id) else throw e }
-                catch (e: GoalError) { unreadable += Unreadable(file.id, file.displayName, e.message ?: "Could not be read.") }
+            val publication = Mutex()
+            coroutineScope {
+                val pending = Channel<FileRecord>(2)
+                repeat(2) {
+                    launch {
+                        for (file in pending) {
+                            check(current())
+                            try {
+                                val doc = api.readGoal(workspace, app, file)
+                                publication.withLock {
+                                    check(current()); goals += doc
+                                    if (local == null || local.token() == localToken) {
+                                        val state = _state.value
+                                        val next = state.copy(loaded = true, goals = (state.goals.filterNot { it.id == file.id } + doc).sortedWith(order))
+                                        val filtered=visible(next)
+                                        check(current())
+                                        _state.value = filtered
+                                    }
+                                }
+                            } catch (e: TowerError.Http) {
+                                if (e.status !in setOf(403,404)) throw e
+                                local?.remove(file.id)
+                                _state.update { it.copy(goals=it.goals.filterNot { doc -> doc.id==file.id }) }
+                            } catch (e: GoalError) {
+                                publication.withLock {
+                                    val bad = Unreadable(file.id,file.displayName,e.message ?: "Could not be read.")
+                                    unreadable += bad
+                                    _state.update { it.copy(goals=it.goals.filterNot { doc -> doc.id==file.id }, unreadable=unreadable.toList()) }
+                                }
+                            }
+                        }
+                    }
+                }
+                for (file in files) pending.send(file)
+                pending.close()
             }
             check(current())
             if(local!=null && local.token()!=localToken) {
-                hydrate(); _state.update { it.copy(loading=false) }; return@withLock
+                observedHeads=null; hydrate(); _state.update { it.copy(loading=false) }; return@withLock
             }
-            _state.value = State(loaded = true, goals = goals.sortedWith(order), space = space, unreadable = unreadable)
+            val next = State(loaded = true, goals = goals.sortedWith(order), space = space, unreadable = unreadable)
+            val filtered=visible(next)
+            check(current())
+            _state.value = filtered
             local?.save(_state.value)
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) {
@@ -96,6 +162,8 @@ class GoalsController(
             } else _state.update { it.copy(loading = false, error = userMessage(e)) }
         }
     }
+
+    private suspend fun visible(state: State): State = if (local == null) state else withContext(Dispatchers.IO) { local.visible(state) }
 
     /** Creates the private Goals channel (null [scopeId]: the disclosed owner-only fallback) and loads it. */
     suspend fun setUp(scopeId: String?, agentActorIds: List<String>) {
@@ -167,6 +235,7 @@ class GoalsController(
 
     private suspend fun publish(doc: GoalDocument) {
         check(current())
+        observedHeads=observedHeads?.plus(doc.id to doc.file)
         _state.update { s -> s.copy(goals = (s.goals.filterNot { it.id == doc.id } + doc).sortedWith(order), loading = false, loaded = true, error = null) }
         local?.save(_state.value)
     }

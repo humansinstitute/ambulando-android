@@ -39,7 +39,7 @@ internal fun AppModel.goalsController(allAccessible: Boolean = false): GoalsCont
                         runtime.readTransport.send(request)
                     }
                 }
-                GoalsController(model.fileNappletAPI(c, GoalsTransport(reads, runtime.directTransport)), w.id, w.appNpub, c.signerNpub, if (allAccessible) null else studio.otherstuff.ambulando.core.goals.GoalsLocalContent(runtime.store, w.id, c.signerNpub, owner, model.fileCache()), allAccessible) {
+                GoalsController(model.fileNappletAPI(c, GoalsTransport(reads, runtime.directTransport)), w.id, w.appNpub, c.signerNpub, studio.otherstuff.ambulando.core.goals.GoalsLocalContent(runtime.store, w.id, c.signerNpub, owner, model.fileCache(), allAccessible), allAccessible) {
                     model.active === runtime && model.activeBoundaryId == boundary && model.connection?.id == c.id && model.workspace?.id == w.id &&
                         model.workspace?.accessRemoved == false && (model.identityState as? IdentityState.Unlocked)?.npub == c.signerNpub &&
                         model.connection?.let { connection -> model.workspace?.let { workspace -> studio.otherstuff.ambulando.core.surfaces.localContentOwner(connection,workspace)==owner } }==true

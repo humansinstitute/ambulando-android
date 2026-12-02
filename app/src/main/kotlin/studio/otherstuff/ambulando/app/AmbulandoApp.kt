@@ -260,7 +260,8 @@ import studio.otherstuff.ambulando.core.docs.DocumentRender
                     sidebar = false
                 }
                 "reminders" -> {
-                    stacks.resetContextBound(); model.selectContext(null, null)
+                    // This route owns its personal-channel query; changing shared context triggers a full workspace refresh.
+                    stacks.resetContextBound()
                     model.section = AppSection.HOME
                     stacks.popToRoot(AppSection.HOME)
                     services.open(WorkRoute.Reminders(entry.workspace.id))

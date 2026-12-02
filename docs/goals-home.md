@@ -68,3 +68,7 @@ The forms use the app's full-screen sheet (Cancel · title · Create/Save above 
 - JVM Compose: `GoalFormUiTest`, `HomeUiTest`, `HomeRoutingTest`.
 - Synthetic emulator: `GoalsHomeFlowTest` sends real key events and records screenshots via the `shotPrefix`
   argument. It runs at phone, small phone with 1.3× text, and 2560×1600 sizes.
+
+## Goals page
+
+The Goals page (All goals) shows every goal you can access as a Home-style card in an adaptive grid: one column on a phone, more as the window widens, scrolling without a cap. Each card carries the name, description, checkpoint dots, a progress bar with the count reached, start and target dates and, for completed or archived goals, a status pill. Tapping a card opens that goal. **Add goal** in the header uses the same editor as Home. Agent access (one switch per agent, unchanged) opens from the settings icon beside it and is hidden in an owner-only space. Completed and archived goals stay behind their toggle. Loading, error with Retry, set-up, empty and unreadable-goal states are unchanged.
