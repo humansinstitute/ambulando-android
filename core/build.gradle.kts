@@ -3,7 +3,10 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
 }
 
-kotlin { jvmToolchain(21) }
+kotlin {
+    jvmToolchain(21)
+    sourceSets.test { kotlin.srcDir("../test-fixtures/kotlin") }
+}
 java { toolchain { languageVersion.set(JavaLanguageVersion.of(21)) } }
 
 dependencies {

@@ -13,6 +13,7 @@ if (!isolatedWatchTest && !isolatedArtefactTest && file("google-services.json").
 
 android {
     namespace = "studio.otherstuff.ambulando.app"
+    sourceSets.getByName("androidTest").kotlin.srcDir("../test-fixtures/kotlin")
     compileSdk {
         version = release(37) { minorApiLevel = 2 }
     }
