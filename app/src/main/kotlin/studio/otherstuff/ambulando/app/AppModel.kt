@@ -7,6 +7,8 @@ import kotlinx.serialization.json.jsonPrimitive
 import androidx.compose.runtime.*
 import kotlinx.coroutines.*
 import studio.otherstuff.ambulando.core.crypto.*
+import studio.otherstuff.ambulando.core.store.markViewedLocally
+import studio.otherstuff.ambulando.core.store.clearInboxUnreadLocally
 import studio.otherstuff.ambulando.core.store.*
 import studio.otherstuff.ambulando.core.sync.*
 import studio.otherstuff.ambulando.core.chat.*
@@ -1109,13 +1111,14 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
         val rt = active ?: return@act; val w = workspace ?: return@act
         val state = rt.store.reader.viewState(w.id, type, id) ?: return@act
         val table = when (type.wire) { "task" -> FlaggedTable.TASKS; "document" -> FlaggedTable.DOCS; else -> FlaggedTable.THREADS }
-        if (!state.unread || w.accessRemoved || rt.store.reader.isAccessRemoved(w.id, table, id)) return@act
+        if (!(state.unread || state.inboxUnreadActivityVersion != null) || w.accessRemoved || rt.store.reader.isAccessRemoved(w.id, table, id)) return@act
         rt.writes.submit(WriteIntent(WriteKind.VIEW_MARK, id, kotlinx.serialization.json.buildJsonObject {
             put("resources", kotlinx.serialization.json.JsonArray(listOf(kotlinx.serialization.json.buildJsonObject {
-                put("resource_type", kotlinx.serialization.json.JsonPrimitive(type.wire)); put("resource_id", kotlinx.serialization.json.JsonPrimitive(id)); put("viewed_activity_version", kotlinx.serialization.json.JsonPrimitive(state.activityVersion))
+                put("resource_type", kotlinx.serialization.json.JsonPrimitive(type.wire)); put("resource_id", kotlinx.serialization.json.JsonPrimitive(id)); put("viewed_activity_version", kotlinx.serialization.json.JsonPrimitive(state.activityVersion.toString())); put("expected_inbox_version", kotlinx.serialization.json.JsonPrimitive(state.inboxVersion ?: 0))
             })))
         }), rt.connection, w)
-        rt.store.writer.upsertViewStates(w.id, listOf(state.copy(viewedActivityVersion = state.activityVersion)))
+        rt.store.writer.markViewedLocally(w.id, listOf(studio.otherstuff.ambulando.core.store.ViewedResource(type, id, state.activityVersion)))
+        rt.store.writer.clearInboxUnreadLocally(w.id, listOf(studio.otherstuff.ambulando.core.store.ViewedResource(type, id, state.activityVersion)))
     }
     fun submit(intent: WriteIntent): Boolean {
         val rt = active ?: return false; val w = workspace ?: return false

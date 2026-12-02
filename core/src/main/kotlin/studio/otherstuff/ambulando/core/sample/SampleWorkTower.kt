@@ -810,7 +810,7 @@ class SampleWorkTower(
             }
 
             method == "GET" && n == 1 && head == "resource-view-states" ->
-                indexPage(state.rows("view_states").onEach { refreshInbox(it) }.sortedBy { it["resource_id"] as? String ?: "" }, "states", url, mapOf("baseline_created" to false))
+                indexPage(state.rows("view_states").onEach { refreshInbox(it) }.filter { row -> (url.query("resource_type")?.let { it == row["resource_type"] } ?: (row["resource_type"] != "file")) }.sortedBy { it["resource_id"] as? String ?: "" }, "states", url, mapOf("baseline_created" to false))
             method == "PUT" && n == 4 && head == "resource-view-states" && p[3] == "inbox" -> {
                 val key = "${p[1]}:${p[2]}"
                 val row = state.row("view_states", key) ?: return errorReply(404, "resource_not_found")

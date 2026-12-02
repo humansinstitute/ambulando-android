@@ -292,7 +292,9 @@ data class ViewStateRecord(
     val inboxLocal: Boolean = false,
 ) {
     enum class ResourceType(val wire: String) {
-        TASK("task"), DOCUMENT("document"), THREAD("thread");
+        TASK("task"), DOCUMENT("document"), THREAD("thread"),
+        /** Served only from the canonical file view-state partition, and only to a client that opts in; never from the legacy table. */
+        FILE("file");
 
         companion object {
             fun from(wire: String?): ResourceType? = entries.firstOrNull { it.wire == wire }
@@ -310,7 +312,7 @@ data class ViewStateRecord(
      * Unread as Home and Deck show it: new activity since the last read, or marked unread by the viewer. The override stands
      * until a read clears it (Tower nulls `inbox_unread_activity_version` then), so a read position alone never hides it.
      */
-    val inboxUnread: Boolean get() = unread || inboxUnreadActivityVersion != null
+    val inboxUnread: Boolean get() = (attentionActivityVersion ?: activityVersion) > viewedActivityVersion || inboxUnreadActivityVersion != null
 
     companion object {
         fun parse(raw: JsonObject): ViewStateRecord {

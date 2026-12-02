@@ -133,6 +133,7 @@ class WriteSender(
     private val appData: studio.otherstuff.ambulando.core.appdata.AppDataCapabilities? = null,
 ) {
     private val genericWrites = GenericPersonalWrites(store)
+    private val genericInboxWrites = GenericInboxWrites(store)
 
     /**
      * Called when Tower accepted a "create and link" document, before the write is retired: whoever owns the source document puts
@@ -529,6 +530,7 @@ class WriteSender(
             }
 
             WriteKind.INBOX_STATE -> {
+                if (api.isGeneric(AppDataFamily.RESOURCE_VIEW_STATE, w, app)) return genericInboxWrites.send(item, client)
                 val type = p.string("resource_type") ?: return permanent("Missing resource.")
                 val id = p.string("resource_id") ?: return permanent("Missing resource.")
                 val fields = linkedMapOf<String, JsonElement>("expected_inbox_version" to JsonPrimitive(p.int("expected_inbox_version") ?: 0))
@@ -548,8 +550,14 @@ class WriteSender(
             }
 
             WriteKind.VIEW_MARK -> {
-                if (api.isGeneric(AppDataFamily.RESOURCE_VIEW_STATE, w, app)) return genericWrites.markViewed(item, api.appDataApi(w, app))
                 val resources = p.objects("resources") ?: emptyList()
+                // A file's read position is written through the unified route in every mode (Tower picks the store); a legacy
+                // App Data watermark has no file type. Callers queue file reads apart from the others.
+                if (api.isGeneric(AppDataFamily.RESOURCE_VIEW_STATE, w, app)) {
+                    val inbox = studio.otherstuff.ambulando.core.appdata.InboxTransport(client, w, app)
+                    if (item.payloadObject.keys.none { it.startsWith("generic_inbox_attempt_") } && inbox.legacyProfile()) return genericWrites.markViewed(item, api.appDataApi(w, app))
+                    return genericInboxWrites.send(item, client)
+                }
                 if (resources.isEmpty()) return WriteOutcome.Done(WriteAcknowledgement())
                 val single = resources.singleOrNull()
                 val type = single?.string("resource_type")

@@ -177,7 +177,8 @@ internal const val HomeLatestCount = 10
                 }
             }
         }
-        if (latestUndo != null && inboxActions != null) item("latest.undo") { InboxUndoNotice(latestUndo, { inboxActions.undo(it) }) { latestUndo = null } }
+        val undoCard = latestUndo?.takeIf { u -> snapshot?.items?.any { it.id == u.id && it.isDismissed } == true }
+        if (undoCard != null && inboxActions != null) item("latest.undo") { InboxUndoNotice(undoCard, { inboxActions.undo(it) }) { latestUndo = null } }
         when {
             rows == null -> item("latest.loading") { Text("Loading updates…", color = Amb.colors.mutedForeground, fontSize = AmbType.footnote) }
             rows.isEmpty() -> item("latest.empty") { Text(if (dismissedRows.isEmpty()) "Nothing new in the last ${DeckActivity.WINDOW_DAYS} days." else "All caught up. Updates you dismissed are under Dismissed.",

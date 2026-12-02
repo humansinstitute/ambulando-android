@@ -101,7 +101,11 @@ object AppDataCodecs {
             resourceId = AppDataKeys.requireUuid(o.string("resource_id"), "resource_id"),
             scopeId = o.string("scope_id")?.lowercase(), channelId = o.string("channel_id")?.lowercase(),
             activityVersion = activityVersion, viewedActivityVersion = viewed, attentionActivityVersion = attentionActivityVersion,
-            rowVersion = row.rowVersion, updatedAt = row.updatedAt,
+            rowVersion = InboxCommands.counter(JsonPrimitive(row.rowVersionText)).toLong(), updatedAt = row.updatedAt,
+            inboxVersion = o["inbox_version"]?.let { InboxCommands.counter(it).toLong() },
+            inboxDismissedActivityVersion = o["inbox_dismissed_activity_version"]?.takeUnless { it == JsonNull }?.let { InboxCommands.counter(it).toLong() },
+            inboxUnreadActivityVersion = o["inbox_unread_activity_version"]?.takeUnless { it == JsonNull }?.let { InboxCommands.counter(it).toLong() },
+            inboxDismissed = o["inbox_dismissed_activity_version"]?.takeUnless { it == JsonNull }?.let { InboxCommands.counter(it).toLong() >= activityVersion } ?: false,
         )
     }
 

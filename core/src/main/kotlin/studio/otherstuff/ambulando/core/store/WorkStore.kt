@@ -341,14 +341,25 @@ sealed class InboxChange {
  * Applies an inbox change on this device before Tower confirms it. The compare-and-set version moves on by one, as
  * Tower's does, and the row stays "local" until Tower's reply or a newer state replaces it.
  */
-suspend fun StoreWriter.applyInboxLocally(workspaceId: String, type: ViewStateRecord.ResourceType, id: String, change: InboxChange) = write {
-    val sets = when (change) {
-        is InboxChange.Dismiss -> "inbox_dismissed = 1, inbox_dismissed_activity_version = MAX(COALESCE(inbox_dismissed_activity_version, 0), ${change.throughActivityVersion})"
-        InboxChange.Restore -> "inbox_dismissed = 0, inbox_dismissed_activity_version = NULL"
-        InboxChange.MarkUnread -> "inbox_dismissed = 0, inbox_dismissed_activity_version = NULL, inbox_unread_activity_version = activity_version"
+suspend fun StoreWriter.applyInboxLocally(
+    workspaceId: String, type: ViewStateRecord.ResourceType, id: String, change: InboxChange,
+    observedActivity: Long? = null, observedToken: Long? = null,
+) = write {
+    val observed = observedActivity?.takeIf { it >= 0 }?.toString() ?: "activity_version"
+    val (sets, changed) = when (change) {
+        is InboxChange.Dismiss -> {
+            require(change.throughActivityVersion >= 0)
+            val v = change.throughActivityVersion
+            "inbox_dismissed = ($v >= activity_version), inbox_dismissed_activity_version = MAX(COALESCE(inbox_dismissed_activity_version, 0), $v)" to
+                "(inbox_dismissed_activity_version IS NULL OR inbox_dismissed_activity_version < $v)"
+        }
+        InboxChange.Restore -> "inbox_dismissed = 0, inbox_dismissed_activity_version = NULL" to "inbox_dismissed_activity_version IS NOT NULL"
+        InboxChange.MarkUnread -> "inbox_dismissed = 0, inbox_dismissed_activity_version = NULL, inbox_unread_activity_version = $observed" to
+            "(inbox_dismissed_activity_version IS NOT NULL OR inbox_unread_activity_version IS NULL OR inbox_unread_activity_version <> $observed)"
     }
+    val tokenCheck = observedToken?.let { require(it in 0..Int.MAX_VALUE.toLong()); " AND inbox_version = $it" } ?: ""
     val touched = db.run(
-        "UPDATE view_states SET $sets, inbox_version = inbox_version + 1, inbox_local = 1 WHERE workspace_id = ? AND resource_type = ? AND resource_id = ? AND inbox_version IS NOT NULL",
+        "UPDATE view_states SET $sets, inbox_version = inbox_version + 1, inbox_local = 1 WHERE workspace_id = ? AND resource_type = ? AND resource_id = ? AND inbox_version IS NOT NULL AND inbox_version < 2147483647 AND ($changed)$tokenCheck",
         workspaceId, type.wire, id,
     )
     if (touched > 0) emit(StoreTable.VIEW_STATES, workspaceId)
@@ -360,9 +371,9 @@ suspend fun StoreWriter.applyInboxLocally(workspaceId: String, type: ViewStateRe
  */
 suspend fun StoreWriter.clearInboxUnreadLocally(workspaceId: String, resources: List<ViewedResource>) = write {
     db.prepare(
-        """UPDATE view_states SET inbox_unread_activity_version = NULL
-           WHERE workspace_id = ? AND resource_type = ? AND resource_id = ? AND inbox_version IS NOT NULL AND inbox_unread_activity_version IS NOT NULL""",
-    ).use { s -> for (r in resources) s.run(workspaceId, r.type.wire, r.id) }
+        """UPDATE view_states SET inbox_unread_activity_version = NULL, inbox_version = inbox_version + 1, inbox_local = 1
+           WHERE workspace_id = ? AND resource_type = ? AND resource_id = ? AND inbox_version IS NOT NULL AND inbox_version < 2147483647 AND inbox_unread_activity_version IS NOT NULL AND inbox_unread_activity_version <= ?""",
+    ).use { s -> for (r in resources) s.run(workspaceId, r.type.wire, r.id, r.activityVersion) }
     emit(StoreTable.VIEW_STATES, workspaceId)
 }
 
@@ -593,7 +604,7 @@ suspend fun StoreReader.viewState(workspaceId: String, type: ViewStateRecord.Res
 /** Channels with unread or attention-needing activity (any resource in them), for the sidebar. */
 suspend fun StoreReader.unreadChannelIds(workspaceId: String): Set<String> = read {
     query(
-        """SELECT DISTINCT channel_id FROM view_states WHERE workspace_id = ? AND channel_id IS NOT NULL
+        """SELECT DISTINCT channel_id FROM view_states WHERE workspace_id = ? AND channel_id IS NOT NULL AND resource_type <> 'file'
              AND (activity_version > viewed_activity_version OR (attention_activity_version IS NOT NULL AND attention_activity_version > viewed_activity_version))""",
         workspaceId,
     ) { it.text(0)!! }.toSet()

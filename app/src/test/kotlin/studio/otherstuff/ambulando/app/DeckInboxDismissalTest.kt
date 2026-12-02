@@ -128,6 +128,7 @@ class DeckInboxDismissalTest {
         compose.onNodeWithTag("deck.inbox.markUnread").performClick()
         assertEquals(InboxChange.MarkUnread, changes.last())
         waitForTag("deck.inbox.dismissedToggle", present = false)
+        waitForTag("deck.inbox.undoBar", present = false) // the Undo offer does not outlive the dismissal it undoes
         waitFor("Fresh task")
         assertTrue("the record itself was never touched", runBlocking { store.reader.viewState(w, ViewStateRecord.ResourceType.TASK, recent)!!.viewedActivityVersion == 3L })
     }

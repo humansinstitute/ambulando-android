@@ -1,43 +1,33 @@
 # Deck inbox, Activity and Home Latest updates
 
-Deck's Inbox and Home's Latest updates are the same cards from one read (`DeckInbox.load`, `DeckActivity.inbox`).
+Deck's Inbox and Home's Latest updates use the same cards (`DeckInbox.load`, `DeckActivity.inbox`). Deck follows the selected scope/channel; Home remains the workspace overview. The latest five days are inclusive, newest first with stable ID ties. Future and unreadable timestamps are excluded from this bounded feed. Activity retains full history and ignores personal dismissal. Thread/channel source labels give context without changing the scope/channel hierarchy, Home/Goals shortcuts or Docs/editor.
 
-## What they show
+## Personal controls
 
-- The latest **five days** of activity (`DeckActivity.WINDOW_DAYS`). The boundary is inclusive: a record whose activity time is exactly
-  five days before now is shown, one millisecond older is not. A time that cannot be parsed is kept, never silently hidden.
-- Deck follows the sidebar's Scope | Channel; Home is workspace-wide. Records of another scope never appear (scope isolation uses the
-  record's scope, or its channel's scope when the record has none).
-- Newest first, ties broken by id, so the order is stable between reads. No "Needs you / In progress" groups exist until Loops does.
-- Each card names its source: `Thread · #channel`, `Channel post · #channel`, `Task · <State> · #channel`, `Document · #channel`,
-  `File · #channel`. A channel this person cannot name shows `Unavailable channel`, never an id or private text (`DeckActivity.sourceLabel`).
-  The second line says what changed (`DeckActivity.updateLine`: latest words for a conversation, otherwise the reason it is here).
+Done dismisses the viewer's card through the activity version they saw. It never completes, archives or deletes the source, advances the read cursor, or changes another actor's state. Undo restores dismissal; Mark unread stores an explicit override and restores the card. An actual view advances the watermark and clears a covered override, including when the watermark is unchanged. A nonnull override remains unread even after an older client advances the watermark. Dismissal survives viewing and newer source activity resurfaces the card.
 
-## Activity
+Home and Deck read the same materialized state. Optimistic changes appear immediately, are confirmed through the existing durable write queue, and produce no version bump for a no-op. The six-second Undo is offered only while its card remains dismissed.
 
-The Activity card (after Inbox in Deck) is the full history: the same cards without the window, 50 at a time ("Load older activity"). It
-ignores dismissal and has no Done control. Sample data is dated October 2026, so in sample mode the window counts back from
-`SampleClock.NOW_MILLIS`.
+## Generic profile 2
 
-## Done and Mark unread (personal inbox state)
+The feature belongs to Ambulando. `InboxCommands` mirrors the shared sol planner and authorized-source join. `InboxProtocol` verifies exact approved digest `a1372dc90a9ed00d504ca2f10c523891851beab08f3e412bf9bdfad08464c2bf`, storage/read profile 2 and both active, verified actor/owner-only bindings: `resource_view_states` and `file_resource_view_states`.
 
-Done dismisses a card for **this viewer only**. It never completes, archives or deletes the record, never touches another person's inbox,
-chat or channel unread badges, Activity or notifications, and never moves the monotonic viewed cursor. The state lives on Tower's existing
-actor-private resource view-state row (capability `pg_resource_inbox_state`, additive fields `inbox_version`,
-`inbox_dismissed_activity_version`, `inbox_unread_activity_version`, `inbox_dismissed`); nothing is kept on the device alone.
+The existing workspace sync/write owner reads both canonical v5 partitions in bounded pages, and commits the complete result through the local store. A failed, reset or access-changed snapshot does not replace the last complete cache or delete queued requests. Existing source activity/attention reads remain authorized source projections. New typed inbox fields are ignored for the activated generic feature; the all-type projection needs no second file-filter request. State never establishes source access, source location or activity. Only independently authorized source rows are joined; state-only rows are not materialized into cards.
 
-- Controls appear only when a view-state row carries `inbox_version`. An older Tower has no controls. Files have no view state, so no Done.
-- Done: `PUT /resource-view-states/:type/:id/inbox` with `expected_inbox_version` and `dismissed_activity_version` = the activity version the
-  card showed. Undo (6 seconds) sends an explicit `null`. Mark unread sends `unread: true` alone, which also clears the dismissal. Mark read stays the
-  ordinary viewed write and ends a "marked unread".
-- A card is hidden while `inbox_dismissed` holds **and** its activity version is not newer than the dismissed-through version, so any new activity
-  brings it back. Dismissed cards of the five-day window are listed under "Dismissed", where Mark unread restores them.
-- The change shows at once (the local row's version moves on by one and is marked local). Tower's reply or a newer state replaces it; a stale
-  version (409 `inbox_version_conflict`) adopts Tower's current state without a blind retry; any other refusal drops the change and reverts it.
-- Home and Deck read the same rows, so they agree, and the state survives reload because Tower holds it.
+Commands retain the rendered activity and inbox token. The app plans POST-at-version-zero or PATCH-at-exact-row-version, retaining imported row IDs and unknown fields. Counters use canonical decimal strings within signed 64-bit range; the inbox token is bounded int32. The observed inbox token is independent of row CAS: a changed token conflicts; an unrelated watermark change may rebase with a new mutation ID. Natural-key insertion races reread the existing identity.
 
-## Tests
+Before sending, the existing actor-partition queue durably stores the method, path, serialized body and mutation ID. Uncertain replies retry those exact bytes/ID. Only an explicit row-CAS/insert rejection permits replanning with a fresh ID. Profile/binding failures hold the request and never select typed inbox PUT as a fallback. The queue and materialization remain within each existing workspace/identity/application boundary; no second networking service or journal is introduced. Current refresh uses bounded full queries under existing sync invalidation/reconnect, rather than claiming a new exact delta protocol.
 
-`core`: `DeckActivityTests` (window boundary, scope isolation, order, labels, dismissed flag), `InboxStateTest` (store rules, write path, conflict,
-revert, contract parsing). `app`: `DeckInboxDismissalTest` (Done, Dismissed, Undo, Mark unread, resurfacing, older Tower). Device:
-`DeckInboxStateTest` runs the real sync path against the sample Tower (which serves the same contract) on Deck and Home.
+Owner-only state is private preference storage, not server-enforced source/future-reference validity. It cannot grant source access or write another actor's state. Do not describe app validation as a server integrity guarantee.
+
+## Compatibility and file hold
+
+Unactivated typed workspaces retain their existing supported routes and controls. A definite profile-1 storage declaration retains watermark-only generic behavior, without new inbox controls. Profile 1 cannot represent the new overrides and file partition. Older watermark-only clients preserve unknown override fields; they cannot clear an override just by advancing their watermark. A profile-2 verification/network error never falls back to typed behavior.
+
+File cards remain visible in the five-day feed. Generic file personal controls are held: visible comment reads omit tombstones, so they cannot reconstruct the exact activity token after cold start/reconnect. No visible-comment count, arrival-time approximation or file-specific resolver is substituted. Both state partitions are read, but file state is not joined until the reviewed exact generic source snapshot provider is available and verified. This is an outstanding part of the same feature, not completed delivery.
+
+## Validation boundaries
+
+Frozen `inbox-commands.v1.json` and `inbox-joins.v1.json` are copied byte-for-byte from sol and pinned by SHA256. Local queue/transport tests cover uncertain retries, imported-row insertion races, independent token conflicts, CAS rebases, no-op writes and unchanged-watermark override clearing. Source-join tests cover scope/time boundaries and neutral missing/unauthorized sources.
+
+Sample-Tower device tests and Robolectric Home/Deck controls are synthetic UI evidence. They do not prove an authenticated generic inbox, real two-device persistence, source-provider acceptance or public delivery. Candidate builds remain local until manager acceptance, actual-client checks and the AP Vault/Zapstore delivery gates are lifted.

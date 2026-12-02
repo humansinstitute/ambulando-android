@@ -192,7 +192,9 @@ import studio.otherstuff.ambulando.core.store.LocalStore
                 })
             }
         }
-        if (!history && undo != null) item("undo") { InboxUndoNotice(undo, { inboxActions.undo(it) }) { undo = null } }
+        // Undo is offered only while the card is still dismissed: a Mark unread, restore or new activity makes it stale.
+        val undoCard = undo?.takeIf { u -> snapshot.items.any { it.id == u.id && it.isDismissed } }
+        if (!history && undoCard != null) item("undo") { InboxUndoNotice(undoCard, { inboxActions.undo(it) }) { undo = null } }
         if (shown.isEmpty()) item { DeckNote(when {
             kinds.isEmpty() -> "All record types are hidden. Turn on a type to show activity."
             !query.loaded -> "Loading activity…"

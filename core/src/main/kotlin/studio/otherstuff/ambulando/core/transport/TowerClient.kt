@@ -192,8 +192,9 @@ class TowerClient(val origin: TowerOrigin, val transport: HttpTransport, val sig
      */
     suspend fun exchange(
         method: String, path: String, appNpub: String?, jsonBody: ByteArray?, query: List<Pair<String, String>> = emptyList(),
+        extraHeaders: Map<String, String> = emptyMap(),
     ): Exchange {
-        val request = signedRequest(method, path, query, appNpub, jsonBody)
+        val request = extraHeaders.entries.fold(signedRequest(method, path, query, appNpub, jsonBody)) { r, (k, v) -> r.withHeader(k, v) }
         currentCoroutineContext().ensureActive()
         val response = transport.send(request)
         currentCoroutineContext().ensureActive()

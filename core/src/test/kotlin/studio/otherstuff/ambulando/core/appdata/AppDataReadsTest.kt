@@ -95,6 +95,8 @@ class AppDataReadsTest {
     )) {
         tower.seed("resource_view_states", u(901), JsonObject(linkedMapOf("resource_type" to JsonPrimitive("task"), "resource_id" to JsonPrimitive(u(40)), "scope_id" to JsonPrimitive(u(30)), "channel_id" to JsonPrimitive(u(20)), "viewed_activity_version" to JsonPrimitive("7"))), version = 5)
         tower.seed("resource_view_states", u(902), JsonObject(linkedMapOf("resource_type" to JsonPrimitive("thread"), "resource_id" to JsonPrimitive(u(43)), "scope_id" to JsonPrimitive(u(30)), "channel_id" to JsonPrimitive(u(20)), "viewed_activity_version" to JsonPrimitive("1"))))
+        // A newer manifest adds a resource type this build does not know: skipped, the read still succeeds.
+        tower.seed("resource_view_states", u(903), JsonObject(linkedMapOf("resource_type" to JsonPrimitive("widget"), "resource_id" to JsonPrimitive(u(44)), "scope_id" to JsonPrimitive(u(30)), "channel_id" to JsonPrimitive(u(20)), "viewed_activity_version" to JsonPrimitive("2"))))
         val states = api.viewStates(ws, app).associateBy { it.id }
         assertEquals(7L, states.getValue("task:${u(40)}").viewedActivityVersion) // generic watermark wins
         assertEquals(9L, states.getValue("task:${u(40)}").activityVersion) // typed counters kept
@@ -182,4 +184,27 @@ class AppDataReadsTest {
         )
         for (url in refused) try { g.send(request(url)); fail("passed $url") } catch (e: BoundaryViolation) { }
     }
+    @Test fun profile2UsesCanonicalInboxFieldsAndDropsUnauthorizedOrHeldFileState() = rig(
+        FakeAppDataTower(ws, app, inboxProfile2 = true), typedView = listOf(
+            mapOf("workspace_id" to ws, "resource_type" to "task", "resource_id" to u(40), "scope_id" to u(30), "channel_id" to u(20), "activity_version" to 9, "viewed_activity_version" to 999,
+                "attention_activity_version" to 8, "row_version" to 3, "updated_at" to "2026-11-30T00:00:00Z", "inbox_version" to 999, "inbox_dismissed_activity_version" to 999, "inbox_unread_activity_version" to 999, "inbox_dismissed" to true),
+            mapOf("workspace_id" to ws, "resource_type" to "file", "resource_id" to u(41), "activity_version" to 5, "inbox_version" to 3),
+        ),
+    ) {
+        fun state(id: String, type: String = "task") = JsonObject(mapOf(
+            "resource_type" to JsonPrimitive(type), "resource_id" to JsonPrimitive(id), "scope_id" to JsonPrimitive(u(31)), "channel_id" to JsonPrimitive(u(21)),
+            "viewed_activity_version" to JsonPrimitive("7"), "inbox_version" to JsonPrimitive(2),
+            "inbox_dismissed_activity_version" to JsonPrimitive("8"), "inbox_unread_activity_version" to JsonNull,
+        ))
+        tower.seed("resource_view_states", u(900), state(u(40)))
+        tower.seed("resource_view_states", u(901), state(u(42))) // No source authorization: never materialized.
+        tower.seed("file_resource_view_states", u(902), state(u(41), "file"))
+        val result = api.viewStates(ws, app).single()
+        assertEquals("task:${u(40)}", result.id); assertEquals(2L, result.inboxVersion); assertEquals(7L, result.viewedActivityVersion)
+        assertEquals(false, result.inboxDismissed); assertEquals(null, result.inboxUnreadActivityVersion)
+        assertEquals(u(30), result.scopeId); assertEquals(u(20), result.channelId) // State is never source authority.
+        assertEquals(1, typedRequests.size)
+        assertEquals(setOf("resource_view_states", "file_resource_view_states"), tower.requests.filter { it.url.endsWith("/query") }.map { URI(it.url).path.split('/').let { parts -> parts[parts.size - 2] } }.toSet())
+    }
+
 }

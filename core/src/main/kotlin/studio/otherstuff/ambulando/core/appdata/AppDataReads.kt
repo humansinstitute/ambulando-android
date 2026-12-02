@@ -4,6 +4,7 @@ import studio.otherstuff.ambulando.core.surfaces.PersonalPins
 import studio.otherstuff.ambulando.core.transport.TowerError
 import studio.otherstuff.ambulando.core.transport.ViewStateRecord
 import studio.otherstuff.ambulando.core.transport.isUUID
+import studio.otherstuff.ambulando.core.transport.string
 
 /**
  * Whole-set reads of the Stage-1 families through App Data, by keyset paging (`limit` 200, index order, no offset, no
@@ -38,7 +39,8 @@ object AppDataReads {
     suspend fun viewed(api: AppDataApi, workspaceId: String): List<ViewStateRecord> {
         val rows = api.queryAll(AppDataFamily.RESOURCE_VIEW_STATE).filterNot { it.tombstone }
         return mapped("view states") {
-            rows.map { AppDataCodecs.viewStateFromRow(it) }.also { list -> if (list.any { it.workspaceId != workspaceId }) throw AppDataFormatError("wrong_workspace") }
+            // A resource type this build does not know (a newer manifest adds one, e.g. files) is skipped, never a failed read.
+            rows.filter { ViewStateRecord.ResourceType.from(it.raw.string("resource_type")) != null }.map { AppDataCodecs.viewStateFromRow(it) }.also { list -> if (list.any { it.workspaceId != workspaceId }) throw AppDataFormatError("wrong_workspace") }
         }
     }
 

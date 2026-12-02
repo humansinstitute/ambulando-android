@@ -96,7 +96,7 @@ object DeckActivity {
         val updatedAt: String,
     )
 
-    /** The viewer's read position for one resource. `resourceType` is `task`, `document` or `thread`. */
+    /** The viewer's read position for one resource. `resourceType` is `task`, `document`, `thread` or `file`. */
     data class ViewStateRow(val resourceType: String, val resourceId: String, val unread: Boolean, val dismissed: Boolean = false)
 
     data class Sources(
@@ -137,11 +137,11 @@ object DeckActivity {
 
     /**
      * True when `activityAt` is inside the window ending at `now` (inclusive: exactly five days old is still shown). A
-     * time that cannot be read is kept rather than hidden, so a malformed stamp never silently removes a record.
+     * time that cannot be read or lies in the future is excluded from this bounded feed.
      */
     fun withinWindow(activityAt: String, now: Long): Boolean {
-        val at = runCatching { java.time.Instant.parse(activityAt).toEpochMilli() }.getOrNull() ?: return true
-        return at >= now - WINDOW_MILLIS
+        val at = runCatching { java.time.Instant.parse(activityAt).toEpochMilli() }.getOrNull() ?: return false
+        return at >= now - WINDOW_MILLIS && at <= now
     }
 
     /**
@@ -208,7 +208,7 @@ object DeckActivity {
             items.add(Item(Kind.FILE, file.id, file.channelId, scope(file.scopeId, file.channelId), file.displayName,
                 file.description ?: file.contentType ?: "File",
                 if (file.updatedAt.isEmpty() || file.updatedAt == file.createdAt) "Uploaded file" else "Edited file",
-                activity, false, false, false, null,
+                activity, unread["file:${file.id}"] == true, dismissed["file:${file.id}"] == true, false, null,
                 searchText = listOf(file.displayName, file.description ?: "", file.contentType ?: "").joinToString(" ").lowercase()))
         }
         return items.filter { !windowed || withinWindow(it.activityAt, now) }

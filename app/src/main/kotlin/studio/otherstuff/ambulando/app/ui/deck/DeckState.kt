@@ -116,13 +116,13 @@ data class DeckInboxSnapshot(
             item.copy(isWorking = item.isThread && "thread:${item.recordId}" in working) else item }
     }
 
-    /** The view state Mark read acts on (chats: the thread; files have none). */
+    /** The view state a card acts on (chats: the thread; a file only when Tower serves its view state to this client). */
     fun viewState(item: DeckActivity.Item): ViewStateRecord? {
         val type = when (item.kind) {
             DeckActivity.Kind.CHAT -> ViewStateRecord.ResourceType.THREAD
             DeckActivity.Kind.TASK -> ViewStateRecord.ResourceType.TASK
             DeckActivity.Kind.DOCUMENT -> ViewStateRecord.ResourceType.DOCUMENT
-            DeckActivity.Kind.FILE -> return null
+            DeckActivity.Kind.FILE -> ViewStateRecord.ResourceType.FILE
         }
         return viewStates["${type.wire}:${item.recordId}"]
     }

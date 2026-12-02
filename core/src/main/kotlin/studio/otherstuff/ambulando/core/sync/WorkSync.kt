@@ -208,6 +208,8 @@ suspend fun WorkspaceSync.refreshInbox(
                     fetched += 1
                     readOrNull { api.thread(w, workspace.appNpub, state.resourceId) }?.let { store.writer.upsertThreads(w, listOf(it)) }
                 }
+                // Files arrive with their channel's file listing, never one by one from the inbox.
+                ViewStateRecord.ResourceType.FILE -> Unit
             }
         }
     }

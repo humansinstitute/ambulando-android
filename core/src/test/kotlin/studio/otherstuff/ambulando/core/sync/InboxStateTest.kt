@@ -142,4 +142,63 @@ class InboxStateTest {
         val old = ViewStateRecord.parse(JsonObject(raw.filterKeys { !it.startsWith("inbox_") }))
         assertFalse(old.supportsInbox); assertFalse(old.inboxDismissed)
     }
+
+    @Test fun mergingAGenericWatermarkKeepsTheTypedInboxFieldsAndFileStatesDoNotCountForBadges() = withStore { store ->
+        val typed = state(version = 3, dismissedThrough = 4, dismissed = true).copy(viewedActivityVersion = 1)
+        val generic = state(version = null).copy(viewedActivityVersion = 4, activityVersion = 0)
+        val merged = studio.otherstuff.ambulando.core.appdata.AppDataReads.mergeViewed(listOf(typed), listOf(generic)).single()
+        assertEquals(4L, merged.viewedActivityVersion)
+        assertEquals(3L, merged.inboxVersion); assertEquals(4L, merged.inboxDismissedActivityVersion); assertTrue(merged.inboxDismissed)
+        val file = ViewStateRecord(w, ViewStateRecord.ResourceType.FILE, Fixtures.newId(), null, Fixtures.newId(), 5, 0, 5, 1, "2026-12-01T00:00:00Z", 0)
+        store.writer.upsertViewStates(w, listOf(file))
+        assertTrue("an unread file never lights a channel badge until files can be marked read", store.reader.unreadChannelIds(w).isEmpty())
+        assertTrue(store.reader.viewState(w, ViewStateRecord.ResourceType.FILE, file.resourceId)!!.supportsInbox)
+    }
+
+    private fun listing(vararg rows: Map<String, Any?>) = mapOf("states" to rows.toList(), "next_cursor" to null)
+
+    private fun fileRow(resource: String) = mapOf("workspace_id" to w, "resource_type" to "file", "resource_id" to resource, "activity_version" to 4, "viewed_activity_version" to 2,
+        "row_version" to 2, "updated_at" to "2026-12-01T00:00:00Z", "inbox_version" to 1, "inbox_dismissed" to false)
+
+    @Test fun allTypeViewProjectionNeedsNoRedundantFileFilter() = runBlocking {
+        val file = Fixtures.newId()
+        val taskRow = mapOf("workspace_id" to w, "resource_type" to "task", "resource_id" to task, "activity_version" to 3, "viewed_activity_version" to 3, "row_version" to 1, "updated_at" to "2026-12-01T00:00:00Z", "inbox_version" to 0)
+        val transport = StubTransport { r ->
+            check(!r.url.contains("resource_type=")) { "All-type projection must not be fetched twice" }
+            200 to listing(taskRow, fileRow(file))
+        }
+        val api = TowerAPI(TowerClient(TowerOrigin(Fixtures.ORIGIN), transport, makeIdentity()))
+        assertEquals(setOf("task:$task", "file:$file"), api.viewStates(w, TestKeys.NPUB).map { it.id }.toSet())
+        assertEquals(1, transport.recorded.size)
+        assertTrue(transport.recorded.none { it.header("x-nstack-app-data-manifest-version") != null })
+    }
+
+    @Test fun aFileReadIsSentToTheUnifiedViewedRoute() = withStore { store ->
+        val c = store.writer.saveConnection(ConnectionRecord.create(TowerOrigin(Fixtures.ORIGIN), TestKeys.NPUB, null))
+        val file = Fixtures.newId()
+        store.writer.enqueueWrite(c, w, TestKeys.NPUB, WriteIntent(WriteKind.VIEW_MARK, null, buildJsonObject {
+            put("resources", kotlinx.serialization.json.JsonArray(listOf(buildJsonObject { put("resource_type", "file"); put("resource_id", file); put("viewed_activity_version", 4) })))
+        }))
+        val transport = StubTransport { 200 to mapOf("state" to fileRow(file)) }
+        drain(transport, store, c)
+        val put = transport.recorded.single { it.method == "PUT" }
+        assertTrue(pathOf(put.url).endsWith("/resource-view-states/file/$file"))
+        assertEquals(4, parseJsonObject(put.body!!, "body")["viewed_activity_version"]!!.jsonPrimitive.int)
+    }
+
+    @Test fun fileAndFileCommentEventsAsTowerSendThemRefreshTheFilesAndTheInbox() {
+        val channel = Fixtures.newId(); val file = Fixtures.newId()
+        // Envelope fields as serialized by the server: entity_type is "file" for the file and for its comments (the event type differs).
+        val raw = JsonObject(mapOf(
+            "row_version" to JsonPrimitive(7), "cursor" to JsonPrimitive("c7"), "workspace_id" to JsonPrimitive(w),
+            "event_type" to JsonPrimitive("flightdeck_pg.file_comment.created"), "entity_type" to JsonPrimitive("file"), "entity_id" to JsonPrimitive(file),
+            "operation" to JsonPrimitive("updated"), "channel_id" to JsonPrimitive(channel), "entity_row_version" to JsonPrimitive(3),
+            "payload" to JsonObject(mapOf("file_id" to JsonPrimitive(file), "comment_id" to JsonPrimitive(Fixtures.newId()))),
+        ))
+        val plan = EventPlan.make(listOf(TowerEvent.parse(raw)!!), w)
+        assertTrue(plan.refreshes.contains(EventPlan.Refresh.ChannelFiles(channel)))
+        assertTrue("a file comment brings a dismissed file card back through an inbox read", plan.refreshes.contains(EventPlan.Refresh.Inbox))
+        val folder = TowerEvent.parse(JsonObject(raw + mapOf("entity_type" to JsonPrimitive("file_folder"), "event_type" to JsonPrimitive("flightdeck_pg.file_folder.updated"))))!!
+        assertTrue(EventPlan.make(listOf(folder), w).refreshes.none { it == EventPlan.Refresh.Inbox })
+    }
 }

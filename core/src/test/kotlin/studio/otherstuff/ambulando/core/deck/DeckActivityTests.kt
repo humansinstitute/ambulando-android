@@ -1,5 +1,6 @@
 package studio.otherstuff.ambulando.core.deck
 
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -61,7 +62,8 @@ class DeckActivityTests {
             ),
             channelScopes = mapOf(Ids.channel1 to Ids.scopeA),
         )
-        assertEquals(setOf("in", "bad"), DeckActivity.inbox(s, WorkContext.HOME, NOW).map { it.recordId }.toSet())
+        assertEquals(setOf("in"), DeckActivity.inbox(s, WorkContext.HOME, NOW).map { it.recordId }.toSet())
+        assertFalse(DeckActivity.withinWindow("2026-10-25T00:00:00.001Z", NOW))
         assertEquals("a record updated again moves back inside the window", true, DeckActivity.withinWindow("2026-10-24T00:00:00.000Z", NOW))
         assertEquals("equal activity times keep a stable id order", listOf("chat:a", "chat:b"), DeckActivity.inbox(DeckActivity.Sources(
             threads = listOf("b", "a").map { DeckActivity.ThreadActivity(it, Ids.channel1, true, it, null, "x", edge, 1) },
@@ -89,6 +91,15 @@ class DeckActivityTests {
         assertEquals(listOf("t1"), items.filter { it.isDismissed }.map { it.recordId })
         assertTrue("a dismissal changes nothing about the record or the other cards", items.first { it.recordId == "k-open" }.isUnread && !items.first { it.recordId == "k-open" }.isDismissed)
         assertEquals("order is the same with or without a dismissal", DeckActivity.inbox(sources(), WorkContext(Ids.scopeA), NOW).map { it.id }, items.map { it.id })
+    }
+
+    @Test fun aFileCardTakesUnreadAndDismissedFromItsOwnViewStateOnly() {
+        val s = sources().copy(viewStates = sources().viewStates + listOf(DeckActivity.ViewStateRow("file", "f1", true, dismissed = true)))
+        val file = DeckActivity.inbox(s, WorkContext.HOME, NOW).first { it.recordId == "f1" }
+        assertTrue(file.isUnread); assertTrue(file.isDismissed)
+        val without = DeckActivity.inbox(sources(), WorkContext.HOME, NOW).first { it.recordId == "f1" }
+        assertTrue("with no served view state a file card is plain: no unread, no dismissal", !without.isUnread && !without.isDismissed)
+        assertEquals("a file's state never leaks to a task or document with the same id", false, DeckActivity.inbox(s, WorkContext.HOME, NOW).first { it.recordId == "d1" }.isDismissed)
     }
 
     @Test fun scopeAndChannelNarrowTheFeed() {

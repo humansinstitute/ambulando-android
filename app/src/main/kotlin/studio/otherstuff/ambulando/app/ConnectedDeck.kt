@@ -80,9 +80,10 @@ import studio.otherstuff.ambulando.core.transport.ViewStateRecord
 
 /** Marks records read (Deck and Home share it): shown read at once, then the viewed positions are written in batches of up to 500. */
 internal fun AppModel.markViewed(resources: List<ViewStateRecord>) {
-    resources.chunked(500).forEach { batch -> submit(WriteIntent(WriteKind.VIEW_MARK, null, buildJsonObject {
-        put("resources", JsonArray(batch.map { row -> buildJsonObject { put("resource_type", row.resourceType.wire); put("resource_id", row.resourceId); put("viewed_activity_version", row.activityVersion) } }))
-    })) }
+    // Files and the other kinds are written through different stores, so they are queued as separate writes.
+    resources.partition { it.resourceType == ViewStateRecord.ResourceType.FILE }.toList().filter { it.isNotEmpty() }.forEach { kind -> kind.chunked(500).forEach { batch -> submit(WriteIntent(WriteKind.VIEW_MARK, null, buildJsonObject {
+        put("resources", JsonArray(batch.map { row -> buildJsonObject { put("resource_type", row.resourceType.wire); put("resource_id", row.resourceId); put("viewed_activity_version", row.activityVersion.toString()); put("expected_inbox_version", row.inboxVersion ?: 0) } }))
+    })) } }
     val seen = resources.map { ViewedResource(it.resourceType, it.resourceId, it.activityVersion) }
     val id = workspace?.id ?: return
     act { store.writer.markViewedLocally(id, seen); store.writer.clearInboxUnreadLocally(id, seen) }
@@ -96,12 +97,12 @@ internal fun AppModel.changeInbox(state: ViewStateRecord, change: InboxChange) {
     val version = state.inboxVersion ?: return
     val id = workspace?.id ?: return
     val sent = submit(WriteIntent(WriteKind.INBOX_STATE, state.resourceId, buildJsonObject {
-        put("resource_type", state.resourceType.wire); put("resource_id", state.resourceId); put("expected_inbox_version", maxOf(0L, version))
+        put("resource_type", state.resourceType.wire); put("resource_id", state.resourceId); put("activity_version", state.activityVersion.toString()); put("expected_inbox_version", maxOf(0L, version))
         when (change) {
             is InboxChange.Dismiss -> put("dismissed_activity_version", change.throughActivityVersion)
             InboxChange.Restore -> put("dismissed_activity_version", JsonNull)
             InboxChange.MarkUnread -> put("unread", true)
         }
     }))
-    if (sent) act { store.writer.applyInboxLocally(id, state.resourceType, state.resourceId, change) }
+    if (sent) act { store.writer.applyInboxLocally(id, state.resourceType, state.resourceId, change, state.activityVersion, state.inboxVersion) }
 }

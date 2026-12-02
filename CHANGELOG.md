@@ -1,3 +1,18 @@
+## 0.9.94 (122) — local candidate, publication held
+
+- Verified generic workspaces use app-owned personal inbox commands and canonical state. Existing supported workspaces keep their compatible behavior.
+- Done, Undo and Mark unread retain the activity and inbox version you saw. Uncertain retries preserve the original request; concurrent changes are checked without overwriting another device's decision.
+- Opening an item clears a covered Mark unread override even if its read position has already advanced. Repeated unchanged controls do not write or bump the inbox token.
+- Home and Deck use the same five-day cards; Activity retains history. Generic file cards stay visible while their controls await exact activity-source recovery.
+- Removed an unnecessary second file-state fetch. Future or unreadable activity times stay outside the five-day feed.
+
+## 0.9.93 (121)
+
+- The Undo notice after Done now disappears as soon as the update is restored, marked unread or brought back by new activity, instead of lingering.
+- Updates for files can be dismissed, restored, marked unread and marked read like other updates, once your Tower provides them. Older Towers show no controls for files.
+- A newer Tower's extra update types can no longer stop your read positions from refreshing.
+- Reading an uploaded image again after switching workspaces is covered by an updated check.
+
 ## 0.9.92 (120)
 
 - Deck's Inbox and Home's Latest updates now show the same cards from the latest five days. Home follows the whole workspace; Deck follows the scope or channel you picked.
