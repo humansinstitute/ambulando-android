@@ -94,13 +94,11 @@ class RichActions(
 object RichLinks {
     fun isSafeWeb(url: String): Boolean = url.substringBefore(':').lowercase() in setOf("https", "http", "mailto")
 
-    private val uuid = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
-
     /** Object ids are UUIDs (they become cache path components, so nothing else is accepted). */
     fun storageObjectId(source: String): String? {
         if (!source.lowercase().startsWith("storage://")) return null
         val id = source.substring("storage://".length).trim()
-        return id.lowercase().takeIf { uuid.matches(it) }
+        return id.lowercase().takeIf { Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$").matches(it) }
     }
 }
 
@@ -132,7 +130,7 @@ private fun RichBlock(block: RenderBlock, style: RichStyle, muted: Boolean, acti
                 block.level == 2 -> typography.titleLarge.copy(fontWeight = FontWeight.SemiBold)
                 else -> typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
             }
-            Text(remember(block.runs, amb, actions) { InlineText.annotated(block.runs, amb, actions) }, style = base, color = ink)
+            Text(InlineText.annotated(block.runs, amb, actions), style = base, color = ink)
         }
         is RenderBlock.Paragraph -> Paragraph(block.runs, ink, actions)
         is RenderBlock.Code -> CodeBlock(block.language, block.text)
@@ -180,7 +178,7 @@ private fun Paragraph(runs: List<InlineRun>, ink: Color, actions: RichActions) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         pieces.forEach { piece ->
             when (piece) {
-                is Piece.Text -> Text(remember(piece.runs, amb, actions) { InlineText.annotated(piece.runs, amb, actions) }, style = MaterialTheme.typography.bodyLarge, color = ink)
+                is Piece.Text -> Text(InlineText.annotated(piece.runs, amb, actions), style = MaterialTheme.typography.bodyLarge, color = ink)
                 is Piece.Img -> RichImage(piece.source, piece.alt, actions)
             }
         }
@@ -263,7 +261,7 @@ private fun TableBlock(rows: List<List<List<InlineRun>>>, amb: AmbColors, action
                                 .background(if (r == 0) amb.card else Color.Transparent)
                                 .border(BorderStroke(0.5.dp, amb.border)).padding(horizontal = 9.dp, vertical = 7.dp),
                         ) {
-                            Text(remember(cell, amb, actions) { InlineText.annotated(cell, amb, actions) }, color = amb.foreground,
+                            Text(InlineText.annotated(cell, amb, actions), color = amb.foreground,
                                 style = MaterialTheme.typography.bodyMedium.copy(fontWeight = if (r == 0) FontWeight.SemiBold else FontWeight.Normal))
                         }
                     }

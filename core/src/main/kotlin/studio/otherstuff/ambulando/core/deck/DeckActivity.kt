@@ -31,11 +31,6 @@ object DeckActivity {
         val reason: String,
         val activityAt: String,
         val isUnread: Boolean,
-        /**
-         * The viewer's personal "done with this" for Home and Deck. Never touches the record, anyone else's inbox, chat or
-         * channel badges, Activity or notifications.
-         */
-        val isDismissed: Boolean,
         val isWorking: Boolean,
         val taskState: String?,
         /** Chat: false for a channel post stored without a thread id (it opens the channel). */
@@ -96,8 +91,8 @@ object DeckActivity {
         val updatedAt: String,
     )
 
-    /** The viewer's read position for one resource. `resourceType` is `task`, `document`, `thread` or `file`. */
-    data class ViewStateRow(val resourceType: String, val resourceId: String, val unread: Boolean, val dismissed: Boolean = false)
+    /** The viewer's read position for one resource. `resourceType` is `task`, `document` or `thread`. */
+    data class ViewStateRow(val resourceType: String, val resourceId: String, val unread: Boolean)
 
     data class Sources(
         val threads: List<ThreadActivity> = emptyList(),
@@ -131,31 +126,10 @@ object DeckActivity {
         }
     }
 
-    /** Deck and Home show the latest five days of activity; older records stay reachable from Activity and search. */
-    const val WINDOW_DAYS = 5
-    private const val WINDOW_MILLIS = WINDOW_DAYS * 24L * 60 * 60 * 1000
-
-    /**
-     * True when `activityAt` is inside the window ending at `now` (inclusive: exactly five days old is still shown). A
-     * time that cannot be read or lies in the future is excluded from this bounded feed.
-     */
-    fun withinWindow(activityAt: String, now: Long): Boolean {
-        val at = runCatching { java.time.Instant.parse(activityAt).toEpochMilli() }.getOrNull() ?: return false
-        return at >= now - WINDOW_MILLIS && at <= now
-    }
-
-    /**
-     * Every Deck Inbox item in `context`, newest first: the latest five days for Deck and Home, or the full history
-     * (`windowed = false`) for Activity.
-     */
-    fun inbox(sources: Sources, context: WorkContext, now: Long = System.currentTimeMillis(), windowed: Boolean = true): List<Item> {
+    /** Every Deck Inbox item in `context`, newest first. */
+    fun inbox(sources: Sources, context: WorkContext, now: Long = System.currentTimeMillis()): List<Item> {
         val unread = HashMap<String, Boolean>()
-        val dismissed = HashMap<String, Boolean>()
-        for (v in sources.viewStates) {
-            val key = "${v.resourceType}:${v.resourceId}"
-            unread[key] = (unread[key] ?: false) || v.unread
-            dismissed[key] = (dismissed[key] ?: false) || v.dismissed
-        }
+        for (v in sources.viewStates) { val key = "${v.resourceType}:${v.resourceId}"; unread[key] = (unread[key] ?: false) || v.unread }
         val working = workingKeys(sources.activities, now)
         fun scope(scopeId: String?, channelId: String?): String? = scopeId ?: channelId?.let { sources.channelScopes[it] }
         fun matches(scopeId: String?, channelId: String?): Boolean {
@@ -169,7 +143,7 @@ object DeckActivity {
             val title = threadTitle(thread)
             items.add(Item(Kind.CHAT, thread.threadId, thread.channelId, scope(null, thread.channelId), title, plainMentions(thread.latestBody),
                 if (thread.messageCount == 1) "1 message" else "${thread.messageCount} messages", thread.latestAt,
-                unread["thread:${thread.threadId}"] == true, dismissed["thread:${thread.threadId}"] == true, "thread:${thread.threadId}" in working, null, thread.isThread,
+                unread["thread:${thread.threadId}"] == true, "thread:${thread.threadId}" in working, null, thread.isThread,
                 listOf(title, thread.latestBody, thread.rootBody ?: "").joinToString(" ").lowercase()))
         }
         for (task in sources.tasks) {
@@ -186,7 +160,7 @@ object DeckActivity {
             val reason = if (commentDrove) "${comments!!.count} recent ${if (comments.count == 1) "comment" else "comments"}"
             else if (task.updatedAt.isEmpty()) "Task created" else "Task updated"
             items.add(Item(Kind.TASK, task.id, task.channelId, scope(task.scopeId, task.channelId), task.title.ifEmpty { "Untitled task" }, label,
-                reason, activity, isUnread, dismissed["task:${task.id}"] == true, "task:${task.id}" in working, task.state,
+                reason, activity, isUnread, "task:${task.id}" in working, task.state,
                 searchText = listOf(task.title, task.description ?: "", task.state, label).joinToString(" ").lowercase()))
         }
         for (doc in sources.docs) {
@@ -199,7 +173,7 @@ object DeckActivity {
             items.add(Item(Kind.DOCUMENT, doc.id, doc.channelId, scope(doc.scopeId, doc.channelId), doc.title.ifEmpty { "Untitled document" },
                 doc.summary ?: "Document",
                 if (open > 0) "$open unresolved ${if (open == 1) "comment" else "comments"}" else if (doc.updatedAt.isEmpty()) "Document created" else "Document updated",
-                activity, unread["document:${doc.id}"] == true, dismissed["document:${doc.id}"] == true, "document:${doc.id}" in working, null,
+                activity, unread["document:${doc.id}"] == true, "document:${doc.id}" in working, null,
                 searchText = listOf(doc.title, doc.summary ?: "").joinToString(" ").lowercase()))
         }
         for (file in sources.files) {
@@ -208,37 +182,10 @@ object DeckActivity {
             items.add(Item(Kind.FILE, file.id, file.channelId, scope(file.scopeId, file.channelId), file.displayName,
                 file.description ?: file.contentType ?: "File",
                 if (file.updatedAt.isEmpty() || file.updatedAt == file.createdAt) "Uploaded file" else "Edited file",
-                activity, unread["file:${file.id}"] == true, dismissed["file:${file.id}"] == true, false, null,
+                activity, false, false, null,
                 searchText = listOf(file.displayName, file.description ?: "", file.contentType ?: "").joinToString(" ").lowercase()))
         }
-        return items.filter { !windowed || withinWindow(it.activityAt, now) }
-            .sortedWith { a, b -> if (a.activityAt != b.activityAt) b.activityAt.compareTo(a.activityAt) else a.id.compareTo(b.id) }
-    }
-
-    /** Shown where a record's channel cannot be named (not synced yet, or no longer visible to this person). */
-    const val UNAVAILABLE_SOURCE = "Unavailable channel"
-
-    /**
-     * The source line of a card: what it is, then where it lives, so a row reads at a glance in Deck, Home and Activity
-     * ("Thread · #design", "Task · Review · #launch"). A channel this person cannot name gets a neutral fallback, never
-     * the record's id or private text.
-     */
-    fun sourceLabel(item: Item, channelLabels: Map<String, String>): String {
-        val channel = item.channelId?.let { "#" + (channelLabels[it] ?: return@let UNAVAILABLE_SOURCE) }
-        val kind = when (item.kind) {
-            Kind.CHAT -> if (item.isThread) "Thread" else "Channel post"
-            Kind.TASK -> "Task · ${item.subtitle}"
-            Kind.DOCUMENT -> "Document"
-            Kind.FILE -> "File"
-        }
-        return listOfNotNull(kind, channel).joinToString(" · ")
-    }
-
-    /** What changed, in one line: a conversation's latest words, otherwise the reason it is here with the document or file summary. */
-    fun updateLine(item: Item): String = when (item.kind) {
-        Kind.CHAT -> item.subtitle.ifBlank { item.reason }
-        Kind.TASK -> item.reason
-        Kind.DOCUMENT, Kind.FILE -> if (item.subtitle.isBlank() || item.subtitle == "Document" || item.subtitle == "File") item.reason else "${item.reason} · ${item.subtitle}"
+        return items.sortedWith { a, b -> if (a.activityAt != b.activityAt) b.activityAt.compareTo(a.activityAt) else a.id.compareTo(b.id) }
     }
 
     private val whitespace = Regex("\\s+")

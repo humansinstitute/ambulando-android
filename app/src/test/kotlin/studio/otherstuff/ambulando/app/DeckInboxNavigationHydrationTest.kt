@@ -70,7 +70,7 @@ class DeckInboxNavigationHydrationTest {
     private val hydratedNavigation = WorkNavigation(listOf(SidebarGroup(NavScope(s, "Scope"), listOf(NavChannel(c, s, "general")), false)), emptyMap(), context)
 
     private fun show(hydrated: Boolean): androidx.compose.runtime.MutableState<WorkNavigation> {
-        val at = java.time.Instant.now().minusSeconds(60).toString()
+        val at = "2026-10-01T00:00:00.000Z"
         runBlocking {
             store.writer.upsertChannels(w, s, listOf(ChannelRecord(w, c, s, "general", updatedAt = at)), complete = true)
             store.writer.upsertMessages(listOf(MessageRecord(w, "44444444-4444-4444-8444-444444444444", c, body = "hydrated hello", createdAt = at)))

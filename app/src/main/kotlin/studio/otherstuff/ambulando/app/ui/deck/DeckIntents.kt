@@ -26,13 +26,6 @@ interface DeckIntents : PinIntents {
      */
     fun markRead(resources: List<ViewStateRecord>)
 
-    /**
-     * The viewer's personal Done / Mark unread / Undo on a Home or Deck card (Tower capability `pg_resource_inbox_state`).
-     * Applied on this device at once, then sent as a compare-and-set write; it never changes the record, anyone else's
-     * inbox, chat or channel badges, Activity or notifications.
-     */
-    fun changeInbox(state: ViewStateRecord, change: studio.otherstuff.ambulando.core.store.InboxChange) {}
-
     /** Mark done on an unread review task (iOS Deck `markDone`): queues a `task.state` write with `done`. */
     fun markDone(taskId: String)
 

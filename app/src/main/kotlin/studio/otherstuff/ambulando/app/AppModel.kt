@@ -7,8 +7,6 @@ import kotlinx.serialization.json.jsonPrimitive
 import androidx.compose.runtime.*
 import kotlinx.coroutines.*
 import studio.otherstuff.ambulando.core.crypto.*
-import studio.otherstuff.ambulando.core.store.markViewedLocally
-import studio.otherstuff.ambulando.core.store.clearInboxUnreadLocally
 import studio.otherstuff.ambulando.core.store.*
 import studio.otherstuff.ambulando.core.sync.*
 import studio.otherstuff.ambulando.core.chat.*
@@ -336,8 +334,6 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
     val canvasViewports = mutableStateMapOf<String, studio.otherstuff.ambulando.core.surfaces.CanvasViewport>()
     /** Where each conversation was left (by draft key) while the app runs, so returning to it keeps the reading position. */
     val chatPositions = HashMap<String, ChatPosition>()
-    /** Last rows of recently left screens (see [ScreenSnapshots]); cleared on lock and workspace switch. */
-    internal val screenSnapshots = ScreenSnapshots()
     var editorBoard by mutableStateOf<Pair<studio.otherstuff.ambulando.core.surfaces.BoardReference, String>?>(null)
     var editorDoc by mutableStateOf<String?>(null)
     /** A record the document editor asked to open on leaving (kind, id), consumed by the connected screen. */
@@ -605,7 +601,7 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
     }
     suspend fun unlock(pin: String) { identityState = identity.unlock(pin); restore(); resumeEnabled(force = true); refresh(); androidPush?.launch { reconcile(this@AppModel) }; resolvePushTap() }
     /** Locking pauses every runtime (jobs, streams, leases); the enabled set is kept, so unlocking resumes exactly it. */
-    fun lock() = act { studio.otherstuff.ambulando.app.ui.rich.MarkdownCache.clear(); screenSnapshots.clear(); StoredBitmapCache.clear(); sidebarDestination = null; sharedFips.releaseAll(); clearTowerDiscovery(); browser.updateLocked(true); browser.hide(); runtimes.pauseAll(); sharedEngine.cancelAll(); wikiContextEpoch++; identityState = identity.lock() }
+    fun lock() = act { sidebarDestination = null; sharedFips.releaseAll(); clearTowerDiscovery(); browser.updateLocked(true); browser.hide(); runtimes.pauseAll(); sharedEngine.cancelAll(); wikiContextEpoch++; identityState = identity.lock() }
     suspend fun connectWorkspaceQr(envelope: String, mode: String) {
         val qr = studio.otherstuff.ambulando.core.transport.WorkspaceConnection.parse(envelope)
         val signer = (identity.state() as? IdentityState.Unlocked)?.npub ?: throw IdentityError.Locked
@@ -850,10 +846,10 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
         if (entry.navJob?.isActive == true && entry.navStorePath == runtime.store.path) return
         entry.navJob?.cancel()
         entry.navStorePath = runtime.store.path
-        val navChanges = ScreenInvalidation.navSnapshot(runtime.workspace.id)
+        val navTables = setOf(StoreTable.SCOPES, StoreTable.CHANNELS, StoreTable.VIEW_STATES, StoreTable.MEMBERS, StoreTable.APP_STATE, StoreTable.ACCESS, StoreTable.WORKSPACES, StoreTable.PROFILES)
         entry.navJob = viewModelScope.launch {
             try {
-                runtime.store.liveQuery(navChanges) { NavSnapshot.load(runtime.store, runtime.connection, runtime.workspace) }.collect { entry.nav = it }
+                runtime.store.liveQuery({ it.table in navTables }) { NavSnapshot.load(runtime.store, runtime.connection, runtime.workspace) }.collect { entry.nav = it }
             } catch (e: CancellationException) { throw e } catch (_: Exception) { /* a retired store ends its own observation */ }
         }
     }
@@ -978,7 +974,6 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
         ensureRuntime(entry)
         val runtime = entry.runtime ?: return
         if (activeBoundaryId == entry.id && observation?.isActive == true) return
-        studio.otherstuff.ambulando.app.ui.rich.MarkdownCache.clear(); screenSnapshots.clear(); StoredBitmapCache.clear()
         // Open editors keep their drafts but lose authority; a slow wiki step cannot act in the workspace now in front.
         active?.documents?.forgetAll(); wikiContextEpoch++
         // The new workspace's own scopes and channels are in place before it is in front, so nothing of the previous one (even
@@ -1013,7 +1008,7 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
     private fun observeActive(runtime: WorkspaceRuntime) {
         observation?.cancel()
         observation = viewModelScope.launch {
-            runtime.store.liveQuery(ScreenInvalidation.navigation(runtime.workspace.id)) { loadNavigation(runtime) }
+            runtime.store.liveQuery(matches = { true }) { loadNavigation(runtime) }
                 .collect { (s, c) -> if (activeBoundaryId == runtime.boundary.id) { scopes = s; channels = c } }
         }
         chiefOfStaffObservation?.cancel()
@@ -1111,14 +1106,13 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
         val rt = active ?: return@act; val w = workspace ?: return@act
         val state = rt.store.reader.viewState(w.id, type, id) ?: return@act
         val table = when (type.wire) { "task" -> FlaggedTable.TASKS; "document" -> FlaggedTable.DOCS; else -> FlaggedTable.THREADS }
-        if (!(state.unread || state.inboxUnreadActivityVersion != null) || w.accessRemoved || rt.store.reader.isAccessRemoved(w.id, table, id)) return@act
+        if (!state.unread || w.accessRemoved || rt.store.reader.isAccessRemoved(w.id, table, id)) return@act
         rt.writes.submit(WriteIntent(WriteKind.VIEW_MARK, id, kotlinx.serialization.json.buildJsonObject {
             put("resources", kotlinx.serialization.json.JsonArray(listOf(kotlinx.serialization.json.buildJsonObject {
-                put("resource_type", kotlinx.serialization.json.JsonPrimitive(type.wire)); put("resource_id", kotlinx.serialization.json.JsonPrimitive(id)); put("viewed_activity_version", kotlinx.serialization.json.JsonPrimitive(state.activityVersion.toString())); put("expected_inbox_version", kotlinx.serialization.json.JsonPrimitive(state.inboxVersion ?: 0))
+                put("resource_type", kotlinx.serialization.json.JsonPrimitive(type.wire)); put("resource_id", kotlinx.serialization.json.JsonPrimitive(id)); put("viewed_activity_version", kotlinx.serialization.json.JsonPrimitive(state.activityVersion))
             })))
         }), rt.connection, w)
-        rt.store.writer.markViewedLocally(w.id, listOf(studio.otherstuff.ambulando.core.store.ViewedResource(type, id, state.activityVersion)))
-        rt.store.writer.clearInboxUnreadLocally(w.id, listOf(studio.otherstuff.ambulando.core.store.ViewedResource(type, id, state.activityVersion)))
+        rt.store.writer.upsertViewStates(w.id, listOf(state.copy(viewedActivityVersion = state.activityVersion)))
     }
     fun submit(intent: WriteIntent): Boolean {
         val rt = active ?: return false; val w = workspace ?: return false

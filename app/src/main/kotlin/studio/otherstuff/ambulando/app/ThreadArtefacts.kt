@@ -392,7 +392,7 @@ internal suspend fun routeThreadReference(kind: String, id: String, state: Threa
     }
     state.chatPosition?.let { model.chatPositions.putIfAbsent(target.draftKey, it) }
     val canonicalThread by remember(runtime, target) {
-        runtime.store.liveQuery(ScreenInvalidation.thread(target.workspaceId)) { target.threadId?.let { runtime.store.reader.thread(target.workspaceId, it) } }
+        runtime.store.liveQuery({ it.workspaceId == target.workspaceId }) { target.threadId?.let { runtime.store.reader.thread(target.workspaceId, it) } }
     }.collectAsState(null)
     LaunchedEffect(canonicalThread?.rowVersion, state.membershipReady) {
         canonicalThread?.takeIf { it.rowVersion > state.membershipVersion && (it.raw["metadata"] as? JsonObject)?.containsKey(ThreadArtefactMembership.KEY) == true }?.let { record ->
@@ -563,7 +563,7 @@ internal suspend fun routeThreadReference(kind: String, id: String, state: Threa
         try { versions = model.fileNappletAPI(c).documentVersions(w.id, w.appNpub, tab.id); failure = null }
         catch (e: Exception) { failure = "Saved document versions unavailable. Reconnect and Retry." }
     }
-    val body by remember(tab.id) { model.store.liveQuery(ScreenInvalidation.docBody(w.id)) { model.store.reader.docBody(w.id, tab.id) } }.collectAsState(null)
+    val body by remember(tab.id) { model.store.liveQuery({ it.workspaceId == w.id }) { model.store.reader.docBody(w.id, tab.id) } }.collectAsState(null)
     LaunchedEffect(tab.id) { model.sync.refreshDoc(c, w, tab.id); if (pinned != null) load() }
     val syncStatus by model.engine.status.collectAsState()
     val openFailure = if (body == null) syncStatus.errors[WorkspaceSync.docKey(w.id, tab.id)] else null
@@ -633,8 +633,8 @@ internal suspend fun routeThreadReference(kind: String, id: String, state: Threa
     var search by remember { mutableStateOf("") }
     var type by remember { mutableStateOf("all") }
     val context = remember(channel) { WorkContext(scopeId = model.channels.firstOrNull { it.id == channel }?.scopeId, channelId = channel.ifEmpty { null }) }
-    val docs by remember(context) { model.store.liveQuery(ScreenInvalidation.docs(w.id)) { model.store.reader.docs(w.id, context) } }.collectAsState(emptyList())
-    val files by remember(context) { model.store.liveQuery(ScreenInvalidation.files(w.id)) { model.store.reader.files(w.id, context) } }.collectAsState(emptyList())
+    val docs by remember(context) { model.store.liveQuery({ it.workspaceId == w.id }) { model.store.reader.docs(w.id, context) } }.collectAsState(emptyList())
+    val files by remember(context) { model.store.liveQuery({ it.workspaceId == w.id }) { model.store.reader.files(w.id, context) } }.collectAsState(emptyList())
     var refresh by remember { mutableIntStateOf(0) }
     val status by model.engine.status.collectAsState()
     val keys = model.channels.filter { channel.isEmpty() || it.id == channel }.flatMap { listOf(WorkspaceSync.docsKey(w.id,it.id), WorkspaceSync.filesKey(w.id,it.id)) }.toSet()

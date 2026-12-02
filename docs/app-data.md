@@ -60,10 +60,9 @@ guess.
 - Read position: only ever raised (the typed server used GREATEST). The row needs scope and channel, which come from the
   stored view state; a resource this device has no location for yet is skipped until the inbox refresh teaches it.
 - Scope order: one row per actor; save is a CAS update, another session's edit is a reported conflict.
-- The generic view-state row has no activity or attention counters. Existing authorized `/resource-view-states` source
-  reads supply those facts. Profile 1 retains the larger-watermark compatibility merge. Verified profile 2 takes all personal
-  fields from canonical v5 rows, ignores new typed inbox computed fields, and joins only authorized sources. Failed source
-  reads never replace stored counters with a watermark-only list. See [the app-owned inbox protocol](deck-inbox.md).
+- The generic view-state row has no activity or attention counters. The inbox keeps reading them from the typed
+  `/resource-view-states` listing and merges the larger watermark; if that listing cannot be read the refresh fails rather
+  than replacing stored counters with a watermark-only list.
 
 ## Known client gaps
 
@@ -71,6 +70,5 @@ guess.
 - The locked, read-only background credential signs `GET` only, so generic families do not refresh while the app is locked.
 - Live events: whether a generic write wakes other devices' event streams is a backend property not verified here.
 - `personal_wapp` has no generic declaration, so Toolbox stays typed.
-- The original Stage-1 families record but do not compare `manifest_sha256`. The new inbox feature separately verifies
-  the exact approved profile-2 storage/read digest and both actor-private bindings; mismatches hold its queue.
+- The client records but does not compare `manifest_sha256` (the server digest algorithm differs from the declarations' checksum).
 - A 413 `snapshot_limit` is surfaced with the server limits and observed size and is never retried in a loop.

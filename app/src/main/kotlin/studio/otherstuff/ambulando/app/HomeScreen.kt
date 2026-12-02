@@ -49,15 +49,6 @@ import kotlinx.coroutines.launch
 import studio.otherstuff.ambulando.app.ui.chat.ChatTime
 import studio.otherstuff.ambulando.app.ui.deck.AppLauncherCard
 import studio.otherstuff.ambulando.app.ui.deck.DeckHello
-import studio.otherstuff.ambulando.app.ui.deck.DeckInbox
-import studio.otherstuff.ambulando.app.ui.deck.DeckInboxRow
-import studio.otherstuff.ambulando.app.ui.deck.DeckInboxSnapshot
-import studio.otherstuff.ambulando.app.ui.deck.DismissedHeader
-import studio.otherstuff.ambulando.app.ui.deck.InboxRowActions
-import studio.otherstuff.ambulando.app.ui.deck.InboxUndoNotice
-import studio.otherstuff.ambulando.app.ui.deck.LocalDeckTagPrefix
-import studio.otherstuff.ambulando.core.context.WorkContext
-import studio.otherstuff.ambulando.core.deck.DeckActivity
 import studio.otherstuff.ambulando.app.ui.deck.DeckLaunchers
 import studio.otherstuff.ambulando.app.ui.deck.LauncherLogo
 import studio.otherstuff.ambulando.app.ui.nav.LocalAppServices
@@ -67,15 +58,12 @@ import studio.otherstuff.ambulando.app.ui.theme.AmbType
 import studio.otherstuff.ambulando.core.chat.MentionCodec
 import studio.otherstuff.ambulando.core.goals.*
 import studio.otherstuff.ambulando.core.store.*
-import studio.otherstuff.ambulando.core.sync.attentionPreference
 import java.time.LocalDate
 
 /** Home's goals in focus order: the first [HomeFocusCount] shown prominently. */
 internal const val HomeFocusCount = 3
 /** Goals shown before "Show all": the goals in focus and a quieter peek at the next, so Home stays calm with many goals. */
 internal const val HomeGoalPeek = HomeFocusCount + 1
-/** Latest updates shown on Home (the five-day Deck cards, newest first). */
-internal const val HomeLatestCount = 10
 
 /**
  * Workspace Home (board "Ambulando-Next"): the viewer's active goals in their chosen focus order, a private daily agent briefing, and the latest active chats. Deck stays a separate section. Wide windows show goals beside
@@ -90,17 +78,18 @@ internal const val HomeLatestCount = 10
     val hello by remember(model.store, c.id, w.id) {
         model.store.liveQuery(DeckHello.matches(w.id)) { DeckHello.load(model.store, c.id, w.id, c.signerNpub) }
     }.collectAsState(DeckLaunchers())
-    // Home stays composed behind other sections: its latest updates read only while Home is in front. They are the same
-    // five-day cards Deck shows, across the workspace.
-    val updates = rememberShownQuery(model.store, null as DeckInboxSnapshot?, c.id, w.id, matches = DeckInbox.matches(w.id)) {
-        DeckInbox.load(model.store, w.id, c.signerNpub, WorkContext.HOME, null,
-            now = if (model.sampleTower != null) studio.otherstuff.ambulando.core.sample.SampleClock.NOW_MILLIS else System.currentTimeMillis())
+    val ids = LatestChats.channelIds(w.id, w.accessRemoved, model.channels, model.scopes)
+    val latest by key(c.id, w.id, ids) {
+        remember(model.store, c.id, w.id, ids) {
+            model.store.liveQuery({ it.workspaceId == w.id && it.table in ConversationInvalidation.rows }) {
+                LatestChats.load(model.store.reader, w.id, ids, c.signerNpub)
+            }
+        }.collectAsState(null)
     }
-    val attention by remember(model.store, c.id, w.id) { model.store.liveQuery({ it.table == StoreTable.APP_STATE }) {
-        model.store.reader.attentionPreference(c.id, w.id).types
-    } }.collectAsState(studio.otherstuff.ambulando.core.preferences.AttentionTypes())
-    var latestUndo by remember(w.id) { mutableStateOf<DeckActivity.Item?>(null) }
-    var showLatestDismissed by remember(w.id) { mutableStateOf(false) }
+    val labels = channelLabels(model)
+    val people by remember(model.store, c.id, w.id) {
+        model.store.liveQuery({ it.workspaceId == w.id || it.table == StoreTable.PROFILES }) { model.store.reader.people(c.id, w.id) }
+    }.collectAsState(studio.otherstuff.ambulando.core.profiles.PeopleDirectory())
     var creating by remember(goals) { mutableStateOf(false) }
     var moveError by remember(goals) { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
@@ -156,41 +145,18 @@ internal const val HomeLatestCount = 10
     }
     val sideSection: LazyListScope.() -> Unit = {
         item("briefing") { ConnectedPersonalBriefing(model) }
-        item("latest.header") { Text("Latest updates", fontSize = 22.sp, fontWeight = FontWeight.SemiBold, color = Amb.colors.foreground, modifier = Modifier.padding(top = 16.dp).semantics { heading() }.testTag("home.latest.title")) }
-        val snapshot = updates
-        val visible = snapshot?.items?.filter { attention.showsActivity(it.isUnread, it.kind.wire) }
-        val rows = visible?.filter { !it.isDismissed }?.take(HomeLatestCount)
-        val dismissedRows = visible?.filter { it.isDismissed } ?: emptyList()
-        val inboxActions = snapshot?.let { current -> InboxRowActions(current, { state, change -> model.changeInbox(state, change) }) { latestUndo = it } }
-        val renderRow: @Composable (DeckActivity.Item) -> Unit = { row ->
-            val state = snapshot!!.viewState(row)
-            Box(Modifier.testTag("home.latest.row")) {
-                DeckInboxRow(row, snapshot.channelLabels, row.id in snapshot.removed, state != null, pin = null, onMarkDone = null,
-                    onMarkRead = state?.takeIf { row.isUnread }?.let { vs -> { model.markViewed(listOf(vs)) } },
-                    onDone = inboxActions?.done(row), onMarkUnread = inboxActions?.markUnread(row)) {
-                    services.open(when (row.kind) {
-                        DeckActivity.Kind.CHAT -> if (row.isThread) WorkRoute.Thread(w.id, row.channelId, row.recordId) else WorkRoute.Channel(w.id, row.channelId ?: row.recordId)
-                        DeckActivity.Kind.TASK -> WorkRoute.Task(w.id, row.recordId)
-                        DeckActivity.Kind.DOCUMENT -> WorkRoute.Doc(w.id, row.recordId)
-                        DeckActivity.Kind.FILE -> WorkRoute.File(w.id, row.recordId)
-                    })
+        item("latest.header") { Text("Latest", fontSize = 22.sp, fontWeight = FontWeight.SemiBold, color = Amb.colors.foreground, modifier = Modifier.padding(top = 16.dp).semantics { heading() }.testTag("home.latest.title")) }
+        val rows = latest
+        when {
+            rows == null -> item("latest.loading") { Text("Loading conversations…", color = Amb.colors.mutedForeground, fontSize = AmbType.footnote) }
+            rows.isEmpty() -> item("latest.empty") { Text("No conversations on this device yet.", color = Amb.colors.mutedForeground, fontSize = AmbType.footnote, modifier = Modifier.testTag("home.latest.empty")) }
+            else -> items(rows, key = { "latest:" + it.id }) { row ->
+                LatestChatCard(row, labels[row.channelId], row.participantNpubs.take(3).map { people.name(it) }.ifEmpty { row.participants.take(3) }) {
+                    services.open(row.threadId?.let { WorkRoute.Thread(w.id, row.channelId, it) } ?: WorkRoute.Channel(w.id, row.channelId))
                 }
             }
         }
-        val undoCard = latestUndo?.takeIf { u -> snapshot?.items?.any { it.id == u.id && it.isDismissed } == true }
-        if (undoCard != null && inboxActions != null) item("latest.undo") { InboxUndoNotice(undoCard, { inboxActions.undo(it) }) { latestUndo = null } }
-        when {
-            rows == null -> item("latest.loading") { Text("Loading updates…", color = Amb.colors.mutedForeground, fontSize = AmbType.footnote) }
-            rows.isEmpty() -> item("latest.empty") { Text(if (dismissedRows.isEmpty()) "Nothing new in the last ${DeckActivity.WINDOW_DAYS} days." else "All caught up. Updates you dismissed are under Dismissed.",
-                color = Amb.colors.mutedForeground, fontSize = AmbType.footnote, modifier = Modifier.testTag("home.latest.empty")) }
-            else -> items(rows, key = { "latest:" + it.id }) { row -> renderRow(row) }
-        }
-        if (dismissedRows.isNotEmpty()) {
-            item("latest.dismissed.header") { DismissedHeader(dismissedRows.size, showLatestDismissed) { showLatestDismissed = !showLatestDismissed } }
-            if (showLatestDismissed) items(dismissedRows, key = { "latest.dismissed:" + it.id }) { row -> renderRow(row) }
-        }
     }
-    CompositionLocalProvider(LocalDeckTagPrefix provides "home.latest") {
     BoxWithConstraints(Modifier.fillMaxSize().background(Amb.colors.background).testTag("home.screen")) {
         val wide = maxWidth >= 840.dp
         val padding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)
@@ -206,7 +172,6 @@ internal const val HomeLatestCount = 10
             item("side.gap") { Spacer(Modifier.height(8.dp)) }
             sideSection()
         }
-    }
     }
     if (creating) GoalEditorDialog(null, onDismiss = { creating = false }) { name, description, start, target ->
         val created = goals.create(Goal.create(name, description, start, target))

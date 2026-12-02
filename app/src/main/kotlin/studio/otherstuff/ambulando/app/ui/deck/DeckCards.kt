@@ -91,13 +91,12 @@ import studio.otherstuff.ambulando.core.store.LocalStore
     }
 }
 
-@Composable internal fun DeckInboxCard(store: LocalStore, screen: ScreenScope, navigation: WorkNavigation, pins: PinsSnapshot, intents: DeckIntents, status: SurfaceStatusLookup, visible: Boolean, onNewThread: (() -> Unit)? = null, onChannelOptions: (() -> Unit)? = null, history: Boolean = false) {
+@Composable internal fun DeckInboxCard(store: LocalStore, screen: ScreenScope, navigation: WorkNavigation, pins: PinsSnapshot, intents: DeckIntents, status: SurfaceStatusLookup, visible: Boolean, onNewThread: (() -> Unit)? = null, onChannelOptions: (() -> Unit)? = null) {
     val services = LocalAppServices.current
     // Navigation hydrates from app state, not a store event: the filter is part of the key so late channels re-read the Inbox.
     val channelIds = navigation.context.scopeId?.let { navigation.channels().map { it.id } }
-    val query by rememberPausableQuery(DeckInboxSnapshot(), store, visible, "${if (history) "activity" else "inbox"}:$screen:${channelIds?.joinToString(",")}", DeckInbox.matches(screen.workspaceId), { intents.refreshInbox(navigation.context) }) {
-        DeckInbox.load(store, screen.workspaceId, screen.signerNpub, navigation.context, channelIds, windowed = !history,
-            now = if (services.sample) studio.otherstuff.ambulando.core.sample.SampleClock.NOW_MILLIS else System.currentTimeMillis())
+    val query by rememberPausableQuery(DeckInboxSnapshot(), store, visible, "inbox:$screen:${channelIds?.joinToString(",")}", DeckInbox.matches(screen.workspaceId), { intents.refreshInbox(navigation.context) }) {
+        DeckInbox.load(store, screen.workspaceId, screen.signerNpub, navigation.context, channelIds)
     }
     val attention by remember(store, screen.connectionId, screen.workspaceId) { store.liveQuery({ it.table == StoreTable.APP_STATE }) {
         store.reader.attentionPreference(screen.connectionId, screen.workspaceId).types
@@ -110,9 +109,6 @@ import studio.otherstuff.ambulando.core.store.LocalStore
         ),
     ) { mutableStateOf(DeckActivity.Kind.entries.toSet()) }
     var search by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
-    var revealed by remember(screen, navigation.context) { mutableIntStateOf(DeckInbox.PAGE_SIZE) }
-    var showDismissed by remember(screen, navigation.context) { mutableStateOf(false) }
-    var undo by remember(screen, navigation.context) { mutableStateOf<DeckActivity.Item?>(null) }
     var readMenu by remember(screen, navigation.context) { mutableStateOf(false) }
     val channel = navigation.channel(navigation.context.channelId)
     var activityTick by remember(screen) { mutableLongStateOf(0) }
@@ -129,25 +125,24 @@ import studio.otherstuff.ambulando.core.store.LocalStore
         val states = snapshot.items.filter { it.isUnread && it.kind in of && it.kind in kinds && attention.includes(it.kind.name.lowercase()) && (search.isBlank() || it.searchText.contains(search.trim().lowercase())) }.mapNotNull { snapshot.viewState(it) }
         if (states.isNotEmpty()) intents.markRead(states)
     }
-    val cardName = if (history) "Activity" else "Inbox"
-    DeckCardFrame(channel?.let { "$cardName: #${navigation.label(it)}" } ?: cardName, if (history) "activity" else "inbox", actions = {
+    DeckCardFrame(channel?.let { "Inbox: #${navigation.label(it)}" } ?: "Inbox", "inbox", actions = {
         channel?.let { PinButton(studio.otherstuff.ambulando.core.surfaces.PinRecord.ResourceType.CHANNEL, it.id, "#" + navigation.label(it), pins, onSetPinned = { on -> intents.setPinned(on, studio.otherstuff.ambulando.core.surfaces.PinRecord.ResourceType.CHANNEL, it.id) }) }
-        studio.otherstuff.ambulando.app.ui.theme.IconButton(onClick = intents::openGoals, modifier = Modifier.testTag(deckTag("goals"))) {
+        studio.otherstuff.ambulando.app.ui.theme.IconButton(onClick = intents::openGoals, modifier = Modifier.testTag("deck.inbox.goals")) {
             androidx.compose.material3.Icon(Icons.Outlined.Flag, "Goals")
         }
         onNewThread?.let { open ->
-            studio.otherstuff.ambulando.app.ui.theme.IconButton(onClick = open, modifier = Modifier.testTag(deckTag("new"))) {
+            studio.otherstuff.ambulando.app.ui.theme.IconButton(onClick = open, modifier = Modifier.testTag("deck.inbox.new")) {
                 androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.Filled.Add, "New thread")
             }
         }
         androidx.compose.foundation.layout.Box {
-            studio.otherstuff.ambulando.app.ui.theme.IconButton(onClick = { readMenu = true }, modifier = Modifier.testTag(deckTag("readMenu"))) { androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.Outlined.MoreHoriz, "Inbox options") }
+            studio.otherstuff.ambulando.app.ui.theme.IconButton(onClick = { readMenu = true }, modifier = Modifier.testTag("deck.inbox.readMenu")) { androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.Outlined.MoreHoriz, "Inbox options") }
             androidx.compose.material3.DropdownMenu(readMenu, { readMenu = false }) {
                 if (channel != null && onChannelOptions != null) {
                     androidx.compose.material3.DropdownMenuItem({ Text("Channel options") }, onClick = {
                         readMenu = false
                         onChannelOptions()
-                    }, modifier = Modifier.testTag(deckTag("channelOptions")))
+                    }, modifier = Modifier.testTag("deck.inbox.channelOptions"))
                 }
                 listOf("Mark all tasks as read" to setOf(DeckActivity.Kind.TASK), "Mark all docs as read" to setOf(DeckActivity.Kind.DOCUMENT), "Mark all chats as read" to setOf(DeckActivity.Kind.CHAT),
                     "Mark everything as read" to setOf(DeckActivity.Kind.CHAT, DeckActivity.Kind.TASK, DeckActivity.Kind.DOCUMENT)).forEach { (label, of) ->
@@ -163,12 +158,14 @@ import studio.otherstuff.ambulando.core.store.LocalStore
             }
         }
         query.error?.let { item { DeckNote(it) } }
-        val matching = snapshot.items.filter { attention.showsActivity(it.isUnread, it.kind.wire) && it.kind in kinds && (search.isBlank() || it.searchText.contains(search.trim().lowercase())) }
-        // Done is the viewer's own and applies to Inbox only: Activity is the full history and shows every record.
-        val shown = if (history) matching else matching.filter { !it.isDismissed }
-        val dismissedRows = if (history) emptyList() else matching.filter { it.isDismissed }
-        val inboxActions = InboxRowActions(snapshot, intents::changeInbox) { undo = it }
-        val renderRow: @Composable (DeckActivity.Item, Boolean) -> Unit = { row, actionable ->
+        val shown = snapshot.items.filter { attention.showsActivity(it.isUnread, it.kind.wire) && it.kind in kinds && (search.isBlank() || it.searchText.contains(search.trim().lowercase())) }
+        if (shown.isEmpty()) item { DeckNote(when {
+            kinds.isEmpty() -> "All record types are hidden. Turn on a type to show activity."
+            !query.loaded -> "Loading activity…"
+            search.isNotBlank() -> "No matches for “${search.trim()}”."
+            else -> "No activity in this context"
+        }) }
+        items(shown, key = { it.id }) { row ->
             val state = snapshot.viewState(row)
             val pinType = when (row.kind) {
                 DeckActivity.Kind.CHAT -> if (row.isThread) studio.otherstuff.ambulando.core.surfaces.PinRecord.ResourceType.THREAD else null
@@ -180,8 +177,6 @@ import studio.otherstuff.ambulando.core.store.LocalStore
                 pin = pinType?.let { type -> { PinButton(type, row.recordId, row.title, pins, onSetPinned = { on -> intents.setPinned(on, type, row.recordId) }) } },
                 onMarkDone = { intents.markDone(row.recordId) }.takeIf { row.kind == DeckActivity.Kind.TASK && row.taskState == "review" && row.isUnread },
                 onMarkRead = state?.takeIf { row.isUnread }?.let { vs -> { intents.markRead(listOf(vs)) } },
-                onDone = if (actionable) inboxActions.done(row) else null,
-                onMarkUnread = if (actionable) inboxActions.markUnread(row) else null,
             ) {
                 val w = screen.workspaceId
                 services.open(when (row.kind) {
@@ -191,27 +186,6 @@ import studio.otherstuff.ambulando.core.store.LocalStore
                     DeckActivity.Kind.FILE -> WorkRoute.File(w, row.recordId)
                 })
             }
-        }
-        // Undo is offered only while the card is still dismissed: a Mark unread, restore or new activity makes it stale.
-        val undoCard = undo?.takeIf { u -> snapshot.items.any { it.id == u.id && it.isDismissed } }
-        if (!history && undoCard != null) item("undo") { InboxUndoNotice(undoCard, { inboxActions.undo(it) }) { undo = null } }
-        if (shown.isEmpty()) item { DeckNote(when {
-            kinds.isEmpty() -> "All record types are hidden. Turn on a type to show activity."
-            !query.loaded -> "Loading activity…"
-            search.isNotBlank() && dismissedRows.isNotEmpty() -> "No other matches for “${search.trim()}”. Dismissed updates match too."
-            search.isNotBlank() -> "No matches for “${search.trim()}”."
-            history -> "No activity in this context"
-            dismissedRows.isNotEmpty() -> "All caught up. Updates you dismissed are under Dismissed."
-            else -> "Nothing new in the last ${DeckActivity.WINDOW_DAYS} days"
-        }) }
-        if (!history && shown.isNotEmpty()) item { Text("Latest ${DeckActivity.WINDOW_DAYS} days", Modifier.padding(horizontal = 4.dp), fontSize = studio.otherstuff.ambulando.app.ui.theme.AmbType.footnote, color = studio.otherstuff.ambulando.app.ui.theme.Amb.colors.mutedForeground) }
-        items(if (history) shown.take(revealed) else shown, key = { it.id }) { row -> renderRow(row, !history) }
-        if (dismissedRows.isNotEmpty()) {
-            item("dismissed.header") { DismissedHeader(dismissedRows.size, showDismissed) { showDismissed = !showDismissed } }
-            if (showDismissed) items(dismissedRows, key = { "dismissed:" + it.id }) { row -> renderRow(row, true) }
-        }
-        if (history && shown.size > revealed) item("older") {
-            TextButton(onClick = { revealed += DeckInbox.PAGE_SIZE }, modifier = Modifier.testTag("deck.activity.older")) { Text("Load older activity") }
         }
     }
 }

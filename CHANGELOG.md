@@ -1,32 +1,6 @@
-## 0.9.94 (122) — local candidate, publication held
+# 0.9.95
 
-- Verified generic workspaces use app-owned personal inbox commands and canonical state. Existing supported workspaces keep their compatible behavior.
-- Done, Undo and Mark unread retain the activity and inbox version you saw. Uncertain retries preserve the original request; concurrent changes are checked without overwriting another device's decision.
-- Opening an item clears a covered Mark unread override even if its read position has already advanced. Repeated unchanged controls do not write or bump the inbox token.
-- Home and Deck use the same five-day cards; Activity retains history. Generic file cards stay visible while their controls await exact activity-source recovery.
-- Removed an unnecessary second file-state fetch. Future or unreadable activity times stay outside the five-day feed.
-
-## 0.9.93 (121)
-
-- The Undo notice after Done now disappears as soon as the update is restored, marked unread or brought back by new activity, instead of lingering.
-- Updates for files can be dismissed, restored, marked unread and marked read like other updates, once your Tower provides them. Older Towers show no controls for files.
-- A newer Tower's extra update types can no longer stop your read positions from refreshing.
-- Reading an uploaded image again after switching workspaces is covered by an updated check.
-
-## 0.9.92 (120)
-
-- Deck's Inbox and Home's Latest updates now show the same cards from the latest five days. Home follows the whole workspace; Deck follows the scope or channel you picked.
-- Every card says where it comes from (Thread, Task, Document or File, then the channel) and what changed. A channel you cannot see shows a neutral label.
-- A new Activity card in Deck keeps the full history, 50 at a time.
-- Done and Mark unread on a card, for you only: Done hides the update from your Home and Deck, never changes the task or anyone else's inbox, and can be undone or restored from Dismissed. New activity brings a dismissed update back. These appear once your Tower supports them.
-
-## 0.9.91 (119)
-
-- Faster under sync: an open conversation no longer re-reads when other channels, tasks, docs or read state change, and Docs, Files, the task tree, people names and navigation re-read only for their own records. Deletions, access loss and inherited thread history still refresh them at once.
-- Home and the Chat list stop reading while another section is in front, and read fresh when you return.
-- Reactions and queued edits on screen are read once per conversation instead of once per message.
-- Messages keep their parsed text and layout while you type or new data arrives; images scrolled back into view do not decode again.
-- Returning to a conversation shows its messages straight away, at the same reading position and with the draft kept; nothing is kept in memory after lock or a workspace switch, or after a deletion or access loss.
+Reminders now opens a lightweight list of your existing Note to Self tasks, including unassigned tasks. Repeated visits reuse a channel-scoped refresh. Task details, completion and scheduling remain unchanged.
 
 ## 0.9.90 (118)
 

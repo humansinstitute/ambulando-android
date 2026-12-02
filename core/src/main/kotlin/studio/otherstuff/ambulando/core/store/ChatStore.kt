@@ -283,7 +283,7 @@ suspend fun StoreWriter.markOutbox(
 suspend fun StoreWriter.acknowledgeSend(id: String, message: MessageRecord, thread: ThreadRecord?) = write {
     emit(StoreTable.OUTBOX, message.workspaceId)
     writeMessages(listOf(message))
-    if (thread != null) { writeThreads(listOf(thread)); emitChannel(StoreTable.THREADS, thread.workspaceId, thread.channelId) }
+    if (thread != null) { writeThreads(listOf(thread)); emit(StoreTable.THREADS, thread.workspaceId) }
     db.run("DELETE FROM outbox WHERE id = ?", id)
 }
 
@@ -359,7 +359,6 @@ internal fun SqlConnection.outboxRow(id: String): OutboxItem? = first("SELECT $O
 internal fun WriteTx.writeThreads(records: List<ThreadRecord>): Int {
     var changed = 0
     val removed = HashMap<String, Set<String>>()
-    val previous = db.storedChannels("threads", records.map { it.workspaceId to it.id })
     db.prepare(
         """INSERT INTO threads(workspace_id, id, channel_id, source_message_id, title, latest, archived, deleted, row_version, updated_at, raw)
            VALUES(?,?,?,?,?,?,?,?,?,?,?)
@@ -370,20 +369,17 @@ internal fun WriteTx.writeThreads(records: List<ThreadRecord>): Int {
     ).use { s ->
         for (r in records) {
             if (r.channelId in removed.getOrPut(r.workspaceId) { db.removedChannelIds(r.workspaceId) }) continue
-            val n = s.run(r.workspaceId, r.id, r.channelId, r.sourceMessageId, r.title, r.latest, r.archived, r.deleted, r.rowVersion,
+            changed += s.run(r.workspaceId, r.id, r.channelId, r.sourceMessageId, r.title, r.latest, r.archived, r.deleted, r.rowVersion,
                 r.updatedAt, canonical(r.raw))
-            if (n > 0) {
-                changed += n
-                emitChannel(StoreTable.THREADS, r.workspaceId, r.channelId)
-                previous[r.workspaceId to r.id]?.takeIf { it != r.channelId }?.let { emitChannel(StoreTable.THREADS, r.workspaceId, it) }
-            }
         }
     }
     return changed
 }
 
 suspend fun StoreWriter.upsertThreads(workspaceId: String, records: List<ThreadRecord>): Int = write {
-    writeThreads(records.filter { it.workspaceId == workspaceId })
+    val changed = writeThreads(records.filter { it.workspaceId == workspaceId })
+    if (changed > 0) emit(StoreTable.THREADS, workspaceId)
+    changed
 }
 
 /** The directory is small and authoritative: replace it whole. */
@@ -412,7 +408,7 @@ suspend fun StoreWriter.reconcileMessages(
     ) { it.text(0)!! }.filter { it !in keep }
     var n = 0
     db.prepare("UPDATE messages SET access_removed = 1 WHERE workspace_id = ? AND id = ?").use { s -> for (id in gone) n += s.run(workspaceId, id) }
-    if (n > 0) { emitChannel(StoreTable.MESSAGES, workspaceId, channelId); emit(StoreTable.ACCESS, workspaceId) }
+    if (n > 0) { emit(StoreTable.MESSAGES, workspaceId); emit(StoreTable.ACCESS, workspaceId) }
     n
 }
 
@@ -426,7 +422,7 @@ suspend fun StoreWriter.saveChannelSync(workspaceId: String, channelId: String, 
              complete = MAX(channel_sync.complete, excluded.complete), synced_at = excluded.synced_at""",
         workspaceId, channelId, resumeCursor, resumeAfter?.createdAt, resumeAfter?.id, complete, StoreTime.now(),
     )
-    emitChannel(StoreTable.MESSAGES, workspaceId, channelId)
+    emit(StoreTable.MESSAGES, workspaceId)
 }
 
 // MARK: Reader
@@ -467,16 +463,6 @@ suspend fun StoreReader.threadMessageCount(workspaceId: String, threadId: String
     first("""SELECT COUNT(*) FROM messages WHERE workspace_id = ? AND deleted = 0 AND
       (thread_id = ? OR id IN (SELECT message_id FROM thread_message_members WHERE workspace_id = ? AND thread_id = ?))""",
       workspaceId, threadId, workspaceId, threadId) { it.int(0) } ?: 0
-}
-
-/**
- * Channels holding any row of a thread's effective transcript (its own messages and inherited members), including rows
- * outside the loaded page: a change to any of them can alter the transcript or its count.
- */
-suspend fun StoreReader.effectiveThreadChannels(workspaceId: String, threadId: String): Set<String> = read {
-    query("""SELECT DISTINCT channel_id FROM messages WHERE workspace_id = ? AND
-      (thread_id = ? OR id IN (SELECT message_id FROM thread_message_members WHERE workspace_id = ? AND thread_id = ?))""",
-      workspaceId, threadId, workspaceId, threadId) { it.text(0) }.filterNotNull().toSet()
 }
 
 internal fun SqlConnection.messageRow(workspaceId: String, id: String): MessageRecord? =

@@ -153,8 +153,6 @@ internal fun WriteTx.writeMessages(records: List<MessageRecord>): Int {
     if (records.isEmpty()) return 0
     var changed = 0
     val removed = HashMap<String, Set<String>>()
-    // A message may move between channels: the channel it left must be told as well as the one it joined.
-    val previous = db.storedChannels("messages", records.map { it.workspaceId to it.id })
     db.prepare(
         """INSERT INTO messages(workspace_id, id, channel_id, thread_id, thread_source_id, body, sender_npub, sender_label, client_request_id,
                                 created_at, updated_at, row_version, deleted, raw)
@@ -173,11 +171,7 @@ internal fun WriteTx.writeMessages(records: List<MessageRecord>): Int {
                         r.workspaceId, r.id, r.channelId, r.threadId, r.threadSourceId, r.body, r.senderNpub, r.senderLabel, r.clientRequestId,
                         r.createdAt, r.updatedAt, r.rowVersion, r.deleted, canonical(kotlinx.serialization.json.JsonObject((r.raw.filterKeys { it !in setOf("effective_thread_id", "inherited", "read_only", "owning_thread_id") } + ("thread_id" to kotlinx.serialization.json.JsonPrimitive(r.threadId))))),
                     )
-                    if (n > 0) {
-                        changed += 1
-                        emitChannel(StoreTable.MESSAGES, r.workspaceId, r.channelId)
-                        previous[r.workspaceId to r.id]?.takeIf { it != r.channelId }?.let { emitChannel(StoreTable.MESSAGES, r.workspaceId, it) }
-                    }
+                    if (n > 0) { changed += 1; emit(StoreTable.MESSAGES, r.workspaceId) }
                 }
                 val request = r.clientRequestId
                 val sender = r.senderNpub
@@ -186,17 +180,6 @@ internal fun WriteTx.writeMessages(records: List<MessageRecord>): Int {
         }
     }
     return changed
-}
-
-/** The stored `channel_id` of existing rows of `table` (messages or threads), by (workspace, id), in bounded lookups. */
-internal fun SqlConnection.storedChannels(table: String, ids: List<Pair<String, String>>): Map<Pair<String, String>, String> {
-    val out = HashMap<Pair<String, String>, String>()
-    for ((workspaceId, group) in ids.groupBy({ it.first }, { it.second })) for (chunk in group.distinct().bounded()) {
-        query("SELECT id, channel_id FROM $table WHERE workspace_id = ? AND id IN (${marks(chunk.size)})", workspaceId, *chunk.toTypedArray()) {
-            it.text(0)!! to it.text(1)
-        }.forEach { (id, channel) -> if (channel != null) out[workspaceId to id] = channel }
-    }
-    return out
 }
 
 /** Stores (or, with null, deletes) one `app_state` value. */

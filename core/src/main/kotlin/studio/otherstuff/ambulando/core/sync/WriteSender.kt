@@ -43,9 +43,7 @@ import studio.otherstuff.ambulando.core.store.WriteKind
 import studio.otherstuff.ambulando.core.store.WriteState
 import studio.otherstuff.ambulando.core.store.acknowledgeWrite
 import studio.otherstuff.ambulando.core.store.enqueueWrite
-import studio.otherstuff.ambulando.core.store.finishWrite
 import studio.otherstuff.ambulando.core.store.freezeWrite
-import studio.otherstuff.ambulando.core.store.revertInboxLocally
 import studio.otherstuff.ambulando.core.store.markWrite
 import studio.otherstuff.ambulando.core.store.message
 import studio.otherstuff.ambulando.core.store.retryWrite
@@ -133,7 +131,6 @@ class WriteSender(
     private val appData: studio.otherstuff.ambulando.core.appdata.AppDataCapabilities? = null,
 ) {
     private val genericWrites = GenericPersonalWrites(store)
-    private val genericInboxWrites = GenericInboxWrites(store)
 
     /**
      * Called when Tower accepted a "create and link" document, before the write is retired: whoever owns the source document puts
@@ -284,13 +281,7 @@ class WriteSender(
                     nextRetry = minOf(nextRetry ?: Int.MAX_VALUE, item.attempts + 1)
                 }
                 is WriteOutcome.Permanent -> {
-                    if (item.kind == WriteKind.INBOX_STATE) {
-                        // A personal view preference, not content: drop it and show Tower's state again.
-                        val type = ViewStateRecord.ResourceType.from(item.string("resource_type"))
-                        val resource = item.string("resource_id")
-                        if (type != null && resource != null) store.writer.revertInboxLocally(item.workspaceId, type, resource)
-                        store.writer.finishWrite(item.id)
-                    } else if (item.kind == WriteKind.NOTIFICATION_STATE || item.kind == WriteKind.NOTIFICATION_BULK) {
+                    if (item.kind == WriteKind.NOTIFICATION_STATE || item.kind == WriteKind.NOTIFICATION_BULK) {
                         // Nothing to retry or resolve by hand: the item shows Tower's state again and the intent is dropped.
                         dropNotificationWrite(item)
                     } else {
@@ -529,35 +520,9 @@ class WriteSender(
                 return classify(r.status, r.body, attempts, "remove this reaction")
             }
 
-            WriteKind.INBOX_STATE -> {
-                if (api.isGeneric(AppDataFamily.RESOURCE_VIEW_STATE, w, app)) return genericInboxWrites.send(item, client)
-                val type = p.string("resource_type") ?: return permanent("Missing resource.")
-                val id = p.string("resource_id") ?: return permanent("Missing resource.")
-                val fields = linkedMapOf<String, JsonElement>("expected_inbox_version" to JsonPrimitive(p.int("expected_inbox_version") ?: 0))
-                // `dismissed_activity_version` may be an explicit null (restore); an absent key leaves the dismissal alone.
-                p["dismissed_activity_version"]?.let { fields["dismissed_activity_version"] = it }
-                p["unread"]?.let { fields["unread"] = it }
-                val r = send("PUT", base + "/resource-view-states/" + type + "/" + TowerAPI.uuid(id) + "/inbox", JsonObject(fields))
-                if (ok(r)) record(r.body, "state", ViewStateRecord::parse)?.let { return WriteOutcome.Done(WriteAcknowledgement(viewStates = listOf(it), viewStatesAuthoritative = true)) }
-                if (r.status == 409) {
-                    // Another device changed the card first: adopt Tower's current state and let the person act again on it.
-                    val code = parseJsonObjectOrNull(r.body)?.let { it.string("code") ?: it.string("error") }
-                    if (code == "inbox_version_conflict") record(r.body, "state", ViewStateRecord::parse)?.let {
-                        return WriteOutcome.Done(WriteAcknowledgement(viewStates = listOf(it), viewStatesAuthoritative = true))
-                    }
-                }
-                return classify(r.status, r.body, attempts, "change this update")
-            }
-
             WriteKind.VIEW_MARK -> {
+                if (api.isGeneric(AppDataFamily.RESOURCE_VIEW_STATE, w, app)) return genericWrites.markViewed(item, api.appDataApi(w, app))
                 val resources = p.objects("resources") ?: emptyList()
-                // A file's read position is written through the unified route in every mode (Tower picks the store); a legacy
-                // App Data watermark has no file type. Callers queue file reads apart from the others.
-                if (api.isGeneric(AppDataFamily.RESOURCE_VIEW_STATE, w, app)) {
-                    val inbox = studio.otherstuff.ambulando.core.appdata.InboxTransport(client, w, app)
-                    if (item.payloadObject.keys.none { it.startsWith("generic_inbox_attempt_") } && inbox.legacyProfile()) return genericWrites.markViewed(item, api.appDataApi(w, app))
-                    return genericInboxWrites.send(item, client)
-                }
                 if (resources.isEmpty()) return WriteOutcome.Done(WriteAcknowledgement())
                 val single = resources.singleOrNull()
                 val type = single?.string("resource_type")

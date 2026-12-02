@@ -119,8 +119,7 @@ class UploadedImageRefreshTest {
                 compose.waitUntil(5000) { compose.onAllNodesWithText("Image not cached").fetchSemanticsNodes().isNotEmpty() }
                 compose.onNodeWithText("Image visible").assertDoesNotExist()
                 Assert.assertNull(model.fileCache().attachment(w.id, shown.value!!))
-                // Reading is allowed again once the original workspace is back in front (images are read only while they may be).
-                compose.runOnIdle { reading.value = true; model.openWorkspace(original) }
+                compose.runOnIdle { model.openWorkspace(original) }
                 compose.waitUntil(10000) { model.activeBoundaryId == original.id }
                 compose.waitUntil(5000) { compose.onAllNodesWithText("Image visible").fetchSemanticsNodes().isNotEmpty() }
             }

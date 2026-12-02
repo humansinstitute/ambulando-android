@@ -62,7 +62,6 @@ import studio.otherstuff.ambulando.core.store.LocalStore
 enum class DeckCard(val key: String, val title: String) {
     HELLO("hello", "Hello and Links"),
     INBOX("inbox", "Inbox"),
-    ACTIVITY("activity", "Activity"),
     PINNED("pinned", "Pinned items"),
     CANVAS("canvas", "Canvas"),
     FEED("feed", "Feed"),
@@ -141,7 +140,6 @@ fun DeckScreen(
                     when (card) {
                         DeckCard.HELLO -> DeckHelloCard(store, screen, navigation, intents, status, visible)
                         DeckCard.INBOX -> DeckInboxCard(store, screen, navigation, pins, intents, status, visible, onNewThread = newThread?.let { { composing = true } }, onChannelOptions = onChannelOptions)
-                        DeckCard.ACTIVITY -> CompositionLocalProvider(LocalDeckTagPrefix provides "deck.activity") { DeckInboxCard(store, screen, navigation, pins, intents, status, visible, history = true) }
                         DeckCard.PINNED -> DeckPinnedCard(screen, pins, intents, navigation.labels)
                         DeckCard.CANVAS -> DeckCanvasCard(store, screen, intents, status, visible)
                         DeckCard.FEED -> DeckFeedCard()

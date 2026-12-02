@@ -174,35 +174,16 @@ suspend fun TowerAPI.storageContent(objectId: String): ByteArray =
 
 suspend fun TowerAPI.viewStates(workspaceId: String, appNpub: String): List<ViewStateRecord> {
     suspend fun typed(): List<ViewStateRecord> {
-        val path = TowerAPI.base(workspaceId) + "/resource-view-states"
-        fun parse(rows: List<kotlinx.serialization.json.JsonObject>) =
-            rows.mapNotNull { runCatching { ViewStateRecord.parse(it) }.getOrNull() }.filter { it.workspaceId == workspaceId }
-        val states = parse(pages(path, appNpub, "states"))
-        return states // The all-type source projection already includes files where supported.
-
+        val rows = pages(TowerAPI.base(workspaceId) + "/resource-view-states", appNpub, "states")
+        return rows.mapNotNull { runCatching { ViewStateRecord.parse(it) }.getOrNull() }.filter { it.workspaceId == workspaceId }
     }
     if (!isGeneric(studio.otherstuff.ambulando.core.appdata.AppDataFamily.RESOURCE_VIEW_STATE, workspaceId, appNpub)) return typed()
-    // Retain existing authorized activity/attention source reads; ignore NEW typed inbox computed fields.
-    val transport = studio.otherstuff.ambulando.core.appdata.InboxTransport(client, workspaceId, appNpub)
-    if (transport.legacyProfile()) {
-        val generic = studio.otherstuff.ambulando.core.appdata.AppDataReads.viewed(appDataApi(workspaceId, appNpub), workspaceId)
-        return studio.otherstuff.ambulando.core.appdata.AppDataReads.mergeViewed(typed(), generic).map {
-            it.copy(inboxVersion = null, inboxDismissedActivityVersion = null, inboxUnreadActivityVersion = null, inboxDismissed = false)
-        }
-    }
-    transport.verify()
-    val rows = transport.snapshot().filter { it.string("deleted_at") == null }
-    if (rows.any { it.string("workspace_id") != workspaceId }) throw studio.otherstuff.ambulando.core.appdata.AppDataError.Malformed("inbox workspace")
-    val canonical = rows.associateBy { "${it.string("resource_type")}:${it.string("resource_id")}" }
-    if (canonical.size != rows.size) throw studio.otherstuff.ambulando.core.appdata.AppDataError.Malformed("inbox natural key")
-    return typed().filter { it.resourceType != ViewStateRecord.ResourceType.FILE }.map { source ->
-        val row = canonical[source.id]
-        if (row == null) source.copy(viewedActivityVersion = 0, inboxVersion = 0, inboxDismissedActivityVersion = null, inboxUnreadActivityVersion = null, inboxDismissed = false)
-        else studio.otherstuff.ambulando.core.appdata.AppDataCodecs.viewStateFromRow(
-            studio.otherstuff.ambulando.core.appdata.AppDataRow(row), source.activityVersion, source.attentionActivityVersion,
-        ).copy(scopeId = source.scopeId, channelId = source.channelId)
-    }
-
+    // Watermarks live in App Data; the activity and attention counters stay the typed listing's (server-derived, not in the
+    // generic row). If that listing cannot be read the refresh fails: a watermark-only list would replace the stored
+    // counters (the inbox refresh is a complete replace) and silently clear every unread mark.
+    val generic = studio.otherstuff.ambulando.core.appdata.AppDataReads.viewed(appDataApi(workspaceId, appNpub), workspaceId)
+    val counters = typed()
+    return studio.otherstuff.ambulando.core.appdata.AppDataReads.mergeViewed(counters, generic)
 }
 
 // MARK: Messages and reactions

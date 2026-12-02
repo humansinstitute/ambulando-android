@@ -28,7 +28,6 @@ class FakeAppDataTower(
     var snapshotRowLimit: Int = 2000,
     /** Whether the atomic batch route exists (an older server answers it like a missing route). */
     var batchSupported: Boolean = true,
-    var inboxProfile2: Boolean = false,
 ) : HttpTransport {
     class Row(val table: String, val key: String, var data: JsonObject, var actor: String, var version: Long, var deletedAt: String?, val createdAt: String, var updatedAt: String)
 
@@ -131,18 +130,15 @@ class FakeAppDataTower(
     }
 
     private fun capabilities(): HttpResponse {
-        val tables = (listOf("personal_pins", "resource_view_states", "scope_orders") + if (inboxProfile2) listOf("file_resource_view_states") else emptyList()).filter { it !in missingTables }.map { name ->
+        val tables = listOf("personal_pins", "resource_view_states", "scope_orders").filter { it !in missingTables }.map { name ->
             val ok = name !in unverifiedTables
             JsonObject(mapOf(
                 "name" to str(name), "profile" to str("MR"), "key_scope" to str("actor"), "policy_mode" to str("owner_only"),
                 "binding" to JsonObject(mapOf("state" to str(if (ok) "active" else "missing"), "verified" to JsonPrimitive(ok))),
             ))
         }
-        return json(200, (if (inboxProfile2) mapOf(
-            "storage_manifest_version" to str("2"), "storage_manifest_sha256" to str(studio.otherstuff.ambulando.core.appdata.InboxProtocol.DIGEST),
-            "read_profile" to JsonObject(mapOf("version" to str("2"), "verified" to JsonPrimitive(true))),
-        ) else emptyMap()) + mapOf(
-            "contract" to str("app-data-v5"), "app_slug" to str("ambulando"), "manifest_version" to str(if (inboxProfile2) "2" else "1"), "manifest_sha256" to str(if (inboxProfile2) studio.otherstuff.ambulando.core.appdata.InboxProtocol.DIGEST else "0".repeat(64)),
+        return json(200, mapOf(
+            "contract" to str("app-data-v5"), "app_slug" to str("ambulando"), "manifest_version" to str("1"), "manifest_sha256" to str("0".repeat(64)),
             "ready" to JsonPrimitive(unverifiedTables.isEmpty() && missingTables.isEmpty()), "tables" to JsonArray(tables),
             "limits" to JsonObject(mapOf("snapshot" to JsonObject(mapOf("max_rows" to JsonPrimitive(snapshotRowLimit), "max_bytes" to JsonPrimitive(8_000_000))))),
             "features" to JsonArray(listOf(str("atomic_batch"))),
@@ -244,7 +240,7 @@ class FakeAppDataTower(
     }
 
     private fun query(table: String, body: JsonObject): HttpResponse {
-        if (table !in (setOf("personal_pins", "resource_view_states", "scope_orders") + if (inboxProfile2) setOf("file_resource_view_states") else emptySet())) return code(404, "unavailable")
+        if (table !in setOf("personal_pins", "resource_view_states", "scope_orders")) return code(404, "unavailable")
         val limit = (body["limit"] as JsonPrimitive).content.toInt()
         val filters = (body["where"] as? JsonArray)?.map { it as JsonObject } ?: emptyList()
         var list = own(table).filter { it.deletedAt == null }.filter { row ->

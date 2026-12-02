@@ -124,14 +124,9 @@ class EventPlan {
                         if (doc != null && !fold) plan.insert(Refresh.Doc(doc), null)
                         else if (channel != null) plan.refreshes.add(Refresh.ChannelDocs(channel))
                     }
-                    // On the wire a file's comment events are `entity_type: "file"` (event type `flightdeck_pg.file_comment.*`,
-                    // operation `updated`), never a separate entity; "file_comment" is kept only in case a Tower names it so.
-                    "file", "file_folder", "file_comment" -> {
+                    "file", "file_folder" -> {
                         if (deleted && e.entityType == "file" && e.entityId != null) plan.tombstones.add(Tombstone.File(e.entityId!!))
                         if (channel != null) plan.refreshes.add(Refresh.ChannelFiles(channel))
-                        // A file or its comment is activity on the file's own view state: re-read the inbox so a dismissed file card
-                        // can come back (the hint is harmless where Tower serves no file view state).
-                        if (e.entityType != "file_folder") plan.refreshes.add(Refresh.Inbox)
                     }
                     "reaction" -> {
                         if (deleted && e.entityId != null) plan.tombstones.add(Tombstone.Reaction(e.entityId!!))

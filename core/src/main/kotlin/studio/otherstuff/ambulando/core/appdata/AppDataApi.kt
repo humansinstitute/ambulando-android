@@ -25,25 +25,13 @@ import studio.otherstuff.ambulando.core.transport.string
  * Reads and writes name only the three Stage-1 families Android handles. Registration and manifest management are
  * administrator operations and are deliberately not reachable from the client.
  */
-class AppDataApi(
-    private val client: TowerClient, val workspaceId: String, val appNpub: String,
-    /**
-     * The App Data read profile this client has verified against the workspace (the `x-nstack-app-data-manifest-version` value), or
-     * null for the legacy profile, which sends no header. It is set only after discovery shows the profile approved and verified:
-     * Tower refuses an unapproved profile explicitly, so it is never sent on a guess. When set it is on every request of this
-     * client (capabilities, rows, batch, query, sync), retries included, because each call goes through [send].
-     */
-    val readProfile: String? = null,
-) {
+class AppDataApi(private val client: TowerClient, val workspaceId: String, val appNpub: String) {
     init {
         require(isUUID(workspaceId)) { "workspace id" }
         require(AppDataKeys.isAppNpub(appNpub)) { "application npub" }
     }
 
     private val base = "/api/v5/workspaces/${workspaceId.lowercase()}/apps/$appNpub"
-
-    private suspend fun send(method: String, path: String, body: ByteArray?): Exchange =
-        client.exchange(method, path, null, body, extraHeaders = readProfile?.let { mapOf(PROFILE_HEADER to it) } ?: emptyMap())
 
     private fun rowPath(family: AppDataFamily, key: String): String {
         if (!AppDataKeys.SAFE_ID.matches(key)) throw AppDataFormatError("bad_key", key.take(16))
@@ -54,7 +42,7 @@ class AppDataApi(
 
     /** The workspace's App Data status, or null for 404 `not_installed` (typed); 404 `unavailable` and 503 throw [AppDataError.Http]. Read-only; it creates nothing. */
     suspend fun capabilities(): AppDataServerCapabilities? {
-        val r = send("GET", "$base/capabilities", null)
+        val r = client.exchange("GET", "$base/capabilities", null, null)
         // Only the definite `not_installed` is typed. The neutral `unavailable` (not a member, app not enabled) is a refusal
         // that says nothing about installation, so it surfaces for the caller to treat as such.
         if (r.status == 404 && failure(r).code == "not_installed") return null
@@ -78,7 +66,7 @@ class AppDataApi(
 
     /** One of the caller's own rows, or null for the neutral 404 (missing, denied and foreign look the same). */
     suspend fun read(family: AppDataFamily, key: String): AppDataRow? {
-        val r = send("GET", rowPath(family, key), null)
+        val r = client.exchange("GET", rowPath(family, key), null, null)
         if (r.status == 404) return null
         if (r.status !in 200..299) throw AppDataError.Http(failure(r))
         return row(parse(r, "row").obj("row"), family)
@@ -99,7 +87,7 @@ class AppDataApi(
         }
         if (plan.op != AppDataPlan.Op.DELETE) body["data"] = plan.data
         val method = when (plan.op) { AppDataPlan.Op.INSERT -> "POST"; AppDataPlan.Op.UPDATE -> "PATCH"; AppDataPlan.Op.DELETE -> "DELETE" }
-        val r = send(method, rowPath(plan.family, plan.key), jsonBody(JsonObject(body)))
+        val r = client.exchange(method, rowPath(plan.family, plan.key), null, jsonBody(JsonObject(body)))
         return mutation(r, plan.family)
     }
 
@@ -119,7 +107,7 @@ class AppDataApi(
             if (p.op != AppDataPlan.Op.DELETE) o["data"] = p.data
             JsonObject(o)
         })
-        val r = send("POST", "$base/batch", jsonBody(JsonObject(linkedMapOf(
+        val r = client.exchange("POST", "$base/batch", null, jsonBody(JsonObject(linkedMapOf(
             "client_mutation_id" to JsonPrimitive(mutationId), "ops" to ops,
         ))))
         val o = parseJsonObjectOrNull(r.body)
@@ -150,7 +138,7 @@ class AppDataApi(
             "limit" to JsonPrimitive(limit),
         )
         if (after != null) body["after"] = JsonPrimitive(after)
-        val r = send("POST", "$base/tables/${family.table}/query", jsonBody(JsonObject(body)))
+        val r = client.exchange("POST", "$base/tables/${family.table}/query", null, jsonBody(JsonObject(body)))
         if (r.status !in 200..299) throw AppDataError.Http(failure(r))
         val o = parse(r, "query page")
         val rows = o.objects("rows")?.map { row(it, family) } ?: throw AppDataError.Malformed("query page")
@@ -196,7 +184,7 @@ class AppDataApi(
         require(limit in 1..PAGE_LIMIT) { "limit" }
         val body = linkedMapOf<String, JsonElement>("limit" to JsonPrimitive(limit))
         if (cursor != null) body["cursor"] = JsonPrimitive(cursor)
-        val r = send("POST", "$base/sync", jsonBody(JsonObject(body)))
+        val r = client.exchange("POST", "$base/sync", null, jsonBody(JsonObject(body)))
         val o = parseJsonObjectOrNull(r.body)
         if (r.status == 409 && o?.string("code") == "reset_required") return AppDataSyncPage.Reset(null)
         if (r.status == 413) {
@@ -304,8 +292,6 @@ class AppDataApi(
     }
 
     companion object {
-        /** Selects the App Data read profile on v5 calls. Legacy clients omit it and keep the manifest-1 view. */
-        const val PROFILE_HEADER = "x-nstack-app-data-manifest-version"
         const val PAGE_LIMIT = 200
         const val MAX_BATCH = 100
 

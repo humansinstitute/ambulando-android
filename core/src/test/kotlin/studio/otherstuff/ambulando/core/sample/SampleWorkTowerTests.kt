@@ -225,16 +225,6 @@ class SampleWorkTowerTests {
         assertEquals(3L, h.api.viewStates(w, h.app).single().viewedActivityVersion)
     }
 
-    @Test fun aViewStateOfATypeThisBuildDoesNotKnowIsIgnoredAndNeverBreaksTheListing() = runBlocking {
-        val h = harness()
-        val task = h.tower.work.seedTask(scope = a, channel = general, title = "T")
-        h.tower.work.seedViewState("task", task, a, general, activity = 3, viewed = 1, attention = 3)
-        // A newer Tower adds view states of a type this build does not know: an installed client keeps the rows it understands and the read still completes.
-        h.tower.work.seedViewState("widget", SampleIds.message(7), a, general, activity = 5, viewed = 0, inbox = true)
-        val states = h.api.viewStates(w, h.app)
-        assertEquals(listOf("task:$task"), states.map { it.id })
-    }
-
     @Test fun reactionsAddRemove() = runBlocking {
         val h = harness()
         val target = SampleIds.message(1)

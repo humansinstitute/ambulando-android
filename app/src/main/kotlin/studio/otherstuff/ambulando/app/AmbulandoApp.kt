@@ -237,8 +237,8 @@ import studio.otherstuff.ambulando.core.docs.DocumentRender
         if (search) { NativeSearch(model) { search = false }; return@CompositionLocalProvider }
         if (notifications) { NativeNotifications(model) { notifications = false }; return@CompositionLocalProvider }
         val notificationUnread by remember(model.activeBoundaryId, c.id, w?.id) { model.store.liveQuery({ it.table == StoreTable.NOTIFICATIONS || it.table == StoreTable.APP_STATE }) { w?.let { ws -> val types = model.store.reader.attentionPreference(c.id, ws.id).types; model.store.reader.notificationRows(c.id, ws.id, studio.otherstuff.ambulando.core.transport.NotificationView.ALL, limit = Int.MAX_VALUE).count { it.unread && types.includes(studio.otherstuff.ambulando.core.preferences.AttentionTypes.notificationType(it.item.target?.kind)) } } ?: 0 } }.collectAsState(0)
-        val unread by remember(model.activeBoundaryId, c.id, w?.id) { model.store.liveQuery({ key -> w != null && ScreenInvalidation.unread(w.id)(key) }) { w?.let { ws -> val types = model.store.reader.attentionPreference(c.id, ws.id).types; model.store.reader.viewStates(ws.id).filter { (it.unread || it.needsAttention) && types.includes(studio.otherstuff.ambulando.core.preferences.AttentionTypes.notificationType(it.resourceType.wire)) }.mapNotNull { it.channelId }.toSet() } ?: emptySet() } }.collectAsState(emptySet())
-        val people by remember(c.id, w?.id) { model.store.liveQuery({ key -> w != null && ScreenInvalidation.people(w.id)(key) }) { w?.let { model.store.reader.people(c.id, it.id) } } }.collectAsState(null)
+        val unread by remember(model.activeBoundaryId, c.id, w?.id) { model.store.liveQuery({ it.workspaceId == w?.id || it.table == StoreTable.APP_STATE }) { w?.let { ws -> val types = model.store.reader.attentionPreference(c.id, ws.id).types; model.store.reader.viewStates(ws.id).filter { (it.unread || it.needsAttention) && types.includes(studio.otherstuff.ambulando.core.preferences.AttentionTypes.notificationType(it.resourceType.wire)) }.mapNotNull { it.channelId }.toSet() } ?: emptySet() } }.collectAsState(emptySet())
+        val people by remember(c.id, w?.id) { model.store.liveQuery({ it.workspaceId == w?.id || it.table == StoreTable.PROFILES }) { w?.let { model.store.reader.people(c.id, it.id) } } }.collectAsState(null)
         person?.let { npub ->
             AlertDialog(onDismissRequest = { person = null }, title = { Text(people?.name(npub) ?: "Workspace member") }, text = { Column { people?.person(npub)?.let { PersonAvatar(it) }; Text(npub) } }, confirmButton = { TextButton(onClick = { person = null }) { Text("Done") } })
         }
@@ -260,7 +260,8 @@ import studio.otherstuff.ambulando.core.docs.DocumentRender
                     sidebar = false
                 }
                 "reminders" -> {
-                    stacks.resetContextBound(); model.selectContext(null, null)
+                    // This route owns its personal-channel query; changing shared context triggers a full workspace refresh.
+                    stacks.resetContextBound()
                     model.section = AppSection.HOME
                     stacks.popToRoot(AppSection.HOME)
                     services.open(WorkRoute.Reminders(entry.workspace.id))

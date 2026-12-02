@@ -30,19 +30,15 @@ import studio.otherstuff.ambulando.core.surfaces.PinRecord
 import studio.otherstuff.ambulando.core.transport.MessageRecord
 
 /** A phone thread keeps one Back action, its title, Pin and the thread menu. */
-@Composable internal fun ThreadHeader(model: AppModel, threadId: String, enabled: Boolean, channelId: String? = null) {
+@Composable internal fun ThreadHeader(model: AppModel, threadId: String, enabled: Boolean) {
     val w = model.workspace ?: return
     val exit = LocalRouteExit.current
     val compactActions = studio.otherstuff.ambulando.app.ui.shell.LocalCompactChatActions.current
-    // Messages of the thread's own channel (or, when it is not known yet, of any channel) and the thread record.
-    val messageChanges = remember(w.id, channelId) {
-        channelId?.let { ScreenInvalidation.conversation(w.id, it) } ?: ScreenInvalidation.tables(w.id, setOf(StoreTable.MESSAGES, StoreTable.THREADS, StoreTable.CHANNELS))
-    }
-    val menu by remember(w.id, threadId, channelId) { model.store.liveQuery(messageChanges) {
+    val menu by remember(w.id, threadId) { model.store.liveQuery({ it.workspaceId == w.id }) {
         model.store.reader.threadMenu(w.id, threadId) to model.store.reader.thread(w.id, threadId)?.title
     } }.collectAsState(null)
-    val record by remember(w.id, threadId) { model.store.liveQuery(ScreenInvalidation.thread(w.id)) { model.store.reader.thread(w.id, threadId) } }.collectAsState(null)
-    val participants by remember(w.id, threadId, channelId) { model.store.liveQuery(messageChanges) {
+    val record by remember(w.id, threadId) { model.store.liveQuery({ it.workspaceId == w.id }) { model.store.reader.thread(w.id, threadId) } }.collectAsState(null)
+    val participants by remember(w.id, threadId) { model.store.liveQuery({ it.workspaceId == w.id }) {
         model.store.reader.conversationParticipants(w.id, threadId)
     } }.collectAsState(emptyList())
     var renaming by remember(threadId) { mutableStateOf(false) }

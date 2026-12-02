@@ -44,9 +44,9 @@ import studio.otherstuff.ambulando.core.transport.obj
     var filter by remember(filterKey) { mutableStateOf(model.artefactFilters[filterKey]?.first ?: "") }
     var typeFilter by remember(filterKey) { mutableStateOf(model.artefactFilters[filterKey]?.second ?: "all") }
     SideEffect { model.artefactFilters[filterKey] = filter to typeFilter }
-    val files by remember(w.id, model.context) { model.store.liveQuery(ScreenInvalidation.files(w.id)) { model.store.reader.files(w.id, model.context) } }.collectAsState(emptyList())
+    val files by remember(w.id, model.context) { model.store.liveQuery({ it.workspaceId == w.id }) { model.store.reader.files(w.id, model.context) } }.collectAsState(emptyList())
     LaunchedEffect(c?.id, w.id, model.context) { c?.let { model.sync.refreshFiles(it, w, model.context.scopeId) } }
-    val rows by remember(w.id, model.context) { model.store.liveQuery(ScreenInvalidation.docs(w.id)) { model.store.reader.docs(w.id, model.context) } }.collectAsState(null)
+    val rows by remember(w.id, model.context) { model.store.liveQuery({ it.workspaceId == w.id }) { model.store.reader.docs(w.id, model.context) } }.collectAsState(null)
     val creating by remember(c?.id, w.id, model.context, model.channels) { model.store.liveQuery({ it.table == StoreTable.WRITES }) {
         if (c == null) emptyList() else model.store.reader.workspaceWrites(c.id, w.id).filter {
             (it.kind == WriteKind.DOC_CREATE || (it.kind == WriteKind.FILE_UPLOAD && it.payloadObject.obj("metadata")?.obj("artefact") != null)) &&
