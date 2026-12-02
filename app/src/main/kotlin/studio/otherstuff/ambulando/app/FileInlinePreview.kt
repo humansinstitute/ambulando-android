@@ -27,6 +27,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -77,20 +80,29 @@ internal fun previewLines(bytes: ByteArray, total: Long): Pair<List<String>, Boo
 
 /** Draws the downloaded copy: an image at its pixel size, a PDF's first pages, or text with line numbers in mono. */
 @Composable
-internal fun FileInlinePreview(file: File, kind: PreviewKind, name: String, modifier: Modifier = Modifier) {
+internal fun FileInlinePreview(file: File, kind: PreviewKind, name: String, modifier: Modifier = Modifier, onShown: () -> Unit = {}) {
     val amb = Amb.colors
-    Column(modifier.fillMaxWidth().background(amb.card, RoundedCornerShape(Amb.radiusPanel)).padding(12.dp).testTag("file.preview"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    val view = LocalView.current
+    var ready by remember(file) { mutableStateOf(false) }
+    var visible by remember(file) { mutableStateOf(false) }
+    LaunchedEffect(file, ready, visible) { if (ready && visible) onShown() }
+    val decoded = { ready = true }
+    Column(modifier.onGloballyPositioned { coordinates ->
+        val bounds = coordinates.boundsInWindow()
+        visible = view.isShown && bounds.width > 0 && bounds.height > 0 && bounds.right > 0 && bounds.bottom > 0 &&
+            bounds.left < view.width && bounds.top < view.height
+    }.fillMaxWidth().background(amb.card, RoundedCornerShape(Amb.radiusPanel)).padding(12.dp).testTag("file.preview"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         when (kind) {
-            PreviewKind.IMAGE -> ImagePreview(file, name)
-            PreviewKind.PDF -> PdfPreview(file, name)
-            PreviewKind.TEXT -> TextPreview(file)
+            PreviewKind.IMAGE -> ImagePreview(file, name, decoded)
+            PreviewKind.PDF -> PdfPreview(file, name, decoded)
+            PreviewKind.TEXT -> TextPreview(file, decoded)
             PreviewKind.NONE -> Text("No preview for this kind of file.", fontSize = AmbType.footnote, color = amb.mutedForeground)
         }
     }
 }
 
 @Composable
-private fun ImagePreview(file: File, name: String) {
+private fun ImagePreview(file: File, name: String, onShown: () -> Unit) {
     val amb = Amb.colors
     var bitmap by remember(file) { mutableStateOf<Bitmap?>(null) }
     var size by remember(file) { mutableStateOf<Pair<Int, Int>?>(null) }
@@ -105,6 +117,7 @@ private fun ImagePreview(file: File, name: String) {
             if (decoded == null) failed = true else { bitmap = decoded; size = bounds.outWidth to bounds.outHeight }
         }
     }
+    LaunchedEffect(file, bitmap != null) { if (bitmap != null) onShown() }
     bitmap?.let {
         Image(it.asImageBitmap(), contentDescription = "Preview of $name", contentScale = ContentScale.Fit,
             modifier = Modifier.fillMaxWidth().heightIn(max = 480.dp).background(amb.canvas, RoundedCornerShape(Amb.radiusControl)))
@@ -114,7 +127,7 @@ private fun ImagePreview(file: File, name: String) {
 }
 
 @Composable
-private fun PdfPreview(file: File, name: String) {
+private fun PdfPreview(file: File, name: String, onShown: () -> Unit) {
     val amb = Amb.colors
     var pages by remember(file) { mutableStateOf<List<Bitmap>>(emptyList()) }
     var total by remember(file) { mutableStateOf(0) }
@@ -142,6 +155,7 @@ private fun PdfPreview(file: File, name: String) {
             }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; failed = true }
         }
     }
+    LaunchedEffect(file, pages.isNotEmpty()) { if (pages.isNotEmpty()) onShown() }
     pages.forEachIndexed { index, bmp ->
         Image(bmp.asImageBitmap(), contentDescription = "$name, page ${index + 1} of $total", contentScale = ContentScale.FillWidth, modifier = Modifier.fillMaxWidth())
     }
@@ -150,7 +164,7 @@ private fun PdfPreview(file: File, name: String) {
 }
 
 @Composable
-private fun TextPreview(file: File) {
+private fun TextPreview(file: File, onShown: () -> Unit) {
     val amb = Amb.colors
     var lines by remember(file) { mutableStateOf<List<String>?>(null) }
     var truncated by remember(file) { mutableStateOf(false) }
@@ -166,6 +180,7 @@ private fun TextPreview(file: File) {
             lines = result; truncated = more
         }
     }
+    LaunchedEffect(file, lines != null) { if (lines != null) onShown() }
     val shown = lines
     if (shown != null) {
         val digits = shown.size.toString().length

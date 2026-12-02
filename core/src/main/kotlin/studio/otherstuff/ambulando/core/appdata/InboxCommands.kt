@@ -7,10 +7,15 @@ object InboxCommands {
     private fun fail(code: String): Nothing = throw AppDataFormatError(code)
     fun counter(value: JsonElement?): String {
         val p = value as? JsonPrimitive ?: fail("bad_counter")
+        if (!p.isString) {
+            val number = p.doubleOrNull ?: fail("bad_counter")
+            if (!number.isFinite() || number < 0 || number > 9007199254740991.0) fail("bad_counter")
+            val integer = number.toLong()
+            if (integer.toDouble() != number) fail("bad_counter")
+            return integer.toString() // JS String(number) normalizes safe integral numbers, including -0/exponents.
+        }
         val s = p.content
         if (!Regex("^(0|[1-9][0-9]*)$").matches(s)) fail("bad_counter")
-        // A JSON number must not have already crossed the JS exact-integer boundary.
-        if (!p.isString && s.toBigInteger() > 9007199254740991L.toBigInteger()) fail("bad_counter")
         if (s.toLongOrNull() == null) fail("counter_overflow")
         return s
     }

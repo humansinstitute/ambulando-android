@@ -165,6 +165,7 @@ class RuntimeEnvironment(
     val afterWikiCreate: (suspend (WorkspaceRuntime, ConnectionRecord, studio.otherstuff.ambulando.core.store.WriteItem, studio.otherstuff.ambulando.core.transport.DocRecord) -> Unit)? = null,
     /** Optional host display cache, partitioned below by the complete account/Tower/app/workspace boundary. */
     val fileCacheRoot: File? = null,
+    val inboxInstallation: studio.otherstuff.ambulando.core.appdata.InboxInstallation = studio.otherstuff.ambulando.core.appdata.InboxInstallation(),
 )
 
 /**
@@ -207,10 +208,10 @@ class WorkspaceRuntime(
         override suspend fun save(value: String) { store.writer.setState(StoreStateKeys.appDataRoutes(boundary.workspaceId), value) }
     })
 
-    val sync = WorkspaceSync(store, engine, env.identity, readTransport, transfers = transfers, discoveryHook = env.discovery, appData = appData)
+    val sync = WorkspaceSync(store, engine, env.identity, readTransport, transfers = transfers, discoveryHook = env.discovery, appData = appData, inboxInstallation = env.inboxInstallation)
     val stream = LiveStream(sync, WorkspaceEventStreamTransport(BoundaryGuardEventTransport(env.events, boundary), activity))
     val outbox = OutboxSender(store, engine, env.identity, writeTransport, env.attachmentsStaging, transfers, boundary = boundary)
-    val writes = WriteSender(store, engine, env.identity, writeTransport, env.uploadsStaging, transfers, boundary = boundary, appData = appData)
+    val writes = WriteSender(store, engine, env.identity, writeTransport, env.uploadsStaging, transfers, boundary = boundary, appData = appData, inboxInstallation = env.inboxInstallation)
     val documents = DocumentSaveRunner(store, engine, env.identity, writeTransport, transfers)
     init {
         env.afterWikiCreate?.let { hook -> writes.afterWikiCreate = { c, item, created -> hook(this, c, item, created) } }
@@ -423,7 +424,10 @@ class WorkspaceRuntime(
     }
 
     /** Closes both gates synchronously (no coroutine hop), so nothing already on its way can outrun the pause. */
-    fun closeGates() = synchronized(gate) { writeActivity.pause(); activity.pause(); validated = false }
+    fun closeGates() = synchronized(gate) {
+        studio.otherstuff.ambulando.core.appdata.FileInboxSources.invalidate(store, workspace.id)
+        writeActivity.pause(); activity.pause(); validated = false
+    }
 
     private suspend fun closeAccess() {
         synchronized(gate) { writeActivity.pause(); validated = false }

@@ -80,11 +80,28 @@ import studio.otherstuff.ambulando.core.transport.ViewStateRecord
 
 /** Marks records read (Deck and Home share it): shown read at once, then the viewed positions are written in batches of up to 500. */
 internal fun AppModel.markViewed(resources: List<ViewStateRecord>) {
+    // A negative token is an explicitly unconfirmed cache, not a command observation.
+    val observed = resources.filter { (it.inboxVersion == null || it.supportsInbox) &&
+        (it.resourceType != ViewStateRecord.ResourceType.FILE || it.fileObservation != null || active?.appData?.decision(studio.otherstuff.ambulando.core.appdata.AppDataFamily.RESOURCE_VIEW_STATE)?.route == studio.otherstuff.ambulando.core.appdata.AppDataRoute.TYPED) }
+    // Revalidate freshness before enqueueing, including bulk Home/Deck reads.
+    if (observed.any { it.fileObservation != null }) {
+        act {
+            val valid = observed.filter { row -> row.fileObservation == null || store.reader.file(row.workspaceId, row.resourceId)?.let {
+                studio.otherstuff.ambulando.core.appdata.FileInboxSources.isFresh(store, row.workspaceId, it, row.fileObservation)
+            } == true }
+            enqueueViewed(valid)
+        }
+        return
+    }
+    enqueueViewed(observed)
+}
+
+private fun AppModel.enqueueViewed(observed: List<ViewStateRecord>) {
     // Files and the other kinds are written through different stores, so they are queued as separate writes.
-    resources.partition { it.resourceType == ViewStateRecord.ResourceType.FILE }.toList().filter { it.isNotEmpty() }.forEach { kind -> kind.chunked(500).forEach { batch -> submit(WriteIntent(WriteKind.VIEW_MARK, null, buildJsonObject {
-        put("resources", JsonArray(batch.map { row -> buildJsonObject { put("resource_type", row.resourceType.wire); put("resource_id", row.resourceId); put("viewed_activity_version", row.activityVersion.toString()); put("expected_inbox_version", row.inboxVersion ?: 0) } }))
+    observed.partition { it.resourceType == ViewStateRecord.ResourceType.FILE }.toList().filter { it.isNotEmpty() }.forEach { kind -> kind.chunked(500).forEach { batch -> submit(WriteIntent(WriteKind.VIEW_MARK, null, buildJsonObject {
+        put("resources", JsonArray(batch.map { row -> buildJsonObject { put("resource_type", row.resourceType.wire); put("resource_id", row.resourceId); put("viewed_activity_version", row.activityVersion.toString()); put("expected_inbox_version", row.inboxVersion ?: 0); row.fileObservation?.let { put("file_observation", it) } } }))
     })) } }
-    val seen = resources.map { ViewedResource(it.resourceType, it.resourceId, it.activityVersion) }
+    val seen = observed.map { ViewedResource(it.resourceType, it.resourceId, it.activityVersion) }
     val id = workspace?.id ?: return
     act { store.writer.markViewedLocally(id, seen); store.writer.clearInboxUnreadLocally(id, seen) }
 }
@@ -94,11 +111,23 @@ internal fun AppModel.markViewed(resources: List<ViewStateRecord>) {
  * showed. Without Tower's inbox state (an older Tower) nothing is changed, so a control can never act on nothing.
  */
 internal fun AppModel.changeInbox(state: ViewStateRecord, change: InboxChange) {
-    if (state.resourceType == ViewStateRecord.ResourceType.FILE && active?.appData?.decision(studio.otherstuff.ambulando.core.appdata.AppDataFamily.RESOURCE_VIEW_STATE)?.route != studio.otherstuff.ambulando.core.appdata.AppDataRoute.TYPED) return
+    if (state.fileObservation != null) {
+        act {
+            val file = store.reader.file(state.workspaceId, state.resourceId) ?: return@act
+            if (studio.otherstuff.ambulando.core.appdata.FileInboxSources.isFresh(store, state.workspaceId, file, state.fileObservation)) enqueueInboxChange(state, change)
+        }
+        return
+    }
+    enqueueInboxChange(state, change)
+}
+
+private fun AppModel.enqueueInboxChange(state: ViewStateRecord, change: InboxChange) {
+    if (!state.supportsInbox) return
+    if (state.resourceType == ViewStateRecord.ResourceType.FILE && state.fileObservation == null && active?.appData?.decision(studio.otherstuff.ambulando.core.appdata.AppDataFamily.RESOURCE_VIEW_STATE)?.route != studio.otherstuff.ambulando.core.appdata.AppDataRoute.TYPED) return
     val version = state.inboxVersion ?: return
     val id = workspace?.id ?: return
     val sent = submit(WriteIntent(WriteKind.INBOX_STATE, state.resourceId, buildJsonObject {
-        put("resource_type", state.resourceType.wire); put("resource_id", state.resourceId); put("activity_version", state.activityVersion.toString()); put("expected_inbox_version", maxOf(0L, version))
+        put("resource_type", state.resourceType.wire); put("resource_id", state.resourceId); put("activity_version", state.activityVersion.toString()); put("expected_inbox_version", maxOf(0L, version)); state.fileObservation?.let { put("file_observation", it) }
         when (change) {
             is InboxChange.Dismiss -> put("dismissed_activity_version", change.throughActivityVersion)
             InboxChange.Restore -> put("dismissed_activity_version", JsonNull)
@@ -106,4 +135,17 @@ internal fun AppModel.changeInbox(state: ViewStateRecord, change: InboxChange) {
         }
     }))
     if (sent) act { store.writer.applyInboxLocally(id, state.resourceType, state.resourceId, change, state.activityVersion, state.inboxVersion) }
+}
+
+/** Called by a successfully rendered current preview, never by listing, download, or navigation. */
+internal fun AppModel.filePreviewShown(displayed: studio.otherstuff.ambulando.core.transport.FileRecord) = act {
+    val w = workspace ?: return@act
+    if (w.accessRemoved || displayed.workspaceId != w.id) return@act
+    val current = store.reader.file(w.id, displayed.id) ?: return@act
+    if (current.rowVersion != displayed.rowVersion || current.sha256 != displayed.sha256 || current.accessRemoved) return@act
+    val observation = studio.otherstuff.ambulando.core.appdata.FileInboxSources.fresh(store, w.id, current) ?: return@act
+    val state = store.reader.viewState(w.id, ViewStateRecord.ResourceType.FILE, displayed.id) ?: return@act
+    val activity = (observation["activity"] as? JsonPrimitive)?.content?.toLongOrNull() ?: return@act
+    if (state.supportsInbox && (activity > state.viewedActivityVersion || state.inboxUnreadActivityVersion != null))
+        markViewed(listOf(state.copy(activityVersion = activity, fileObservation = observation)))
 }

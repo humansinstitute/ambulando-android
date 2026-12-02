@@ -93,16 +93,17 @@ object AppDataCodecs {
     fun viewStateFromRow(row: AppDataRow, activityVersion: Long = 0, attentionActivityVersion: Long? = null): ViewStateRecord {
         if (row.tombstone) throw AppDataFormatError("tombstone_has_no_typed_row", "resource_view_state")
         val o = row.raw
-        val viewed = (o["viewed_activity_version"] as? JsonPrimitive)?.content?.toLongOrNull()?.takeIf { it >= 0 }
-            ?: throw AppDataFormatError("bad_counter", "viewed_activity_version")
+        val viewed = InboxCommands.counter(o["viewed_activity_version"]).toLong()
         val type = ViewStateRecord.ResourceType.from(o.string("resource_type")) ?: throw AppDataFormatError("bad_view_type")
         return ViewStateRecord(
             workspaceId = row.workspaceId ?: throw AppDataFormatError("bad_row", "workspace_id"), resourceType = type,
             resourceId = AppDataKeys.requireUuid(o.string("resource_id"), "resource_id"),
             scopeId = o.string("scope_id")?.lowercase(), channelId = o.string("channel_id")?.lowercase(),
             activityVersion = activityVersion, viewedActivityVersion = viewed, attentionActivityVersion = attentionActivityVersion,
-            rowVersion = InboxCommands.counter(JsonPrimitive(row.rowVersionText)).toLong(), updatedAt = row.updatedAt,
-            inboxVersion = o["inbox_version"]?.let { InboxCommands.counter(it).toLong() },
+            rowVersion = InboxCommands.counter(o["row_version"]).toLong(), updatedAt = row.updatedAt,
+            inboxVersion = o["inbox_version"]?.let { InboxCommands.counter(it).toLong().also { token ->
+                if (token > Int.MAX_VALUE) throw AppDataFormatError("inbox_version_overflow")
+            } },
             inboxDismissedActivityVersion = o["inbox_dismissed_activity_version"]?.takeUnless { it == JsonNull }?.let { InboxCommands.counter(it).toLong() },
             inboxUnreadActivityVersion = o["inbox_unread_activity_version"]?.takeUnless { it == JsonNull }?.let { InboxCommands.counter(it).toLong() },
             inboxDismissed = o["inbox_dismissed_activity_version"]?.takeUnless { it == JsonNull }?.let { InboxCommands.counter(it).toLong() >= activityVersion } ?: false,

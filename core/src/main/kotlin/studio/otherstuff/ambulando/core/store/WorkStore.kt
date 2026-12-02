@@ -287,7 +287,11 @@ suspend fun StoreWriter.upsertFolders(workspaceId: String, channelId: String, re
  */
 suspend fun StoreWriter.upsertViewStates(
     workspaceId: String, records: List<ViewStateRecord>, complete: Boolean = false, authoritative: Boolean = false,
-): Int = write {
+): Int = write { upsertViewStatesInTransaction(workspaceId, records, complete, authoritative) }
+
+internal fun WriteTx.upsertViewStatesInTransaction(
+    workspaceId: String, records: List<ViewStateRecord>, complete: Boolean = false, authoritative: Boolean = false,
+): Int {
     val rows = records.filter { it.workspaceId == workspaceId }
     var changed = 0
     // Tower's inbox state replaces ours only when it is newer. A write's own reply or a conflict's current state
@@ -324,7 +328,7 @@ suspend fun StoreWriter.upsertViewStates(
         }
     }
     if (changed > 0) emit(StoreTable.VIEW_STATES, workspaceId)
-    changed
+    return changed
 }
 
 /** What the viewer did to a card's personal inbox state; applied locally at once, then sent to Tower. */

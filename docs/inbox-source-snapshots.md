@@ -1,6 +1,6 @@
 # Inbox source snapshot and profile boundaries
 
-The source snapshot port is prepared for a reusable backend capability. It does not enable generic file controls: `SourceSnapshots.approvedInstallations` is empty, and `SourceSnapshotApi` rejects an unapproved selection before making a network request. A draft catalogue or source implementation is not production approval or live availability.
+The source snapshot integration uses the existing sync service, durable write queue and Home/Deck cards. Production generic file controls remain held: `SourceSnapshots.approvedInstallations` is empty, and `SourceSnapshotApi` rejects an unapproved selection before making a network request. A draft catalogue or source implementation is not production approval or live availability.
 
 ## Explicit compatibility
 
@@ -34,4 +34,17 @@ Only a validated complete capture can replace the local composite atomically. So
 
 `complete_retained` describes the installation's retained baseline, not an unverifiable lifetime history. Future physical purge or retention-witness failure must hold recovery; a client must not silently reset or rebaseline the compatibility token.
 
-The current generic UI also ignores cached file controls unless a supported typed route is explicitly known. Missing, malformed, generic or held routing leaves the file card visible without applying cached dismissal or exposing personal controls. Canonical cached state is retained for later recovery. Enabling an exact generic file control requires an approved selection, fresh validated capture, existing source authorization and coordinated native/web acceptance; a verified private state partition alone is insufficient.
+Missing, malformed or held routing leaves a neutral file card. A supported typed route preserves its existing behavior. A generic route applies private flags and exposes controls only with a fresh, complete source observation for the current authorized file revision. Canonical cached state is retained for later recovery. Enabling an exact generic file control requires an approved selection, fresh validated capture, existing source authorization and coordinated native/web acceptance; a verified private state partition alone is insufficient.
+
+
+## Android owner and freshness
+
+`WorkspaceSync.refreshFileInbox` enqueues separate per-file jobs in the existing bounded scheduler after the base inbox state commits. It uses the same five-day card clock and selected context as Home/Deck, and the existing authorized file metadata read. There is no fixed first-eight starvation cutoff. Every eligible card can be scheduled; one unavailable file does not block the base thread/task/document projection.
+
+The complete-head evidence and joined state commit in one local transaction. Process-local leases cannot be restored by a cold start from cached state. Hints invalidate leases before materialization; reconnect and foreground refresh invalidate before recovery. A hint while waiting for SQLite prevents lease activation. Expiry, parent revision mismatch, denied access and capture errors keep a neutral card while retaining canonical private flags and queued requests. Leases last at most one minute and actions revalidate them; no independent timer/network owner is added.
+
+A file action persists the rendered activity, observed inbox token and exact source selection. New planning and rebasing need a compatible fresh capture. Already-frozen uncertain attempts retain their original bytes, path, method, profile and mutation ID during a hold and replay exactly after recovery. File bulk-read queue groups are separate from other resources so a held file batch cannot block a task read.
+
+Successful rendering of a current image, PDF or text preview calls the actual-view hook. Merely listing, navigating, downloading, opening a historical version or failing to decode does not. It clears a covered explicit unread override even if the viewed watermark is unchanged, through the canonical file partition and shared app planner.
+
+Constructor injection admits the draft profile/provider solely in isolated fixtures. No setting, intent or production allowlist admits it. Source preparation, local synthetic tests, signed-device fixtures and real live acceptance are separate evidence gates.

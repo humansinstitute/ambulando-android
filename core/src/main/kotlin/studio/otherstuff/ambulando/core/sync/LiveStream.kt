@@ -92,6 +92,8 @@ class LiveStream(
         val feed = sync.live.feed(workspace.id)
         var failures = 0
         while (currentCoroutineContext().isActive && gen == generation) {
+            studio.otherstuff.ambulando.core.appdata.FileInboxSources.invalidate(sync.store, workspace.id)
+            sync.store.writer.touch(setOf(studio.otherstuff.ambulando.core.store.ChangeKey(studio.otherstuff.ambulando.core.store.StoreTable.VIEW_STATES, workspace.id)))
             try {
                 sync.identity.requireReader(connection.signerNpub)
             } catch (e: CancellationException) {

@@ -26,6 +26,8 @@ import studio.otherstuff.ambulando.core.surfaces.artefactFile
 import studio.otherstuff.ambulando.core.surfaces.ArtefactType
 import studio.otherstuff.ambulando.core.store.upsertThreads
 import studio.otherstuff.ambulando.core.store.upsertViewStates
+import studio.otherstuff.ambulando.core.store.viewStates
+import studio.otherstuff.ambulando.core.store.state
 import studio.otherstuff.ambulando.core.chat.thread
 import studio.otherstuff.ambulando.core.transport.CommentRecord
 import studio.otherstuff.ambulando.core.transport.FileRecord
@@ -171,6 +173,9 @@ suspend fun WorkspaceSync.refreshFiles(
             checkCancelled()
             store.writer.upsertFolders(workspace.id, channel, folders.items, complete = folders.complete)
             store.writer.saveListSync(workspace.id, WorkspaceSync.filesKey(workspace.id, channel), complete = files.complete)
+            val context = studio.otherstuff.ambulando.core.context.WorkContext.decode(store.reader.state(
+                studio.otherstuff.ambulando.core.context.WorkContext.stateKey(connection.id, workspace.id))) ?: studio.otherstuff.ambulando.core.context.WorkContext.HOME
+            refreshFileInbox(connection, workspace, context, priority, force)
         }
     }
 }
@@ -187,7 +192,14 @@ suspend fun WorkspaceSync.refreshInbox(
         val w = workspace.id
         val states = api.viewStates(w, workspace.appNpub)
         checkCancelled()
-        store.writer.upsertViewStates(w, states, complete = true)
+        val retainedFiles = if (appData?.decision(studio.otherstuff.ambulando.core.appdata.AppDataFamily.RESOURCE_VIEW_STATE)?.route == studio.otherstuff.ambulando.core.appdata.AppDataRoute.GENERIC) {
+            val present = states.mapTo(HashSet()) { it.id }
+            store.reader.viewStates(w).filter { it.resourceType == ViewStateRecord.ResourceType.FILE && it.id !in present }
+        } else emptyList()
+        store.writer.upsertViewStates(w, states + retainedFiles, complete = true)
+        val context = studio.otherstuff.ambulando.core.context.WorkContext.decode(store.reader.state(
+            studio.otherstuff.ambulando.core.context.WorkContext.stateKey(connection.id, w))) ?: studio.otherstuff.ambulando.core.context.WorkContext.HOME
+        refreshFileInbox(connection, workspace, context, priority, force)
         var fetched = 0
         for (state in states) {
             if (!(state.unread || state.needsAttention) || fetched >= WorkspaceSync.INBOX_HYDRATION_LIMIT) continue

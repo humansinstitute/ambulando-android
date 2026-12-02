@@ -177,9 +177,18 @@ object DeckInbox {
             val taskRows = tasks.await()
             val docRows = docs.await()
             val fileRows = files.await()
-            val fileHeld = route.await() != studio.otherstuff.ambulando.core.appdata.AppDataRoute.TYPED
+            val fileRoute = route.await()
+            val fileHeld = fileRoute != studio.otherstuff.ambulando.core.appdata.AppDataRoute.TYPED
             // Candidate121 may have cached typed-derived file controls. Keep the source card neutral even offline.
-            val stateRows = states.await().filterNot { fileHeld && it.resourceType == ViewStateRecord.ResourceType.FILE }
+            val stateRows = states.await().mapNotNull { state ->
+                if (!fileHeld || state.resourceType != ViewStateRecord.ResourceType.FILE) state
+                else if (fileRoute != studio.otherstuff.ambulando.core.appdata.AppDataRoute.GENERIC) null
+                else fileRows.find { it.id == state.resourceId }?.let { file ->
+                    studio.otherstuff.ambulando.core.appdata.FileInboxSources.fresh(store, w, file)?.let { observation ->
+                        state.copy(activityVersion = (observation["activity"] as kotlinx.serialization.json.JsonPrimitive).content.toLong(), scopeId = file.scopeId, channelId = file.channelId, fileObservation = observation)
+                    }
+                }
+            }
             val sources = DeckActivity.Sources(
                 threads = threads.await(),
                 tasks = taskRows.map { DeckActivity.TaskRow(it.id, it.scopeId, it.channelId, it.title, it.description, it.state, it.createdAt, it.updatedAt) },

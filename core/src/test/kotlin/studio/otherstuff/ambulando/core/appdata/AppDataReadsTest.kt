@@ -8,6 +8,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
+import studio.otherstuff.ambulando.core.transport.ViewStateRecord
 import studio.otherstuff.ambulando.core.chat.scopeOrder
 import studio.otherstuff.ambulando.core.management.ManagementError
 import studio.otherstuff.ambulando.core.management.ScopeChannelApi
@@ -184,7 +185,7 @@ class AppDataReadsTest {
         )
         for (url in refused) try { g.send(request(url)); fail("passed $url") } catch (e: BoundaryViolation) { }
     }
-    @Test fun profile2UsesCanonicalInboxFieldsAndDropsUnauthorizedOrHeldFileState() = rig(
+    @Test fun profile2UsesCanonicalInboxFieldsAndRetainsPrivateFileStateWithoutSourceAuthority() = rig(
         FakeAppDataTower(ws, app, inboxProfile2 = true), typedView = listOf(
             mapOf("workspace_id" to ws, "resource_type" to "task", "resource_id" to u(40), "scope_id" to u(30), "channel_id" to u(20), "activity_version" to 9, "viewed_activity_version" to 999,
                 "attention_activity_version" to 8, "row_version" to 3, "updated_at" to "2026-11-30T00:00:00Z", "inbox_version" to 999, "inbox_dismissed_activity_version" to 999, "inbox_unread_activity_version" to 999, "inbox_dismissed" to true),
@@ -199,7 +200,11 @@ class AppDataReadsTest {
         tower.seed("resource_view_states", u(900), state(u(40)))
         tower.seed("resource_view_states", u(901), state(u(42))) // No source authorization: never materialized.
         tower.seed("file_resource_view_states", u(902), state(u(41), "file"))
-        val result = api.viewStates(ws, app).single()
+        val states = api.viewStates(ws, app)
+        val file = states.single { it.resourceType == ViewStateRecord.ResourceType.FILE }
+        assertEquals(0L, file.activityVersion); assertEquals(2L, file.inboxVersion)
+        assertEquals(null, file.fileObservation) // Private flags alone cannot enable a card.
+        val result = states.single { it.resourceType == ViewStateRecord.ResourceType.TASK }
         assertEquals("task:${u(40)}", result.id); assertEquals(2L, result.inboxVersion); assertEquals(7L, result.viewedActivityVersion)
         assertEquals(false, result.inboxDismissed); assertEquals(null, result.inboxUnreadActivityVersion)
         assertEquals(u(30), result.scopeId); assertEquals(u(20), result.channelId) // State is never source authority.

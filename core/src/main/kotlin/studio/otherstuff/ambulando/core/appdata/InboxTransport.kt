@@ -4,10 +4,12 @@ import kotlinx.serialization.json.*
 import studio.otherstuff.ambulando.core.transport.*
 
 /** Used only by the existing workspace read/write owner. No timers or secondary journal. */
-class InboxTransport(private val client: TowerClient, val workspace: String, val app: String) {
+class InboxTransport(private val client: TowerClient, val workspace: String, val app: String, private val installation: InboxInstallation = InboxInstallation()) {
+    var profile: String = InboxProtocol.PROFILE; private set
+    var capabilities: JsonObject? = null; private set
     private val base = "/api/v5/workspaces/${AppDataKeys.requireUuid(workspace, "workspace")}/apps/$app"
     init { require(AppDataKeys.isAppNpub(app)) }
-    suspend fun exchange(method: String, path: String, body: String? = null, profile: String = InboxProtocol.PROFILE): Exchange =
+    suspend fun exchange(method: String, path: String, body: String? = null, profile: String = this.profile): Exchange =
         client.exchange(method, path, null, body?.toByteArray(Charsets.UTF_8), extraHeaders = mapOf(AppDataApi.PROFILE_HEADER to profile))
     private fun parse(r: Exchange): JsonObject = parseJsonObjectOrNull(r.body) ?: throw AppDataError.Malformed("inbox")
     private fun requireSuccess(r: Exchange): JsonObject {
@@ -21,9 +23,18 @@ class InboxTransport(private val client: TowerClient, val workspace: String, val
         if (c.string("contract") != "app-data-v5" || c.bool("ready") != true) throw AppDataError.Unresolved
         return c.string("manifest_version") == "1" && c.string("storage_manifest_version").let { it == null || it == "1" }
     }
-    suspend fun verify() {
-        try { InboxProtocol.verify(requireSuccess(exchange("GET", "$base/capabilities"))) }
-        catch (_: AppDataFormatError) { throw AppDataError.Unresolved }
+    suspend fun verify(exactProfile: String? = null) {
+        try {
+            val proposed = if (exactProfile != null) exactProfile else {
+                val discovery = InboxProfiles.discover(requireSuccess(client.exchange("GET", "$base/capabilities", null, null)), installation.pairs)
+                (discovery as? InboxProfiles.Discovery.Verify)?.pair?.read?.version ?: throw AppDataError.Unresolved
+            }
+            val c = requireSuccess(exchange("GET", "$base/capabilities", profile = proposed))
+            InboxProtocol.verify(c, installation.pairs)
+            if (InboxProfiles.verify(c, installation.pairs).read.version != proposed) throw AppDataError.Unresolved
+            profile = proposed
+            capabilities = c
+        } catch (_: AppDataFormatError) { throw AppDataError.Unresolved }
     }
     suspend fun natural(type: String, resource: String): JsonObject? {
         val rows = query(InboxCommands.table(type), buildJsonArray {
@@ -37,7 +48,11 @@ class InboxTransport(private val client: TowerClient, val workspace: String, val
     }
     suspend fun snapshot(): List<JsonObject> {
         val rows = ArrayList<JsonObject>()
-        for (table in InboxProtocol.tables) rows.addAll(query(table, JsonArray(emptyList())))
+        for (table in InboxProtocol.tables) {
+            val partition = query(table, JsonArray(emptyList()))
+            if (partition.any { InboxCommands.table(it.string("resource_type") ?: "") != table }) throw AppDataError.Malformed("inbox partition")
+            rows.addAll(partition)
+        }
         return rows // Caller commits only the complete two-partition snapshot atomically.
     }
     private suspend fun query(table: String, where: JsonArray, limit: Int = 200, orderColumn: String = "id", maxPages: Int = 1000): List<JsonObject> {

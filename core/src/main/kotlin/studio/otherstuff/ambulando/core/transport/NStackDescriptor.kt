@@ -72,6 +72,7 @@ class TowerAPI(
     /** Out-of-process transfers for presigned object-store URLs; null means in-process transfers. */
     val transfers: ObjectTransfers? = null,
 ) {
+    var inboxInstallation = studio.otherstuff.ambulando.core.appdata.InboxInstallation()
     var goalsRelational: studio.otherstuff.ambulando.core.goals.GoalsRelational? = null
 
     /**

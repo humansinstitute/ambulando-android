@@ -398,6 +398,10 @@ internal suspend fun WorkspaceSync.reseed(connection: ConnectionRecord, workspac
  * Throws if a record could not be read, so the caller keeps the cursor and the batch is replayed.
  */
 suspend fun WorkspaceSync.applyEvents(events: List<TowerEvent>, connection: ConnectionRecord, workspace: WorkspaceRecord) {
+    if (events.isNotEmpty()) {
+        studio.otherstuff.ambulando.core.appdata.FileInboxSources.invalidate(store, workspace.id)
+        store.writer.touch(setOf(studio.otherstuff.ambulando.core.store.ChangeKey(studio.otherstuff.ambulando.core.store.StoreTable.VIEW_STATES, workspace.id)))
+    }
     applyEventPlan(EventPlan.make(events, workspace.id), connection, workspace)
 }
 

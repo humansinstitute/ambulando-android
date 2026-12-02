@@ -1,5 +1,9 @@
 package studio.otherstuff.ambulando.app.integration
 
+import android.content.ContentValues
+import android.graphics.Bitmap
+import android.provider.MediaStore
+import androidx.compose.ui.graphics.asAndroidBitmap
 import android.content.ContextWrapper
 import android.content.Intent
 import androidx.compose.ui.test.*
@@ -31,6 +35,22 @@ class GenericInboxDeviceTest {
     private fun count(tag: String) = compose.onAllNodes(hasTestTag(tag)).fetchSemanticsNodes().size
     private fun waitCount(tag: String, n: Int) = compose.waitUntil(30_000) { count(tag) == n }
     private fun waitFor(block: () -> Boolean) = compose.waitUntil(30_000, block)
+
+    private fun shoot(name: String) {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val tag = InstrumentationRegistry.getArguments().getString("visualTag") ?: return
+        compose.waitForIdle()
+        val image = compose.onRoot().captureToImage().asAndroidBitmap()
+        val resolver = instrumentation.targetContext.contentResolver
+        val file = "$tag-$name.png"
+        resolver.delete(MediaStore.Downloads.EXTERNAL_CONTENT_URI, "${MediaStore.Downloads.DISPLAY_NAME} = ?", arrayOf(file))
+        val values = ContentValues().apply {
+            put(MediaStore.Downloads.DISPLAY_NAME, file); put(MediaStore.Downloads.MIME_TYPE, "image/png")
+            put(MediaStore.Downloads.RELATIVE_PATH, "Download/ambulando-generic-inbox")
+        }
+        resolver.openOutputStream(requireNotNull(resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)))!!.use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        image.recycle()
+    }
 
     @Test fun profile2HomeDeckControlsAndActualViewUseOnlyGenericCas() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -76,10 +96,12 @@ class GenericInboxDeviceTest {
                 compose.onNodeWithTag("deck.inbox.dismissedToggle").performClick(); waitCount("deck.inbox.item", 1)
                 menu("markUnread"); token(4); waitCount("deck.inbox.dismissedToggle", 0)
                 assertNotEquals(JsonNull, fixture.state(taskId)["inbox_unread_activity_version"])
+                shoot("deck-marked-unread")
                 compose.runOnIdle { model.refresh(force = true); model.section = AppSection.HOME }
                 waitFor { count("home.goals") > 0 }
                 compose.onNodeWithTag("home.goals").performScrollToNode(hasText(title))
                 waitFor { compose.onAllNodes(hasText(title)).fetchSemanticsNodes().isNotEmpty() }
+                shoot("home-marked-unread")
                 val homeMore = hasTestTag("home.latest.more") and hasAnyAncestor(hasTestTag("home.latest.row") and hasAnyDescendant(hasText(title)))
                 compose.onNode(homeMore, useUnmergedTree = true).performClick()
                 compose.onNodeWithTag("home.latest.done.update").performClick(); token(5)
@@ -91,10 +113,26 @@ class GenericInboxDeviceTest {
                 compose.onNodeWithText(title).performClick(); token(7)
                 assertEquals(beforeView, fixture.state(taskId)["viewed_activity_version"])
                 assertEquals(JsonNull, fixture.state(taskId)["inbox_unread_activity_version"])
+                compose.runOnIdle { model.section = AppSection.DECK }
+                waitCount("deck.inbox.item", 1)
+                menu("done.update"); token(8)
+                // The earlier explicit "show dismissed" preference is retained when its toggle temporarily disappears.
+                compose.onNodeWithTag("deck.inbox.dismissedToggle").performClick()
+                waitCount("deck.inbox.item", 0)
+                val dismissedThrough = fixture.state(taskId)["inbox_dismissed_activity_version"]
+                sources.work.seedViewState("task", taskId, SampleIds.SCOPE_AMBULANDO, SampleIds.GENERAL,
+                    activity = dismissedThrough!!.jsonPrimitive.int + 1, viewed = 0, inbox = true)
+                sources.work.externalTaskEdit(taskId, mapOf("description" to "New authorized activity after dismissal"))
+                compose.runOnIdle { model.refresh(force = true) }
+                waitCount("deck.inbox.item", 1)
+                assertEquals(dismissedThrough, fixture.state(taskId)["inbox_dismissed_activity_version"])
+                assertEquals(JsonPrimitive(8), fixture.state(taskId)["inbox_version"])
+                shoot("deck-new-activity")
+                assertEquals("review", sources.work.task(taskId)!!.string("state"))
                 assertTrue("No typed inbox/read write may be sent", fixture.typedWrites.isEmpty())
                 assertTrue("Every v5 request uses the ephemeral native signer", fixture.signatureFailures.isEmpty())
                 val writes = fixture.mutations()
-                assertTrue(writes.size >= 7)
+                assertTrue(writes.size >= 8)
                 assertTrue(writes.all { it.method == "PATCH" && it.header(AppDataApi.PROFILE_HEADER) == "2" })
                 assertEquals(writes.size, writes.map { Json.parseToJsonElement(it.body!!.decodeToString()).jsonObject["client_mutation_id"] }.toSet().size)
             }

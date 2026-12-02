@@ -131,9 +131,10 @@ class WriteSender(
     private val boundary: studio.otherstuff.ambulando.core.workspaces.WorkspaceBoundary? = null,
     /** Set on a workspace runtime: which of its families NStack App Data serves. Absent everywhere else (all typed). */
     private val appData: studio.otherstuff.ambulando.core.appdata.AppDataCapabilities? = null,
+    private val inboxInstallation: studio.otherstuff.ambulando.core.appdata.InboxInstallation = studio.otherstuff.ambulando.core.appdata.InboxInstallation(),
 ) {
     private val genericWrites = GenericPersonalWrites(store)
-    private val genericInboxWrites = GenericInboxWrites(store)
+    private val genericInboxWrites = GenericInboxWrites(store, inboxInstallation)
 
     /**
      * Called when Tower accepted a "create and link" document, before the write is retired: whoever owns the source document puts

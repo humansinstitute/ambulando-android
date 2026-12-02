@@ -29,6 +29,7 @@ class FakeAppDataTower(
     /** Whether the atomic batch route exists (an older server answers it like a missing route). */
     var batchSupported: Boolean = true,
     var inboxProfile2: Boolean = false,
+    val inboxIdentity: studio.otherstuff.ambulando.core.appdata.InboxProfiles.Identity = studio.otherstuff.ambulando.core.appdata.InboxProfiles.profile2,
 ) : HttpTransport {
     class Row(val table: String, val key: String, var data: JsonObject, var actor: String, var version: Long, var deletedAt: String?, val createdAt: String, var updatedAt: String)
 
@@ -139,10 +140,10 @@ class FakeAppDataTower(
             ))
         }
         return json(200, (if (inboxProfile2) mapOf(
-            "storage_manifest_version" to str("2"), "storage_manifest_sha256" to str(studio.otherstuff.ambulando.core.appdata.InboxProtocol.DIGEST),
-            "read_profile" to JsonObject(mapOf("version" to str("2"), "verified" to JsonPrimitive(true))),
+            "storage_manifest_version" to str(inboxIdentity.version), "storage_manifest_sha256" to str(inboxIdentity.checksum),
+            "read_profile" to JsonObject(mapOf("version" to str(inboxIdentity.version), "verified" to JsonPrimitive(true))),
         ) else emptyMap()) + mapOf(
-            "contract" to str("app-data-v5"), "app_slug" to str("ambulando"), "manifest_version" to str(if (inboxProfile2) "2" else "1"), "manifest_sha256" to str(if (inboxProfile2) studio.otherstuff.ambulando.core.appdata.InboxProtocol.DIGEST else "0".repeat(64)),
+            "contract" to str("app-data-v5"), "app_slug" to str("ambulando"), "manifest_version" to str(if (inboxProfile2) inboxIdentity.version else "1"), "manifest_sha256" to str(if (inboxProfile2) inboxIdentity.checksum else "0".repeat(64)),
             "ready" to JsonPrimitive(unverifiedTables.isEmpty() && missingTables.isEmpty()), "tables" to JsonArray(tables),
             "limits" to JsonObject(mapOf("snapshot" to JsonObject(mapOf("max_rows" to JsonPrimitive(snapshotRowLimit), "max_bytes" to JsonPrimitive(8_000_000))))),
             "features" to JsonArray(listOf(str("atomic_batch"))),

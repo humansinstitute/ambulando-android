@@ -183,7 +183,7 @@ suspend fun TowerAPI.viewStates(workspaceId: String, appNpub: String): List<View
     }
     if (!isGeneric(studio.otherstuff.ambulando.core.appdata.AppDataFamily.RESOURCE_VIEW_STATE, workspaceId, appNpub)) return typed()
     // Retain existing authorized activity/attention source reads; ignore NEW typed inbox computed fields.
-    val transport = studio.otherstuff.ambulando.core.appdata.InboxTransport(client, workspaceId, appNpub)
+    val transport = studio.otherstuff.ambulando.core.appdata.InboxTransport(client, workspaceId, appNpub, inboxInstallation)
     if (transport.legacyProfile()) {
         val generic = studio.otherstuff.ambulando.core.appdata.AppDataReads.viewed(appDataApi(workspaceId, appNpub), workspaceId)
         return studio.otherstuff.ambulando.core.appdata.AppDataReads.mergeViewed(typed(), generic).map {
@@ -195,14 +195,17 @@ suspend fun TowerAPI.viewStates(workspaceId: String, appNpub: String): List<View
     if (rows.any { it.string("workspace_id") != workspaceId }) throw studio.otherstuff.ambulando.core.appdata.AppDataError.Malformed("inbox workspace")
     val canonical = rows.associateBy { "${it.string("resource_type")}:${it.string("resource_id")}" }
     if (canonical.size != rows.size) throw studio.otherstuff.ambulando.core.appdata.AppDataError.Malformed("inbox natural key")
-    return typed().filter { it.resourceType != ViewStateRecord.ResourceType.FILE }.map { source ->
+    val nonFiles = typed().filter { it.resourceType != ViewStateRecord.ResourceType.FILE }.map { source ->
         val row = canonical[source.id]
         if (row == null) source.copy(viewedActivityVersion = 0, inboxVersion = 0, inboxDismissedActivityVersion = null, inboxUnreadActivityVersion = null, inboxDismissed = false)
         else studio.otherstuff.ambulando.core.appdata.AppDataCodecs.viewStateFromRow(
             studio.otherstuff.ambulando.core.appdata.AppDataRow(row), source.activityVersion, source.attentionActivityVersion,
         ).copy(scopeId = source.scopeId, channelId = source.channelId)
     }
-
+    val files = rows.filter { it.string("resource_type") == "file" }.map {
+        studio.otherstuff.ambulando.core.appdata.AppDataCodecs.viewStateFromRow(studio.otherstuff.ambulando.core.appdata.AppDataRow(it), 0, null)
+    }
+    return nonFiles + files
 }
 
 // MARK: Messages and reactions

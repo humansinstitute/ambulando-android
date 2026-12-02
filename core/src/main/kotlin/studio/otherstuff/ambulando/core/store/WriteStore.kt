@@ -15,6 +15,7 @@ import studio.otherstuff.ambulando.core.transport.ViewStateRecord
 import studio.otherstuff.ambulando.core.transport.WorkspaceRecord
 import studio.otherstuff.ambulando.core.transport.jsonBody
 import studio.otherstuff.ambulando.core.transport.parseJsonObjectOrNull
+import studio.otherstuff.ambulando.core.transport.objects
 import studio.otherstuff.ambulando.core.transport.string
 import java.util.UUID
 
@@ -103,7 +104,13 @@ class WriteItem(
 /** What the screen intends; the queue fills in identity and grouping. */
 data class WriteIntent(val kind: WriteKind, val targetId: String?, val payload: JsonObject) {
     /** Writes to the same record run in order; independent records do not wait on each other. */
-    val groupKey: String get() = targetId?.let { "${kind.wire.substringBefore('.')}:$it" } ?: kind.wire
+    val groupKey: String get() {
+        if (kind == WriteKind.VIEW_MARK) {
+            val resources = payload.objects("resources") ?: emptyList()
+            return if (resources.isNotEmpty() && resources.all { it.string("resource_type") == "file" }) "view.mark:file" else "view.mark:resource"
+        }
+        return targetId?.let { "${kind.wire.substringBefore('.')}:$it" } ?: kind.wire
+    }
 }
 
 /** Records Tower returned for an accepted write, stored in the same transaction that retires it. */

@@ -68,10 +68,11 @@ class WorkspaceSync(
     val discoveryHook: DiscoveryHook? = null,
     /** Set on a workspace runtime: which of its families NStack App Data serves. Absent everywhere else (all typed). */
     val appData: studio.otherstuff.ambulando.core.appdata.AppDataCapabilities? = null,
+    val inboxInstallation: studio.otherstuff.ambulando.core.appdata.InboxInstallation = studio.otherstuff.ambulando.core.appdata.InboxInstallation(),
 ) {
     /** A Tower API over [origin], signed by the identity (or unsigned for the public descriptor). */
     fun api(origin: TowerOrigin, signed: Boolean = true): TowerAPI =
-        TowerAPI(TowerClient(origin, transport, if (signed) identity else null), transfers).also { it.appData = appData }
+        TowerAPI(TowerClient(origin, transport, if (signed) identity else null), transfers).also { it.appData = appData; it.inboxInstallation = inboxInstallation }
 
     /** The API of a stored connection (its pinned origin). */
     fun api(connection: ConnectionRecord): TowerAPI = api(TowerOrigin(connection.origin))

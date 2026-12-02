@@ -168,6 +168,7 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
             studio.otherstuff.ambulando.core.profiles.RelayProfileSource(), Dispatchers.Main.immediate, hook,
             afterWikiCreate = { runtime, c, item, created -> bindCreatedWikiPage(runtime, c, item, created) },
             fileCacheRoot = File(androidContext.cacheDir, "AmbulandoFiles"),
+            inboxInstallation = (dependencies?.inboxInstallation ?: studio.otherstuff.ambulando.core.appdata.InboxInstallation()).copy(cardNow = { if (environment.isSample) studio.otherstuff.ambulando.core.sample.SampleClock.NOW_MILLIS else System.currentTimeMillis() }),
         )
     }
     private val networkReturn = NetworkReturn(androidContext, viewModelScope) {
@@ -1061,6 +1062,8 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
         if (identityState !is IdentityState.Unlocked || w.accessRemoved) return
         val boundary = rt.boundary
         act {
+            studio.otherstuff.ambulando.core.appdata.FileInboxSources.invalidate(rt.store, w.id)
+            rt.store.writer.touch(setOf(studio.otherstuff.ambulando.core.store.ChangeKey(StoreTable.VIEW_STATES, w.id)))
             rt.resumeWrites()
             val ctx = context
             rt.sync.refreshWorkspace(c, w, force = force)
@@ -1110,6 +1113,7 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
     fun markViewed(type: ViewStateRecord.ResourceType, id: String) = act {
         val rt = active ?: return@act; val w = workspace ?: return@act
         val state = rt.store.reader.viewState(w.id, type, id) ?: return@act
+        if (state.inboxVersion?.let { it < 0 } == true) return@act
         val table = when (type.wire) { "task" -> FlaggedTable.TASKS; "document" -> FlaggedTable.DOCS; else -> FlaggedTable.THREADS }
         if (!(state.unread || state.inboxUnreadActivityVersion != null) || w.accessRemoved || rt.store.reader.isAccessRemoved(w.id, table, id)) return@act
         rt.writes.submit(WriteIntent(WriteKind.VIEW_MARK, id, kotlinx.serialization.json.buildJsonObject {
@@ -1135,4 +1139,5 @@ private const val BACKGROUND_ROTATION_KEY = "background.rotation"
 data class AppSessionDependencies(
     val identity: IdentityService, val transport: HttpTransport, val streams: EventStreamTransport,
     val indexRelay: studio.otherstuff.ambulando.core.discovery.PrivateIndexRelay = studio.otherstuff.ambulando.core.discovery.PrivateIndexRelay { _, _ -> emptyList() },
+    val inboxInstallation: studio.otherstuff.ambulando.core.appdata.InboxInstallation = studio.otherstuff.ambulando.core.appdata.InboxInstallation(),
 )

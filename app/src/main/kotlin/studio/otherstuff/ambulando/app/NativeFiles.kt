@@ -246,7 +246,10 @@ internal fun fileIcon(contentType: String?): androidx.compose.ui.graphics.vector
             val cached = local
             Column(Modifier.padding(horizontal = 16.dp)) {
                 when {
-                    cached != null -> FileInlinePreview(cached, previewKind, file.displayName)
+                    cached != null -> FileInlinePreview(cached, previewKind, file.displayName, onShown = {
+                        // Historical versions and metadata-only navigation never advance the current file cursor.
+                        if (version == null && canFetch) model.filePreviewShown(file)
+                    })
                     !services.unlocked -> Text("Unlock to preview.", fontSize = AmbType.footnote, color = amb.mutedForeground, modifier = Modifier.testTag("file.preview.locked"))
                     downloading -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         androidx.compose.material3.CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp); Text("Loading preview…", fontSize = AmbType.footnote, color = amb.mutedForeground)

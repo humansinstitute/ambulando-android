@@ -290,6 +290,8 @@ data class ViewStateRecord(
     val inboxDismissed: Boolean = false,
     /** True while this device holds an optimistic inbox change Tower has not confirmed yet. */
     val inboxLocal: Boolean = false,
+    /** App-only complete source observation, never a wire field or end-user authority. */
+    val fileObservation: JsonObject? = null,
 ) {
     enum class ResourceType(val wire: String) {
         TASK("task"), DOCUMENT("document"), THREAD("thread"),

@@ -27,4 +27,30 @@ class InboxCommandsTest {
         }
     }
 
+    @Test fun safeJsonNumbersNormalizeLikeTheSharedJavascriptPlanner() {
+        assertEquals("12", InboxCommands.counter(JsonPrimitive(12.0)))
+        assertEquals("1000", InboxCommands.counter(Json.parseToJsonElement("1e3")))
+        assertEquals("0", InboxCommands.counter(Json.parseToJsonElement("-0")))
+        for (bad in listOf(JsonPrimitive("1e3"), JsonPrimitive(9007199254740993L), JsonPrimitive(1.5))) {
+            try { InboxCommands.counter(bad); org.junit.Assert.fail("not an exact counter") }
+            catch (e: AppDataFormatError) { assertEquals("bad_counter", e.code) }
+        }
+    }
+    @Test fun canonicalMaterializationRejectsUnsafeNumericBigints() {
+        val base = buildJsonObject {
+            put("id", "00000000-0000-4000-8000-000000000001"); put("workspace_id", "00000000-0000-4000-8000-000000000002")
+            put("resource_type", "task"); put("resource_id", "00000000-0000-4000-8000-000000000003")
+            put("row_version", "9007199254740995"); put("viewed_activity_version", "9007199254740993")
+        }
+        val exact = AppDataCodecs.viewStateFromRow(AppDataRow(base))
+        assertEquals(9007199254740995L, exact.rowVersion); assertEquals(9007199254740993L, exact.viewedActivityVersion)
+        try { AppDataCodecs.viewStateFromRow(AppDataRow(JsonObject(base + ("inbox_version" to JsonPrimitive("2147483648"))))); org.junit.Assert.fail("int32 token overflow") }
+        catch (e: AppDataFormatError) { assertEquals("inbox_version_overflow", e.code) }
+        for (key in listOf("row_version", "viewed_activity_version")) {
+            val bad = JsonObject(base + (key to JsonPrimitive(9007199254740993L)))
+            try { AppDataCodecs.viewStateFromRow(AppDataRow(bad)); org.junit.Assert.fail("unsafe numeric bigint must not materialize") }
+            catch (e: AppDataFormatError) { assertEquals("bad_counter", e.code) }
+        }
+    }
+
 }
