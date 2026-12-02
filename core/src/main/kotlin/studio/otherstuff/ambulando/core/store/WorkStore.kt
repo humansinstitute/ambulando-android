@@ -359,7 +359,7 @@ suspend fun StoreWriter.applyInboxLocally(
     }
     val tokenCheck = observedToken?.let { require(it in 0..Int.MAX_VALUE.toLong()); " AND inbox_version = $it" } ?: ""
     val touched = db.run(
-        "UPDATE view_states SET $sets, inbox_version = inbox_version + 1, inbox_local = 1 WHERE workspace_id = ? AND resource_type = ? AND resource_id = ? AND inbox_version IS NOT NULL AND inbox_version < 2147483647 AND ($changed)$tokenCheck",
+        "UPDATE view_states SET $sets, inbox_version = inbox_version + 1, inbox_local = 1 WHERE workspace_id = ? AND resource_type = ? AND resource_id = ? AND inbox_version IS NOT NULL AND inbox_version >= 0 AND inbox_version < 2147483647 AND ($changed)$tokenCheck",
         workspaceId, type.wire, id,
     )
     if (touched > 0) emit(StoreTable.VIEW_STATES, workspaceId)
@@ -372,7 +372,7 @@ suspend fun StoreWriter.applyInboxLocally(
 suspend fun StoreWriter.clearInboxUnreadLocally(workspaceId: String, resources: List<ViewedResource>) = write {
     db.prepare(
         """UPDATE view_states SET inbox_unread_activity_version = NULL, inbox_version = inbox_version + 1, inbox_local = 1
-           WHERE workspace_id = ? AND resource_type = ? AND resource_id = ? AND inbox_version IS NOT NULL AND inbox_version < 2147483647 AND inbox_unread_activity_version IS NOT NULL AND inbox_unread_activity_version <= ?""",
+           WHERE workspace_id = ? AND resource_type = ? AND resource_id = ? AND inbox_version IS NOT NULL AND inbox_version >= 0 AND inbox_version < 2147483647 AND inbox_unread_activity_version IS NOT NULL AND inbox_unread_activity_version <= ?""",
     ).use { s -> for (r in resources) s.run(workspaceId, r.type.wire, r.id, r.activityVersion) }
     emit(StoreTable.VIEW_STATES, workspaceId)
 }

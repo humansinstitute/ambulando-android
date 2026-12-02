@@ -46,6 +46,7 @@ class GenericInboxWritesTest {
             r.tower.dropNextReplyFor = { it.method == "POST" && it.url.contains("/rows/") }
             try { r.writes.send(item, r.client); fail("expected lost reply") } catch (_: java.io.IOException) { }
             assertNotNull(r.store.reader.writeItem(item.id)!!.payloadObject["generic_inbox_attempt_0"])
+            assertEquals(JsonPrimitive("2"), r.store.reader.writeItem(item.id)!!.payloadObject["generic_inbox_attempt_0"]!!.jsonObject["profile"])
             r.reopen()
             assertTrue(r.writes.send(r.store.reader.writeItem(item.id)!!, r.client) is WriteOutcome.Done)
             val requests = r.mutations()
@@ -211,6 +212,21 @@ class GenericInboxWritesTest {
                 assertEquals(WriteState.QUEUED, r.store.reader.writeItem(item.id)!!.state)
                 assertTrue(r.tower.requests.isEmpty())
             } finally { engine.close() }
+        }
+    }
+
+    @Test fun transientProfileOrUnavailableResponseRetainsExactAttempt() = runBlocking {
+        for ((status, code) in listOf(409 to "unsupported_read_profile", 404 to "unavailable")) Rig().use { r ->
+            val item = r.queue()
+            r.tower.failures.add(Triple({ q: HttpRequest -> q.url.contains("/rows/") }, status, code))
+            assertTrue(r.writes.send(item, r.client) is WriteOutcome.Retryable)
+            assertNotNull(r.store.reader.writeItem(item.id)!!.payloadObject["generic_inbox_attempt_0"])
+            r.reopen()
+            assertTrue(r.writes.send(r.store.reader.writeItem(item.id)!!, r.client) is WriteOutcome.Done)
+            val sent = r.mutations()
+            assertEquals(2, sent.size); assertArrayEquals(sent[0].body, sent[1].body)
+            assertEquals(sent[0].header(AppDataApi.PROFILE_HEADER), sent[1].header(AppDataApi.PROFILE_HEADER))
+            assertTrue(r.tower.typedRequests().isEmpty())
         }
     }
 

@@ -7,8 +7,8 @@ import studio.otherstuff.ambulando.core.transport.*
 class InboxTransport(private val client: TowerClient, val workspace: String, val app: String) {
     private val base = "/api/v5/workspaces/${AppDataKeys.requireUuid(workspace, "workspace")}/apps/$app"
     init { require(AppDataKeys.isAppNpub(app)) }
-    suspend fun exchange(method: String, path: String, body: String? = null): Exchange =
-        client.exchange(method, path, null, body?.toByteArray(Charsets.UTF_8), extraHeaders = mapOf(AppDataApi.PROFILE_HEADER to InboxProtocol.PROFILE))
+    suspend fun exchange(method: String, path: String, body: String? = null, profile: String = InboxProtocol.PROFILE): Exchange =
+        client.exchange(method, path, null, body?.toByteArray(Charsets.UTF_8), extraHeaders = mapOf(AppDataApi.PROFILE_HEADER to profile))
     private fun parse(r: Exchange): JsonObject = parseJsonObjectOrNull(r.body) ?: throw AppDataError.Malformed("inbox")
     private fun requireSuccess(r: Exchange): JsonObject {
         if (r.status !in 200..299) throw AppDataError.Unresolved

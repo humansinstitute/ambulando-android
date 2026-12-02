@@ -306,7 +306,7 @@ data class ViewStateRecord(
     val needsAttention: Boolean get() = (attentionActivityVersion ?: 0) > viewedActivityVersion
 
     /** Home and Deck can offer Done and Mark unread for this resource. */
-    val supportsInbox: Boolean get() = inboxVersion != null
+    val supportsInbox: Boolean get() = inboxVersion?.let { it in 0..Int.MAX_VALUE.toLong() } == true
 
     /**
      * Unread as Home and Deck show it: new activity since the last read, or marked unread by the viewer. The override stands

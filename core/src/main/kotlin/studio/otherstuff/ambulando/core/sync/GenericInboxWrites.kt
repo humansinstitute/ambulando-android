@@ -51,12 +51,12 @@ internal class GenericInboxWrites(private val store: LocalStore) {
                     }
                     val request = prepared.request!!
                     saved = buildJsonObject {
-                        put("command", command); put("method", request.method); put("path", request.path); put("body", request.body!!)
+                        put("command", command); put("method", request.method); put("path", request.path); put("body", request.body!!); put("profile", request.profile)
                     }
                     store.writer.updateWritePayload(item.id, mapOf(slot to saved))
                 }
                 val exact = saved
-                val response = transport.exchange(exact.string("method")!!, exact.string("path")!!, exact.string("body")!!)
+                val response = transport.exchange(exact.string("method")!!, exact.string("path")!!, exact.string("body")!!, profile = exact.string("profile") ?: InboxProtocol.PROFILE)
                 val body = parseJsonObjectOrNull(response.body)
                 if (response.status == 200 && body?.string("status") == "committed") {
                     // Receipt replay may omit the row; canonical reread is safe only AFTER confirmed success.
@@ -72,7 +72,7 @@ internal class GenericInboxWrites(private val store: LocalStore) {
                     continue
                 }
                 // Uncertain responses retain exact serialized bytes and id for the next queue attempt.
-                return if (response.status in 200..299 || response.status == 429 || response.status >= 500 || response.status == 409 && body == null) WriteOutcome.Retryable(response.status, body?.string("code"), "Inbox state could not be confirmed; retrying the same request.")
+                return if (response.status in 200..299 || response.status in setOf(404, 429) || response.status >= 500 || response.status == 409 && (body == null || body.string("code") == "unsupported_read_profile")) WriteOutcome.Retryable(response.status, body?.string("code"), "Inbox state could not be confirmed; retrying the same request.")
                     else WriteOutcome.Permanent(response.status, body?.string("code"), "This inbox change was refused.")
             }
             if (!done) return WriteOutcome.Retryable(409, "row_version_conflict", "Read position changed concurrently; retrying.")

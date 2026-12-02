@@ -201,4 +201,16 @@ class InboxStateTest {
         val folder = TowerEvent.parse(JsonObject(raw + mapOf("entity_type" to JsonPrimitive("file_folder"), "event_type" to JsonPrimitive("flightdeck_pg.file_folder.updated"))))!!
         assertTrue(EventPlan.make(listOf(folder), w).refreshes.none { it == EventPlan.Refresh.Inbox })
     }
+    @Test fun unknownOrOutOfBoundsTokenCannotOfferOrApplyPersonalControls() = withStore { store ->
+        assertFalse(state(version = -1).supportsInbox)
+        assertFalse(state(version = Int.MAX_VALUE.toLong() + 1).supportsInbox)
+        store.writer.upsertViewStates(w, listOf(state(version = -1, unread = true)))
+        store.writer.applyInboxLocally(w, type, task, InboxChange.Dismiss(4))
+        store.writer.clearInboxUnreadLocally(w, listOf(ViewedResource(type, task, 4)))
+        val cached = store.reader.viewState(w, type, task)!!
+        assertEquals(-1L, cached.inboxVersion)
+        assertFalse(cached.inboxDismissed)
+        assertNotNull(cached.inboxUnreadActivityVersion)
+    }
+
 }
