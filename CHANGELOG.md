@@ -1,8 +1,8 @@
 ## 0.9.98 (126)
 
-- Task, thread and document updates in Home and Deck use the five-day inbox with Done, Undo and Mark unread kept for you only, and opening an item marks it read. Each action keeps the activity you saw, and an uncertain retry sends the same request again.
-- This release does not include file updates. File cards still show, but their Done, Undo and Mark unread controls stay unavailable until your Tower's file activity is activated.
-- Compatible with Towers that add the newer storage version; queued changes already waiting keep working across that change.
+- Home and Deck show the selected scope's five-day task, conversation and document updates, with Done, Undo and Mark unread. Your choices stay private, persist across restarts and leave task state unchanged. New activity brings an update back, and opening an item marks it read.
+- File cards remain visible; their inbox controls are pending.
+- Saved changes retry safely after connection or NStack changes.
 
 ## 0.9.94 (122) — not published
 
