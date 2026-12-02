@@ -153,6 +153,9 @@ class AppDataCapabilities(
         internal fun serialize(decisions: Map<AppDataFamily, Decision>): String =
             JsonObject(decisions.entries.associate { (f, d) -> f.wire to JsonPrimitive(d.route.name) }).toString()
 
+        /** Read-only cache routing for offline UI holds; never establishes write authority. */
+        fun persistedRoute(text: String?, family: AppDataFamily): AppDataRoute? = text?.let { parse(it)?.get(family)?.route }
+
         internal fun parse(text: String): Map<AppDataFamily, Decision>? {
             val o: JsonObject = parseJsonObjectOrNull(text.toByteArray()) ?: return null
             val out = LinkedHashMap<AppDataFamily, Decision>()

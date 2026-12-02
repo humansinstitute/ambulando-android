@@ -94,6 +94,7 @@ internal fun AppModel.markViewed(resources: List<ViewStateRecord>) {
  * showed. Without Tower's inbox state (an older Tower) nothing is changed, so a control can never act on nothing.
  */
 internal fun AppModel.changeInbox(state: ViewStateRecord, change: InboxChange) {
+    if (state.resourceType == ViewStateRecord.ResourceType.FILE && active?.appData?.decision(studio.otherstuff.ambulando.core.appdata.AppDataFamily.RESOURCE_VIEW_STATE)?.route != studio.otherstuff.ambulando.core.appdata.AppDataRoute.TYPED) return
     val version = state.inboxVersion ?: return
     val id = workspace?.id ?: return
     val sent = submit(WriteIntent(WriteKind.INBOX_STATE, state.resourceId, buildJsonObject {

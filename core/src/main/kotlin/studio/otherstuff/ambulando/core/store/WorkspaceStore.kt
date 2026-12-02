@@ -204,6 +204,8 @@ suspend fun StoreWriter.setState(key: String, value: String?) = write {
     if (value != null) db.run("INSERT INTO app_state(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", key, value)
     else db.run("DELETE FROM app_state WHERE key = ?", key)
     emit(StoreTable.APP_STATE)
+    // Route changes can hold cached inbox controls; ordinary app-state/cursor writes must not re-read the feed.
+    if (key.startsWith("appdata.routes:")) emit(StoreTable.VIEW_STATES, key.removePrefix("appdata.routes:"))
 }
 
 // MARK: Reader
