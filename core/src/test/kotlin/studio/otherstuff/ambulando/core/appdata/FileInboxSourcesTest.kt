@@ -88,4 +88,13 @@ class FileInboxSourcesTest {
         }
     }
 
+    @Test fun onlyCurrentWorkspaceFilePlacementOrAccessHintsInvalidateFileSources() {
+        fun event(type: String, workspace: String = w) = TowerEvent(1, "hint", workspace, type, u(1), "updated")
+        for (type in listOf("task", "task_comment", "message", "reaction", "notification_item", "resource_view_state"))
+            assertFalse(type, FileInboxSources.requiresRecapture(listOf(event(type)), w))
+        for (type in listOf("file", "file_comment", "file_folder", "scope", "channel", "workspace_member", "channel_grant", "scope_access", "permission_grant"))
+            assertTrue(type, FileInboxSources.requiresRecapture(listOf(event(type)), w))
+        assertFalse(FileInboxSources.requiresRecapture(listOf(event("file", u(99))), w))
+    }
+
 }

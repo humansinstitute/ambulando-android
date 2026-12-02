@@ -23,6 +23,7 @@ import studio.otherstuff.ambulando.core.store.AccessTarget
 import studio.otherstuff.ambulando.core.store.ChangeKey
 import studio.otherstuff.ambulando.core.store.ConnectionRecord
 import studio.otherstuff.ambulando.core.store.StoreTable
+import studio.otherstuff.ambulando.core.store.state
 import studio.otherstuff.ambulando.core.store.applyTombstones
 import studio.otherstuff.ambulando.core.store.canvasSnapshot
 import studio.otherstuff.ambulando.core.store.channelSync
@@ -371,6 +372,8 @@ internal suspend fun WorkspaceSync.pollEvents(connection: ConnectionRecord, work
 
 /** Starts from the current head and schedules direct catch-up of everything the screens show. */
 internal suspend fun WorkspaceSync.reseed(connection: ConnectionRecord, workspace: WorkspaceRecord, api: TowerAPI) {
+    studio.otherstuff.ambulando.core.appdata.FileInboxSources.invalidate(store, workspace.id)
+    store.writer.touch(setOf(ChangeKey(StoreTable.VIEW_STATES, workspace.id)))
     val head = api.eventHead(workspace.id, workspace.appNpub)
     checkCancelled()
     // The head is saved before the catch-up runs, so changes made meanwhile are replayed, never skipped.
@@ -398,11 +401,17 @@ internal suspend fun WorkspaceSync.reseed(connection: ConnectionRecord, workspac
  * Throws if a record could not be read, so the caller keeps the cursor and the batch is replayed.
  */
 suspend fun WorkspaceSync.applyEvents(events: List<TowerEvent>, connection: ConnectionRecord, workspace: WorkspaceRecord) {
-    if (events.isNotEmpty()) {
+    val recaptureFiles = studio.otherstuff.ambulando.core.appdata.FileInboxSources.requiresRecapture(events, workspace.id)
+    if (recaptureFiles) {
         studio.otherstuff.ambulando.core.appdata.FileInboxSources.invalidate(store, workspace.id)
         store.writer.touch(setOf(studio.otherstuff.ambulando.core.store.ChangeKey(studio.otherstuff.ambulando.core.store.StoreTable.VIEW_STATES, workspace.id)))
     }
     applyEventPlan(EventPlan.make(events, workspace.id), connection, workspace)
+    if (recaptureFiles) {
+        val context = studio.otherstuff.ambulando.core.context.WorkContext.decode(store.reader.state(
+            studio.otherstuff.ambulando.core.context.WorkContext.stateKey(connection.id, workspace.id))) ?: studio.otherstuff.ambulando.core.context.WorkContext.HOME
+        refreshFileInbox(connection, workspace, context, SyncPriority.BACKGROUND, force = true)
+    }
 }
 
 private suspend fun WorkspaceSync.applyEventPlan(plan: EventPlan, connection: ConnectionRecord, workspace: WorkspaceRecord) {

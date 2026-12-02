@@ -7,6 +7,11 @@ import java.util.UUID
 
 /** Process-local freshness fences; the existing sync service alone creates captures. Cold start restores no lease. */
 object FileInboxSources {
+    /** Unrelated task/message events must not strand fresh file controls without a file recovery job. */
+    fun requiresRecapture(events: List<TowerEvent>, workspace: String): Boolean = events.any {
+        it.workspaceId == workspace && (it.entityType in setOf("file", "file_comment", "file_folder", "scope", "channel") ||
+            it.entityType in studio.otherstuff.ambulando.core.sync.EventPlan.ACCESS_TYPES)
+    }
     data class Fence(val session: String, val generation: Long)
     private data class Lease(val fence: Fence, val parentVersion: Long, val until: Long, val observation: JsonObject)
     private val session = UUID.randomUUID().toString()
