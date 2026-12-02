@@ -1,3 +1,7 @@
+# 0.9.96
+
+Goals is now a spacious overview: every goal you can access appears as a Home-style card with its checkpoints, progress and target date, in a grid that uses the width of the window and scrolls without a cap. Add goal sits in the header, and agent access (unchanged) opens from a settings icon. Opening a goal, editing and checkpoints work as before.
+
 # 0.9.95
 
 Reminders now opens a lightweight list of your existing Note to Self tasks, including unassigned tasks. Repeated visits reuse a channel-scoped refresh. Task details, completion and scheduling remain unchanged.

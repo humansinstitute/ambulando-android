@@ -6,6 +6,12 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.*
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -49,59 +55,13 @@ import java.util.UUID
     val services = LocalAppServices.current
     val state by goals.state.collectAsState()
     var creating by remember(goals) { mutableStateOf(false) }
-    var showClosed by remember(goals) { mutableStateOf(false) }
     var access by remember(goals) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     GoalsRefresh(model, goals)
-    val active = state.goals.filter { it.goal.status == GoalStatus.ACTIVE }
-    val closed = state.goals.filter { it.goal.status != GoalStatus.ACTIVE }
-    Column(Modifier.fillMaxSize().background(Amb.colors.canvas)) {
-        Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("WORKSPACE", fontSize = AmbType.caption2, letterSpacing = 1.5.sp, color = Amb.colors.mutedForeground)
-                Text("Goals", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold, color = Amb.colors.foreground, modifier = Modifier.testTag("goals.title"))
-            }
-            val ready = state.space as? GoalsSpaceState.Ready
-            if (ready != null && !ready.ownerOnly) TextButton(onClick = { access = true }, modifier = Modifier.testTag("goals.agents")) { Text("Agents") }
-            Button(onClick = { creating = true }, enabled = ready != null && services.unlocked && !w.accessRemoved, modifier = Modifier.testTag("goals.new")) { Text("New goal") }
-        }
-        state.error?.let { message ->
-            Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(message, color = Amb.colors.destructive, fontSize = AmbType.footnote, modifier = Modifier.weight(1f).testTag("goals.error"))
-                TextButton(onClick = { scope.launch { goals.refresh() } }) { Text("Retry") }
-            }
-        }
-        if (!state.loaded && state.error == null) LinearProgressIndicator(Modifier.fillMaxWidth().testTag("goals.loading"))
-        LazyColumn(Modifier.fillMaxSize().testTag("goals.list"), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            when (val space = state.space) {
-                is GoalsSpaceState.NeedsSetup -> item("setup") { GoalsSetupCard(goals, space) }
-                is GoalsSpaceState.Unsafe -> item("unsafe") { Text(space.reason, color = Amb.colors.destructive, modifier = Modifier.testTag("goals.unsafe")) }
-                is GoalsSpaceState.Ready -> if (space.ownerOnly) item("owneronly") {
-                    Text("Your personal goal creation channel is owner-only. Agents cannot be given access to that channel; other accessible workspace goals can still appear below.", fontSize = AmbType.caption, color = Amb.colors.mutedForeground, modifier = Modifier.testTag("goals.ownerOnly"))
-                }
-                null -> {}
-            }
-            if (state.loaded && state.goals.isEmpty() && state.unreadable.isEmpty()) item("empty") {
-                EmptyNote("No goals yet", Icons.Outlined.Flag, "A goal is something you are working toward, with checkpoints along the way and the chats, tasks and documents that help. This view combines goals you can access across this workspace.")
-            }
-            items(active, key = { it.id }) { GoalCard(it) { services.open(WorkRoute.Goal(w.id, it.id)) } }
-            if (closed.isNotEmpty()) {
-                item("closed") {
-                    TextButton(onClick = { showClosed = !showClosed }, modifier = Modifier.testTag("goals.closed")) {
-                        Text((if (showClosed) "Hide " else "Show ") + "completed and archived (${closed.size})")
-                    }
-                }
-                if (showClosed) items(closed, key = { "c" + it.id }) { GoalCard(it) { services.open(WorkRoute.Goal(w.id, it.id)) } }
-            }
-            items(state.unreadable, key = { "u" + it.fileId }) { bad ->
-                Column(Modifier.fillMaxWidth().border(BorderStroke(1.dp, Amb.colors.border), RoundedCornerShape(12.dp)).padding(14.dp).testTag("goals.unreadable")) {
-                    Text(bad.name, fontWeight = FontWeight.Medium, color = Amb.colors.foreground)
-                    Text(bad.reason, fontSize = AmbType.caption, color = Amb.colors.mutedForeground)
-                }
-            }
-        }
-    }
-    (state.space as? GoalsSpaceState.Ready)?.let { if (access) AgentAccessDialog(goals, it) { access = false } }
+    val ready = state.space as? GoalsSpaceState.Ready
+    GoalsOverview(state, canAdd = ready != null && services.unlocked && !w.accessRemoved, onAdd = { creating = true }, onSettings = { access = true },
+        onRetry = { scope.launch { goals.refresh() } }, onOpen = { services.open(WorkRoute.Goal(w.id, it)) }, setup = { GoalsSetupCard(goals, it) })
+    ready?.let { if (access) AgentAccessDialog(goals, it) { access = false } }
     if (creating) GoalEditorDialog(null, onDismiss = { creating = false }) { name, description, start, target ->
         val created = goals.create(Goal.create(name, description, start, target))
         creating = false
@@ -109,21 +69,102 @@ import java.util.UUID
     }
 }
 
-
-@Composable private fun GoalCard(doc: GoalDocument, onOpen: () -> Unit) {
-    val goal = doc.goal
-    Column(
-        Modifier.fillMaxWidth().background(Amb.colors.card, RoundedCornerShape(12.dp)).border(BorderStroke(1.dp, Amb.colors.border), RoundedCornerShape(12.dp))
-            .clickable(onClick = onOpen).padding(16.dp).testTag("goals.card"),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(goal.name, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = Amb.colors.foreground, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            if (goal.status != GoalStatus.ACTIVE) StatusPill(goal.status)
+/** The Goals page itself, free of controllers so it can be exercised with any state: header, Add goal, settings, then every goal as a card. */
+@Composable internal fun GoalsOverview(
+    state: GoalsController.State, canAdd: Boolean, onAdd: () -> Unit, onSettings: () -> Unit, onRetry: () -> Unit, onOpen: (String) -> Unit,
+    setup: @Composable (GoalsSpaceState.NeedsSetup) -> Unit,
+) {
+    var showClosed by remember { mutableStateOf(false) }
+    val active = state.goals.filter { it.goal.status == GoalStatus.ACTIVE }
+    val closed = state.goals.filter { it.goal.status != GoalStatus.ACTIVE }
+    val ready = state.space as? GoalsSpaceState.Ready
+    Column(Modifier.fillMaxSize().background(Amb.colors.canvas)) {
+        Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("WORKSPACE", fontSize = AmbType.caption2, letterSpacing = 1.5.sp, color = Amb.colors.mutedForeground)
+                Text("Goals", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold, color = Amb.colors.foreground, modifier = Modifier.semantics { heading() }.testTag("goals.title"))
+            }
+            if (ready != null && !ready.ownerOnly) IconButton(onClick = onSettings, modifier = Modifier.testTag("goals.agents")) {
+                Icon(Icons.Outlined.Settings, "Goal settings: agent access", tint = Amb.colors.mutedForeground)
+            }
+            Button(onClick = onAdd, enabled = canAdd, modifier = Modifier.testTag("goals.new")) {
+                Icon(Icons.Outlined.Add, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Add goal")
+            }
         }
-        Text(goal.description, fontSize = AmbType.subheadline, color = Amb.colors.mutedForeground, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        val bits = listOfNotNull(GoalFormat.progress(goal), GoalFormat.date(goal.targetDate)?.let { "Target $it" })
-        Text(bits.joinToString(" · "), fontSize = AmbType.caption, color = Amb.colors.mutedForeground)
+        state.error?.let { message ->
+            Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(message, color = Amb.colors.destructive, fontSize = AmbType.footnote, modifier = Modifier.weight(1f).testTag("goals.error"))
+                TextButton(onClick = onRetry) { Text("Retry") }
+            }
+        }
+        if (!state.loaded && state.error == null) LinearProgressIndicator(Modifier.fillMaxWidth().testTag("goals.loading"))
+        // Cards fill the width: one column on a phone, more on a tablet or desktop window. Every accessible goal scrolls into view.
+        LazyVerticalGrid(
+            GoalGridCells, Modifier.fillMaxSize().testTag("goals.list"),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            when (val space = state.space) {
+                is GoalsSpaceState.NeedsSetup -> item("setup", span = { GridItemSpan(maxLineSpan) }) { setup(space) }
+                is GoalsSpaceState.Unsafe -> item("unsafe", span = { GridItemSpan(maxLineSpan) }) { Text(space.reason, color = Amb.colors.destructive, modifier = Modifier.testTag("goals.unsafe")) }
+                is GoalsSpaceState.Ready -> if (space.ownerOnly) item("owneronly", span = { GridItemSpan(maxLineSpan) }) {
+                    Text("Your personal goal creation channel is owner-only. Agents cannot be given access to that channel; other accessible workspace goals can still appear below.", fontSize = AmbType.caption, color = Amb.colors.mutedForeground, modifier = Modifier.testTag("goals.ownerOnly"))
+                }
+                null -> {}
+            }
+            if (state.loaded && state.goals.isEmpty() && state.unreadable.isEmpty()) item("empty", span = { GridItemSpan(maxLineSpan) }) {
+                EmptyNote("No goals yet", Icons.Outlined.Flag, "A goal is something you are working toward, with checkpoints along the way and the chats, tasks and documents that help. This view combines goals you can access across this workspace.")
+            }
+            items(active, key = { it.id }) { GoalCard(it) { onOpen(it.id) } }
+            if (closed.isNotEmpty()) {
+                item("closed", span = { GridItemSpan(maxLineSpan) }) {
+                    TextButton(onClick = { showClosed = !showClosed }, modifier = Modifier.testTag("goals.closed")) {
+                        Text((if (showClosed) "Hide " else "Show ") + "completed and archived (${closed.size})")
+                    }
+                }
+                if (showClosed) items(closed, key = { "c" + it.id }) { GoalCard(it) { onOpen(it.id) } }
+            }
+            items(state.unreadable, key = { "u" + it.fileId }) { bad ->
+                Column(Modifier.fillMaxWidth().border(BorderStroke(1.dp, Amb.colors.border), RoundedCornerShape(Amb.radiusPanel)).padding(14.dp).testTag("goals.unreadable")) {
+                    Text(bad.name, fontWeight = FontWeight.Medium, color = Amb.colors.foreground)
+                    Text(bad.reason, fontSize = AmbType.caption, color = Amb.colors.mutedForeground)
+                }
+            }
+        }
+    }
+}
+
+/** One column on a phone, more as the window widens. */
+internal val GoalGridCells = GridCells.Adaptive(minSize = 340.dp)
+
+/** A goal in Home's card language, given room: name and checkpoint dots, a readable description, a progress bar, count and dates. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable internal fun GoalCard(doc: GoalDocument, onOpen: () -> Unit) {
+    val amb = Amb.colors
+    val goal = doc.goal
+    val shape = RoundedCornerShape(Amb.radiusPanel)
+    val total = goal.checkpoints.size
+    Column(
+        Modifier.fillMaxWidth().clip(shape).background(amb.card, shape).border(BorderStroke(1.dp, amb.border), shape)
+            .clickable(onClickLabel = "Open goal", onClick = onOpen).padding(18.dp)
+            .semantics(mergeDescendants = true) { stateDescription = GoalFormat.progress(goal) }.testTag("goals.card"),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(verticalAlignment = Alignment.Top) {
+            Text(goal.name, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = amb.foreground, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).testTag("goals.card.name"))
+            if (goal.status != GoalStatus.ACTIVE) { Spacer(Modifier.width(8.dp)); StatusPill(goal.status) }
+        }
+        if (goal.description.isNotBlank()) Text(goal.description, fontSize = AmbType.subheadline, color = amb.mutedForeground, maxLines = 4, overflow = TextOverflow.Ellipsis)
+        if (total > 0) {
+            CheckpointDots(goal)
+            LinearProgressIndicator(progress = { goal.reachedCount.toFloat() / total }, modifier = Modifier.fillMaxWidth().clearAndSetSemantics {}, color = amb.primaryButton, trackColor = amb.border)
+        }
+        Text(GoalFormat.progress(goal), fontSize = AmbType.caption, color = amb.mutedForeground, modifier = Modifier.testTag("goals.card.progress"))
+        val start = GoalFormat.date(goal.startDate); val target = GoalFormat.date(goal.targetDate)
+        if (start != null || target != null) FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            start?.let { Text("Start $it", fontSize = AmbType.caption, color = amb.mutedForeground, maxLines = 1) }
+            target?.let { Text("Target $it", fontSize = AmbType.caption, color = amb.mutedForeground, maxLines = 1) }
+        }
     }
 }
 
