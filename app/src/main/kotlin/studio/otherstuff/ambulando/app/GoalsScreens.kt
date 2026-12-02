@@ -97,7 +97,7 @@ import java.util.UUID
                 TextButton(onClick = onRetry) { Text("Retry") }
             }
         }
-        if (!state.loaded && state.error == null) LinearProgressIndicator(Modifier.fillMaxWidth().testTag("goals.loading"))
+        if ((!state.loaded || state.loading && state.goals.isEmpty()) && state.error == null) LinearProgressIndicator(Modifier.fillMaxWidth().testTag("goals.loading"))
         // Cards fill the width: one column on a phone, more on a tablet or desktop window. Every accessible goal scrolls into view.
         LazyVerticalGrid(
             GoalGridCells, Modifier.fillMaxSize().testTag("goals.list"),
@@ -112,7 +112,7 @@ import java.util.UUID
                 }
                 null -> {}
             }
-            if (state.loaded && state.goals.isEmpty() && state.unreadable.isEmpty()) item("empty", span = { GridItemSpan(maxLineSpan) }) {
+            if (state.loaded && !state.loading && state.goals.isEmpty() && state.unreadable.isEmpty()) item("empty", span = { GridItemSpan(maxLineSpan) }) {
                 EmptyNote("No goals yet", Icons.Outlined.Flag, "A goal is something you are working toward, with checkpoints along the way and the chats, tasks and documents that help. This view combines goals you can access across this workspace.")
             }
             items(active, key = { it.id }) { GoalCard(it) { onOpen(it.id) } }
@@ -192,7 +192,7 @@ internal val GoalGridCells = GridCells.Adaptive(minSize = 340.dp)
     }
     LaunchedEffect(goals, w.id) {
         model.store.changes.stream().collect { changes ->
-            if (changes.any { (it.workspaceId == null || it.workspaceId == w.id) && it.table in setOf(StoreTable.FILES,StoreTable.CHANNELS,StoreTable.ACCESS,StoreTable.WORKSPACES) }) { delay(1500); goals.refresh() }
+            if (changes.any { (it.workspaceId == null || it.workspaceId == w.id) && it.table in setOf(StoreTable.FILES,StoreTable.CHANNELS,StoreTable.ACCESS,StoreTable.WORKSPACES) }) { goals.hydrate(); delay(1500); goals.refresh() }
         }
     }
 }
