@@ -17,7 +17,7 @@ Select this test class explicitly with the Android instrumentation runner. Every
 | `inboxTask`, `inboxFile` | Actual read-back task UUID; file UUID required only for file acceptance |
 | `inboxActor` | Public npub returned by enrollment, never a secret |
 | `inboxApp` | Actual registered application npub |
-| `inboxProfile` | `2` (default baseline) or explicitly reviewed `3`; file acceptance requires `3` |
+| `inboxProfile` | `2` (the only supported value; default) |
 | `inboxTarget` | `task` or `file` |
 | `inboxTitle` | Exact unique visible title of the selected fixture |
 | `inboxPreviewText` | File controls only: exact synthetic text expected in the current visible preview |
@@ -27,7 +27,7 @@ Select this test class explicitly with the Android instrumentation runner. Every
 
 Only `inboxPhase` and `inboxRun` are needed for `enroll`. Enrollment is offline and reports `testActorNpub` through instrumentation status. The vault and trusted session remain native; no PIN, private key or authorization header is reported. Reusing a run resumes its trusted session and cannot replace an existing identity. If that session is unavailable, stop and coordinate a new actor/run rather than importing or extracting a key.
 
-Network phases bind the run durably to the exact origin, application, actor, workspace, scope, channel and task. A later file phase separately binds the actual file ID; baseline task acceptance does not require a created file. Exact 2/2 can run first, then explicit 3/3 with the same native actor after manager activation. They first read the genuine app-specific backend `/me` with that native signer and require the actor and application to match. The production AppModel/runtime then owns discovery, store partitions, synchronization, source observations, private state planning and the durable queue. Baseline uses exact 2/2 and no source providers. Explicit reviewed draft 3/3/file-provider selection enters only through `AppSessionDependencies`; production remains exact 2/2 with an empty provider allowlist.
+Network phases bind the run durably to the exact origin, application, actor, workspace, scope, channel and task. A later file phase separately binds the actual file ID; baseline task acceptance does not require a created file. They first read the genuine app-specific backend `/me` with that native signer and require the actor and application to match. The production AppModel/runtime then owns discovery, store partitions, synchronization, private state planning and the durable queue. Task and file targets use the same approved profile 2.
 
 ## Acceptance sequence
 
@@ -39,7 +39,7 @@ Network phases bind the run durably to the exact origin, application, actor, wor
 6. Run `dismiss`, record the returned dismissal watermark, and stop. Only after native observation may the manager create the new file revision/comment or other approved source activity through supported APIs.
 7. Run `resurface` in a new instrumentation process with the same run and exact prior watermark. It must show the card, retain the private dismissal and observe greater source activity. This exercises retained native vault/store across process launches. It does not alone prove every private flag survived a process death.
 
-The transparent transport refuses other origins/workspaces, other task/file/channel/scope record routes, source mutations, and generic mutations outside the selected private inbox table/record. It learns an imported canonical row ID only from real query responses for the granted records. Snapshot POSTs must name the exact granted file. Storage reads require explicit object IDs. Real SSE uses the same request boundary. No authorization headers or request bodies are logged.
+The transparent transport refuses other origins/workspaces, other task/file/channel/scope record routes, source mutations, and generic mutations outside the selected private inbox table/record. It learns an imported canonical row ID only from real query responses for the granted records. Storage reads require explicit object IDs. Real SSE uses the same request boundary. No authorization headers or request bodies are logged.
 
 ## Evidence and cleanup
 

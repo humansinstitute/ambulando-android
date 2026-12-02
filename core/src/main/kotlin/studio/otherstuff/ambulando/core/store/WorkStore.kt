@@ -254,6 +254,15 @@ private fun WriteTx.writeFiles(workspaceId: String, records: List<FileRecord>, c
         for (r in rows) changed += s.run(workspaceId, r.id, r.scopeId, r.channelId, r.folderId, r.storageObjectId, r.displayName, r.description,
             r.contentType, r.sizeBytes, r.sha256, r.archived, r.rowVersion, r.createdAt, r.updatedAt, canonical(r.raw))
     }
+    // A file card never depends on a source projection listing the file: its own record gives it a baseline private state
+    // (nothing read, CAS token 0). A real private row replaces this on the next inbox read; the token itself is the file row_version.
+    var seeded = 0
+    db.prepare(
+        """INSERT OR IGNORE INTO view_states(workspace_id, resource_type, resource_id, scope_id, channel_id, activity_version, viewed_activity_version,
+                                             attention_activity_version, row_version, updated_at, inbox_version, inbox_dismissed, inbox_local)
+           VALUES(?, 'file', ?, ?, ?, ?, 0, ?, 0, ?, 0, 0, 0)""",
+    ).use { s -> for (r in rows) if (!r.archived) seeded += s.run(workspaceId, r.id, r.scopeId, r.channelId, r.rowVersion, r.rowVersion, r.updatedAt) }
+    if (seeded > 0) emit(StoreTable.VIEW_STATES, workspaceId)
     if (completeChannel != null && completeChannel !in blocked) {
         changed += flagMissing("files", workspaceId, "channel_id", completeChannel, rows.mapTo(HashSet()) { it.id })
     }
@@ -349,12 +358,13 @@ suspend fun StoreWriter.applyInboxLocally(
     workspaceId: String, type: ViewStateRecord.ResourceType, id: String, change: InboxChange,
     observedActivity: Long? = null, observedToken: Long? = null,
 ) = write {
-    val observed = observedActivity?.takeIf { it >= 0 }?.toString() ?: "activity_version"
+    val token = "COALESCE(CASE WHEN resource_type = 'file' THEN $FILE_TOKEN_SQL END, activity_version)"
+    val observed = observedActivity?.takeIf { it >= 0 }?.toString() ?: token
     val (sets, changed) = when (change) {
         is InboxChange.Dismiss -> {
             require(change.throughActivityVersion >= 0)
             val v = change.throughActivityVersion
-            "inbox_dismissed = ($v >= activity_version), inbox_dismissed_activity_version = MAX(COALESCE(inbox_dismissed_activity_version, 0), $v)" to
+            "inbox_dismissed = ($v >= $token), inbox_dismissed_activity_version = MAX(COALESCE(inbox_dismissed_activity_version, 0), $v)" to
                 "(inbox_dismissed_activity_version IS NULL OR inbox_dismissed_activity_version < $v)"
         }
         InboxChange.Restore -> "inbox_dismissed = 0, inbox_dismissed_activity_version = NULL" to "inbox_dismissed_activity_version IS NOT NULL"
@@ -589,17 +599,27 @@ suspend fun StoreReader.folders(workspaceId: String, channelId: String): List<Fo
 
 suspend fun StoreReader.viewStates(workspaceId: String): List<ViewStateRecord> = read { viewStateRows(workspaceId) }
 
+/**
+ * The one activity token of a file card: the file's own current `row_version` from its ordinary record. A new revision
+ * raises it and resurfaces the card; comment-only activity does not. Source projections only authorize and locate the card.
+ */
+private const val FILE_TOKEN_SQL = "(SELECT f.row_version FROM files f WHERE f.workspace_id = view_states.workspace_id AND f.id = view_states.resource_id)"
+
 private fun SqlConnection.viewStateRows(workspaceId: String, type: ViewStateRecord.ResourceType? = null, id: String? = null): List<ViewStateRecord> = query(
     """SELECT resource_type, resource_id, scope_id, channel_id, activity_version, viewed_activity_version, attention_activity_version, row_version, updated_at,
-              inbox_version, inbox_dismissed_activity_version, inbox_unread_activity_version, inbox_dismissed, inbox_local
+              inbox_version, inbox_dismissed_activity_version, inbox_unread_activity_version, inbox_dismissed, inbox_local,
+              CASE WHEN resource_type = 'file' THEN $FILE_TOKEN_SQL END
        FROM view_states WHERE workspace_id = ? ${if (type != null) "AND resource_type = ? AND resource_id = ?" else ""} ORDER BY updated_at DESC""",
     *if (type == null) arrayOf(workspaceId) else arrayOf(workspaceId, type.wire, requireNotNull(id)),
 ) {
     val type = ViewStateRecord.ResourceType.from(it.text(0)) ?: return@query null
-    ViewStateRecord(workspaceId, type, it.text(1)!!, it.text(2), it.text(3), it.long(4), it.long(5), if (it.isNull(6)) null else it.long(6),
+    val fileToken = if (it.isNull(14)) null else it.long(14)
+    val dismissedAt = if (it.isNull(10)) null else it.long(10)
+    ViewStateRecord(workspaceId, type, it.text(1)!!, it.text(2), it.text(3), fileToken ?: it.long(4), it.long(5), if (fileToken != null) fileToken else if (it.isNull(6)) null else it.long(6),
         it.long(7), it.text(8)!!,
-        inboxVersion = if (it.isNull(9)) null else it.long(9), inboxDismissedActivityVersion = if (it.isNull(10)) null else it.long(10),
-        inboxUnreadActivityVersion = if (it.isNull(11)) null else it.long(11), inboxDismissed = it.bool(12), inboxLocal = it.bool(13))
+        inboxVersion = if (it.isNull(9)) null else it.long(9), inboxDismissedActivityVersion = dismissedAt,
+        inboxUnreadActivityVersion = if (it.isNull(11)) null else it.long(11),
+        inboxDismissed = if (fileToken != null) dismissedAt != null && dismissedAt >= fileToken else it.bool(12), inboxLocal = it.bool(13))
 }.filterNotNull()
 
 suspend fun StoreReader.viewState(workspaceId: String, type: ViewStateRecord.ResourceType, id: String): ViewStateRecord? =

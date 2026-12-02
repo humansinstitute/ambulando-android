@@ -13,15 +13,15 @@ import studio.otherstuff.ambulando.core.transport.ViewStateRecord
 import java.nio.file.Files
 import java.time.Instant
 
-/** Cached 121 state must not hide files or expose controls while generic recovery is held/offline. */
+/** A file card takes its personal state like any other kind; the app-data route no longer holds it for source history. */
 @RunWith(RobolectricTestRunner::class)
-class GenericFileInboxHoldTest {
-    @Test fun genericAndHeldCacheKeepsFileVisibleWithoutPersonalControls() = checkRoute("GENERIC", held = true)
-    @Test fun suspendedGenericCacheAlsoHoldsFileControls() = checkRoute("HELD", held = true)
-    @Test fun supportedTypedCacheRetainsFileControls() = checkRoute("TYPED", held = false)
-    @Test fun missingRouteHoldsCachedFileControls() = checkRoute(null, held = true)
-    @Test fun malformedRouteHoldsCachedFileControls() = checkRoute("malformed", held = true)
-    private fun checkRoute(route: String?, held: Boolean) = runBlocking {
+class FileInboxControlsTest {
+    @Test fun genericRouteOffersFileControls() = checkRoute("GENERIC")
+    @Test fun suspendedGenericRouteKeepsCachedFileControls() = checkRoute("HELD")
+    @Test fun typedRouteOffersFileControls() = checkRoute("TYPED")
+    @Test fun missingRouteKeepsCachedFileControls() = checkRoute(null)
+    @Test fun malformedRouteKeepsCachedFileControls() = checkRoute("malformed")
+    private fun checkRoute(route: String?) = runBlocking {
         val dir = Files.createTempDirectory("generic-file-hold").toFile()
         val store = LocalStore(dir)
         val w = "11111111-1111-4111-8111-111111111111"
@@ -37,12 +37,12 @@ class GenericFileInboxHoldTest {
             store.writer.upsertViewStates(w, listOf(ViewStateRecord(w, ViewStateRecord.ResourceType.TASK, taskId, scope, channel, 5, 0,
                 updatedAt = at, inboxVersion = 0)))
             val snapshot = DeckInbox.load(store, w, null, WorkContext(scope), null)
-            assertTrue("A file hold preserves task controls", snapshot.viewStates["task:$taskId"]?.supportsInbox == true)
+            assertTrue("Task controls are independent of the file", snapshot.viewStates["task:$taskId"]?.supportsInbox == true)
             val card = snapshot.items.single()
             assertEquals("File stays visible", card.title)
-            assertEquals(!held, card.isDismissed)
-            assertEquals(!held, snapshot.viewState(card)?.supportsInbox == true)
-            assertNotNull("Canonical cache is preserved; the UI hold is not deletion", store.reader.viewState(w, ViewStateRecord.ResourceType.FILE, id))
+            assertTrue(card.isDismissed)
+            assertTrue(snapshot.viewState(card)?.supportsInbox == true)
+            assertNotNull("The state row is preserved", store.reader.viewState(w, ViewStateRecord.ResourceType.FILE, id))
         } finally { store.close(); dir.deleteRecursively() }
     }
 }

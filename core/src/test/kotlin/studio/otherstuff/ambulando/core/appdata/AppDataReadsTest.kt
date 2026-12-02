@@ -185,11 +185,11 @@ class AppDataReadsTest {
         )
         for (url in refused) try { g.send(request(url)); fail("passed $url") } catch (e: BoundaryViolation) { }
     }
-    @Test fun profile2UsesCanonicalInboxFieldsAndRetainsPrivateFileStateWithoutSourceAuthority() = rig(
+    @Test fun profile2UsesCanonicalInboxFieldsAndJoinsFilesWithTheirAuthorizedSourceActivity() = rig(
         FakeAppDataTower(ws, app, inboxProfile2 = true), typedView = listOf(
             mapOf("workspace_id" to ws, "resource_type" to "task", "resource_id" to u(40), "scope_id" to u(30), "channel_id" to u(20), "activity_version" to 9, "viewed_activity_version" to 999,
                 "attention_activity_version" to 8, "row_version" to 3, "updated_at" to "2026-11-30T00:00:00Z", "inbox_version" to 999, "inbox_dismissed_activity_version" to 999, "inbox_unread_activity_version" to 999, "inbox_dismissed" to true),
-            mapOf("workspace_id" to ws, "resource_type" to "file", "resource_id" to u(41), "activity_version" to 5, "inbox_version" to 3),
+            mapOf("workspace_id" to ws, "resource_type" to "file", "resource_id" to u(41), "scope_id" to u(30), "channel_id" to u(20), "activity_version" to 5, "inbox_version" to 3),
         ),
     ) {
         fun state(id: String, type: String = "task") = JsonObject(mapOf(
@@ -202,8 +202,11 @@ class AppDataReadsTest {
         tower.seed("file_resource_view_states", u(902), state(u(41), "file"))
         val states = api.viewStates(ws, app)
         val file = states.single { it.resourceType == ViewStateRecord.ResourceType.FILE }
-        assertEquals(0L, file.activityVersion); assertEquals(2L, file.inboxVersion)
-        assertEquals(null, file.fileObservation) // Private flags alone cannot enable a card.
+        // The file joins its authorized source row exactly like the other kinds: source activity and location, private flags.
+        assertEquals(5L, file.activityVersion); assertEquals(2L, file.inboxVersion)
+        assertEquals(7L, file.viewedActivityVersion); assertEquals(8L, file.inboxDismissedActivityVersion)
+        assertEquals(u(30), file.scopeId); assertEquals(u(20), file.channelId) // Never the private row's own location.
+        assertEquals(true, file.inboxDismissed) // Dismissed through 8 covers the source activity 5; newer activity would resurface it.
         val result = states.single { it.resourceType == ViewStateRecord.ResourceType.TASK }
         assertEquals("task:${u(40)}", result.id); assertEquals(2L, result.inboxVersion); assertEquals(7L, result.viewedActivityVersion)
         assertEquals(false, result.inboxDismissed); assertEquals(null, result.inboxUnreadActivityVersion)

@@ -195,17 +195,21 @@ suspend fun TowerAPI.viewStates(workspaceId: String, appNpub: String): List<View
     if (rows.any { it.string("workspace_id") != workspaceId }) throw studio.otherstuff.ambulando.core.appdata.AppDataError.Malformed("inbox workspace")
     val canonical = rows.associateBy { "${it.string("resource_type")}:${it.string("resource_id")}" }
     if (canonical.size != rows.size) throw studio.otherstuff.ambulando.core.appdata.AppDataError.Malformed("inbox natural key")
-    val nonFiles = typed().filter { it.resourceType != ViewStateRecord.ResourceType.FILE }.map { source ->
+    // Every kind joins its authorized source row (current activity, scope, channel) with its private row. A file's activity token is its
+    // own record's row_version (applied by the store), so a private file row is kept even when the source projection does not list the file.
+    val source = typed()
+    val joined = source.map { source ->
         val row = canonical[source.id]
         if (row == null) source.copy(viewedActivityVersion = 0, inboxVersion = 0, inboxDismissedActivityVersion = null, inboxUnreadActivityVersion = null, inboxDismissed = false)
         else studio.otherstuff.ambulando.core.appdata.AppDataCodecs.viewStateFromRow(
             studio.otherstuff.ambulando.core.appdata.AppDataRow(row), source.activityVersion, source.attentionActivityVersion,
         ).copy(scopeId = source.scopeId, channelId = source.channelId)
     }
-    val files = rows.filter { it.string("resource_type") == "file" }.map {
+    val listed = source.mapTo(HashSet()) { it.id }
+    val privateFiles = canonical.filter { (key, row) -> key !in listed && row.string("resource_type") == "file" }.values.map {
         studio.otherstuff.ambulando.core.appdata.AppDataCodecs.viewStateFromRow(studio.otherstuff.ambulando.core.appdata.AppDataRow(it), 0, null)
     }
-    return nonFiles + files
+    return joined + privateFiles
 }
 
 // MARK: Messages and reactions

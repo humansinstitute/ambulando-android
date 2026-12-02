@@ -1,4 +1,10 @@
-## 0.9.98 (126)
+## 0.9.99 (127)
+
+- Updates for files can now be marked read, dismissed with Done, restored with Undo and marked unread, like tasks, conversations and documents, on NStack.
+- Saving a new version of a file brings its update back; comment-only activity on a file does not. Choices stay private and retry safely.
+- No file history is kept for these controls.
+
+## 0.9.98 (126) — not published
 
 - Home and Deck show the selected scope's five-day task, conversation and document updates, with Done, Undo and Mark unread. Your choices stay private, persist across restarts and leave task state unchanged. New activity brings an update back, and opening an item marks it read.
 - File cards remain visible; their inbox controls are pending.

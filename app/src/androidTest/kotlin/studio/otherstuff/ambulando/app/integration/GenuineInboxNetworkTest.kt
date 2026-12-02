@@ -74,8 +74,7 @@ class GenuineInboxNetworkTest {
         val target = argument("inboxTarget").also { require(it in setOf("task", "file")) }
         val record = if (target == "task") task else file.also { require(it.isNotEmpty()) }
         val profile = args.getString("inboxProfile") ?: "2"
-        check(profile in setOf("2", "3") && (target != "file" || profile == "3"))
-        val installation = if (profile == "2") InboxInstallation() else GenericInboxFixture.draftInstallation
+        check(profile == "2") { "Only the exact approved profile 2 is supported" }
         val title = argument("inboxTitle")
         val expectedActor = argument("inboxActor")
         val appNpub = argument("inboxApp")
@@ -112,8 +111,7 @@ class GenuineInboxNetworkTest {
             }
         }
         instrumentation.runOnMainSync {
-            model = AppModel(environment, context, AppSessionDependencies(identity, network, guardedStreams,
-                inboxInstallation = installation), restoreInteractiveIdentity = false)
+            model = AppModel(environment, context, AppSessionDependencies(identity, network, guardedStreams), restoreInteractiveIdentity = false)
             models[false] = model
         }
         try {
@@ -275,9 +273,8 @@ class GenuineInboxNetworkTest {
             val privateRow = path.startsWith("$v5/tables/") && path.contains("/rows/")
             val mutation = privateRow && request.method in setOf("POST", "PATCH")
             if (request.method != "GET") {
-                val read = request.method == "POST" && path.startsWith("$v5/") && (path.endsWith("/query") || path.endsWith("/snapshot"))
+                val read = request.method == "POST" && path.startsWith("$v5/") && path.endsWith("/query")
                 check(read || allowPrivateWrites && mutation) { "Source or unapproved write refused" }
-                if (path.endsWith("/snapshot")) check(body?.get("parent_id")?.jsonPrimitive?.content == file)
                 if (mutation) {
                     check(request.header(AppDataApi.PROFILE_HEADER) == profile)
                     val table = path.removePrefix("$v5/tables/").substringBefore('/')

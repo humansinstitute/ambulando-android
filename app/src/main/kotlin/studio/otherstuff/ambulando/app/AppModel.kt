@@ -1062,8 +1062,6 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
         if (identityState !is IdentityState.Unlocked || w.accessRemoved) return
         val boundary = rt.boundary
         act {
-            studio.otherstuff.ambulando.core.appdata.FileInboxSources.invalidate(rt.store, w.id)
-            rt.store.writer.touch(setOf(studio.otherstuff.ambulando.core.store.ChangeKey(StoreTable.VIEW_STATES, w.id)))
             rt.resumeWrites()
             val ctx = context
             rt.sync.refreshWorkspace(c, w, force = force)

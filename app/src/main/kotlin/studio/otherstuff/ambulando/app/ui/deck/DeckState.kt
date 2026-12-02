@@ -165,10 +165,6 @@ object DeckInbox {
             val docs = async { r.docs(w, context) }
             val files = async { r.files(w, context) }
             val states = async { r.viewStates(w) }
-            val route = async { studio.otherstuff.ambulando.core.appdata.AppDataCapabilities.persistedRoute(
-                r.state(studio.otherstuff.ambulando.core.store.StoreStateKeys.appDataRoutes(w)),
-                studio.otherstuff.ambulando.core.appdata.AppDataFamily.RESOURCE_VIEW_STATE,
-            ) }
             val taskComments = async { r.deckCommentActivity(w, CommentRecord.Parent.TASK, viewerNpub) }
             val docComments = async { r.deckCommentActivity(w, CommentRecord.Parent.DOC, viewerNpub) }
             val activities = async { r.agentActivities(w, channelIds) }
@@ -177,18 +173,7 @@ object DeckInbox {
             val taskRows = tasks.await()
             val docRows = docs.await()
             val fileRows = files.await()
-            val fileRoute = route.await()
-            val fileHeld = fileRoute != studio.otherstuff.ambulando.core.appdata.AppDataRoute.TYPED
-            // Candidate121 may have cached typed-derived file controls. Keep the source card neutral even offline.
-            val stateRows = states.await().mapNotNull { state ->
-                if (!fileHeld || state.resourceType != ViewStateRecord.ResourceType.FILE) state
-                else if (fileRoute != studio.otherstuff.ambulando.core.appdata.AppDataRoute.GENERIC) null
-                else fileRows.find { it.id == state.resourceId }?.let { file ->
-                    studio.otherstuff.ambulando.core.appdata.FileInboxSources.fresh(store, w, file)?.let { observation ->
-                        state.copy(activityVersion = (observation["activity"] as kotlinx.serialization.json.JsonPrimitive).content.toLong(), scopeId = file.scopeId, channelId = file.channelId, fileObservation = observation)
-                    }
-                }
-            }
+            val stateRows = states.await()
             val sources = DeckActivity.Sources(
                 threads = threads.await(),
                 tasks = taskRows.map { DeckActivity.TaskRow(it.id, it.scopeId, it.channelId, it.title, it.description, it.state, it.createdAt, it.updatedAt) },

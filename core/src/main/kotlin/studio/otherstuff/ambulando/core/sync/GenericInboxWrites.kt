@@ -9,7 +9,6 @@ import studio.otherstuff.ambulando.core.transport.*
 internal class GenericInboxWrites(private val store: LocalStore, private val installation: InboxInstallation = InboxInstallation()) {
     suspend fun send(item: WriteItem, client: TowerClient): WriteOutcome {
         val transport = InboxTransport(client, item.workspaceId, item.appNpub, installation)
-        val sendFence = FileInboxSources.fence(store, item.workspaceId)
         val frozenProfile = item.payloadObject.entries.firstNotNullOfOrNull { (key, value) ->
             if (key.startsWith("generic_inbox_attempt_")) (value as? JsonObject)?.string("profile") else null
         }
@@ -22,10 +21,7 @@ internal class GenericInboxWrites(private val store: LocalStore, private val ins
             val id = p.string("resource_id") ?: return permanent("Missing resource.")
             var known = store.reader.viewState(item.workspaceId, type, id) ?: return permanent("The source is no longer available.")
             if (type == ViewStateRecord.ResourceType.FILE) {
-                val activity = if (item.kind == WriteKind.VIEW_MARK) p["viewed_activity_version"] else p["activity_version"]
-                if (!FileInboxSources.permitsQueued(p.obj("file_observation"), item.workspaceId, item.appNpub, id,
-                        activity?.let { InboxCommands.counter(it) } ?: "", installation))
-                    return WriteOutcome.Retryable(null, "file_source_held", "File controls are waiting for exact activity recovery.")
+                // Private state never grants source access: a file whose access was lost keeps the exact request held.
                 val file = store.reader.file(item.workspaceId, id)
                 if (file == null || file.accessRemoved || file.archived || store.reader.isChannelAccessRemoved(item.workspaceId, file.channelId)) return WriteOutcome.Retryable(null, "file_source_held", "File access must be revalidated.")
                 known = known.copy(scopeId = file.scopeId, channelId = file.channelId)
@@ -35,12 +31,6 @@ internal class GenericInboxWrites(private val store: LocalStore, private val ins
             var saved = durable[slot] as? JsonObject
             // Saved attempts retain their original selected profile across restart and uncertain replies.
             if (saved != null) transport.verify(saved.string("profile") ?: InboxProtocol.PROFILE)
-            if (type == ViewStateRecord.ResourceType.FILE) {
-                val file = store.reader.file(item.workspaceId, id)!!
-                if (if (saved == null) !FileInboxSources.observedStillFresh(store, item.workspaceId, file, p.obj("file_observation"))
-                    else FileInboxSources.fresh(store, item.workspaceId, file) == null)
-                    return WriteOutcome.Retryable(null, "file_source_held", "File activity must be recaptured before sending this action.")
-            }
             var command = saved?.obj("command") ?: buildJsonObject {
                 put("resourceType", type.wire); put("resourceId", id)
                 put("scopeId", known.scopeId ?: return permanent("Missing source scope."))
@@ -53,26 +43,17 @@ internal class GenericInboxWrites(private val store: LocalStore, private val ins
                 put("intent", if (item.kind == WriteKind.VIEW_MARK) "view" else if (p.bool("unread") == true) "unread" else if (p["dismissed_activity_version"] == JsonNull) "restore" else "dismiss")
                 put("mutationId", newRequestId())
             }
-            suspend fun sourceReady(requireOriginal: Boolean): Boolean {
+            suspend fun sourceReady(): Boolean {
                 if (type != ViewStateRecord.ResourceType.FILE) return true
                 val file = store.reader.file(item.workspaceId, id) ?: return false
-                if (file.accessRemoved || file.archived || store.reader.isChannelAccessRemoved(item.workspaceId, file.channelId)) return false
-                if (sendFence != FileInboxSources.fence(store, item.workspaceId)) return false
-                return if (requireOriginal) FileInboxSources.observedStillFresh(store, item.workspaceId, file, p.obj("file_observation"))
-                    else FileInboxSources.fresh(store, item.workspaceId, file) != null
+                return !file.accessRemoved && !file.archived && !store.reader.isChannelAccessRemoved(item.workspaceId, file.channelId)
             }
             var canonical: JsonObject? = null
             var done = false
             for (attempt in 0 until 3) {
-                val planning = saved == null
                 if (saved == null) {
-                    if (type == ViewStateRecord.ResourceType.FILE) {
-                        val file = store.reader.file(item.workspaceId, id)
-                        if (file == null || !FileInboxSources.observedStillFresh(store, item.workspaceId, file, p.obj("file_observation")))
-                            return WriteOutcome.Retryable(null, "file_source_held", "File activity must be recaptured before planning or rebasing.")
-                    }
                     canonical = transport.natural(type.wire, id)
-                    if (!sourceReady(requireOriginal = true)) return WriteOutcome.Retryable(null, "file_source_held", "Source changed during canonical read; preserving the observed action.")
+                    if (!sourceReady()) return WriteOutcome.Retryable(null, "file_source_held", "File access changed during canonical read; preserving the observed action.")
                     val prepared = InboxProtocol.prepare(item.workspaceId, item.appNpub, command, canonical, profile = transport.profile)
                     when (prepared.plan.string("op")) {
                         "conflict" -> {
@@ -91,9 +72,8 @@ internal class GenericInboxWrites(private val store: LocalStore, private val ins
                     store.writer.updateWritePayload(item.id, mapOf(slot to saved))
                 }
                 val exact = saved
-                // Last boundary after capabilities, canonical query and durable SQLite writes. Hints/expiry anywhere
-                // in those awaits hold the frozen bytes instead of sending a plan from a stale source generation.
-                if (!sourceReady(requireOriginal = planning)) return WriteOutcome.Retryable(null, "file_source_held", "Source freshness changed before send; exact request retained.")
+                // Access loss anywhere in those awaits holds the frozen bytes instead of sending.
+                if (!sourceReady()) return WriteOutcome.Retryable(null, "file_source_held", "File access changed before send; exact request retained.")
                 val response = transport.exchange(exact.string("method")!!, exact.string("path")!!, exact.string("body")!!, profile = exact.string("profile") ?: InboxProtocol.PROFILE)
                 val body = parseJsonObjectOrNull(response.body)
                 if (response.status == 200 && body?.string("status") == "committed") {

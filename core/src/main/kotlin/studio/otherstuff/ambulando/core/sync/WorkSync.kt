@@ -173,9 +173,6 @@ suspend fun WorkspaceSync.refreshFiles(
             checkCancelled()
             store.writer.upsertFolders(workspace.id, channel, folders.items, complete = folders.complete)
             store.writer.saveListSync(workspace.id, WorkspaceSync.filesKey(workspace.id, channel), complete = files.complete)
-            val context = studio.otherstuff.ambulando.core.context.WorkContext.decode(store.reader.state(
-                studio.otherstuff.ambulando.core.context.WorkContext.stateKey(connection.id, workspace.id))) ?: studio.otherstuff.ambulando.core.context.WorkContext.HOME
-            refreshFileInbox(connection, workspace, context, priority, force)
         }
     }
 }
@@ -197,9 +194,6 @@ suspend fun WorkspaceSync.refreshInbox(
             store.reader.viewStates(w).filter { it.resourceType == ViewStateRecord.ResourceType.FILE && it.id !in present }
         } else emptyList()
         store.writer.upsertViewStates(w, states + retainedFiles, complete = true)
-        val context = studio.otherstuff.ambulando.core.context.WorkContext.decode(store.reader.state(
-            studio.otherstuff.ambulando.core.context.WorkContext.stateKey(connection.id, w))) ?: studio.otherstuff.ambulando.core.context.WorkContext.HOME
-        refreshFileInbox(connection, workspace, context, priority, force)
         var fetched = 0
         for (state in states) {
             if (!(state.unread || state.needsAttention) || fetched >= WorkspaceSync.INBOX_HYDRATION_LIMIT) continue

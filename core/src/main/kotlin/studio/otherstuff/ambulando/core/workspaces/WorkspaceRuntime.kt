@@ -425,7 +425,6 @@ class WorkspaceRuntime(
 
     /** Closes both gates synchronously (no coroutine hop), so nothing already on its way can outrun the pause. */
     fun closeGates() = synchronized(gate) {
-        studio.otherstuff.ambulando.core.appdata.FileInboxSources.invalidate(store, workspace.id)
         writeActivity.pause(); activity.pause(); validated = false
     }
 
