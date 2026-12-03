@@ -170,12 +170,7 @@ import studio.otherstuff.ambulando.core.store.LocalStore
         val inboxActions = InboxRowActions(snapshot, intents::changeInbox) { undo = it }
         val renderRow: @Composable (DeckActivity.Item, Boolean) -> Unit = { row, actionable ->
             val state = snapshot.viewState(row)
-            val pinType = when (row.kind) {
-                DeckActivity.Kind.CHAT -> if (row.isThread) studio.otherstuff.ambulando.core.surfaces.PinRecord.ResourceType.THREAD else null
-                DeckActivity.Kind.TASK -> studio.otherstuff.ambulando.core.surfaces.PinRecord.ResourceType.TASK
-                DeckActivity.Kind.DOCUMENT -> studio.otherstuff.ambulando.core.surfaces.PinRecord.ResourceType.DOCUMENT
-                DeckActivity.Kind.FILE -> null
-            }
+            val pinType = row.pinResourceType
             DeckInboxRow(row, snapshot.channelLabels.ifEmpty { navigation.labels }, row.id in snapshot.removed, state != null,
                 pin = pinType?.let { type -> { PinButton(type, row.recordId, row.title, pins, onSetPinned = { on -> intents.setPinned(on, type, row.recordId) }) } },
                 onMarkDone = { intents.markDone(row.recordId) }.takeIf { row.kind == DeckActivity.Kind.TASK && row.taskState == "review" && row.isUnread },

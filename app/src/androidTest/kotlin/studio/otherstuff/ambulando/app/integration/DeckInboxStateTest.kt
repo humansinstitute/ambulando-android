@@ -70,7 +70,7 @@ class DeckInboxStateTest {
             val start = 1
 
             // Done on the first card: it leaves the Inbox, Tower holds the dismissal, the record is untouched.
-            compose.onNodeWithTag("deck.inbox.done.update").performClick()
+            compose.onNodeWithTag("deck.inbox.done.update").performScrollTo().performClick()
             waitCount("deck.inbox.item") { it == start - 1 }
             waitCount("deck.inbox.undoBar") { it == 1 }
             waitCount("deck.inbox.dismissedToggle") { it == 1 }
@@ -99,7 +99,7 @@ class DeckInboxStateTest {
             waitCount("deck.inbox.item") { it == start }
             shoot("deck-dismissed-open")
             // Restore the dismissed card directly with Mark unread.
-            compose.onNodeWithTag("deck.inbox.markUnread").performClick()
+            compose.onNodeWithTag("deck.inbox.markUnread").performScrollTo().performClick()
             waitCount("deck.inbox.dismissedToggle") { it == 0 }
             waitCount("deck.inbox.item") { it == start }
             compose.waitUntil(20_000) { work.viewStates().none { it["inbox_dismissed"]?.jsonPrimitive?.boolean == true } }

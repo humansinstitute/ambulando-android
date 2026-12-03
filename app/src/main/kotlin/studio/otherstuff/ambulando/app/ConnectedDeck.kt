@@ -55,12 +55,7 @@ import studio.otherstuff.ambulando.core.transport.ViewStateRecord
         override fun openGoals() { services.open(WorkRoute.Goals(w.id)) }
         override fun showToolbox() { model.section = AppSection.TOOLBOX }
         override fun setPinned(pinned: Boolean, type: PinRecord.ResourceType, id: String) {
-            model.act {
-                val old = model.store.reader.pin(c.id, w.id, type, id)
-                model.writes.submit(WriteIntent(WriteKind.PIN_SET, id, buildJsonObject {
-                    put("resource_type", type.wire); put("pinned", pinned); put("expected_row_version", old?.rowVersion ?: 0); put("mutation_id", java.util.UUID.randomUUID().toString())
-                }), c, w)
-            }
+            model.setUpdatePinned(pinned, type, id)
         }
         override fun retryPinWrite(writeId: String) { model.act { model.writes.retry(writeId, c) } }
         override fun discardPinWrite(writeId: String) { model.act { model.store.writer.discardWrite(writeId) } }
@@ -76,6 +71,18 @@ import studio.otherstuff.ambulando.core.transport.ViewStateRecord
             DeckNewThread(model.store, opened, current, navigation, close, onRetry = { id -> model.act { model.outbox.retry(id, c) } }, onCreated = { channelId, threadId -> intents.openInChat(channelId, threadId) },
                 composer = { channelId, onEnqueued -> ConnectedChat(model, null, ComposeOnly(channelId, onEnqueued)) })
         })
+}
+
+/** Home and Deck use the same existing pin command and durable queue. */
+internal fun AppModel.setUpdatePinned(pinned: Boolean, type: PinRecord.ResourceType, id: String) {
+    val c = connection ?: return
+    val w = workspace ?: return
+    act {
+        val old = store.reader.pin(c.id, w.id, type, id)
+        writes.submit(WriteIntent(WriteKind.PIN_SET, id, buildJsonObject {
+            put("resource_type", type.wire); put("pinned", pinned); put("expected_row_version", old?.rowVersion ?: 0); put("mutation_id", java.util.UUID.randomUUID().toString())
+        }), c, w)
+    }
 }
 
 /** Marks records read (Deck and Home share it): shown read at once, then the viewed positions are written in batches of up to 500. */

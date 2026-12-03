@@ -87,7 +87,7 @@ class GenericInboxDeviceTest {
                 waitCount("deck.inbox.item", 1)
                 fun token(n: Int) = waitFor { fixture.state(taskId)["inbox_version"] == JsonPrimitive(n) }
                 fun action(action: String) {
-                    compose.onNodeWithTag("deck.inbox.$action").performClick()
+                    compose.onNodeWithTag("deck.inbox.$action").performScrollTo().performClick()
                 }
                 action("done.update"); waitCount("deck.inbox.item", 0); token(1)
                 compose.onNodeWithTag("deck.inbox.undo").performClick(); waitCount("deck.inbox.item", 1); token(2)
@@ -100,8 +100,18 @@ class GenericInboxDeviceTest {
                 waitFor { count("home.goals") > 0 }
                 compose.onNodeWithTag("home.goals").performScrollToNode(hasText(title))
                 waitFor { compose.onAllNodes(hasText(title)).fetchSemanticsNodes().isNotEmpty() }
+                val homePin = hasTestTag("deck.pin") and
+                    hasAnyAncestor(hasTestTag("home.latest.row") and hasAnyDescendant(hasText(title)))
+                compose.onNode(homePin, useUnmergedTree = true).performScrollTo().assertIsDisplayed().performClick()
+                fun savedPin() = runBlocking { model.store.reader.pin(model.connection!!.id, SampleIds.STUDIO,
+                    studio.otherstuff.ambulando.core.surfaces.PinRecord.ResourceType.TASK, taskId)?.pinned }
+                waitFor { savedPin() == true }
+                compose.onNode(homePin, useUnmergedTree = true).assertContentDescriptionEquals("Unpin $title").performClick()
+                waitFor { savedPin() == false }
                 shoot("home-marked-unread")
-                compose.onNodeWithTag("home.latest.done.update").performClick(); token(5)
+                val homeDone = hasTestTag("home.latest.done.update") and
+                    hasAnyAncestor(hasTestTag("home.latest.row") and hasAnyDescendant(hasText(title)))
+                compose.onNode(homeDone, useUnmergedTree = true).performScrollTo().performClick(); token(5)
                 compose.onNodeWithTag("home.goals").performScrollToNode(hasTestTag("home.latest.undo"))
                 compose.onNodeWithTag("home.latest.undo").performClick(); token(6)
                 compose.onNodeWithTag("home.goals").performScrollToNode(hasText(title))
@@ -128,7 +138,7 @@ class GenericInboxDeviceTest {
                 assertEquals("review", sources.work.task(taskId)!!.string("state"))
                 assertTrue("No typed inbox/read write may be sent", fixture.typedWrites.isEmpty())
                 assertTrue("Every v5 request uses the ephemeral native signer", fixture.signatureFailures.isEmpty())
-                val writes = fixture.mutations()
+                val writes = fixture.mutations().filter { it.url.contains("/tables/resource_view_states/") }
                 assertTrue(writes.size >= 8)
                 assertTrue(writes.all { it.method == "PATCH" && it.header(AppDataApi.PROFILE_HEADER) == "2" })
                 assertEquals(writes.size, writes.map { Json.parseToJsonElement(it.body!!.decodeToString()).jsonObject["client_mutation_id"] }.toSet().size)

@@ -67,7 +67,7 @@ class GenericFileInboxDeviceTest {
                 fun rowVersion() = sources.work.files().single { it.string("id") == fileId }["row_version"]!!.jsonPrimitive.content
                 fun dismissedThrough() = fixture.fileState(fileId)["inbox_dismissed_activity_version"]
                 fun action(action: String) {
-                    compose.onNodeWithTag("deck.inbox.$action").performClick()
+                    compose.onNodeWithTag("deck.inbox.$action").performScrollTo().performClick()
                 }
                 val shown = runBlocking { model.store.reader.viewState(SampleIds.STUDIO, ViewStateRecord.ResourceType.FILE, fileId) }!!
                 assertEquals(rowVersion().toLong(), shown.activityVersion)

@@ -60,6 +60,15 @@ import studio.otherstuff.ambulando.app.ui.theme.Amb
 import studio.otherstuff.ambulando.app.ui.theme.AmbType
 import studio.otherstuff.ambulando.core.deck.DeckActivity
 
+/** Existing pinnable update kinds; files and channel-only posts have no pin contract. */
+internal val DeckActivity.Item.pinResourceType: studio.otherstuff.ambulando.core.surfaces.PinRecord.ResourceType?
+    get() = when (kind) {
+        DeckActivity.Kind.CHAT -> if (isThread) studio.otherstuff.ambulando.core.surfaces.PinRecord.ResourceType.THREAD else null
+        DeckActivity.Kind.TASK -> studio.otherstuff.ambulando.core.surfaces.PinRecord.ResourceType.TASK
+        DeckActivity.Kind.DOCUMENT -> studio.otherstuff.ambulando.core.surfaces.PinRecord.ResourceType.DOCUMENT
+        DeckActivity.Kind.FILE -> null
+    }
+
 /** A quiet colour per record type, so chats, tasks, documents and files can be told apart at a glance (iOS `DeckInbox.tint`). */
 @Composable internal fun deckKindTint(kind: DeckActivity.Kind): Color = Amb.colors.let {
     when (kind) { DeckActivity.Kind.CHAT -> it.info; DeckActivity.Kind.TASK -> it.warning; DeckActivity.Kind.DOCUMENT -> it.success; DeckActivity.Kind.FILE -> it.mutedForeground }

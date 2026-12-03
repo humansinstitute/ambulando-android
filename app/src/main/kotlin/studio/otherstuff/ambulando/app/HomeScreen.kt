@@ -56,6 +56,9 @@ import studio.otherstuff.ambulando.app.ui.deck.DismissedHeader
 import studio.otherstuff.ambulando.app.ui.deck.InboxRowActions
 import studio.otherstuff.ambulando.app.ui.deck.InboxUndoNotice
 import studio.otherstuff.ambulando.app.ui.deck.LocalDeckTagPrefix
+import studio.otherstuff.ambulando.app.ui.deck.PinButton
+import studio.otherstuff.ambulando.app.ui.deck.PinsState
+import studio.otherstuff.ambulando.app.ui.deck.pinResourceType
 import studio.otherstuff.ambulando.core.context.WorkContext
 import studio.otherstuff.ambulando.core.deck.DeckActivity
 import studio.otherstuff.ambulando.app.ui.deck.DeckLaunchers
@@ -67,6 +70,7 @@ import studio.otherstuff.ambulando.app.ui.theme.AmbType
 import studio.otherstuff.ambulando.core.chat.MentionCodec
 import studio.otherstuff.ambulando.core.goals.*
 import studio.otherstuff.ambulando.core.store.*
+import studio.otherstuff.ambulando.core.surfaces.refreshPins
 import studio.otherstuff.ambulando.core.sync.attentionPreference
 import java.time.LocalDate
 
@@ -104,6 +108,10 @@ internal const val HomeLatestCount = 10
     var creating by remember(goals) { mutableStateOf(false) }
     var moveError by remember(goals) { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
+    val pinsState = remember(c.id, w.id) { PinsState(model.store, c.id, w.id, scope) }
+    DisposableEffect(pinsState) { pinsState.start(); onDispose { pinsState.stop() } }
+    val pins by pinsState.state.collectAsState()
+    LaunchedEffect(c.id, w.id) { model.sync.refreshPins(c, w) }
     var moving by remember(goals) { mutableStateOf(false) }
     var showAll by rememberSaveable { mutableStateOf(false) }
     val focus = GoalFocus.order(state.goals.filter { it.goal.status == GoalStatus.ACTIVE })
@@ -165,7 +173,9 @@ internal const val HomeLatestCount = 10
         val renderRow: @Composable (DeckActivity.Item) -> Unit = { row ->
             val state = snapshot!!.viewState(row)
             Box(Modifier.testTag("home.latest.row")) {
-                DeckInboxRow(row, snapshot.channelLabels, row.id in snapshot.removed, state != null, pin = null, onMarkDone = null,
+                DeckInboxRow(row, snapshot.channelLabels, row.id in snapshot.removed, state != null,
+                    pin = row.pinResourceType?.let { type -> { PinButton(type, row.recordId, row.title, pins.value,
+                        onSetPinned = { model.setUpdatePinned(it, type, row.recordId) }) } }, onMarkDone = null,
                     onMarkRead = state?.takeIf { row.isUnread }?.let { vs -> { model.markViewed(listOf(vs)) } },
                     onDone = inboxActions?.done(row), onMarkUnread = inboxActions?.markUnread(row)) {
                     services.open(when (row.kind) {
