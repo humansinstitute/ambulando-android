@@ -50,7 +50,7 @@ internal fun activeFailureCategory(key: String): Stage = when {
     key.startsWith("canvases:") -> Stage.ACTIVE_FAILED_CANVASES
     key.startsWith("canvas:") -> Stage.ACTIVE_FAILED_CANVAS
     key.startsWith("board:") -> Stage.ACTIVE_FAILED_BOARD
-    key.startsWith("agents:") -> Stage.ACTIVE_FAILED_AGENTS
+    (key.startsWith("agents:") || key.startsWith("chief-of-staff:")) -> Stage.ACTIVE_FAILED_AGENTS
     key.startsWith("agent-activity:") -> Stage.ACTIVE_FAILED_AGENT_ACTIVITY
     key.startsWith("napplet-runtime:") -> Stage.ACTIVE_FAILED_NAPPLET_RUNTIME
     key.startsWith("workspace-report:") -> Stage.ACTIVE_FAILED_WORKSPACE_REPORT

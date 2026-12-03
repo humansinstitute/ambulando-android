@@ -170,7 +170,7 @@ fun SidebarContent(state: SidebarState, actions: SidebarActions, modifier: Modif
                 WorkspaceDestinations(state, state.boundaryId, state.workspaceLabel, true, actions, compact)
                 SidebarHeading("Solo")
                 SoloRow(state.chiefOfStaffLabel ?: "Chief of Staff", "sidebar.chiefOfStaff.dm",
-                    state.chiefOfStaffLabel?.let { "Message Chief of Staff $it" } ?: "Chief of Staff is not assigned",
+                    state.chiefOfStaffLabel?.let { "Open $it’s Deck" } ?: "Chief of Staff is not assigned",
                     Icons.Outlined.People, state.chiefOfStaffLabel != null, actions::openChiefOfStaffDm)
                 SoloRow("Note to self", "sidebar.noteToSelf", "Open your private Note to self", Icons.Outlined.EditNote,
                     state.selectedWorkspaceId != null, actions::openNoteToSelf)

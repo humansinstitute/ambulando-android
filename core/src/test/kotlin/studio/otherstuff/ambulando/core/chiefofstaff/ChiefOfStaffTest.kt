@@ -868,6 +868,20 @@ class ChiefOfStaffTest {
         assertEquals(viewerOwnDm.id, matched?.id)
     }
 
+    @Test fun soloDeckUsesExactParticipantsAcrossRenamesAndRejectsAmbiguityAndOtherWorkspaces() {
+        val scope = ScopeRecord(wsA, dmScopeId, "DMs", kind = "dm", updatedAt = "")
+        val channel = ChannelRecord(wsA, "10000000-0000-4000-8000-000000000004", dmScopeId,
+            "DM: old identity", kind = "dm", updatedAt = "",
+            raw = jsonObjectOf("participant_npubs" to listOf(memberNpub, agentNpub)))
+        fun resolve(rows: List<ChannelRecord>) = ChiefOfStaffOntologyLogic.existingDeckChannel(
+            wsA, listOf(scope), rows, memberNpub, agentNpub)
+        assertEquals(channel.id, resolve(listOf(channel))?.id)
+        assertNull(resolve(listOf(channel.copy(workspaceId = wsB))))
+        assertNull(resolve(listOf(channel.copy(accessRemoved = true))))
+        assertNull(resolve(listOf(channel.copy(raw = jsonObjectOf("participant_npubs" to listOf(memberNpub, ownerNpub))))))
+        org.junit.Assert.assertThrows(IllegalStateException::class.java) { resolve(listOf(channel, channel.copy(id = assignChannelId))) }
+    }
+
     @Test fun localAssignmentStoreIsolatesWorkspaces() = runBlocking {
         val dir = Files.createTempDirectory("cos-store").toFile()
         val store = LocalStore(dir)

@@ -1,3 +1,7 @@
+## 0.9.103 (131)
+
+- Solo opens the assigned agent’s existing Deck by exact participant identity, with cached offline navigation and no replacement conversation creation.
+
 ## 0.9.102 (130)
 
 - Channel messages use a single conversation experience. Older standalone messages offer Open thread and confirmed Delete from Home, Deck and Activity.

@@ -370,12 +370,9 @@ import studio.otherstuff.ambulando.core.docs.DocumentRender
                     if (model.viewLocked) return
                     val entry = model.activeEntry ?: return
                     model.act {
-                        val dm = model.openChiefOfStaffDirectMessage(entry)
+                        val channel = model.existingChiefOfStaffDeck(entry)
                         stacks.resetContextBound()
-                        model.selectContext(dm.scopeId, dm.id)
-                        model.section = AppSection.CHAT
-                        stacks.popToRoot(AppSection.CHAT)
-                        stacks.push(AppSection.CHAT, WorkRoute.Channel(entry.workspace.id, dm.id))
+                        model.openSoloDeck(entry, channel)
                         sidebar = false
                     }
                 }

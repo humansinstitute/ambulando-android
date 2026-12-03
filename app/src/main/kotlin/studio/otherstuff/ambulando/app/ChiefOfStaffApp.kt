@@ -63,6 +63,8 @@ internal suspend fun AppModel.refreshChiefOfStaffAssignment(
                 expectedCanonicalFileId = cached?.canonicalFileId,
             )
         }
+        val currentCache = ChiefOfStaffStore.loadCachedAssignment(runtime.store, c.id, workspace.id, ownerNpub, workspace.appNpub)
+        check(currentCache == cached) { "Chief of Staff changed during refresh. Open the current agent again." }
         when (result) {
             is AssignmentLoadResult.Ready -> {
                 ChiefOfStaffStore.saveAssignment(
@@ -186,4 +188,49 @@ internal suspend fun AppModel.openChiefOfStaffDirectMessage(entry: WorkspaceEntr
     }
     checkCurrent()
     return created
+}
+
+/** Solo opens the existing assigned-agent channel's Deck; it never provisions a conversation. */
+internal suspend fun AppModel.existingChiefOfStaffDeck(entry: WorkspaceEntry): ChannelRecord {
+    fun checkCurrent() {
+        check(activeEntry === entry && entry.enabled && !entry.workspace.accessRemoved &&
+            identityState is IdentityState.Unlocked && identityState?.npub == entry.connection.signerNpub) {
+            "Unlock the original account and workspace to open your Chief of Staff Deck."
+        }
+    }
+    checkCurrent()
+    val runtime = requireNotNull(entry.runtime)
+    val w = entry.workspace
+    val c = entry.connection
+    var assignment = ChiefOfStaffStore.loadAssignment(runtime.store, c.id, w.id, w.ownerNpub, w.appNpub)
+    if (assignment == null) {
+        assignment = (refreshChiefOfStaffAssignment(runtime, w, SyncPriority.USER) as? AssignmentLoadResult.Ready)?.assignment
+    }
+    checkCurrent()
+    val agent = assignment?.assignedNpub ?: error("No Chief of Staff is assigned in this workspace.")
+    suspend fun checkAssignment() {
+        checkCurrent()
+        val latest = ChiefOfStaffStore.loadAssignment(runtime.store, c.id, w.id, w.ownerNpub, w.appNpub)
+        check(latest == assignment) { "Chief of Staff changed. Open the current agent’s Deck again." }
+        checkCurrent()
+    }
+    suspend fun local(): ChannelRecord? = ChiefOfStaffOntologyLogic.existingDeckChannel(
+        w.id, runtime.store.reader.scopes(w.id), runtime.store.reader.channels(w.id), c.signerNpub, agent)
+    local()?.let { checkAssignment(); return it }
+    // Only missing navigation metadata is fetched, under the existing scoped sync owner.
+    runtime.engine.perform("chief-of-staff:deck:${w.id}", SyncPriority.USER) {
+        val api = towerAPI(c)
+        val scopes = withContext(Dispatchers.IO) { api.scopes(w.id, w.appNpub) }
+        checkCurrent()
+        runtime.store.writer.upsertScopes(w.id, scopes, complete = false)
+        for (scope in scopes.filter { !it.accessRemoved && it.kind == "dm" }) {
+            val channels = withContext(Dispatchers.IO) { api.channels(w.id, scope.id, w.appNpub) }
+            checkCurrent()
+            runtime.store.writer.upsertChannels(w.id, scope.id, channels, complete = false)
+        }
+    }
+    checkCurrent()
+    val result = local()
+    checkAssignment()
+    return result ?: error("Your Chief of Staff Deck is not available. No replacement was created.")
 }

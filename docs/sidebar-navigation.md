@@ -7,8 +7,7 @@ accessibility services. Navigation rows have at least 48 dp touch targets.
 
 Solo has three independent rows:
 
-- The configured Chief of Staff label opens the viewer's own DM. Assignment is revalidated before routing; no agent
-  is inferred from a name. An unassigned Chief of Staff row is disabled.
+- The configured Chief of Staff label opens Deck for the viewer's existing two-party channel with that exact assigned agent. Cached assignment and channel metadata route immediately, including offline; missing metadata is discovered through the scoped sync engine. No agent is inferred from a display name, and no replacement channel is created. Ambiguous matches and unavailable targets show an error. An unassigned Chief of Staff row is disabled. Topics retains its explicit Message action.
 - Note to self opens Chat in the existing private singleton-viewer DM. Complete authorized discovery verifies the signed-in
   human and the exact participants. If none exists, one can be created through the existing DM contract. Duplicate
   clicks are refused while opening. A lost create reply triggers read-only discovery; unresolved creation is retained

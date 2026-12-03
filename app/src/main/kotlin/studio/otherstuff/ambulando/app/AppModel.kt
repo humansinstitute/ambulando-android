@@ -1042,6 +1042,19 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
         }
     }
 
+    /** Cached Solo navigation does not trigger broad workspace hydration. */
+    internal suspend fun openSoloDeck(entry: WorkspaceEntry, channel: studio.otherstuff.ambulando.core.transport.ChannelRecord) {
+        if (activeEntry !== entry || viewLocked || entry.workspace.accessRemoved) return
+        val rt = entry.runtime ?: return
+        context = WorkContext(channel.scopeId, channel.id)
+        section = AppSection.DECK
+        rt.store.writer.setState(WorkContext.stateKey(rt.connection.id, rt.workspace.id), context.encoded())
+        rt.sync.catchUpChannel(rt.connection, rt.workspace, channel.id)
+        rt.sync.refreshTasks(rt.connection, rt.workspace, channel.scopeId, failedJobKeys = setOf(WorkspaceSync.tasksKey(rt.workspace.id, channel.id)))
+        rt.sync.refreshDocs(rt.connection, rt.workspace, channel.scopeId, failedJobKeys = setOf(WorkspaceSync.docsKey(rt.workspace.id, channel.id)))
+        rt.sync.refreshFiles(rt.connection, rt.workspace, channel.scopeId, failedJobKeys = setOf(WorkspaceSync.filesKey(rt.workspace.id, channel.id)))
+    }
+
     fun selectContext(scopeId: String?, channelId: String?) = act {
         if (viewLocked) return@act
         selectContextNow(scopeId, channelId)

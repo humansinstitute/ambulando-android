@@ -364,3 +364,7 @@ Android now has an app-owned conversation inbox and title/body/phrase search ove
 Web and iPhone parity for this approved presentation/search change remain pending nightly catch-up; shared iOS
 compatibility and Android checks do not establish iPhone delivery. Live authenticated member acceptance is separate
 from the synthetic device regression evidence.
+
+## Solo assigned-agent Deck navigation
+
+Android Solo's assigned-agent row opens the existing authorized viewer–agent channel in Deck, using exact participant identities and cached navigation first. It never creates a replacement. Missing navigation metadata uses the existing scoped sync owner; unrelated channel hydration is not scheduled on tap. Account/workspace/assignment changes invalidate pending navigation. Mac delivery is tracked on the approved feature task. Web and iPhone parity remain pending nightly catch-up; no installed behavior is established by Android source/tests.

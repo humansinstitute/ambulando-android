@@ -1434,6 +1434,17 @@ object ChiefOfStaffOntologyLogic {
         }
     }
 
+    /** An existing Solo Deck must have one unambiguous identity in this workspace. */
+    fun existingDeckChannel(workspaceId: String, scopes: List<ScopeRecord>, channels: List<ChannelRecord>,
+        viewerNpub: String, agentNpub: String): ChannelRecord? {
+        val localScopes = scopes.filter { it.workspaceId == workspaceId && ChiefOfStaffContract.isActiveRecord(it.raw) }
+        val matches = channels.filter { it.workspaceId == workspaceId && ChiefOfStaffContract.isActiveRecord(it.raw) }.distinctBy { it.id }.filter {
+            findViewerDirectMessage(localScopes, listOf(it), viewerNpub, agentNpub) != null
+        }
+        check(matches.size <= 1) { "More than one Chief of Staff Deck was found. Choose the existing conversation to continue." }
+        return matches.singleOrNull()
+    }
+
     fun directMessageScope(scopes: List<ScopeRecord>): ScopeRecord? =
         scopes.firstOrNull { !it.accessRemoved && SidebarNavigation.isDirectMessageScope(NavScope(it.id, it.name, it.kind)) }
 }

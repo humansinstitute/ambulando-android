@@ -108,6 +108,6 @@ class SidebarLayoutTest {
         compose.onNodeWithTag("sidebar.noteToSelf").performKeyInput { pressKey(androidx.compose.ui.input.key.Key.Enter) }
         assertEquals(listOf("self"), events)
         compose.onNodeWithContentDescription("Routines in Studio").assertExists()
-        compose.onNodeWithContentDescription("Message Chief of Staff Rick").assertExists()
+        compose.onNodeWithContentDescription("Open Rick’s Deck").assertExists()
     }
 }
