@@ -1,0 +1,15 @@
+# Channel conversations
+
+A newly sent channel message starts a canonical server thread (`create_thread: true`); replies keep their existing thread ID. One message is a conversation with no replies. The thread ID, source message ID, message body/signature, channel ACL and view state retain their separate meanings.
+
+Older messages without a thread are retained and offer Open thread and confirmed Delete from Home, Deck and Activity. Opening one explicitly requests source adoption through the sync engine, after the authenticated workspace descriptor advertises `pg_thread_source_adoption_v1`. It sends the existing thread-creation route `source_message_id`, `adopt_source_message: true` and the observed `source_row_version`. The server must return both the canonical thread and the same unchanged source message with an advanced revision and matching thread binding. Missing capability sends no write; a refusal leaves the message and its actions available. Channel feeds use the same explicit command. No read automatically migrates historical content.
+
+Confirmed adoption stores the message and thread atomically, then opens the normal thread, including reply, pin, unread, personal Done and message menu/delete behavior. Deletion uses the rendered source revision and refuses a locally changed record; the normal durable write queue handles server conflicts and ACL refusals. It never retries with a newer revision automatically.
+
+During independently arriving sync events the activity projection resolves a unique thread source relationship before grouping. The source and its replies yield one card; access-removed messages and removed/archived/deleted threads are excluded under existing access/lifecycle rules. Ambiguous source relationships are not guessed. A legacy message remains visible until canonical conversion or an authorized deletion.
+
+The capability requires the matching NStack implementation to be active. Native source/build validation does not prove backend activation. Encrypted historical source adoption remains unsupported because its author-signed routing cannot be rewritten safely. The ordinary encrypted root/reply publishing paths keep their signed routing contracts.
+
+Regression checks: `ChannelConversationTests`, `ConversationAdoptionTests`, `ConversationLifecycleTest` and `ConversationLifecycleDeviceTest`. They cover out-of-order source/thread materialisation, removed records, exact adoption base/capability gating, unchanged content, conversion retry, and confirmed deletion. Existing chat/outbox/effective transcript tests retain reply-routing coverage.
+
+The matching Autopilot subscription runtime must also acknowledge the backend's `message.updated` lifecycle event with `source_adopted: true` without hydrating or redispatching its historical mentions. It advances the cursor normally. Activate that guard before or together with source adoption; changing the thread route creates a new routing key, so older message-delivery deduplication alone is insufficient.

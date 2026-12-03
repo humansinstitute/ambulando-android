@@ -1,3 +1,9 @@
+## 0.9.102 (130)
+
+- Channel messages use a single conversation experience. Older standalone messages offer Open thread and confirmed Delete from Home, Deck and Activity.
+- Opening an older conversation preserves its original message and uses the normal reply, unread and Done controls when the server supports conversion. Unsupported connections keep the message available with a clear retry message.
+- Conversation activity stays in one row while thread and message updates arrive separately; removed records stay removed.
+
 ## 0.9.100 (128)
 
 - Done, Pin and Mark unread are directly available in a horizontal row on Home and Deck update cards. Unavailable actions stay disabled.

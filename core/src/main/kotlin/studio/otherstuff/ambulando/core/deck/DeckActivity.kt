@@ -38,10 +38,12 @@ object DeckActivity {
         val isDismissed: Boolean,
         val isWorking: Boolean,
         val taskState: String?,
-        /** Chat: false for a channel post stored without a thread id (it opens the channel). */
+        /** Chat: false for a saved legacy message awaiting explicit canonical thread adoption. */
         val isThread: Boolean = true,
         /** Lower-cased text searched by the Inbox search field. */
         val searchText: String,
+        /** Observed source revision for a legacy message deletion. */
+        val sourceRowVersion: Long? = null,
     ) {
         val id: String get() = "${kind.wire}:$recordId"
     }
@@ -50,13 +52,14 @@ object DeckActivity {
     data class ThreadActivity(
         val threadId: String,
         val channelId: String,
-        /** False for a channel post stored without a thread id (opens the channel instead). */
+        /** False for a saved legacy message awaiting explicit canonical thread adoption. */
         val isThread: Boolean,
         val title: String?,
         val rootBody: String?,
         val latestBody: String,
         val latestAt: String,
         val messageCount: Int,
+        val sourceRowVersion: Long? = null,
     )
 
     /** Comment activity per parent record: count and newest time (tasks: comments by others; documents: open comments). */
@@ -170,7 +173,7 @@ object DeckActivity {
             items.add(Item(Kind.CHAT, thread.threadId, thread.channelId, scope(null, thread.channelId), title, plainMentions(thread.latestBody),
                 if (thread.messageCount == 1) "1 message" else "${thread.messageCount} messages", thread.latestAt,
                 unread["thread:${thread.threadId}"] == true, dismissed["thread:${thread.threadId}"] == true, "thread:${thread.threadId}" in working, null, thread.isThread,
-                listOf(title, thread.latestBody, thread.rootBody ?: "").joinToString(" ").lowercase()))
+                listOf(title, thread.latestBody, thread.rootBody ?: "").joinToString(" ").lowercase(), thread.sourceRowVersion))
         }
         for (task in sources.tasks) {
             if (!matches(task.scopeId, task.channelId)) continue
@@ -226,7 +229,7 @@ object DeckActivity {
     fun sourceLabel(item: Item, channelLabels: Map<String, String>): String {
         val channel = item.channelId?.let { "#" + (channelLabels[it] ?: return@let UNAVAILABLE_SOURCE) }
         val kind = when (item.kind) {
-            Kind.CHAT -> if (item.isThread) "Thread" else "Channel post"
+            Kind.CHAT -> "Thread"
             Kind.TASK -> "Task · ${item.subtitle}"
             Kind.DOCUMENT -> "Document"
             Kind.FILE -> "File"

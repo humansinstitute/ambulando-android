@@ -363,8 +363,10 @@ internal class ComposeOnly(val channelId: String, val onEnqueued: (String) -> Un
                 dayStarts[post.id]?.let { DaySeparator(it.label) }
                 MessageSurface(threadId != null, message.senderNpub == c.signerNpub, Modifier.padding(start = if (threadId != null && message.senderNpub == c.signerNpub) 28.dp else 0.dp,
                     end = if (threadId != null && message.senderNpub != c.signerNpub) 20.dp else 0.dp)
-                    .then(if (message.id == hitMessageId) Modifier.background(amb.primary.copy(alpha = 0.12f)) else Modifier).testTag("chat.message.${message.id}").clickable(enabled = threadId == null && message.threadId != null, onClickLabel = "Open conversation") {
-                    message.threadId?.let { services.open(WorkRoute.Thread(w.id, channel, it)) }
+                    .then(if (message.id == hitMessageId) Modifier.background(amb.primary.copy(alpha = 0.12f)) else Modifier).testTag("chat.message.${message.id}").clickable(enabled = threadId == null && !removed, onClickLabel = "Open conversation") {
+                    val conversationId = message.threadId
+                    if (conversationId != null) services.open(WorkRoute.Thread(w.id, channel, conversationId))
+                    else model.act { model.openChannelConversation(message.id, services) }
                 }) {
                     Column {
                         MessageRowLayout(sender, studio.otherstuff.ambulando.app.ui.chat.ChatTime.label(message.createdAt), own = threadId != null && message.senderNpub == c.signerNpub, avatar = { studio.otherstuff.ambulando.app.ui.chat.ChatProfileAvatar(sender, profileScope, profiles.firstOrNull { it.npub == sender.npub }, openUrl = services.openUrl) }) {

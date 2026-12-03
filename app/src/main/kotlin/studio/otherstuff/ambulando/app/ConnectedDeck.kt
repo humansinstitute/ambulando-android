@@ -35,6 +35,8 @@ import studio.otherstuff.ambulando.core.transport.ViewStateRecord
                 }), c, w)
             }
         }
+        override suspend fun openConversation(messageId: String) { model.openChannelConversation(messageId, services) }
+        override suspend fun deleteConversation(messageId: String, observedRowVersion: Long?) { model.deleteChannelConversation(messageId, observedRowVersion) }
         override fun refreshInbox(context: WorkContext) { model.refresh() }
         override fun markRead(resources: List<ViewStateRecord>) = model.markViewed(resources)
         override fun changeInbox(state: ViewStateRecord, change: InboxChange) = model.changeInbox(state, change)

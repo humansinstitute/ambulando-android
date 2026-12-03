@@ -39,6 +39,12 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.Icon
 import studio.otherstuff.ambulando.app.ui.theme.IconButton
 import androidx.compose.material3.Text
+import kotlinx.coroutines.launch
+import androidx.compose.runtime.*
+import androidx.compose.material3.AlertDialog
+import studio.otherstuff.ambulando.app.ui.theme.TextButton
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -106,14 +112,26 @@ internal fun deckKicker(item: DeckActivity.Item, channelLabels: Map<String, Stri
     onDone: (() -> Unit)? = null,
     /** Mark unread, which also brings back a dismissed card. */
     onMarkUnread: (() -> Unit)? = null,
+    convertConversation: (suspend () -> Unit)? = null,
+    deleteConversation: (suspend () -> Unit)? = null,
     onOpen: () -> Unit,
 ) {
+    val scope = rememberCoroutineScope()
+    var busy by remember(item.id) { mutableStateOf(false) }
+    var error by remember(item.id) { mutableStateOf<String?>(null) }
+    var deleting by remember(item.id) { mutableStateOf(false) }
+    fun run(action: suspend () -> Unit) {
+        if (busy || removed) return
+        busy = true; error = null
+        scope.launch { try { action() } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { error = e.message ?: "Could not update this conversation. Try again." } finally { busy = false } }
+    }
+    val open = { if (!item.isThread && convertConversation != null) run(convertConversation) else onOpen() }
     val amb = Amb.colors
     val tint = deckKindTint(item.kind)
     val kicker = deckKicker(item, channelLabels)
     Column(Modifier.tintedDeckRow(tint, item.isUnread), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(
-            Modifier.fillMaxWidth().testTag(deckTag("item")).clickable(role = Role.Button, onClick = onOpen)
+            Modifier.fillMaxWidth().testTag(deckTag("item")).clickable(enabled = !busy && !removed, role = Role.Button, onClick = open)
                 .semantics(mergeDescendants = true) {
                     contentDescription = "$kicker: ${item.title}" + (if (item.isUnread) ", unread" else "") + (if (item.isDismissed) ", dismissed" else "")
                     customActions = listOfNotNull(
@@ -143,6 +161,8 @@ internal fun deckKicker(item: DeckActivity.Item, channelLabels: Map<String, Stri
         // Keep text full-width, with separate 48dp targets even on a narrow phone.
         Row(Modifier.fillMaxWidth().testTag(deckTag("actions")), horizontalArrangement = Arrangement.End,
             verticalAlignment = Alignment.CenterVertically) {
+            if (!item.isThread && convertConversation != null) DeckUpdateAction("Open thread", "openThread", Icons.Outlined.ChatBubbleOutline, { run(convertConversation) }.takeUnless { busy || removed })
+            if (!item.isThread && deleteConversation != null) DeckUpdateAction("Delete message", "deleteMessage", Icons.Outlined.Delete, { deleting = true }.takeUnless { busy || removed }, amb.destructive)
             if (onDone != null || onMarkUnread != null) DeckUpdateAction(
                 "Done with this update", "done.update", Icons.Outlined.CheckCircle, onDone)
             pin?.invoke()
@@ -151,7 +171,13 @@ internal fun deckKicker(item: DeckActivity.Item, channelLabels: Map<String, Stri
             if (onMarkDone != null) DeckUpdateAction("Mark task done", "done", Icons.Outlined.CheckBox, onMarkDone, amb.success)
             if (onMarkRead != null) DeckUpdateAction("Mark read", "read", Icons.Outlined.Drafts, onMarkRead, amb.info)
         }
+        if (busy) Text("Opening conversation…", fontSize = AmbType.caption, color = amb.mutedForeground)
+        error?.let { Text(it, Modifier.testTag(deckTag("conversationError")), fontSize = AmbType.caption, color = amb.destructive) }
     }
+    if (deleting && deleteConversation != null) AlertDialog(onDismissRequest = { deleting = false }, title = { Text("Delete message?") },
+        text = { Text("This removes the message for everyone in the channel.") },
+        confirmButton = { TextButton(destructive = true, onClick = { deleting = false; run(deleteConversation) }) { Text("Delete") } },
+        dismissButton = { TextButton(onClick = { deleting = false }) { Text("Cancel") } })
 }
 
 /** Same label for keyboard/accessibility and the long-press/hover tooltip. */

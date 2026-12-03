@@ -177,7 +177,9 @@ internal const val HomeLatestCount = 10
                     pin = row.pinResourceType?.let { type -> { PinButton(type, row.recordId, row.title, pins.value,
                         onSetPinned = { model.setUpdatePinned(it, type, row.recordId) }) } }, onMarkDone = null,
                     onMarkRead = state?.takeIf { row.isUnread }?.let { vs -> { model.markViewed(listOf(vs)) } },
-                    onDone = inboxActions?.done(row), onMarkUnread = inboxActions?.markUnread(row)) {
+                    onDone = inboxActions?.done(row), onMarkUnread = inboxActions?.markUnread(row),
+                    convertConversation = if (row.kind == DeckActivity.Kind.CHAT && !row.isThread) ({ model.openChannelConversation(row.recordId, services) }) else null,
+                    deleteConversation = if (row.kind == DeckActivity.Kind.CHAT && !row.isThread) ({ model.deleteChannelConversation(row.recordId, row.sourceRowVersion) }) else null) {
                     services.open(when (row.kind) {
                         DeckActivity.Kind.CHAT -> if (row.isThread) WorkRoute.Thread(w.id, row.channelId, row.recordId) else WorkRoute.Channel(w.id, row.channelId ?: row.recordId)
                         DeckActivity.Kind.TASK -> WorkRoute.Task(w.id, row.recordId)

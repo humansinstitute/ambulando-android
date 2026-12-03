@@ -177,6 +177,8 @@ import studio.otherstuff.ambulando.core.store.LocalStore
                 onMarkRead = state?.takeIf { row.isUnread }?.let { vs -> { intents.markRead(listOf(vs)) } },
                 onDone = if (actionable) inboxActions.done(row) else null,
                 onMarkUnread = if (actionable) inboxActions.markUnread(row) else null,
+                convertConversation = if (row.kind == DeckActivity.Kind.CHAT && !row.isThread) ({ intents.openConversation(row.recordId) }) else null,
+                deleteConversation = if (row.kind == DeckActivity.Kind.CHAT && !row.isThread) ({ intents.deleteConversation(row.recordId, row.sourceRowVersion) }) else null,
             ) {
                 val w = screen.workspaceId
                 services.open(when (row.kind) {

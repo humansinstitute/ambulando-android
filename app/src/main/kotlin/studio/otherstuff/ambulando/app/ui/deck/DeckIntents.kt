@@ -8,6 +8,11 @@ import studio.otherstuff.ambulando.core.transport.ViewStateRecord
  * integrator implements it on the sync engine and durable write queue.
  */
 interface DeckIntents : PinIntents {
+    /** Explicitly adopts one saved legacy message; server routing is authoritative. */
+    suspend fun openConversation(messageId: String) { error("Conversation conversion unavailable") }
+    /** Normal revision-checked soft delete, offered with confirmation by the row. */
+    suspend fun deleteConversation(messageId: String, observedRowVersion: Long?) { error("Message deletion unavailable") }
+
     /** Opens the viewer's personal Goals from Home. */
     fun openGoals() {}
 

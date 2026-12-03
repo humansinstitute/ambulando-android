@@ -690,26 +690,36 @@ suspend fun StoreReader.deckThreads(workspaceId: String, channelIds: List<String
     val filter = channelIds?.let { "AND m.channel_id IN (${marks(it.size)})" } ?: ""
     // Newest conversations first (one grouped scan), then the titles and bodies for only those rows.
     query(
-        """WITH latest AS (
-             SELECT COALESCE(m.thread_id, m.id) AS tid, MIN(m.channel_id) AS channel, MAX(m.created_at) AS at, COUNT(*) AS n,
-                    MAX(m.thread_id IS NOT NULL) AS threaded
-             FROM messages m
-             WHERE m.workspace_id = ?1 AND m.deleted = 0 $filter
-             GROUP BY tid ORDER BY at DESC, tid LIMIT ?${2 + (channelIds?.size ?: 0)})
+        """WITH sources AS (
+             SELECT channel_id, source_message_id, MIN(id) AS thread_id FROM threads
+             WHERE workspace_id = ?1 AND source_message_id IS NOT NULL
+             GROUP BY channel_id, source_message_id HAVING COUNT(*) = 1),
+           routed AS (
+             SELECT m.id, m.channel_id, m.thread_source_id, m.body, m.created_at, m.row_version,
+                    COALESCE(m.thread_id, sources.thread_id) AS canonical_thread
+             FROM messages m LEFT JOIN sources ON sources.channel_id = m.channel_id AND sources.source_message_id = m.id
+             WHERE m.workspace_id = ?1 AND m.deleted = 0 AND m.access_removed = 0 $filter),
+           ranked AS (
+             SELECT r.*, COALESCE(r.canonical_thread, r.id) AS tid, t.source_message_id AS canonical_source,
+                    ROW_NUMBER() OVER (PARTITION BY COALESCE(r.canonical_thread, r.id) ORDER BY r.created_at DESC, r.id DESC) AS newest
+             FROM routed r LEFT JOIN threads t ON t.workspace_id = ?1 AND t.id = r.canonical_thread),
+           latest AS (
+             SELECT tid, MIN(channel_id) AS channel, MAX(created_at) AS at, COUNT(*) AS n,
+                    MAX(canonical_thread IS NOT NULL) AS threaded,
+                    MAX(CASE WHEN thread_source_id = id OR canonical_source = id THEN body END) AS root_body,
+                    MAX(CASE WHEN newest = 1 THEN body END) AS latest_body,
+                    MAX(CASE WHEN canonical_thread IS NULL THEN row_version END) AS source_revision
+             FROM ranked GROUP BY tid ORDER BY at DESC, tid LIMIT ?${2 + (channelIds?.size ?: 0)})
            SELECT latest.tid, latest.channel, latest.at, latest.n, latest.threaded,
-             (SELECT t.title FROM threads t WHERE t.workspace_id = ?1 AND t.id = latest.tid AND t.deleted = 0),
-             (SELECT r.body FROM messages r WHERE r.workspace_id = ?1 AND r.thread_id = latest.tid AND r.thread_source_id = r.id AND r.deleted = 0 LIMIT 1),
-             CASE WHEN latest.threaded THEN
-               (SELECT l.body FROM messages l WHERE l.workspace_id = ?1 AND l.thread_id = latest.tid AND l.deleted = 0 ORDER BY l.created_at DESC, l.id DESC LIMIT 1)
-             ELSE (SELECT l.body FROM messages l WHERE l.workspace_id = ?1 AND l.id = latest.tid) END
-           FROM latest
-           WHERE NOT EXISTS (SELECT 1 FROM threads x WHERE x.workspace_id = ?1 AND x.id = latest.tid AND (x.deleted = 1 OR x.archived = 1))
+                  t.title, latest.root_body, latest.latest_body, latest.source_revision
+           FROM latest LEFT JOIN threads t ON t.workspace_id = ?1 AND t.id = latest.tid
+           WHERE t.id IS NULL OR (t.deleted = 0 AND t.archived = 0 AND t.access_removed = 0)
            ORDER BY latest.at DESC, latest.tid""",
         workspaceId, *(channelIds ?: emptyList()).toTypedArray(), limit,
     ) {
         DeckActivity.ThreadActivity(
             threadId = it.text(0)!!, channelId = it.text(1)!!, isThread = it.bool(4), title = it.text(5), rootBody = it.text(6),
-            latestBody = it.text(7) ?: "", latestAt = it.text(2) ?: "", messageCount = it.int(3),
+            latestBody = it.text(7) ?: "", latestAt = it.text(2) ?: "", messageCount = it.int(3), sourceRowVersion = if (it.isNull(8)) null else it.long(8),
         )
     }
 }
