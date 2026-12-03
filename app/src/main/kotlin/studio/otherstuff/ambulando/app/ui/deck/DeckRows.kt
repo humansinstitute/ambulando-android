@@ -24,13 +24,13 @@ import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Checklist
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Drafts
-import androidx.compose.material.icons.outlined.MoreHoriz
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.MarkEmailUnread
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.PlainTooltip
+import androidx.compose.material3.TooltipBox
+import androidx.compose.material3.TooltipDefaults
+import androidx.compose.material3.rememberTooltipState
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
 import studio.otherstuff.ambulando.core.store.InboxChange
@@ -102,9 +102,9 @@ internal fun deckKicker(item: DeckActivity.Item, channelLabels: Map<String, Stri
     val amb = Amb.colors
     val tint = deckKindTint(item.kind)
     val kicker = deckKicker(item, channelLabels)
-    Row(Modifier.tintedDeckRow(tint, item.isUnread), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(Modifier.tintedDeckRow(tint, item.isUnread), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(
-            Modifier.weight(1f).testTag(deckTag("item")).clickable(role = Role.Button, onClick = onOpen)
+            Modifier.fillMaxWidth().testTag(deckTag("item")).clickable(role = Role.Button, onClick = onOpen)
                 .semantics(mergeDescendants = true) {
                     contentDescription = "$kicker: ${item.title}" + (if (item.isUnread) ", unread" else "") + (if (item.isDismissed) ", dismissed" else "")
                     customActions = listOfNotNull(
@@ -131,26 +131,32 @@ internal fun deckKicker(item: DeckActivity.Item, channelLabels: Map<String, Stri
                 if (removed) AccessRemovedNote()
             }
         }
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        // Keep text full-width, with separate 48dp targets even on a narrow phone.
+        Row(Modifier.fillMaxWidth().testTag(deckTag("actions")), horizontalArrangement = Arrangement.End,
+            verticalAlignment = Alignment.CenterVertically) {
+            if (onDone != null || onMarkUnread != null) DeckUpdateAction(
+                "Done with this update", "done.update", Icons.Outlined.CheckCircle, onDone)
             pin?.invoke()
-            if (onMarkDone != null) IconButton(onClick = onMarkDone, modifier = Modifier.size(Amb.touchTarget).testTag(deckTag("done"))) {
-                Icon(Icons.Outlined.CheckBox, "Mark task done", Modifier.size(20.dp), tint = amb.success)
-            }
-            if (onMarkRead != null) IconButton(onClick = onMarkRead, modifier = Modifier.size(Amb.touchTarget).testTag(deckTag("read"))) {
-                Icon(Icons.Outlined.Drafts, "Mark read", Modifier.size(20.dp), tint = amb.info)
-            }
-            if (onDone != null || onMarkUnread != null) {
-                var menu by remember { mutableStateOf(false) }
-                Box {
-                    IconButton(onClick = { menu = true }, modifier = Modifier.size(Amb.touchTarget).testTag(deckTag("more"))) {
-                        Icon(Icons.Outlined.MoreHoriz, "Update actions", Modifier.size(20.dp), tint = amb.mutedForeground)
-                    }
-                    DropdownMenu(menu, { menu = false }) {
-                        if (onDone != null) DropdownMenuItem({ Text("Done with this update") }, onClick = { menu = false; onDone() }, modifier = Modifier.testTag(deckTag("done.update")))
-                        if (onMarkUnread != null) DropdownMenuItem({ Text("Mark unread") }, onClick = { menu = false; onMarkUnread() }, modifier = Modifier.testTag(deckTag("markUnread")))
-                    }
-                }
-            }
+            if (onDone != null || onMarkUnread != null) DeckUpdateAction(
+                "Mark unread", "markUnread", Icons.Outlined.MarkEmailUnread, onMarkUnread)
+            if (onMarkDone != null) DeckUpdateAction("Mark task done", "done", Icons.Outlined.CheckBox, onMarkDone, amb.success)
+            if (onMarkRead != null) DeckUpdateAction("Mark read", "read", Icons.Outlined.Drafts, onMarkRead, amb.info)
+        }
+    }
+}
+
+/** Same label for keyboard/accessibility and the long-press/hover tooltip. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable internal fun DeckActionTooltip(label: String, content: @Composable () -> Unit) {
+    TooltipBox(positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
+        tooltip = { PlainTooltip { Text(label) } }, state = rememberTooltipState(), content = content)
+}
+
+@Composable private fun DeckUpdateAction(label: String, tag: String, icon: ImageVector, action: (() -> Unit)?, tint: Color? = null) {
+    DeckActionTooltip(label) {
+        IconButton(onClick = { action?.invoke() }, enabled = action != null,
+            modifier = Modifier.size(Amb.touchTarget).testTag(deckTag(tag))) {
+            Icon(icon, label, Modifier.size(20.dp), tint = tint ?: androidx.compose.material3.LocalContentColor.current)
         }
     }
 }

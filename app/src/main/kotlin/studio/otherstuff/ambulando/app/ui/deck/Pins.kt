@@ -127,11 +127,14 @@ val LocalPinIntents = compositionLocalOf<PinIntents?> { null }
 fun PinButton(type: PinRecord.ResourceType, id: String, title: String, pins: PinsSnapshot, onSetPinned: (Boolean) -> Unit, modifier: Modifier = Modifier) {
     val pinned = pins.isPinned(type, id)
     val amb = Amb.colors
-    IconButton(
-        onClick = { onSetPinned(!pinned) },
-        modifier = modifier.size(32.dp).semantics { contentDescription = if (pinned) "Unpin $title" else "Pin $title" }.testTag("deck.pin"),
-    ) {
-        Icon(if (pinned) Icons.Filled.PushPin else Icons.Outlined.PushPin, contentDescription = null, tint = if (pinned) amb.primary else amb.mutedForeground)
+    val label = if (pinned) "Unpin $title" else "Pin $title"
+    DeckActionTooltip(label) {
+        IconButton(
+            onClick = { onSetPinned(!pinned) },
+            modifier = modifier.size(Amb.touchTarget).semantics { contentDescription = label }.testTag("deck.pin"),
+        ) {
+            Icon(if (pinned) Icons.Filled.PushPin else Icons.Outlined.PushPin, contentDescription = null, tint = if (pinned) amb.primary else amb.mutedForeground)
+        }
     }
 }
 

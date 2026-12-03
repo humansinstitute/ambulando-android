@@ -1,3 +1,8 @@
+## 0.9.100 (128)
+
+- Done, Pin and Mark unread are directly available in a horizontal row on Home and Deck update cards. Unavailable actions stay disabled.
+- Controls keep full touch targets, accessible labels and tooltips, with the card text above the actions for narrow screens.
+
 ## 0.9.99 (127)
 
 - Updates for files can now be marked read, dismissed with Done, restored with Undo and marked unread, like tasks, conversations and documents, on NStack.

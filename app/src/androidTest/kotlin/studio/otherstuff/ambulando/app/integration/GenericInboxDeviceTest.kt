@@ -86,15 +86,14 @@ class GenericInboxDeviceTest {
                 compose.onNodeWithTag("deck.inbox.search").performTextReplacement(title)
                 waitCount("deck.inbox.item", 1)
                 fun token(n: Int) = waitFor { fixture.state(taskId)["inbox_version"] == JsonPrimitive(n) }
-                fun menu(action: String) {
-                    compose.onNodeWithTag("deck.inbox.more").performClick()
+                fun action(action: String) {
                     compose.onNodeWithTag("deck.inbox.$action").performClick()
                 }
-                menu("done.update"); waitCount("deck.inbox.item", 0); token(1)
+                action("done.update"); waitCount("deck.inbox.item", 0); token(1)
                 compose.onNodeWithTag("deck.inbox.undo").performClick(); waitCount("deck.inbox.item", 1); token(2)
-                menu("done.update"); waitCount("deck.inbox.item", 0); token(3)
+                action("done.update"); waitCount("deck.inbox.item", 0); token(3)
                 compose.onNodeWithTag("deck.inbox.dismissedToggle").performClick(); waitCount("deck.inbox.item", 1)
-                menu("markUnread"); token(4); waitCount("deck.inbox.dismissedToggle", 0)
+                action("markUnread"); token(4); waitCount("deck.inbox.dismissedToggle", 0)
                 assertNotEquals(JsonNull, fixture.state(taskId)["inbox_unread_activity_version"])
                 shoot("deck-marked-unread")
                 compose.runOnIdle { model.refresh(force = true); model.section = AppSection.HOME }
@@ -102,8 +101,6 @@ class GenericInboxDeviceTest {
                 compose.onNodeWithTag("home.goals").performScrollToNode(hasText(title))
                 waitFor { compose.onAllNodes(hasText(title)).fetchSemanticsNodes().isNotEmpty() }
                 shoot("home-marked-unread")
-                val homeMore = hasTestTag("home.latest.more") and hasAnyAncestor(hasTestTag("home.latest.row") and hasAnyDescendant(hasText(title)))
-                compose.onNode(homeMore, useUnmergedTree = true).performClick()
                 compose.onNodeWithTag("home.latest.done.update").performClick(); token(5)
                 compose.onNodeWithTag("home.goals").performScrollToNode(hasTestTag("home.latest.undo"))
                 compose.onNodeWithTag("home.latest.undo").performClick(); token(6)
@@ -115,7 +112,7 @@ class GenericInboxDeviceTest {
                 assertEquals(JsonNull, fixture.state(taskId)["inbox_unread_activity_version"])
                 compose.runOnIdle { model.section = AppSection.DECK }
                 waitCount("deck.inbox.item", 1)
-                menu("done.update"); token(8)
+                action("done.update"); token(8)
                 // The earlier explicit "show dismissed" preference is retained when its toggle temporarily disappears.
                 compose.onNodeWithTag("deck.inbox.dismissedToggle").performClick()
                 waitCount("deck.inbox.item", 0)

@@ -111,20 +111,19 @@ class DeckInboxDismissalTest {
     @Test fun activityShowsFullHistoryWithNoDoneControls() {
         show(history = true)
         waitFor("Fresh task"); waitFor("Stale task")
-        compose.onAllNodesWithTag("deck.inbox.more").assertCountEquals(0)
+        compose.onAllNodesWithTag("deck.inbox.done.update").assertCountEquals(0)
+        compose.onAllNodesWithTag("deck.inbox.markUnread").assertCountEquals(0)
     }
 
     @Test fun doneHidesTheCardAndTheDismissedViewMarkUnreadBringsItBack() {
         show()
         waitFor("Fresh task")
-        compose.onNodeWithTag("deck.inbox.more").performClick()
         compose.onNodeWithTag("deck.inbox.done.update").performClick()
         waitFor("Fresh task", present = false)
         assertEquals(listOf<InboxChange>(InboxChange.Dismiss(3)), changes)
         waitForTag("deck.inbox.undoBar"); waitForTag("deck.inbox.dismissedToggle")
         compose.onNodeWithText("Dismissed (1)").performClick()
         waitFor("Fresh task")
-        compose.onNodeWithTag("deck.inbox.more").performClick()
         compose.onNodeWithTag("deck.inbox.markUnread").performClick()
         assertEquals(InboxChange.MarkUnread, changes.last())
         waitForTag("deck.inbox.dismissedToggle", present = false)
@@ -136,7 +135,6 @@ class DeckInboxDismissalTest {
     @Test fun undoRestoresWithoutChangingReadState() {
         show()
         waitFor("Fresh task")
-        compose.onNodeWithTag("deck.inbox.more").performClick()
         compose.onNodeWithTag("deck.inbox.done.update").performClick()
         waitForTag("deck.inbox.undo")
         compose.onNodeWithTag("deck.inbox.undo").performClick()
@@ -148,7 +146,6 @@ class DeckInboxDismissalTest {
     @Test fun newActivityAfterADismissalBringsTheCardBack() {
         show()
         waitFor("Fresh task")
-        compose.onNodeWithTag("deck.inbox.more").performClick()
         compose.onNodeWithTag("deck.inbox.done.update").performClick()
         waitFor("Fresh task", present = false)
         runBlocking {
@@ -162,7 +159,8 @@ class DeckInboxDismissalTest {
     @Test fun aTowerWithoutInboxStateOffersNoDoneOrMarkUnread() {
         show(inbox = false)
         waitFor("Fresh task")
-        compose.onAllNodesWithTag("deck.inbox.more").assertCountEquals(0)
+        compose.onAllNodesWithTag("deck.inbox.done.update").assertCountEquals(0)
+        compose.onAllNodesWithTag("deck.inbox.markUnread").assertCountEquals(0)
         assertFalse(changes.isNotEmpty())
     }
 

@@ -66,17 +66,16 @@ class GenericFileInboxDeviceTest {
                 waitCount("deck.inbox.item", 1)
                 fun rowVersion() = sources.work.files().single { it.string("id") == fileId }["row_version"]!!.jsonPrimitive.content
                 fun dismissedThrough() = fixture.fileState(fileId)["inbox_dismissed_activity_version"]
-                fun menu(action: String) {
-                    compose.onNodeWithTag("deck.inbox.more").performClick()
+                fun action(action: String) {
                     compose.onNodeWithTag("deck.inbox.$action").performClick()
                 }
                 val shown = runBlocking { model.store.reader.viewState(SampleIds.STUDIO, ViewStateRecord.ResourceType.FILE, fileId) }!!
                 assertEquals(rowVersion().toLong(), shown.activityVersion)
-                menu("done.update"); waitCount("deck.inbox.item", 0)
+                action("done.update"); waitCount("deck.inbox.item", 0)
                 waitFor { dismissedThrough() == JsonPrimitive(rowVersion()) }
                 compose.onNodeWithTag("deck.inbox.undo").performClick(); waitCount("deck.inbox.item", 1)
                 waitFor { dismissedThrough() == JsonNull }
-                menu("done.update"); waitCount("deck.inbox.item", 0)
+                action("done.update"); waitCount("deck.inbox.item", 0)
                 waitFor { dismissedThrough() == JsonPrimitive(rowVersion()) }
                 val first = rowVersion()
                 // A new revision (the file record's row_version moves) resurfaces the dismissed card; the old cursor stays as written.
@@ -85,10 +84,10 @@ class GenericFileInboxDeviceTest {
                 compose.runOnIdle { model.refresh(force = true) }
                 waitCount("deck.inbox.item", 1)
                 assertEquals(JsonPrimitive(first), dismissedThrough())
-                menu("done.update"); waitCount("deck.inbox.item", 0)
+                action("done.update"); waitCount("deck.inbox.item", 0)
                 waitFor { dismissedThrough() == JsonPrimitive(rowVersion()) }
                 compose.onNodeWithTag("deck.inbox.dismissedToggle").performClick(); waitCount("deck.inbox.item", 1)
-                menu("markUnread")
+                action("markUnread")
                 waitFor { fixture.fileState(fileId)["inbox_unread_activity_version"] == JsonPrimitive(rowVersion()) }
                 assertTrue("No typed inbox/read write may be sent", fixture.typedWrites.isEmpty())
                 assertTrue(fixture.signatureFailures.isEmpty())

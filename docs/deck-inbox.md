@@ -4,6 +4,8 @@ Deck's Inbox and Home's Latest updates use the same cards (`DeckInbox.load`, `De
 
 ## Personal controls
 
+Home and Deck update cards show Done, Pin and Mark unread directly, in that order, in a horizontal row below the full-width text. Inbox actions appear only on supported cards; an inapplicable action stays visible but disabled (for example Mark unread on an already unread card, or Done on a dismissed card). Each has a 48dp target and an accessible label with a hover/long-press tooltip. Existing task completion and Mark read actions remain separate.
+
 Done dismisses the viewer's card through the activity version they saw. It never completes, archives or deletes the source, advances the read cursor, or changes another actor's state. Undo restores dismissal; Mark unread stores an explicit override and restores the card. An actual view advances the watermark and clears a covered override, including when the watermark is unchanged. A nonnull override remains unread even after an older client advances the watermark. Dismissal survives viewing and newer source activity resurfaces the card.
 
 Home and Deck read the same materialized state. Optimistic changes appear immediately, are confirmed through the existing durable write queue, and produce no version bump for a no-op. The six-second Undo is offered only while its card remains dismissed.

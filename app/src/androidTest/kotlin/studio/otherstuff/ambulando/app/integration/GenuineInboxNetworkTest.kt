@@ -157,7 +157,6 @@ class GenuineInboxNetworkTest {
                     network.allowPrivateWrites = true
                     network.loseOneReply = args.getString("inboxPhase") == "queued"
                     fun action(tag: String) {
-                        compose.onNodeWithTag("deck.inbox.more").performClick()
                         compose.onNodeWithTag("deck.inbox.$tag").performClick()
                     }
                     action("done.update")
