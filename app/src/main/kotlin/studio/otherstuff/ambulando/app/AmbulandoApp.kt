@@ -243,9 +243,7 @@ import studio.otherstuff.ambulando.core.docs.DocumentRender
             AlertDialog(onDismissRequest = { person = null }, title = { Text(people?.name(npub) ?: "Workspace member") }, text = { Column { people?.person(npub)?.let { PersonAvatar(it) }; Text(npub) } }, confirmButton = { TextButton(onClick = { person = null }) { Text("Done") } })
         }
         val labels = model.channels.associate { row -> row.id to studio.otherstuff.ambulando.core.context.SidebarNavigation.label(studio.otherstuff.ambulando.core.context.NavChannel(row.id, row.scopeId, row.name, row.kind, row.position, row.raw), c.signerNpub, people?.names ?: emptyMap()) }
-        val groups = model.scopes.map { scope -> studio.otherstuff.ambulando.core.context.SidebarGroup(
-            studio.otherstuff.ambulando.core.context.NavScope(scope.id, scope.name, scope.kind),
-            model.channels.filter { it.scopeId == scope.id }.map { studio.otherstuff.ambulando.core.context.NavChannel(it.id, it.scopeId, it.name, it.kind) }, studio.otherstuff.ambulando.core.context.SidebarNavigation.isDirectMessageScope(studio.otherstuff.ambulando.core.context.NavScope(scope.id, scope.name, scope.kind))) }
+        val groups = model.activeEntry?.nav?.groups ?: emptyList()
         fun choose(scopeId: String?, channelId: String?) { if (!model.viewLocked) { stacks.resetContextBound(); model.section = AppSection.DECK; model.selectContext(scopeId, channelId) }; sidebar = false }
         // Home is its own surface (goals, briefing, latest chats) showing everything, as the unfiltered Deck did; Deck stays one tap away.
         fun goHome() { if (!model.viewLocked) { stacks.popToRoot(AppSection.HOME); stacks.resetContextBound(); model.section = AppSection.HOME; model.selectContext(null, null); model.refresh() }; sidebar = false }
@@ -355,7 +353,9 @@ import studio.otherstuff.ambulando.core.docs.DocumentRender
                     is WorkRoute.Loops -> "loops"
                     is WorkRoute.Reminders -> "reminders"
                     else -> if (model.section == AppSection.HOME && model.context.isHome) "home" else if (model.section == AppSection.TASKS && model.context.channelId?.let { id -> model.channels.firstOrNull { it.id == id }?.let { studio.otherstuff.ambulando.core.transport.Reminders.isSelf(it, w?.id ?: "", c.signerNpub) } } == true) "reminders" else ""
-                }), object : SidebarActions {
+                }, boundaryId = model.activeBoundaryId,
+                conversationActivity = model.activeEntry?.nav?.conversationActivity ?: emptyMap(),
+                now = { if (model.environment.isSample) studio.otherstuff.ambulando.core.sample.SampleClock.NOW_MILLIS else System.currentTimeMillis() }), object : SidebarActions {
                 override fun destination(workspaceId: String?, name: String) {
                     if (model.viewLocked) return
                     val entry = model.entries.firstOrNull { it.id == workspaceId } ?: model.activeEntry ?: return
@@ -367,16 +367,36 @@ import studio.otherstuff.ambulando.core.docs.DocumentRender
                 }
                 override fun reminders() { destinationHere("reminders") }
                 override fun openChiefOfStaffDm() {
+                    if (model.viewLocked) return
                     val entry = model.activeEntry ?: return
                     model.act {
                         val dm = model.openChiefOfStaffDirectMessage(entry)
                         stacks.resetContextBound()
                         model.selectContext(dm.scopeId, dm.id)
                         model.section = AppSection.CHAT
+                        stacks.popToRoot(AppSection.CHAT)
+                        stacks.push(AppSection.CHAT, WorkRoute.Channel(entry.workspace.id, dm.id))
                         sidebar = false
                     }
                 }
+                override fun openNoteToSelf() {
+                    if (model.viewLocked) return
+                    val entry = model.activeEntry ?: return
+                    if (!model.selfNoteMutex.tryLock()) return
+                    model.act {
+                        try {
+                            val result = model.openPersonalConversation(entry)
+                            stacks.resetContextBound()
+                            model.selectContext(result.scope.id, result.channel.id)
+                            model.section = AppSection.CHAT
+                            stacks.popToRoot(AppSection.CHAT)
+                            stacks.push(AppSection.CHAT, WorkRoute.Channel(entry.workspace.id, result.channel.id))
+                            sidebar = false
+                        } finally { model.selfNoteMutex.unlock() }
+                    }
+                }
                 override fun openChiefOfStaffTopics() {
+                    if (model.viewLocked) return
                     val ws = w ?: return
                     sidebar = false
                     services.open(WorkRoute.ChiefOfStaff(ws.id))

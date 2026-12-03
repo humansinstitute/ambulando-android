@@ -53,3 +53,28 @@ internal suspend fun AppModel.saveChatReminder(entry: WorkspaceEntry, source: Me
     store.writer.upsertTasks(w.id, listOf(task))
     return task
 }
+
+/** The sidebar action owns no new data format; it opens the existing singleton-viewer DM contract. */
+internal suspend fun AppModel.openPersonalConversation(entry: WorkspaceEntry): SelfConversation {
+    val epoch = wikiContextEpoch
+    fun current() {
+        check(activeEntry === entry && wikiContextEpoch == epoch && entry.enabled && !entry.workspace.accessRemoved && !viewLocked &&
+            identityState is IdentityState.Unlocked && identityState?.npub == entry.connection.signerNpub) {
+            "Return to the original unlocked account and workspace to open Note to self."
+        }
+    }
+    current()
+    val runtime = requireNotNull(entry.runtime)
+    val key = "note-self-create.v1:${entry.connection.id}:${entry.workspace.id}"
+    val result = towerAPI(entry.connection).openSelfConversation(entry.workspace.id, entry.workspace.appNpub, entry.connection.signerNpub,
+        object : SelfNoteJournal {
+            override suspend fun uncertain() = runtime.store.reader.state(key) != null
+            override suspend fun setUncertain(value: Boolean) { runtime.store.writer.setState(key, if (value) "uncertain" else null) }
+        }, ::current)
+    current()
+    runtime.store.writer.upsertScopes(entry.workspace.id, listOf(result.scope), complete = false)
+    current()
+    runtime.store.writer.upsertChannels(entry.workspace.id, result.scope.id, listOf(result.channel), complete = false)
+    current()
+    return result
+}

@@ -599,3 +599,18 @@ suspend fun StoreReader.threadMessageWindowOffset(workspaceId: String, threadId:
         message.createdAt, message.createdAt, messageId) ?: 0
     (newer.toInt() - 20).coerceAtLeast(0)
 }
+
+/** Conversation activity only, over authorized retained messages. No last-opened or metadata-update fallback.
+ * This is a local projection of synced records, not a claim that every remote conversation has been loaded.
+ */
+suspend fun StoreReader.channelConversationActivity(workspaceId: String): Map<String, Long> = read {
+    query("""SELECT m.channel_id, MAX(CAST(ROUND(unixepoch(m.created_at, 'subsec') * 1000) AS INTEGER)) FROM messages m
+        JOIN channels c ON c.workspace_id = m.workspace_id AND c.id = m.channel_id
+        JOIN scopes s ON s.workspace_id = c.workspace_id AND s.id = c.scope_id
+        LEFT JOIN threads t ON t.workspace_id = m.workspace_id AND t.id = m.thread_id
+        WHERE m.workspace_id = ? AND m.deleted = 0 AND m.access_removed = 0
+          AND c.access_removed = 0 AND s.access_removed = 0
+          AND coalesce(t.deleted,0) = 0 AND coalesce(t.access_removed,0) = 0
+          AND NOT EXISTS (SELECT 1 FROM workspaces w WHERE w.workspace_id = m.workspace_id AND w.access_removed = 1)
+        GROUP BY m.channel_id""", workspaceId) { if (it.isNull(1)) null else it.text(0)!! to it.long(1) }.filterNotNull().toMap()
+}

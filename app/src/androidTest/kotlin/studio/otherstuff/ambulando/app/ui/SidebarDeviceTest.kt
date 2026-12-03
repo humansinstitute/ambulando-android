@@ -1,0 +1,121 @@
+package studio.otherstuff.ambulando.app.ui
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createComposeRule
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import studio.otherstuff.ambulando.app.ui.shell.*
+import studio.otherstuff.ambulando.app.ui.theme.AmbulandoTheme
+import studio.otherstuff.ambulando.core.context.*
+
+@RunWith(AndroidJUnit4::class)
+class SidebarDeviceTest {
+    @get:Rule val compose = createComposeRule()
+    private val scopes = (0 until 25).map { n -> SidebarGroup(NavScope("s$n", "Scope $n"), listOf(NavChannel("c$n", "s$n", "Channel $n")), false) }
+    private val dms = SidebarGroup(NavScope("d", "DMs", "dm"), (0 until 30).map { NavChannel("dm$it", "d", "Person $it", "dm") }, true)
+    private lateinit var inputMode: androidx.compose.ui.input.InputModeManager
+    private val events = mutableListOf<String>()
+    private val state = mutableStateOf(SidebarState("Studio", "w", listOf("w" to "Studio"), true,
+        scopes + dms, setOf("c1", "dm0"), scopes.map { it.id }.toSet(), WorkContext.HOME, emptyMap(), emptySet(), NavigationLoadState.Ready(null), false,
+        chiefOfStaffLabel = "Rick", boundaryId = "account:workspace1", conversationActivity = mapOf("dm0" to 1_000L), now = { 2_000L }))
+    private val actions = object : SidebarActions {
+        override fun chooseHome() {}
+        override fun chooseScope(scopeId: String) { events += "scope:$scopeId" }
+        override fun chooseChannel(scopeId: String, channelId: String) { events += "channel:$channelId" }
+        override fun toggleCollapsed(scopeId: String) {
+            val s = state.value
+            state.value = s.copy(collapsed = SidebarNavigation.collapsedScopes(s.groups, scopeId.takeIf { it in s.collapsed }))
+        }
+        override fun openChiefOfStaffDm() { events += "chief" }
+        override fun openNoteToSelf() { events += "self" }
+        override fun openChiefOfStaffTopics() { events += "topics" }
+        override fun newChannel(scope: NavScope) {}
+        override fun channelSettings(channel: NavChannel) {}
+        override fun manageScopes() {}
+        override fun selectWorkspace(workspaceId: String) {}
+        override fun retry() {}
+        override fun close() {}
+    }
+    private fun show(height: Int = 760, fontScale: Float = 1f) = compose.setContent {
+        val density = LocalDensity.current
+        inputMode = androidx.compose.ui.platform.LocalInputModeManager.current
+        CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale)) {
+            AmbulandoTheme { Box(Modifier.width(320.dp).height(height.dp)) { SidebarContent(state.value, actions) } }
+        }
+    }
+    private fun scrollTo(tag: String) = compose.onNodeWithTag("sidebar.scroll").performScrollToNode(hasTestTag(tag))
+
+    @Test fun scrollingLeavesEveryShortcutAndSoloFixedAndRoutesIndependentRows() {
+        show()
+        val before = compose.onNodeWithTag("sidebar.fixed").fetchSemanticsNode().boundsInRoot
+        scrollTo("sidebar.dmDirectory")
+        compose.onNodeWithTag("sidebar.dmDirectory").performClick()
+        scrollTo("sidebar.dm.Person 29")
+        assertEquals(before, compose.onNodeWithTag("sidebar.fixed").fetchSemanticsNode().boundsInRoot)
+        for (tag in listOf("home", "goals", "reminders", "loops", "chiefOfStaff.dm", "noteToSelf", "chiefOfStaff.topics")) compose.onNodeWithTag("sidebar.$tag").assertIsDisplayed()
+        compose.onNodeWithTag("sidebar.chiefOfStaff.dm").performClick()
+        compose.onNodeWithTag("sidebar.noteToSelf").performClick()
+        compose.onNodeWithTag("sidebar.chiefOfStaff.topics").performClick()
+        assertEquals(listOf("chief", "self", "topics"), events)
+    }
+    @Test fun accordionCanCloseAndNeverClosesDmDirectoryAndBoundaryResetsIt() {
+        show()
+        compose.onNodeWithTag("sidebar.channel.Channel 0").assertDoesNotExist()
+        scrollTo("sidebar.dmDirectory"); compose.onNodeWithTag("sidebar.dmDirectory").performClick()
+        scrollTo("sidebar.collapse.Scope 0"); compose.onNodeWithTag("sidebar.collapse.Scope 0").performClick()
+        scrollTo("sidebar.channel.Channel 0"); compose.onNodeWithTag("sidebar.channel.Channel 0").assertIsDisplayed()
+        scrollTo("sidebar.collapse.Scope 1"); compose.onNodeWithTag("sidebar.collapse.Scope 1").performClick()
+        compose.onNodeWithTag("sidebar.channel.Channel 0").assertDoesNotExist()
+        scrollTo("sidebar.channel.Channel 1"); compose.onNodeWithTag("sidebar.channel.Channel 1").assertIsDisplayed()
+        scrollTo("sidebar.collapse.Scope 1"); compose.onNodeWithTag("sidebar.collapse.Scope 1").performClick()
+        compose.onNodeWithTag("sidebar.channel.Channel 1").assertDoesNotExist()
+        scrollTo("sidebar.dm.Person 29"); compose.onNodeWithTag("sidebar.dm.Person 29").assertIsDisplayed()
+        compose.runOnIdle { state.value = state.value.copy(boundaryId = "account:workspace2", groups = emptyList(), unread = emptySet(), conversationActivity = emptyMap(), chiefOfStaffLabel = null) }
+        scrollTo("sidebar.dmDirectory")
+        compose.onNodeWithContentDescription("Expand all direct messages").assertExists()
+        compose.onNodeWithTag("sidebar.recent.Person 0").assertDoesNotExist()
+        compose.onNodeWithTag("sidebar.chiefOfStaff.dm").assertIsNotEnabled()
+    }
+    @Test fun shortNarrowLargeTextRetainsFixedControlsAndScrollableDirectoryWith48dpTargets() {
+        show(height = 480, fontScale = 2f)
+        for (tag in listOf("home", "goals", "reminders", "loops", "chiefOfStaff.dm", "noteToSelf", "chiefOfStaff.topics")) {
+            val node = compose.onNodeWithTag("sidebar.$tag").assertIsDisplayed().fetchSemanticsNode()
+            assertTrue(node.boundsInRoot.height / compose.density.density >= 48f)
+        }
+        saveScreenshot("short-large-text")
+        val scroll = compose.onNodeWithTag("sidebar.scroll").fetchSemanticsNode().boundsInRoot
+        assertTrue("directory has a usable viewport: $scroll", scroll.height / compose.density.density >= 48f)
+        scrollTo("sidebar.dmDirectory"); compose.onNodeWithTag("sidebar.dmDirectory").assertIsDisplayed()
+    }
+    private fun saveScreenshot(name: String) {
+        val context = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
+        val image = compose.onRoot().captureToImage()
+        val bitmap = image.asAndroidBitmap()
+        java.io.File(context.getExternalFilesDir(null), "sidebar-$name.png").outputStream().use {
+            bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+        }
+    }
+    @Test fun shortcutsSupportKeyboardActivationAndFullAccessibleLabels() {
+        show()
+        compose.runOnIdle { inputMode.requestInputMode(androidx.compose.ui.input.InputMode.Keyboard) }
+        compose.waitForIdle()
+        assertEquals(androidx.compose.ui.input.InputMode.Keyboard, inputMode.inputMode)
+        compose.onNodeWithTag("sidebar.noteToSelf").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.RequestFocus) { check(it()) }
+        compose.waitForIdle()
+        compose.onNodeWithTag("sidebar.noteToSelf").assertIsFocused()
+        compose.onNodeWithTag("sidebar.noteToSelf").performKeyInput { pressKey(androidx.compose.ui.input.key.Key.Enter) }
+        assertEquals(listOf("self"), events)
+        compose.onNodeWithContentDescription("Routines in Studio").assertExists()
+        compose.onNodeWithContentDescription("Message Chief of Staff Rick").assertExists()
+    }
+}

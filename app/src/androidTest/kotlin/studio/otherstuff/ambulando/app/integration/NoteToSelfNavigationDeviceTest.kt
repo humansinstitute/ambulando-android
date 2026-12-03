@@ -37,7 +37,8 @@ class NoteToSelfNavigationDeviceTest {
         override fun write(bytes: ByteArray) { data = bytes.copyOf() }
     }
     @Test fun repeatedEntryOnlyRefreshesPersonalList() = scenario(false)
-    private fun scenario(offline: Boolean) {
+    @Test fun soloOpensExistingSelfConversationComposer() = scenario(false, solo = true)
+    private fun scenario(offline: Boolean, solo: Boolean = false) {
         val root = File(InstrumentationRegistry.getInstrumentation().targetContext.cacheDir, "note-self-navigation-${java.util.UUID.randomUUID()}").also { it.mkdirs() }
         val base = InstrumentationRegistry.getInstrumentation().targetContext
         val context = object : ContextWrapper(base) { override fun getCacheDir() = File(root, "cache").also { it.mkdirs() } }
@@ -92,8 +93,15 @@ class NoteToSelfNavigationDeviceTest {
             runBlocking { model.store.writer.upsertTasks(w, (0 until 600).map { cached.copy(id = java.util.UUID.nameUUIDFromBytes("unassigned-$it".toByteArray()).toString(), title = "Unassigned $it", assignedToNpub = null, updatedAt = "2026-11-28T01:00:00Z") } + cached + cached.copy(id = source, channelId = board, scopeId = scope, title = "Personal reminder")) }
             compose.waitUntil(10_000) { compose.onAllNodesWithTag("sidebar.open").fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithTag("sidebar.open").performClick()
-            compose.onNode(hasScrollAction() and hasAnyAncestor(hasTestTag("sidebar"))).performScrollToNode(hasContentDescription("Reminders in ${model.workspace!!.label}"))
             ready = true
+            if (solo) {
+                compose.onNodeWithTag("sidebar.noteToSelf").performClick()
+                compose.waitUntil(10_000) { compose.onAllNodesWithTag("chat.composer").fetchSemanticsNodes().isNotEmpty() }
+                compose.onNodeWithTag("chat.composer").assertIsDisplayed()
+                Assert.assertEquals(board, model.context.channelId)
+                Assert.assertEquals(w, model.workspace!!.id)
+                return
+            }
             val start = System.nanoTime()
             compose.onNodeWithContentDescription("Reminders in ${model.workspace!!.label}").performClick()
             var navigationFailure: Throwable? = null
@@ -121,7 +129,6 @@ class NoteToSelfNavigationDeviceTest {
                 compose.onNodeWithTag("nav.back").performClick()
                 compose.waitForIdle()
                 compose.onNodeWithTag("sidebar.open").performClick()
-                compose.onNode(hasScrollAction() and hasAnyAncestor(hasTestTag("sidebar"))).performScrollToNode(hasContentDescription("Reminders in ${model.workspace!!.label}"))
                 val entered = System.nanoTime()
                 compose.onNodeWithContentDescription("Reminders in ${model.workspace!!.label}").performClick()
                 compose.onNodeWithTag("reminders.list").assertIsDisplayed()

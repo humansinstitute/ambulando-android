@@ -185,7 +185,7 @@ class ScreenInvalidationTests {
             Triple(ScreenInvalidation.files(W), setOf(StoreTable.FILES, StoreTable.FOLDERS, StoreTable.ACCESS), StoreTable.DOCS),
             Triple(ScreenInvalidation.tasks(W), setOf(StoreTable.TASKS, StoreTable.TASK_RELATIONSHIPS, StoreTable.ACCESS), StoreTable.MESSAGES),
             Triple(ScreenInvalidation.navigation(W), setOf(StoreTable.SCOPES, StoreTable.CHANNELS, StoreTable.APP_STATE, StoreTable.ACCESS), StoreTable.MESSAGES),
-            Triple(ScreenInvalidation.navSnapshot(W), setOf(StoreTable.VIEW_STATES, StoreTable.MEMBERS, StoreTable.AGENTS, StoreTable.ACCESS), StoreTable.MESSAGES),
+            Triple(ScreenInvalidation.navSnapshot(W), setOf(StoreTable.VIEW_STATES, StoreTable.MEMBERS, StoreTable.AGENTS, StoreTable.MESSAGES, StoreTable.THREADS, StoreTable.ACCESS), StoreTable.TASKS),
             Triple(ScreenInvalidation.unread(W), setOf(StoreTable.VIEW_STATES, StoreTable.APP_STATE, StoreTable.ACCESS), StoreTable.TASKS),
             Triple(ScreenInvalidation.reactions(W), setOf(StoreTable.REACTIONS, StoreTable.ACCESS), StoreTable.MESSAGES),
         )

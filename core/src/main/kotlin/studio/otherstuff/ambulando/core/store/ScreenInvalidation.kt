@@ -29,7 +29,7 @@ object ScreenInvalidation {
 
     /** The sidebar snapshot (`NavSnapshot.load`): navigation lists, collapsed scopes, people names and unread markers. */
     fun navSnapshot(w: String): (ChangeKey) -> Boolean {
-        val lists = tables(w, setOf(StoreTable.SCOPES, StoreTable.CHANNELS, StoreTable.APP_STATE, StoreTable.WORKSPACES, StoreTable.VIEW_STATES) + PEOPLE)
+        val lists = tables(w, setOf(StoreTable.SCOPES, StoreTable.CHANNELS, StoreTable.APP_STATE, StoreTable.WORKSPACES, StoreTable.VIEW_STATES, StoreTable.MESSAGES, StoreTable.THREADS) + PEOPLE)
         return { key -> key.table == StoreTable.PROFILES || lists(key) }
     }
 

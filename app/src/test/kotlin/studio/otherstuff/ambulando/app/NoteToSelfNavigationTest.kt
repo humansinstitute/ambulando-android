@@ -90,7 +90,6 @@ class NoteToSelfNavigationTest {
             runBlocking { model.store.writer.upsertTasks(w, (0 until 600).map { cached.copy(id = java.util.UUID.nameUUIDFromBytes("unassigned-$it".toByteArray()).toString(), title = "Unassigned $it", assignedToNpub = null, updatedAt = "2026-11-28T01:00:00Z") } + cached + cached.copy(id = source, channelId = board, scopeId = scope, title = "Personal reminder")) }
             compose.waitUntil(10_000) { compose.onAllNodesWithTag("sidebar.open").fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithTag("sidebar.open").performClick()
-            compose.onNode(hasScrollAction() and hasAnyAncestor(hasTestTag("sidebar"))).performScrollToNode(hasContentDescription("Reminders in ${model.workspace!!.label}"))
             ready = true
             val start = System.nanoTime()
             compose.onNodeWithContentDescription("Reminders in ${model.workspace!!.label}").performClick()
@@ -119,7 +118,6 @@ class NoteToSelfNavigationTest {
                 compose.onNodeWithTag("nav.back").performClick()
                 compose.waitForIdle()
                 compose.onNodeWithTag("sidebar.open").performClick()
-                compose.onNode(hasScrollAction() and hasAnyAncestor(hasTestTag("sidebar"))).performScrollToNode(hasContentDescription("Reminders in ${model.workspace!!.label}"))
                 val entered = System.nanoTime()
                 compose.onNodeWithContentDescription("Reminders in ${model.workspace!!.label}").performClick()
                 compose.onNodeWithTag("reminders.list").assertIsDisplayed()

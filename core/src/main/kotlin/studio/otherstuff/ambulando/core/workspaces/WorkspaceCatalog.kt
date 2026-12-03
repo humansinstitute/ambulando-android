@@ -1,6 +1,7 @@
 package studio.otherstuff.ambulando.core.workspaces
 
 import studio.otherstuff.ambulando.core.sync.attentionPreference
+import studio.otherstuff.ambulando.core.store.channelConversationActivity
 import studio.otherstuff.ambulando.core.store.viewStates
 import studio.otherstuff.ambulando.core.preferences.AttentionTypes
 import studio.otherstuff.ambulando.core.context.NavChannel
@@ -90,22 +91,26 @@ data class NavSnapshot(
     /** Channel id → display label (DM names resolved). */
     val labels: Map<String, String> = emptyMap(),
     val loaded: Boolean = false,
+    val conversationActivity: Map<String, Long> = emptyMap(),
 ) {
     fun label(channel: NavChannel): String = labels[channel.id] ?: channel.name
 
     companion object {
         suspend fun load(store: LocalStore, connection: ConnectionRecord, workspace: WorkspaceRecord): NavSnapshot {
-            val scopes = store.reader.scopes(workspace.id)
-            val channels = store.reader.channels(workspace.id)
+            if (workspace.accessRemoved) return NavSnapshot(loaded = true)
+            val scopes = store.reader.scopes(workspace.id).filter { !it.accessRemoved }
+            val scopeIds = scopes.map { it.id }.toSet()
+            val channels = store.reader.channels(workspace.id).filter { !it.accessRemoved && it.scopeId in scopeIds }
             val order = ScopeOrdering.decode(store.reader.state(StoreStateKeys.scopeOrder(workspace.id)))
-            val collapsed = ScopeOrdering.decode(store.reader.state("collapsed:${connection.id}:${workspace.id}")).toSet()
+            val openScope = store.reader.state("sidebar.open-scope.v2:${connection.id}:${workspace.id}")
             val people = store.reader.people(connection.id, workspace.id)
             val navChannels = channels.map { NavChannel(it.id, it.scopeId, it.name, it.kind, it.position, it.raw) }
             val groups = SidebarNavigation.groups(scopes.map { NavScope(it.id, it.name, it.kind) }, navChannels, order)
             val labels = navChannels.associate { it.id to SidebarNavigation.label(it, connection.signerNpub, people.names) }
             val types = store.reader.attentionPreference(connection.id, workspace.id).types
             val unread = store.reader.viewStates(workspace.id).filter { it.resourceType != ViewStateRecord.ResourceType.FILE && (it.unread || it.needsAttention) && types.includes(AttentionTypes.notificationType(it.resourceType.wire)) }.mapNotNull { it.channelId }.toSet()
-            return NavSnapshot(groups, collapsed, unread, labels, loaded = true)
+            return NavSnapshot(groups, SidebarNavigation.collapsedScopes(groups, openScope), unread, labels, loaded = true,
+                conversationActivity = store.reader.channelConversationActivity(workspace.id))
         }
     }
 }

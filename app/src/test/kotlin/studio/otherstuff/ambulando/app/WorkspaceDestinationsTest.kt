@@ -54,7 +54,7 @@ class WorkspaceDestinationsTest {
     }
     @Test fun loopsExplainsStubWithoutClaimingRunningWork() {
         compose.setContent { AmbulandoTheme { LoopsScreen() } }
-        compose.onNodeWithText("Regular work and loops we delegate to our agents.").assertIsDisplayed()
+        compose.onNodeWithText("Regular work and routines we delegate to our agents.").assertIsDisplayed()
         compose.onNodeWithText("Preview · No work is scheduled or running from this page.").assertIsDisplayed()
         compose.onNodeWithText("Example: a weekly review of progress toward your goals.").assertIsDisplayed()
     }

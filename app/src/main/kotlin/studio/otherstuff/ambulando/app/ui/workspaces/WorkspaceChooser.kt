@@ -68,7 +68,7 @@ fun WorkspaceChooser(model: AppModel, done: () -> Unit) {
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp).testTag("workspace.selection.list"),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(
-                "Checked workspaces appear together and keep syncing. Uncheck a workspace to pause its network activity; its saved content and drafts stay on this device.",
+                "Checked workspaces keep syncing. Open one to view its navigation. Uncheck a workspace to pause its network activity; its saved content and drafts stay on this device.",
                 style = MaterialTheme.typography.bodyMedium, color = amb.mutedForeground,
             )
             if (towers.isEmpty()) Text("No workspaces have been listed yet.", color = amb.mutedForeground)
@@ -77,7 +77,7 @@ fun WorkspaceChooser(model: AppModel, done: () -> Unit) {
                     modifier = Modifier.padding(top = 8.dp).testTag("workspace.tower.$tower"))
                 val listed = model.entries.filter { it.connection.origin == tower }
                 if (listed.isEmpty()) Text("No workspaces listed yet. Refresh the workspace lists to retry.", style = MaterialTheme.typography.bodySmall, color = amb.mutedForeground)
-                for (entry in listed) EntryRow(model, entry)
+                for (entry in listed) EntryRow(model, entry, done)
             }
             OutlinedButton(onClick = { model.retryConnection() }, enabled = model.identityState is IdentityState.Unlocked && model.connections.isNotEmpty(), modifier = Modifier.fillMaxWidth().testTag("workspace.retryLists")) { Text("Refresh workspace lists") }
             HorizontalDivider(color = amb.border)
@@ -90,7 +90,7 @@ fun WorkspaceChooser(model: AppModel, done: () -> Unit) {
 }
 
 @Composable
-private fun EntryRow(model: AppModel, entry: WorkspaceEntry) {
+private fun EntryRow(model: AppModel, entry: WorkspaceEntry, done: () -> Unit) {
     val amb = Amb.colors
     val dark = isSystemInDarkTheme()
     val label = entry.workspace.label
@@ -109,6 +109,11 @@ private fun EntryRow(model: AppModel, entry: WorkspaceEntry) {
                 else if (!entry.enabled) Text("Paused", style = MaterialTheme.typography.labelSmall, color = amb.mutedForeground)
             }
         }
+        TextButton(
+            enabled = entry.enabled && !entry.workspace.accessRemoved && model.identityState is IdentityState.Unlocked,
+            onClick = { model.openWorkspace(entry); done() },
+            modifier = Modifier.testTag("workspace.open.$label").semantics { contentDescription = "Open $label workspace" },
+        ) { Text(if (entry.id == model.activeBoundaryId) "Open current workspace" else "Open workspace") }
         model.privateIndexMessages[entry.id]?.let { Text(it,style = MaterialTheme.typography.bodySmall,color = amb.mutedForeground) }
         if (entry.id in model.pendingIndexPublications) {
             TextButton(enabled = entry.enabled && model.identityState is IdentityState.Unlocked, onClick = { model.retryPrivateWorkspaceIndex(entry) }, modifier = Modifier.testTag("workspace.index.retry.${entry.id}")) { Text("Retry private workspace announcement") }

@@ -106,7 +106,7 @@ class MultiWorkspaceFlowTest {
         }
     }
 
-    @Test fun twoEnabledWorkspacesStackWithSharedUnreadAndSwitchWithoutStoppingEachOther() = launch { model, _ ->
+    @Test fun selectedWorkspaceSidebarSwitchesThroughChooserWithoutStoppingOtherWorkspaces() = launch { model, _ ->
         enableAll(model)
         val studio = model.entry("Sample Studio"); val lab = model.entry("Sample Lab")
         assertNotEquals(studio.runtime!!.store.path, lab.runtime!!.store.path)
@@ -114,21 +114,22 @@ class MultiWorkspaceFlowTest {
         compose.waitUntil(20_000) { model.activeBoundaryId == studio.id && model.channels.any { it.id == SampleIds.GENERAL } }
         compose.runOnIdle { model.setWorkspaceColour(lab, WorkspaceColour.PURPLE) }
         openSidebar()
-        compose.onNodeWithTag("workspace.collapse.Sample Studio").assertExists()
-        compose.onNodeWithTag("workspace.collapse.Sample Lab").assertExists()
-        compose.onNodeWithTag("workspace.home.Sample Lab").assertExists()
-        shot("stacked-sidebar")
-        // Open a channel of the other workspace from the stacked column: that workspace comes to the front, the first keeps running.
+        compose.onNodeWithTag("sidebar.home").assertExists()
+        compose.onNodeWithTag("workspace.home.Sample Lab").assertDoesNotExist()
+        shot("selected-workspace-sidebar")
+        compose.onNodeWithTag("sidebar.workspace").performClick()
+        compose.onNodeWithTag("workspace.open.Sample Lab").performScrollTo().performClick()
+        compose.waitUntil(20_000) { model.activeBoundaryId == lab.id }
         val labChannel = lab.nav.groups.flatMap { it.channels }.first()
-        compose.onNodeWithTag("workspace.channel.Sample Lab.${lab.nav.label(labChannel)}").performClick()
-        compose.waitUntil(20_000) { model.activeBoundaryId == lab.id && model.context.channelId == labChannel.id }
+        compose.runOnIdle { model.selectContext(labChannel.scopeId, labChannel.id) }
         assertTrue(studio.runtime!!.canSend && studio.runtime!!.activity.isOpen)
         assertEquals(setOf(studio.id, lab.id), model.enabledEntries.map { it.id }.toSet())
         // The destination is always visible where something is composed, and the header carries the workspace colour.
         compose.runOnIdle { model.section = AppSection.CHAT }
+        compose.onNodeWithTag("chat.inbox.new").performClick()
         compose.waitUntil(20_000) { compose.onAllNodes(hasTestTag("chat.composer") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithTag("composer.workspace").assertExists()
-        compose.onNodeWithText("Workspace: Sample Lab").assertIsDisplayed()
+        compose.onNodeWithTag("composer.workspace", useUnmergedTree = true).assertExists()
+        compose.onNodeWithText("Workspace: Sample Lab", useUnmergedTree = true).assertIsDisplayed()
         shot("working-in-lab")
     }
 

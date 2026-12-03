@@ -193,6 +193,17 @@ object SidebarNavigation {
 
     internal fun compact(npub: String): String = if (npub.length <= 16) npub else "${npub.take(10)}...${npub.takeLast(6)}"
 
+    /** Only conversation timestamps qualify; opening or renaming a channel never makes it recent. */
+    fun recentDirectMessages(groups: List<SidebarGroup>, activity: Map<String, Long>, now: Long): List<NavChannel> =
+        groups.flatMap { group -> group.channels.filter { group.isDirectMessages || isDirectMessageChannel(it) } }
+            .distinctBy { it.id }
+            .filter { channel -> activity[channel.id]?.let { it <= now && it >= now - 72L * 60 * 60 * 1000 } == true }
+            .sortedWith(compareByDescending<NavChannel> { activity[it.id] }.thenBy { it.id })
+
+    /** A single open scope, independent of the DM directory. New scopes always start collapsed. */
+    fun collapsedScopes(groups: List<SidebarGroup>, openScope: String?): Set<String> =
+        groups.filter { !it.isDirectMessages && it.id != openScope }.map { it.id }.toSet()
+
     /** "Unread & Active": channels, in sidebar order, that have unread or attention-needing activity. */
     fun unreadChannels(groups: List<SidebarGroup>, unreadChannelIds: Set<String>): List<NavChannel> {
         val seen = HashSet<String>()

@@ -15,7 +15,7 @@ See [Garmin recorder setup, protocol and build instructions](docs/garmin-recorde
 
 ## Workflows
 
-- Several workspaces (on one or more Towers) enabled at once, each with its own runtime and storage; workspace → scope → channel selection across chat, tasks, documents and files; independent section navigation per workspace.
+- Several workspaces (on one or more Towers) enabled at once, each with its own runtime and storage; workspace → scope → channel selection across chat, tasks, documents and files; independent section navigation per workspace. The [sidebar](docs/sidebar-navigation.md) keeps workspace shortcuts and Solo fixed above scrolling scopes and DMs.
 - Thread artefact workspace with retained editors, pinned history, a searchable + browser and exact saved-revision context in hidden Send metadata. New thread exposes artefact selection before the first Send, with a visible revision target and native File/Doc tagging; selection stays local until the first message succeeds, then carries into the created thread.
 - Chat conversations, replies, mentions, reactions, signed edits/deletes, privacy-stripped image and file uploads,
   per-conversation drafts and a durable retrying outbox. Large pasted text becomes a `.txt` attachment with a paged

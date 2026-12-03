@@ -140,6 +140,7 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
 
     /** Connections, discovered workspace lists and presentation preferences. Never content, drafts or queues (those live in partitions). */
     internal val reminderMutex = kotlinx.coroutines.sync.Mutex()
+    internal val selfNoteMutex = kotlinx.coroutines.sync.Mutex()
     val catalog = LocalStore(environment.storeFile.parentFile!!)
     val diagnostics = DiagnosticsLog(file = File(environment.baseDir, "diagnostics/connection.json"))
     /** The one bounded scheduler every workspace runtime shares (through its own scoped view). */
@@ -946,9 +947,10 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
     /** Scope collapse inside one workspace; stored in that workspace's own partition. */
     fun toggleScopeCollapsed(entry: WorkspaceEntry, scopeId: String) {
         val runtime = entry.runtime ?: return
-        val collapsed = entry.nav.collapsed.let { if (scopeId in it) it - scopeId else it + scopeId }
-        entry.nav = entry.nav.copy(collapsed = collapsed)
-        act { runtime.store.writer.setState("collapsed:${runtime.connection.id}:${runtime.workspace.id}", kotlinx.serialization.json.JsonArray(collapsed.map { kotlinx.serialization.json.JsonPrimitive(it) }).toString()) }
+        if (entry.nav.groups.none { it.id == scopeId && !it.isDirectMessages }) return
+        val openScope = scopeId.takeIf { it in entry.nav.collapsed }
+        entry.nav = entry.nav.copy(collapsed = studio.otherstuff.ambulando.core.context.SidebarNavigation.collapsedScopes(entry.nav.groups, openScope))
+        act { runtime.store.writer.setState("sidebar.open-scope.v2:${runtime.connection.id}:${runtime.workspace.id}", openScope) }
     }
 
     /** The one switch for public Nostr profiles (Settings): the catalog keeps the choice, every partition follows it. */
