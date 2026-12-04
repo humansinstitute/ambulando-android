@@ -1,3 +1,9 @@
+## 0.9.105 (133)
+
+- Connect directly to a canonical FIPS NStack host using Ambulando’s bundled transport; Nostr Browser is optional. Start FIPS, approve Android’s VPN permission, then approve the exact peer endpoint.
+- Keep shared Nostr Browser connections as an explicit per-host choice. Existing saved FIPS connections retain that choice on upgrade; failures never switch provider or fall back to HTTPS.
+- Stop bundled FIPS from Settings or its notification. Cached workspace content remains available while the connection is offline.
+
 ## 0.9.104 (132)
 
 - Sending with an open attached board or document no longer holds other conversations: drafts and sends in any chat or workspace save immediately while that Send prepares, and you can keep typing in the same chat. A Send being prepared can be cancelled until it starts queuing; locking, pausing the workspace or losing access meanwhile sends nothing and keeps your draft.

@@ -149,7 +149,7 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
     /** Sample data also has a second synthetic Tower serving the same workspace ids, so adding a Tower can be exercised on a device. */
     private val secondSample = if (environment.isSample) SampleTower(File(environment.baseDir, "tower2"), originUrl = "https://second.sample.invalid") else null
     private val sampleRouter = if (sample != null && secondSample != null) studio.otherstuff.ambulando.core.sample.SampleTowerRouter(listOf(sample, secondSample)) else null
-    private val sharedFips = studio.otherstuff.ambulando.app.fips.SharedFipsTransport(androidContext)
+    private val sharedFips = studio.otherstuff.ambulando.app.fips.FipsTransport(androidContext)
     private val sessionTransport = dependencies?.transport ?: sampleRouter ?: sharedFips
     val transport = ObservedTransport(if (BuildConfig.GRANDPARENT_CHAT) FamilyGuardTransport(sessionTransport, catalog, identity) else sessionTransport, diagnostics)
     internal val secondSampleTower: SampleTower? get() = secondSample
@@ -893,6 +893,7 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
         documentOpensInEdit = catalog.reader.state("settings.documentOpening") == "edit"
         appearance = runCatching { studio.otherstuff.ambulando.app.ui.theme.AppearancePreference.valueOf(catalog.reader.state("settings.appearance") ?: "SYSTEM") }.getOrDefault(studio.otherstuff.ambulando.app.ui.theme.AppearancePreference.SYSTEM)
         val signer = identityState?.npub
+        studio.otherstuff.ambulando.app.fips.FipsRouteSelection.preserveExisting(androidContext, catalog.reader.connections().map { it.origin })
         connections = catalog.reader.connections().filter { it.signerNpub == signer }
         if (connections.isNotEmpty()) {
             startCatalogObserver()
@@ -915,6 +916,7 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
     private suspend fun applyListings() = listingLock.withLock {
         val signer = identityState?.npub ?: return@withLock
         val listings = WorkspaceCatalog.listings(catalog, signer)
+        studio.otherstuff.ambulando.app.fips.FipsRouteSelection.preserveExisting(androidContext, catalog.reader.connections().map { it.origin })
         connections = catalog.reader.connections().filter { it.signerNpub == signer }
         val existing = entries.associateBy { it.id }
         val next = ArrayList<WorkspaceEntry>()

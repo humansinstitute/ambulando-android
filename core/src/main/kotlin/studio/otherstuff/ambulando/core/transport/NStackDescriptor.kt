@@ -2,7 +2,7 @@ package studio.otherstuff.ambulando.core.transport
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.*
 
 /**
  * Public nStack service descriptor (`GET /.well-known/nstack.json`, schema `org.wingman.nstack.services` v1). It is
@@ -24,6 +24,7 @@ data class NStackDescriptor(
         val protocols: List<String>? = null,
         val capabilities: List<String>? = null,
         val availability: Availability? = null,
+        val transports: JsonObject? = null,
     ) {
         @Serializable
         data class Availability(val status: String? = null)
@@ -34,9 +35,9 @@ data class NStackDescriptor(
 
     val tower: Service? get() = services.firstOrNull { it.kind == "tower" }
 
-    /** True when the descriptor advertises any FIPS service. Native cannot use it (HTTPS only). */
+    /** True when a service advertises a FIPS transport. Availability does not grant authority. */
     val advertisesFIPS: Boolean
-        get() = services.any { it.kind.lowercase().contains("fips") || (it.endpoint ?: "").lowercase().contains(".fips") }
+        get() = services.any { it.kind.lowercase().contains("fips") || (it.endpoint ?: "").lowercase().contains(".fips") || it.transports?.containsKey("fips") == true }
 
     companion object {
         /** Validates the schema and that the advertised Tower endpoint is the same HTTPS origin the user chose. */
@@ -53,7 +54,15 @@ data class NStackDescriptor(
             } catch (e: TowerError) {
                 throw TowerError.Descriptor("Tower endpoint is not an HTTPS origin")
             }
-            if (advertised != expectedOrigin) throw TowerError.Descriptor("Tower endpoint $advertised differs from $expectedOrigin")
+            if (expectedOrigin.isFips) {
+                val fips = tower.transports?.get("fips") as? JsonObject
+                    ?: throw TowerError.Descriptor("Tower does not advertise this FIPS transport")
+                val selected = FipsUrlPolicy.endpoint(expectedOrigin.toString())!!
+                if ((fips["endpoint"] as? JsonPrimitive)?.contentOrNull != selected.origin ||
+                    (fips["peer_npub"] as? JsonPrimitive)?.contentOrNull != selected.peerNpub ||
+                    (fips["port"] as? JsonPrimitive)?.intOrNull != selected.port)
+                    throw TowerError.Descriptor("Tower FIPS peer, port or endpoint differs from the selected host")
+            } else if (advertised != expectedOrigin) throw TowerError.Descriptor("Tower endpoint $advertised differs from $expectedOrigin")
             if (tower.protocols?.contains("nip-98") != true) throw TowerError.Descriptor("Tower does not advertise NIP-98")
             return descriptor
         }

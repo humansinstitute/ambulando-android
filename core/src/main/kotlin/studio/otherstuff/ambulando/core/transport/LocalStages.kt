@@ -62,13 +62,13 @@ object LocalStages {
 
 /** Fixed public wording; never forwards provider replies or exception messages. */
 enum class ConnectionIssue(val userMessage: String) {
-    CONSENT("Approve this endpoint in Nostr Browser, then verify the connection again."),
-    PENDING("Endpoint approval is pending. Return from Nostr Browser and verify the connection again."),
-    PEER("Shared connection peer validation failed. Verify the connection before sending."),
-    BINDING("Shared connection grant validation failed. Verify the connection before sending."),
-    GRANT("The shared connection grant is unavailable. Verify the connection again."),
+    CONSENT("Approve this exact FIPS endpoint in the native prompt, then verify the connection again."),
+    PENDING("Endpoint approval is pending. Return to Ambulando and verify the connection again."),
+    PEER("FIPS peer validation failed. Verify the connection before sending."),
+    BINDING("FIPS grant validation failed. Verify the connection before sending."),
+    GRANT("The FIPS connection grant is unavailable. Verify the connection again."),
     AMBIGUITY("Both trusted Nostr Browser providers are installed. Keep only the intended stable or nightly provider installed, then restart Ambulando and verify the connection again."),
-    PROVIDER("The trusted shared provider is unavailable or changed. Restart Ambulando and verify the connection again.")
+    PROVIDER("The selected FIPS runtime is unavailable or changed. Start it, then verify the connection again.")
 }
 interface SafeConnectionIssue { val connectionIssue: ConnectionIssue }
 class SharedConnectionException(override val connectionIssue: ConnectionIssue, detail: String = connectionIssue.userMessage) : java.io.IOException(detail), SafeConnectionIssue

@@ -66,3 +66,6 @@ screenshots/
 # Python bytecode
 __pycache__/
 *.py[cod]
+
+# Embedded FIPS build output
+native/fips-android/target/

@@ -12,3 +12,5 @@
 # used only by incoming broadcasts / Binder replies.
 -keep class com.garmin.android.connectiq.** implements android.os.Parcelable { *; }
 -keep class com.garmin.android.connectiq.**$* { *; }
+
+-keep class studio.otherstuff.ambulando.app.fips.bundled.FipsNative { *; }

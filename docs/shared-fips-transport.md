@@ -1,5 +1,7 @@
 # Native shared FIPS consumer
 
+For the bundled Android runtime and explicit provider selection, see [direct FIPS transport](direct-fips-transport.md). This document describes the retained external-provider contract.
+
 Ambulando consumes the existing Nostr Browser Android system VPN. It does not copy
 its JNI, run a node, create a machine key, start the VPN, or bind the global process.
 The provider owns consent and runtime identity. The consumer owns NIP-98 signing,

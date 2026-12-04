@@ -140,7 +140,8 @@ import studio.otherstuff.ambulando.core.sync.setNotificationInbox
                 FormDivider(); SettingsValue("Build", "${BuildConfig.VERSION_CODE}", "settings.build")
                 FormDivider(); SettingsValue("Platform", "Android", "settings.platform")
                 FormDivider()
-                Text("Shared FIPS connections require the enrolled Nostr Browser provider and native approval. Notifications are read from Tower's inbox.", fontSize = AmbType.caption, color = amb.mutedForeground, modifier = Modifier.padding(16.dp))
+                studio.otherstuff.ambulando.app.fips.BundledFipsControls()
+                Text("FIPS can use Ambulando’s bundled VPN or the explicitly selected enrolled Nostr Browser provider, with native peer approval. Notifications are read from Tower's inbox.", fontSize = AmbType.caption, color = amb.mutedForeground, modifier = Modifier.padding(16.dp))
             }
         }
     }
@@ -256,5 +257,5 @@ private fun nameSourceLine(me: studio.otherstuff.ambulando.core.profiles.PersonD
 
 /** Use the exact transport parser used by shared I/O; malformed protected endpoints remain invalid. */
 internal fun connectionTransportLabel(origin: String): String = try {
-    if (studio.otherstuff.ambulando.core.transport.FipsUrlPolicy.endpoint(origin) != null) "Shared FIPS + NIP-98" else "HTTPS + NIP-98"
+    if (studio.otherstuff.ambulando.core.transport.FipsUrlPolicy.endpoint(origin) != null) "FIPS + NIP-98" else "HTTPS + NIP-98"
 } catch (_: Exception) { "Invalid connection endpoint" }

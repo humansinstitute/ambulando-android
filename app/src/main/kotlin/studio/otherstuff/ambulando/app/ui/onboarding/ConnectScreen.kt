@@ -75,7 +75,7 @@ fun ConnectScreen(
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     val fipsConsent = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) {
         // Activity result codes are not grant authority. The next explicit confirmation checks the provider.
-        checkError = "Native approval returned. Confirm this workspace again to verify access."
+        checkError = "Native approval returned. Check or confirm this connection again to verify access."
     }
     val qrImage = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) scope.launch {
@@ -113,7 +113,7 @@ fun ConnectScreen(
         Column(Modifier.ambCard(amb), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(if (family) "Connect to your family" else "Connect your nStack", style = EditorialStyle, color = amb.foreground)
             Text(
-                if (family) "Enter the connection address your family gave you. We will check which family chats you can join." else "Paste workspace QR text or enter the HTTPS address of your Tower. Ambulando reads its public service descriptor first, then lists the " +
+                if (family) "Enter the connection address your family gave you. We will check which family chats you can join." else "Paste workspace QR text or enter the HTTPS address or canonical http://npub….fips:port host of your NStack. Ambulando reads its public service descriptor first, then lists the " +
                     "workspaces your identity can access.",
                 style = MaterialTheme.typography.bodySmall, color = amb.mutedForeground,
             )
@@ -123,6 +123,11 @@ fun ConnectScreen(
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
                 modifier = Modifier.fillMaxWidth().testTag("connect.origin"),
             )
+            val fipsOrigin = runCatching {
+                if (origin.startsWith("nstack:workspace:")) qr?.origin(qrMode)?.takeIf { it.isFips }?.toString()
+                else studio.otherstuff.ambulando.core.transport.TowerOrigin(origin).takeIf { it.isFips }?.toString()
+            }.getOrNull()
+            if (fipsOrigin != null) studio.otherstuff.ambulando.app.fips.BundledFipsControls(fipsOrigin)
             PrimaryButton("Scan workspace QR image", enabled = !working, onClick = { qrImage.launch("image/*") })
             checkError?.let { Notice(NoticeTone.ERROR, it) }
             descriptor?.let { if (family) Text("Connection found") else DescriptorSummary(it) }
@@ -172,7 +177,17 @@ fun ConnectScreen(
                                 qr = studio.otherstuff.ambulando.core.transport.WorkspaceConnection.parse(origin)
                                 qrMode = qr!!.preferred
                             } catch (e: Exception) { checkError = e.message ?: "Invalid workspace QR" }
-                        } else checkDescriptor(origin).fold({ descriptor = it }, { checkError = it.message ?: "The service could not be checked." })
+                        } else checkDescriptor(origin).fold({ descriptor = it }, { failure ->
+                            checkError = failure.message ?: "The service could not be checked."
+                            if (failure is studio.otherstuff.ambulando.app.fips.FipsConsentRequired) {
+                                try {
+                                    val launched = launchConsentIfResumed(lifecycle, failure) { intent ->
+                                        fipsConsent.launch(IntentSenderRequest.Builder(intent.intentSender).build())
+                                    }
+                                    if (!launched) checkError = "Return to this screen and check again for native approval."
+                                } catch (_: Exception) { failure.abandonConsent(); checkError = "Approval could not open; check again." }
+                            }
+                        })
                         working = false
                     }
                 })
@@ -202,7 +217,7 @@ fun DescriptorSummary(d: DescriptorSummaryModel) {
         Text("Protocols: " + d.protocols.joinToString(", "), style = MaterialTheme.typography.labelSmall, color = amb.mutedForeground)
         Text("Services: " + d.services.joinToString(", "), style = MaterialTheme.typography.labelSmall, color = amb.mutedForeground)
         Text(
-            if (d.advertisesFips) "FIPS needs an approved shared Nostr Browser VPN connection. Select it explicitly from a signed workspace QR."
+            if (d.advertisesFips) "FIPS uses the selected bundled or shared VPN, with approval for the exact peer host."
             else "Transport: HTTPS with NIP-98 signed requests.",
             style = MaterialTheme.typography.labelSmall, color = if (d.advertisesFips) amb.warning else amb.success,
         )

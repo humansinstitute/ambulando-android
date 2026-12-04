@@ -33,7 +33,7 @@ class FipsConsentRequired internal constructor(
 }
 
 /** Consumes NBrowser's enrolled shared-VPN grants. Never creates a VPN, node, key or global binding. */
-class SharedFipsTransport(private val context: Context, ordinaryBase: OkHttpClient = OkHttpClient()) : HttpTransport, EventStreamTransport, AutoCloseable {
+class SharedFipsTransport(private val context: Context, ordinaryBase: OkHttpClient = OkHttpClient(), private val bundled: Boolean = false) : HttpTransport, EventStreamTransport, AutoCloseable {
     private val manager = context.getSystemService(ConnectivityManager::class.java)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val handler = Handler(Looper.getMainLooper())
@@ -68,7 +68,7 @@ class SharedFipsTransport(private val context: Context, ordinaryBase: OkHttpClie
         return identity
     }
     private fun requireConsent(origin: String, value: PendingRequest): Nothing {
-        val consent = value.consent ?: unavailable("native endpoint approval is still pending; return from Nostr Browser and confirm again")
+        val consent = value.consent ?: unavailable("native endpoint approval is still pending; return to Ambulando and confirm again")
         throw FipsConsentRequired(handoff = { isResumed ->
             try {
                 val current = consentProvider(value.uri)
@@ -106,11 +106,11 @@ class SharedFipsTransport(private val context: Context, ordinaryBase: OkHttpClie
             detail.startsWith("Both trusted Nostr Browser providers are installed.") -> ConnectionIssue.AMBIGUITY
             detail.contains("peer address") || detail.contains("escaped") -> ConnectionIssue.PEER
             detail.contains("lifecycle") -> ConnectionIssue.BINDING
-            detail == "native endpoint approval is still pending; return from Nostr Browser and confirm again" -> ConnectionIssue.PENDING
+            detail == "native endpoint approval is still pending; return to Ambulando and confirm again" -> ConnectionIssue.PENDING
             detail.contains("provider") || detail.contains("certificate") || detail.contains("client closed") -> ConnectionIssue.PROVIDER
             else -> ConnectionIssue.GRANT
         }
-        throw SharedConnectionException(issue, "FIPS requires the running shared Nostr Browser VPN and enrolled durable certificates: $detail. No HTTPS fallback was attempted.")
+        throw SharedConnectionException(issue, "FIPS requires the explicitly selected running VPN and endpoint approval: $detail. No HTTPS fallback was attempted.")
     }
     private fun endpoint(url: String): FipsPeerEndpoint? {
         return try { FipsUrlPolicy.endpoint(url) }
@@ -154,6 +154,13 @@ class SharedFipsTransport(private val context: Context, ordinaryBase: OkHttpClie
     }
     private fun provider(forRelease: Boolean = false): Uri {
         try {
+            if (bundled) {
+                val info = context.packageManager.resolveContentProvider("${context.packageName}.fips.bundled", 0)
+                    ?: unavailable("bundled provider missing")
+                if (info.packageName != context.packageName || info.applicationInfo.uid != android.os.Process.myUid() || info.exported)
+                    unavailable("bundled provider identity mismatch")
+                return bindProvider(Uri.parse("content://${info.authority}"), forRelease)
+            }
             val pins = context.resources.getStringArray(studio.otherstuff.ambulando.app.R.array.fips_shared_providers).map { entry ->
                 val parts = entry.split('|')
                 require(parts.size == 2)
@@ -186,7 +193,7 @@ class SharedFipsTransport(private val context: Context, ordinaryBase: OkHttpClie
     }
     private suspend fun lease(e: FipsPeerEndpoint): Lease = LocalStages.trace(Stage.LEASE_ADMISSION) { leaseLock.withLock { LocalStages.trace(Stage.LEASE_LOCK) { withContext(Dispatchers.IO) {
         if (closing) unavailable("client closed")
-        if (Build.VERSION.SDK_INT < 30) unavailable("shared FIPS requires Android 11 or newer")
+        if (Build.VERSION.SDK_INT < 30) unavailable("scoped FIPS requires Android 11 or newer")
         leases[e.origin]?.let { existing -> existing.renew(); return@withContext existing }
         val epoch = fence(e.origin)
         val prior = pending[e.origin]
@@ -231,7 +238,7 @@ class SharedFipsTransport(private val context: Context, ordinaryBase: OkHttpClie
         if (status == "pending") {
             if (prior != null) requireConsent(e.origin, prior)
             storePending(e.origin, epoch, PendingRequest(uri, id, null))
-            unavailable("native endpoint approval is still pending; return from Nostr Browser and confirm again")
+            unavailable("native endpoint approval is still pending; return to Ambulando and confirm again")
         }
         val (created, winner) = synchronized(this) {
             if (closing || fence(e.origin) != epoch) {
@@ -314,7 +321,16 @@ class SharedFipsTransport(private val context: Context, ordinaryBase: OkHttpClie
             .retryOnConnectionFailure(false).followRedirects(false).followSslRedirects(false)
             .connectionPool(ConnectionPool(0, 5, java.util.concurrent.TimeUnit.MINUTES)).dns { host ->
                 renew(); if (host != endpoint.host) unavailable("DNS escaped endpoint")
-                val addresses = LocalStages.blocking(Stage.DNS) { network.getAllByName(host).toList() }
+                val addresses = LocalStages.blocking(Stage.DNS) {
+                    // Canonical npub endpoints have a deterministic numeric address. Android netd may
+                    // filter AAAA on an app-only ULA VPN (AI_ADDRCONFIG); bundled I/O needs no resolver.
+                    if (bundled) {
+                        val answer = org.json.JSONObject(studio.otherstuff.ambulando.app.fips.bundled.FipsNative.nativeResolvePeer(endpoint.peerNpub))
+                        if (!answer.optBoolean("ok")) unavailable("bundled peer resolution unavailable")
+                        listOf(InetAddresses.parseNumericAddress(answer.getString("ipv6")))
+                    }
+                    else network.getAllByName(host).toList()
+                }
                 pin(addresses.map { it.address }); localCheck(); addresses
             }.eventListener(object : EventListener() {
                 override fun connectStart(call: Call, address: InetSocketAddress, proxy: Proxy) {

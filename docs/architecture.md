@@ -32,8 +32,7 @@ and sync tests exercise the real engine.
 - *Refresh while locked* (off by default) keeps a separate sealed copy usable only under an app-enforced policy: NIP-98
   `GET` requests to the pinned Tower origin for the pinned workspaces. It is not a cryptographically limited key.
 - Every Tower request carries a fresh NIP-98 event (kind 27235) over the exact URL, uppercase method and the SHA-256 of
-  the exact body bytes sent. Redirects are refused; only HTTPS origins are accepted; `.fips` hosts are refused rather
-  than replaced.
+  the exact body bytes sent. Redirects are refused; HTTPS and canonical peer-bound FIPS origins are accepted through separate scoped transports; no transport fallback is allowed.
 - Chat sends carry a kind 33358 instruction signature over the exact trimmed body with workspace, channel and thread
   tags. The request is frozen once signed and resent unchanged under the same `client_request_id`, so Tower replays
   instead of duplicating.
@@ -71,7 +70,7 @@ the store and never call the network.
   refreshes its task, document and file lists.
 - Background: WorkManager periodic work (at least 15 minutes apart, scheduled by Android) runs the same catch-up jobs
   at background priority; enabled workspaces take turns within the window, starting from a rotating position. Unsent messages and changes are sent only while the identity is unlocked. There is no
-  background SSE and no keep-alive foreground service.
+  background SSE. Ordinary HTTPS refresh has no keep-alive service; the explicitly user-started bundled FIPS VPN has its required foreground service.
 - Offline: chat sends go through a durable outbox and every other change through a durable write queue; both survive
   process death, retry with backoff, keep per-conversation/per-record order, and show unsent, retrying, failed and
   conflict states.
@@ -104,7 +103,7 @@ no remembered state, query or editor can follow a switch into another workspace.
 
 - Background execution is opportunistic and decided by Android.
 - FCM OS notifications require actual Firebase Android config, matching Tower delivery and permission; see [setup](android-push-setup.md). Generic locked/cold presentation needs no background credential. Taps wait for unlock and an authoritative fetch. The inbox works without push.
-- FIPS transport is not offered; the app is HTTPS-only and never falls back silently.
+- FIPS HTTP/SSE uses the bundled app-owned VPN or an explicitly selected shared provider; see [direct FIPS transport](direct-fips-transport.md). Embedded-browser FIPS and background consent acquisition remain unavailable.
 
 ## 8. Notifications
 

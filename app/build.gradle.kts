@@ -22,8 +22,8 @@ android {
         applicationId = "studio.otherstuff.ambulando.android"
         minSdk = 29
         targetSdk = 36
-        versionCode = 132
-        versionName = "0.9.104"
+        versionCode = 133
+        versionName = "0.9.105"
         buildConfigField("boolean", "GRANDPARENT_CHAT", "false")
         // Exact HOSTING_STRIPE_RETURN_URLS member for invited-onboarding card checkout. Empty keeps card checkout visibly switched off.
         buildConfigField("String", "ONBOARDING_RETURN_URL", "\"${(project.findProperty("ambulandoOnboardingReturnUrl") as String?).orEmpty()}\"")
@@ -161,3 +161,18 @@ configurations.matching { it.name.endsWith("UnitTestRuntimeClasspath") || it.nam
         substitute(module("androidx.sqlite:sqlite-bundled")).using(module("androidx.sqlite:sqlite-bundled-jvm:${libs.versions.androidxSqlite.get()}"))
     }
 }
+
+val buildBundledFips = tasks.register<Exec>("buildBundledFips") {
+    val nativeDir = rootProject.file("native/fips-android")
+    workingDir(nativeDir)
+    inputs.files(fileTree(nativeDir) { exclude("target/**") })
+    val output = layout.buildDirectory.dir("generated/fipsJni")
+    outputs.dir(output)
+    environment("ANDROID_NDK_HOME", System.getenv("ANDROID_NDK_HOME") ?: File(androidComponents.sdkComponents.sdkDirectory.get().asFile, "ndk/28.2.13676358").absolutePath)
+    environment("RUSTUP_TOOLCHAIN", "stable")
+    environment("PATH", "/opt/homebrew/opt/rustup/bin:${System.getProperty("user.home")}/.cargo/bin:${System.getenv("PATH")}")
+    commandLine("cargo", "ndk", "-t", "arm64-v8a", "-o", output.get().asFile.absolutePath,
+        "build", "--locked", "--release")
+}
+android.sourceSets.getByName("main").jniLibs.srcDir(layout.buildDirectory.dir("generated/fipsJni").get().asFile)
+tasks.named("preBuild").configure { dependsOn(buildBundledFips) }
