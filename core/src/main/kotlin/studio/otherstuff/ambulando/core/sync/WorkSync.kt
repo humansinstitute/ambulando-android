@@ -182,8 +182,9 @@ suspend fun WorkspaceSync.refreshFiles(
 /** View states (unread and attention), then the few records they point at that are not stored yet. */
 suspend fun WorkspaceSync.refreshInbox(
     connection: ConnectionRecord, workspace: WorkspaceRecord, priority: SyncPriority = SyncPriority.VISIBLE, force: Boolean = false,
+    hydrationChannelId: String? = null,
 ) {
-    engine.enqueueRead(WorkspaceSync.inboxKey(workspace.id), priority, force) {
+    engine.enqueueRead(WorkspaceSync.inboxKey(workspace.id) + (hydrationChannelId?.let { ":channel:$it" } ?: ""), priority, force) {
         identity.requireReader(connection.signerNpub)
         val api = api(connection)
         val w = workspace.id
@@ -196,6 +197,8 @@ suspend fun WorkspaceSync.refreshInbox(
         store.writer.upsertViewStates(w, states + retainedFiles, complete = true)
         var fetched = 0
         for (state in states) {
+            // Channel Deck keeps the complete personal baseline but hydrates only its own missing records.
+            if (hydrationChannelId != null && state.channelId != hydrationChannelId) continue
             if (!(state.unread || state.needsAttention) || fetched >= WorkspaceSync.INBOX_HYDRATION_LIMIT) continue
             checkCancelled()
             when (state.resourceType) {

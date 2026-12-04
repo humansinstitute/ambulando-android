@@ -384,10 +384,7 @@ import studio.otherstuff.ambulando.core.docs.DocumentRender
                         try {
                             val result = model.openPersonalConversation(entry)
                             stacks.resetContextBound()
-                            model.selectContext(result.scope.id, result.channel.id)
-                            model.section = AppSection.CHAT
-                            stacks.popToRoot(AppSection.CHAT)
-                            stacks.push(AppSection.CHAT, WorkRoute.Channel(entry.workspace.id, result.channel.id))
+                            model.openSoloDeck(entry, result.channel)
                             sidebar = false
                         } finally { model.selfNoteMutex.unlock() }
                     }

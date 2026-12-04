@@ -37,7 +37,7 @@ class NoteToSelfNavigationDeviceTest {
         override fun write(bytes: ByteArray) { data = bytes.copyOf() }
     }
     @Test fun repeatedEntryOnlyRefreshesPersonalList() = scenario(false)
-    @Test fun soloOpensExistingSelfConversationComposer() = scenario(false, solo = true)
+    @Test fun soloOpensExistingSelfChannelDeck() = scenario(false, solo = true)
     private fun scenario(offline: Boolean, solo: Boolean = false) {
         val root = File(InstrumentationRegistry.getInstrumentation().targetContext.cacheDir, "note-self-navigation-${java.util.UUID.randomUUID()}").also { it.mkdirs() }
         val base = InstrumentationRegistry.getInstrumentation().targetContext
@@ -96,8 +96,8 @@ class NoteToSelfNavigationDeviceTest {
             ready = true
             if (solo) {
                 compose.onNodeWithTag("sidebar.noteToSelf").performClick()
-                compose.waitUntil(10_000) { compose.onAllNodesWithTag("chat.composer").fetchSemanticsNodes().isNotEmpty() }
-                compose.onNodeWithTag("chat.composer").assertIsDisplayed()
+                compose.waitUntil(10_000) { model.section == studio.otherstuff.ambulando.app.ui.shell.AppSection.DECK && model.context.channelId == board }
+                compose.onNodeWithTag("deck.track").assertIsDisplayed()
                 Assert.assertEquals(board, model.context.channelId)
                 Assert.assertEquals(w, model.workspace!!.id)
                 return

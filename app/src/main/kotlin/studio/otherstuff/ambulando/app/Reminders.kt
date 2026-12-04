@@ -54,7 +54,7 @@ internal suspend fun AppModel.saveChatReminder(entry: WorkspaceEntry, source: Me
     return task
 }
 
-/** The sidebar action owns no new data format; it opens the existing singleton-viewer DM contract. */
+/** Existing-only Solo destination, resolved by participants in the current workspace partition. */
 internal suspend fun AppModel.openPersonalConversation(entry: WorkspaceEntry): SelfConversation {
     val epoch = wikiContextEpoch
     fun current() {
@@ -65,16 +65,35 @@ internal suspend fun AppModel.openPersonalConversation(entry: WorkspaceEntry): S
     }
     current()
     val runtime = requireNotNull(entry.runtime)
-    val key = "note-self-create.v1:${entry.connection.id}:${entry.workspace.id}"
-    val result = towerAPI(entry.connection).openSelfConversation(entry.workspace.id, entry.workspace.appNpub, entry.connection.signerNpub,
-        object : SelfNoteJournal {
-            override suspend fun uncertain() = runtime.store.reader.state(key) != null
-            override suspend fun setUncertain(value: Boolean) { runtime.store.writer.setState(key, if (value) "uncertain" else null) }
-        }, ::current)
+    val w = entry.workspace
+    val c = entry.connection
+    suspend fun local(): SelfConversation? {
+        val scopes = runtime.store.reader.scopes(w.id).filter {
+            it.workspaceId == w.id && it.kind == "dm" && !it.accessRemoved && Reminders.active(it.raw)
+        }
+        val scopeIds = scopes.mapTo(HashSet()) { it.id }
+        val channels = runtime.store.reader.channels(w.id).filter {
+            it.scopeId in scopeIds && Reminders.isSelf(it, w.id, c.signerNpub)
+        }.distinctBy { it.id }
+        check(channels.size <= 1) { "More than one private Note to self channel was found. No channel was selected." }
+        current()
+        return channels.singleOrNull()?.let { SelfConversation(scopes.single { scope -> scope.id == it.scopeId }, it) }
+    }
+    local()?.let { return it }
+    // Only missing navigation metadata is discovered. Never provision a replacement on a navigation tap.
+    runtime.engine.perform("note-self:deck:${w.id}", studio.otherstuff.ambulando.core.sync.SyncPriority.USER) {
+        val api = towerAPI(c)
+        val scopes = api.scopes(w.id, w.appNpub)
+        current()
+        require(scopes.all { it.workspaceId == w.id })
+        runtime.store.writer.upsertScopes(w.id, scopes, complete = false)
+        for (scope in scopes.filter { it.kind == "dm" && !it.accessRemoved && Reminders.active(it.raw) }) {
+            val channels = api.channels(w.id, scope.id, w.appNpub)
+            current()
+            require(channels.all { it.workspaceId == w.id && it.scopeId == scope.id })
+            runtime.store.writer.upsertChannels(w.id, scope.id, channels, complete = false)
+        }
+    }
     current()
-    runtime.store.writer.upsertScopes(entry.workspace.id, listOf(result.scope), complete = false)
-    current()
-    runtime.store.writer.upsertChannels(entry.workspace.id, result.scope.id, listOf(result.channel), complete = false)
-    current()
-    return result
+    return local() ?: error("Your Note to self Deck is unavailable. No replacement was created.")
 }

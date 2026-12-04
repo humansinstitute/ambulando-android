@@ -30,7 +30,7 @@ internal fun activeFailureCategory(key: String): Stage = when {
     key.startsWith("reactions:") -> Stage.ACTIVE_FAILED_REACTIONS
     key.startsWith("thread:") -> Stage.ACTIVE_FAILED_THREAD
     key.startsWith("directory:") -> Stage.ACTIVE_FAILED_DIRECTORY
-    key.startsWith("channels:") -> Stage.ACTIVE_FAILED_CHANNELS
+    (key.startsWith("channels:") || key.startsWith("note-self:")) -> Stage.ACTIVE_FAILED_CHANNELS
     key.startsWith("tasks:") -> Stage.ACTIVE_FAILED_TASKS
     key.startsWith("task:") -> Stage.ACTIVE_FAILED_TASK
     key.startsWith("task-relationships:") -> Stage.ACTIVE_FAILED_TASK_RELATIONSHIPS

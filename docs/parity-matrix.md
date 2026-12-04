@@ -374,3 +374,7 @@ Bundled direct FIPS implementation and validation boundaries: [direct-fips-trans
 ## Instance connection QR
 
 Android accepts signed instance-v1 public connection metadata by live camera, image import and paste, before workspace selection. Review is local; selected-route nonce proof precedes the existing Core chooser/create and separate app approval flow. Workspace-v3 and raw origins retain their existing paths. See [format, transport and verification boundaries](instance-connection-qr.md). Independent PNG/code/proof fixtures, rotated/repeated luminance frames and native emulator camera lifecycle/permission denial are covered. An actual disposable NStack/Postgres native journey is tested through an explicit socket bridge; physical phone optics and production mesh/HTTPS reachability remain field checks. Store publication is a separate release acceptance step.
+
+## Solo Note to Self Deck navigation
+
+Android Solo → Note to self opens the existing singleton-viewer channel in Deck using participant identity and cached metadata first. Missing metadata uses read-only scoped discovery; no replacement is created. Cached offline, uncached discovery, absent and ambiguous targets have actual-sidebar regression coverage. Mac source delivery is tracked separately. Web and iPhone retain their prior behavior pending nightly parity; Android source/tests do not establish live member or released behavior.

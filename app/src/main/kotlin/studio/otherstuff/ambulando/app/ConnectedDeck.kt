@@ -11,6 +11,7 @@ import studio.otherstuff.ambulando.core.store.*
 import studio.otherstuff.ambulando.core.surfaces.*
 import studio.otherstuff.ambulando.core.sync.*
 import studio.otherstuff.ambulando.core.transport.ViewStateRecord
+import studio.otherstuff.ambulando.core.chat.catchUpChannel
 
 @Composable internal fun ConnectedDeck(model: AppModel, onChannelOptions: (String) -> Unit) {
     val w = model.workspace ?: return; val c = model.connection ?: return
@@ -37,7 +38,23 @@ import studio.otherstuff.ambulando.core.transport.ViewStateRecord
         }
         override suspend fun openConversation(messageId: String) { model.openChannelConversation(messageId, services) }
         override suspend fun deleteConversation(messageId: String, observedRowVersion: Long?) { model.deleteChannelConversation(messageId, observedRowVersion) }
-        override fun refreshInbox(context: WorkContext) { model.refresh() }
+        override fun refreshInbox(context: WorkContext) {
+            val channel = context.channelId
+            if (channel == null) { model.refresh(); return }
+            val runtime = model.active?.takeIf {
+                it.connection.id == c.id && it.connection.signerNpub == c.signerNpub &&
+                    it.workspace.id == w.id && it.workspace.appNpub == w.appNpub
+            } ?: return
+            model.act {
+                if (model.active !== runtime || model.context != context || model.viewLocked) return@act
+                // Refresh the personal inbox baseline, but hydrate content only for the selected channel.
+                runtime.sync.refreshInbox(c, w, hydrationChannelId = channel)
+                runtime.sync.catchUpChannel(c, w, channel)
+                runtime.sync.refreshTasks(c, w, context.scopeId, failedJobKeys = setOf(WorkspaceSync.tasksKey(w.id, channel)))
+                runtime.sync.refreshDocs(c, w, context.scopeId, failedJobKeys = setOf(WorkspaceSync.docsKey(w.id, channel)))
+                runtime.sync.refreshFiles(c, w, context.scopeId, failedJobKeys = setOf(WorkspaceSync.filesKey(w.id, channel)))
+            }
+        }
         override fun markRead(resources: List<ViewStateRecord>) = model.markViewed(resources)
         override fun changeInbox(state: ViewStateRecord, change: InboxChange) = model.changeInbox(state, change)
         override fun markDone(taskId: String) { model.submit(WriteIntent(WriteKind.TASK_STATE, taskId, buildJsonObject { put("state", "done") })) }
