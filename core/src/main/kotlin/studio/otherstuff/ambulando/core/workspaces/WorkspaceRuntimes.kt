@@ -8,6 +8,7 @@ import kotlinx.coroutines.sync.withLock
 import studio.otherstuff.ambulando.core.store.ConnectionRecord
 import studio.otherstuff.ambulando.core.store.LocalStore
 import studio.otherstuff.ambulando.core.store.WorkspaceStorePool
+import studio.otherstuff.ambulando.core.store.replaceWorkspaces
 import studio.otherstuff.ambulando.core.store.removeConnection
 import studio.otherstuff.ambulando.core.sync.DiscoveryHook
 import studio.otherstuff.ambulando.core.sync.SyncPriority
@@ -47,13 +48,25 @@ class WorkspaceRuntimes(
         val boundary = WorkspaceBoundary.of(connection, workspace)
         val runtime = lock.withLock {
             if (connection.id in disconnecting) throw kotlinx.coroutines.CancellationException("Connection is being disconnected")
-            all[boundary.id] ?: WorkspaceRuntime(boundary, connection, workspace, pool.store(connection, workspace), env).also {
+            all[boundary.id] ?: run {
+                val store = pool.store(connection, workspace)
+                WorkspaceRuntime(boundary, connection, workspace, store, env, env.applicationRuntime(connection, workspace, store))
+            }.also {
                 all[boundary.id] = it; _runtimes.value = all.toMap()
             }
         }
         runtime.updateWorkspace(workspace)
         runtime.start(foreground, force)
         return runtime
+    }
+
+    /** After an explicitly verified app installation, rebuild transport/mode using the same
+     * partition. Closing the old gates first prevents an old schema job from resuming writes. */
+    suspend fun invalidateApplication(boundary: WorkspaceBoundary) {
+        val previous = lock.withLock {
+            all.remove(boundary.id)?.also { it.closeGates() }.also { _runtimes.value = all.toMap() }
+        }
+        previous?.close()
     }
 
     /** Pause: gates close, work stops, data stays. */
@@ -69,7 +82,11 @@ class WorkspaceRuntimes(
 
     /** The catalog's discovery job (see [WorkspaceSync.discoverListing]); runtimes of this connection receive their record. */
     override suspend fun discover(connection: ConnectionRecord, priority: SyncPriority, force: Boolean) {
-        catalogSync.discoverListing(connection, priority, force) { listing -> applyListing(connection, listing) }
+        val applicationListing = env.applicationDiscovery?.invoke(connection)
+        if (applicationListing != null) {
+            catalog.writer.replaceWorkspaces(connection.id, applicationListing)
+            applyListing(connection, applicationListing)
+        } else catalogSync.discoverListing(connection, priority, force) { listing -> applyListing(connection, listing) }
     }
 
     /** Explicit connection verification may recover consent, but only a fresh listing can resolve its old failure. */

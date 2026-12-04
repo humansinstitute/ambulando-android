@@ -132,6 +132,7 @@ class WriteSender(
     /** Set on a workspace runtime: which of its families NStack App Data serves. Absent everywhere else (all typed). */
     private val appData: studio.otherstuff.ambulando.core.appdata.AppDataCapabilities? = null,
     private val inboxInstallation: studio.otherstuff.ambulando.core.appdata.InboxInstallation = studio.otherstuff.ambulando.core.appdata.InboxInstallation(),
+    private val beginDocumentUpload: (suspend (studio.otherstuff.ambulando.core.appdata.FreshCoreDocumentContext, WriteItem) -> Unit)? = null,
 ) {
     private val genericWrites = GenericPersonalWrites(store)
     private val genericInboxWrites = GenericInboxWrites(store, inboxInstallation)
@@ -159,6 +160,7 @@ class WriteSender(
             val code = o?.string("code") ?: o?.string("error")
             val field = o?.obj("details")?.objects("fields")?.firstOrNull()?.string("message")
             return when {
+                status == 422 && code == "fresh_agent_comment_execution_unavailable" -> WriteOutcome.Permanent(status,code,"Agent mentions in comments are not supported yet. Send the agent a channel message. Your comment is kept on this device.")
                 status == 401 && attempts < 3 -> WriteOutcome.Retryable(status, code, "Tower did not accept the signature; retrying with a fresh one.")
                 status == 401 -> WriteOutcome.Permanent(status, code, "Tower did not accept this identity's signature.")
                 status == 403 -> WriteOutcome.Permanent(status, code, "You do not have permission to $what.")
@@ -243,7 +245,19 @@ class WriteSender(
             if (item.groupKey in blocked) continue
             store.writer.markWrite(item.id, WriteState.SENDING, item.lastStatus, item.lastCode, item.lastError)
             val outcome = try {
-                LocalStages.trace(Stage.WRITE_ATTEMPT) { perform(item, api, client) }
+                withContext(DurableWriteContext(studio.otherstuff.ambulando.core.workspaces.WorkspaceBoundary(item.origin, item.signerNpub, item.appNpub, item.workspaceId), item.id)) {
+                    val allocate = beginDocumentUpload
+                    if (allocate != null && item.kind in setOf(WriteKind.DOC_CREATE, WriteKind.FILE_UPLOAD)) {
+                        val full = studio.otherstuff.ambulando.core.workspaces.WorkspaceBoundary(item.origin,item.signerNpub,item.appNpub,item.workspaceId)
+                        val context = studio.otherstuff.ambulando.core.appdata.FreshCoreDocumentContext(full,
+                            if(item.kind == WriteKind.DOC_CREATE) "docs" else "files",
+                            java.util.UUID.nameUUIDFromBytes((full.id+"|upload-head|"+item.id).toByteArray()).toString(), item.id)
+                        withContext(context) {
+                            allocate(context,item)
+                            LocalStages.trace(Stage.WRITE_ATTEMPT) { perform(item, api, client) }
+                        }
+                    } else LocalStages.trace(Stage.WRITE_ATTEMPT) { perform(item, api, client) }
+                }
             } catch (e: Throwable) {
                 if (e is CancellationException || !currentCoroutineContext().isActive) {
                     withContext(NonCancellable) {
@@ -446,9 +460,10 @@ class WriteSender(
                 if (comment == null || doc == null || status == null || version == null) return permanent("Missing comment.")
                 repeat(2) {
                     val r = send("PATCH", base + "/docs/" + TowerAPI.uuid(doc) + "/comments/" + TowerAPI.uuid(comment),
-                        body("comment_status" to JsonPrimitive(status), "row_version" to JsonPrimitive(version)))
+                        body(*listOfNotNull("comment_status" to JsonPrimitive(status), "row_version" to JsonPrimitive(version),p["expected_status_row_version"]?.let {"expected_status_row_version" to it}).toTypedArray()))
                     if (ok(r)) record(r.body, "comment") { CommentRecord.parse(it, CommentRecord.Parent.DOC) }
                         ?.let { return WriteOutcome.Done(WriteAcknowledgement(comments = listOf(it))) }
+                    if(r.status==409 && p["expected_status_row_version"]!=null) return WriteOutcome.Permanent(409,"comment_status_conflict","The comment status changed. Refresh and choose again.")
                     if (r.status != 409) return classify(r.status, r.body, attempts, "resolve this comment")
                     val current = api.docComments(w, app, doc).firstOrNull { it.id == comment }
                         ?: return WriteOutcome.Permanent(404, null, "This comment no longer exists.")

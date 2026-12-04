@@ -142,6 +142,7 @@ internal data class ManagementTarget(val route: AdminRoute, val boundaryId: Stri
                     run { manager.createChannel(c, w, scope.id, name, description, prompt, grants); name = ""; shares.clear() }
                 }, modifier = Modifier.testTag("management.createChannel")) { Text("Create channel in ${scope.name}") }
             }
+            if (mayManageScope) HierarchyMoveButton(model,scope.id,scope.name,true)
             if (mayManageScope) TextButton(enabled = !working, onClick = { confirm = { run { manager.archiveScope(c, w, scope.id) } } }) { Text("Archive scope") }
             // Reordering is personal (each member orders their own sidebar), so it needs no management authority.
             TextButton(enabled = !working, onClick = { run { manager.saveScopeOrder(c, w, listOf(scope.id) + model.scopes.filter { it.id != scope.id }.map { it.id }) } }) { Text("Move scope to top") }
@@ -154,6 +155,7 @@ internal data class ManagementTarget(val route: AdminRoute, val boundaryId: Stri
                 OutlinedTextField(prompt, { prompt = it }, label = { Text("Channel context prompt") })
                 TextButton(enabled = !working, onClick = { run { manager.saveContextPrompt(c, w, channel, prompt) } }) { Text("Save context prompt") }
                 TextButton(enabled = !working, onClick = { run { manager.moveChannel(c, w, channel, 0) } }) { Text("Move channel to top") }
+                HierarchyMoveButton(model,channel.id,channel.name,false)
                 TextButton(enabled = !working, onClick = { confirm = { run { manager.archiveChannel(c, w, channel) } } }) { Text("Archive channel") }
             }
             // Grant management is its own authority (an exact grant on this channel), not channel.manage.

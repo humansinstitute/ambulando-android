@@ -51,10 +51,12 @@ class FileNappletUpdate(
         require(bytes.isNotEmpty() && bytes.size <= FileNapplet.MAX_BYTES && !recognized(replacement))
         authorize()
         attempted = true // Upload/publication failures are uncertain: no automatic or blind retry.
-        val objectId = api.store(workspace, app, bytes, "text/html", "Daily tracker.html", null) { }
+        val uploadBoundary=studio.otherstuff.ambulando.core.workspaces.WorkspaceBoundary(api.client.origin.url,viewer,app,workspace)
+        val mutation=fileContentMutation(uploadBoundary,codeId,base,bytes)
+        val objectId = api.storeFileObject(uploadBoundary,codeId,mutation,bytes, "text/html", "Daily tracker.html")
         currentCoroutineContext().ensureActive()
         authorize()
-        val outcome = api.addFileVersion(workspace, app, codeId, base, objectId, UUID.randomUUID().toString())
+        val outcome = api.addFileVersion(workspace, app, codeId, base, objectId, mutation)
         require(outcome is VersionOutcome.Saved && outcome.versionId != null && outcome.versionId != base) { "Update was not acknowledged. Close and reopen to check the current app." }
         val code = api.artefactFile(workspace, app, codeId)
         require(code.raw["metadata"] == metadata && code.raw.bool("can_write") == true)

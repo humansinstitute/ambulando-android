@@ -28,6 +28,7 @@ import studio.otherstuff.ambulando.core.transport.TowerError
 import studio.otherstuff.ambulando.core.transport.TowerJson
 import studio.otherstuff.ambulando.core.transport.TowerOrigin
 import studio.otherstuff.ambulando.core.transport.WorkspaceRecord
+import studio.otherstuff.ambulando.core.transport.bool
 import studio.otherstuff.ambulando.core.transport.acquireLease
 import studio.otherstuff.ambulando.core.transport.isUUID
 import studio.otherstuff.ambulando.core.transport.jsonBody
@@ -202,6 +203,15 @@ class WorkspaceAdministrator(
                     throw ManagementError.Conflict("Scope access changed elsewhere. Refresh and review it before saving your retained draft.")
                 }
                 requireOpen()
+                if(fresh.raw.bool("fresh_resource_access")==true) {
+                    // Fresh generic grants are atomically revision-checked by the resource coordinator.
+                    // Existing typed scope administration keeps its actual lease protocol below.
+                    val fields=mutableListOf<Pair<String,Any?>>("principal_type" to principalType,"principal_id" to principalId,"expected_revision" to expectedRevision)
+                    if(revoke) fields+="revoke" to true else fields+="role" to role
+                    val answer=writeApi.send(ManagementRequest("PUT",TowerAPI.base(workspace.id)+"/scopes/$scope/grants",jsonObjectOf(*fields.toTypedArray()),ManagementOperation.MANAGE_SCOPE))
+                    storeScopeAccess(ScopeAdministrationAccess.parse(answer),scope)
+                    return@job
+                }
                 val api = TowerAPI(writeClient)
                 val lease = try {
                     api.acquireLease(workspace.id, workspace.appNpub, "scope", scope)

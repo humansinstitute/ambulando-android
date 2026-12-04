@@ -200,8 +200,18 @@ class AppSchemaInstallationTest {
         assertEquals("da4884b4f7dcd09b1b4a1cd243ab44d7a219cf711e3da88c86e1094d64df5424", AppSchemaManifestDigest.of("""{"z":-0,"a":{"n":1e2},"10":2.0,"2":1}"""))
         code("invalid_manifest_json") { AppSchemaManifestDigest.of("{\"deep\":" + "[".repeat(100) + "0" + "]".repeat(100) + "}") }
         code("unsupported_manifest_number") { AppSchemaManifestDigest.of("""{"huge":1e2147483647}""") }
-        code("unsupported_manifest_number") { AppSchemaManifestDigest.of("""{"fraction":0.125}""") }
+        assertEquals("{\"fraction\":0.125}", AppSchemaManifestDigest.canonical("""{"fraction":0.125}"""))
         code("unsupported_manifest_number") { AppSchemaManifestDigest.of("""{"unsafe":9007199254740993}""") }
         code("manifest_digest_mismatch") { api(Server()).preview(manifest(1), "0".repeat(64)) }
     }
+    @Test fun boundedDecimalCanonicalisationMatchesEcmaScriptVectors() = runBlocking {
+        val value = """{"viewport":0.2,"lower":0.000001,"small":0.0000012,"negative":-0.25,"trailing":0.2000,"exponent":2e-1,"negative_zero":-0.000}"""
+        assertEquals("{\"exponent\":0.2,\"lower\":0.000001,\"negative\":-0.25,\"negative_zero\":0,\"small\":0.0000012,\"trailing\":0.2,\"viewport\":0.2}", AppSchemaManifestDigest.canonical(value))
+        assertEquals("d2d044974e0c54d5bcbd7c5e2ad255b1c342db90c822e12c9fd3e8ab5ed3dd39", AppSchemaManifestDigest.of(value))
+        for (number in listOf("999999.5", "1e-7", "0.1234567890123456", "1.000001", "-0.0000001")) {
+            code("unsupported_manifest_number") { AppSchemaManifestDigest.of("{\"number\":" + number + "}") }
+        }
+        assertEquals("{\"number\":0.5}", AppSchemaManifestDigest.canonical("{\"number\":5e-1}"))
+    }
+
 }

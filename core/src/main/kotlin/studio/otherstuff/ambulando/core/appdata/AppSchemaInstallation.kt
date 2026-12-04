@@ -56,8 +56,9 @@ data class AppSchemaInstallationStatus(val installed: Boolean, val version: Long
 data class AppSchemaInstallationReceipt(val version: Long, val sha256: String, val replayed: Boolean)
 
 /**
- * Matches NStack's sorted-object ECMAScript digest for the supported integer manifest grammar.
- * Fractions/unsafe numbers fail closed rather than guessing at JavaScript floating-point canonicalisation.
+ * Matches NStack's sorted-object ECMAScript digest for safe integers and a bounded decimal subset.
+ * Fractions require at most six significant digits, magnitude 1e-6..1e6, and a decimal round trip through
+ * binary64. They use plain decimal spelling in ECMAScript's plain-number range; other fractions fail closed.
  * Numeric property names follow ECMAScript array-index ordering after Object.fromEntries.
  */
 object AppSchemaManifestDigest {
@@ -77,9 +78,15 @@ object AppSchemaManifestDigest {
                 is JsonPrimitive -> if (value.isString) NostrSerialization.quote(value.content) else when (value.content) {
                     "true", "false" -> value.content
                     else -> {
-                        val integer = try { BigDecimal(value.content).longValueExact() } catch (_: Exception) { installationFailure("unsupported_manifest_number") }
-                        if (integer !in -MAX_SAFE_INTEGER..MAX_SAFE_INTEGER) installationFailure("unsupported_manifest_number")
-                        integer.toString()
+                        val decimal = try { BigDecimal(value.content).stripTrailingZeros() } catch (_: Exception) { installationFailure("unsupported_manifest_number") }
+                        if (decimal.scale() <= 0) {
+                            val integer = try { decimal.longValueExact() } catch (_: Exception) { installationFailure("unsupported_manifest_number") }
+                            if (integer !in -MAX_SAFE_INTEGER..MAX_SAFE_INTEGER) installationFailure("unsupported_manifest_number")
+                            integer.toString()
+                        } else {
+                            if (decimal.precision() > 6 || decimal.abs() < BigDecimal("0.000001") || decimal.abs() > BigDecimal("1000000") || BigDecimal.valueOf(decimal.toDouble()).stripTrailingZeros().compareTo(decimal) != 0) installationFailure("unsupported_manifest_number")
+                            decimal.toPlainString()
+                        }
                     }
                 }
             }

@@ -49,9 +49,10 @@ import java.util.UUID
     var choosingChannel by remember { mutableStateOf(false) }
     val pending by remember(c.id, w.id) { model.store.liveQuery({ it.table == StoreTable.WRITES }) { model.store.reader.workspaceWrites(c.id, w.id).filter { it.kind == WriteKind.FILE_UPLOAD } } }.collectAsState(emptyList())
     var folder by androidx.compose.runtime.saveable.rememberSaveable(w.id, model.context) { mutableStateOf<String?>(null) }
+    var showArchived by androidx.compose.runtime.saveable.rememberSaveable(model.activeBoundaryId,model.context.channelId) {mutableStateOf(false)}
     var preview by remember { mutableStateOf<Pair<File, String>?>(null) }
     val folders by remember(w.id, model.context.channelId) { model.store.liveQuery({ it.workspaceId == w.id }) { model.context.channelId?.let { model.store.reader.folders(w.id, it) } ?: emptyList() } }.collectAsState(emptyList())
-    val rows by remember(w.id, model.context, fileId) { model.store.liveQuery({ it.workspaceId == w.id }) { if (fileId == null) model.store.reader.files(w.id, model.context) else listOfNotNull(model.store.reader.file(w.id, fileId)) } }.collectAsState(emptyList())
+    val rows by remember(w.id, model.context, fileId,showArchived) { model.store.liveQuery({ it.workspaceId == w.id }) { if (fileId == null) model.store.reader.files(w.id, model.context,includeArchived=showArchived) else listOfNotNull(model.store.reader.file(w.id, fileId)) } }.collectAsState(emptyList())
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         val channel = uploadChannel
         if (uri != null && channel != null) model.act {
@@ -105,9 +106,13 @@ import java.util.UUID
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ListMenuButton("Sort", FileSort.entries.map { it.wire to it.label }, sort.wire, { sortWire = it }, "files.sort")
             ListMenuButton("Group", FileGroup.entries.map { it.wire to it.label }, group.wire, { groupWire = it }, "files.group")
+            if(model.active?.freshDocumentBegin!=null) {
+                TextButton(onClick={showArchived=!showArchived}) {Text(if(showArchived)"Hide archived" else "Show archived")}
+                model.context.channelId?.let {FileOrganization(model,it,folders,parentId=folder)}
+            }
         }
         val searching = query.isNotBlank()
-        val shownFolders = if (searching) emptyList() else folders.filter { it.parentFolderId == folder && !it.deleted }
+        val shownFolders = if (searching) emptyList() else folders.filter { it.parentFolderId == folder && !it.deleted && !it.accessRemoved && (showArchived || !it.archived) }
         val shownFiles = loadedRows.filter { (searching || it.folderId == folder || model.context.channelId == null) && FileListing.matches(it, query, channelNames[it.channelId]) }
         val sections = FileListing.sections(shownFiles, sort, group) { channelNames[it] ?: "channel" }
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(bottom = 24.dp)) {
@@ -133,7 +138,8 @@ import java.util.UUID
             groupedSection(null, shownFolders, key = { "folder:${it.id}" }) { item, first, last ->
                 GroupedRow(first, last, onClick = { folder = item.id }, chevron = true, tag = "files.folder") {
                     Icon(Icons.Outlined.Folder, null, Modifier.size(22.dp), tint = Amb.colors.mutedForeground)
-                    Text(item.title, fontSize = AmbType.body, color = Amb.colors.foreground)
+                    Text(item.title+(if(item.archived)" · Archived" else ""), fontSize = AmbType.body, color = Amb.colors.foreground,modifier=Modifier.weight(1f))
+                    FileOrganization(model,item.channelId,folders,folder=item)
                 }
             }
             sections.forEach { section ->
@@ -144,8 +150,10 @@ import java.util.UUID
                             Text(file.displayName, fontSize = AmbType.subheadline, color = Amb.colors.foreground, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             val caption = listOf(FileListing.kind(file), byteLabel(file.sizeBytes), studio.otherstuff.ambulando.app.ui.chat.ChatTime.label(file.updatedAt)).filter { it.isNotBlank() }.joinToString(" · ")
                             if (caption.isNotEmpty()) Text(caption, fontSize = AmbType.caption, color = Amb.colors.mutedForeground)
+                            if (file.archived) Text("Archived",fontSize=AmbType.caption,color=Amb.colors.mutedForeground)
                             if (file.accessRemoved) AccessRemovedNote()
                         }
+                        if(!file.accessRemoved) FileOrganization(model,file.channelId,folders,file=file)
                     }
                 }
             }

@@ -18,6 +18,7 @@ import studio.otherstuff.ambulando.core.transport.obj
 import studio.otherstuff.ambulando.core.transport.objects
 import studio.otherstuff.ambulando.core.transport.parseJsonObject
 import studio.otherstuff.ambulando.core.transport.string
+import studio.otherstuff.ambulando.core.transport.strings
 
 // Tower routes behind the Context Tree, Canvas, agents, Toolbox and personal pins. All are existing typed
 // `/api/v4/flightdeck-pg` routes with NIP-98 auth. Paths are built only from validated UUIDs, and every row must belong
@@ -143,7 +144,7 @@ suspend fun TowerAPI.workspaceAgents(workspaceId: String, appNpub: String): List
 
 /** A bounded page of public activity, optionally scoped to an exact conversation and lifecycle. */
 const val AGENT_ACTIVITY_PAGE = 50
-data class AgentActivityPage(val rows: List<AgentActivityRecord>, val nextCursor: String?)
+data class AgentActivityPage(val rows: List<AgentActivityRecord>, val nextCursor: String?, val unavailableIds:Set<String> = emptySet())
 
 suspend fun TowerAPI.agentActivityPage(
     workspaceId: String, appNpub: String, channelId: String, threadId: String? = null,
@@ -168,7 +169,9 @@ suspend fun TowerAPI.agentActivityPage(
     if (!activities.all { it.workspaceId == workspaceId && it.channelId == channelId.lowercase() &&
         (threadId == null || it.threadId == threadId.lowercase()) && (activityId == null || it.activityId == activityId) })
         throw TowerError.Malformed("agent activity association")
-    return AgentActivityPage(activities, o.string("next_cursor")?.takeIf { it.isNotBlank() })
+    val unavailable=if(o.bool("fresh_authority_checked")==true) o.strings("unavailable_activity_ids").orEmpty().map {lowerUUID(it) ?: throw TowerError.Malformed("activity removal UUID")}.toSet() else emptySet()
+    if(activities.any {it.id in unavailable}) throw TowerError.Malformed("activity both available and unavailable")
+    return AgentActivityPage(activities, o.string("next_cursor")?.takeIf { it.isNotBlank() },unavailable)
 }
 
 suspend fun TowerAPI.agentActivities(workspaceId: String, appNpub: String, channelId: String): List<AgentActivityRecord> =

@@ -29,6 +29,7 @@ data class TextEdit(
     val id: String,
     val connectionId: String,
     val backendOrigin: String = "",
+    val signerNpub: String? = null,
     val workspaceId: String,
     val channelId: String,
     val appNpub: String,

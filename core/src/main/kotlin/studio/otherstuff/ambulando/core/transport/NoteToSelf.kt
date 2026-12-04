@@ -43,7 +43,8 @@ suspend fun TowerAPI.openSelfConversation(
     }
     check(!journal.uncertain()) { "A previous Note to self creation could not be confirmed. Discovery found no conversation yet; no duplicate request was sent. Refresh or ask a workspace manager to check." }
     checkCurrent()
-    val scope = scopes.firstOrNull() ?: error("Note to self is unavailable: this workspace has no direct-message scope.")
+    val scope = scopes.firstOrNull() ?: freshFiles?.ensureDmScope(this,human)
+        ?: error("Note to self is unavailable: this workspace has no direct-message scope.")
     // The existing create route has no idempotency contract. Persist uncertainty BEFORE crossing the send boundary.
     journal.setUncertain(true); checkCurrent()
     val request = ScopeChannelRequests.createDirectMessage(workspace, scope.id, human, human)

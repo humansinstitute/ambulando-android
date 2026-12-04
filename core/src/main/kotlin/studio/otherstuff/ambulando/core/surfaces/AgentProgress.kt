@@ -3,6 +3,7 @@ package studio.otherstuff.ambulando.core.surfaces
 import kotlinx.serialization.json.*
 import studio.otherstuff.ambulando.core.transport.flexibleLong
 import studio.otherstuff.ambulando.core.transport.string
+import studio.otherstuff.ambulando.core.transport.bool
 import java.time.Instant
 
 /** Only producer-published, turn-bound commentary is retained. Never interpret arbitrary metadata as reasoning. */
@@ -27,6 +28,7 @@ private fun instant(value: String?): Long? = value?.let { runCatching { Instant.
 /** Time is calibrated from an authenticated snapshot; retained history alone never proves a live lease. */
 fun AgentActivityRecord.progressStatus(localNow: Long): String {
     if (isTerminal) return when (state) { "failed" -> "Failed"; "cancelled" -> "Cancelled"; else -> "Completed" }
+    if(leaseHealth=="stale" || raw.bool("fresh_live_proof")==false) return "Stopped responding"
     val server = instant(raw.string("android_server_time"))
     val received = flexibleLong(raw["android_received_at"])
     val now = if (server != null && received != null) server + (localNow - received).coerceAtLeast(0) else localNow
@@ -75,6 +77,19 @@ fun mergeAgentProgress(current: AgentActivityRecord?, incoming: AgentActivityRec
     }
     if ((flexibleLong(incoming.raw["android_received_at"]) ?: 0) > (flexibleLong(current.raw["android_received_at"]) ?: 0)) {
         listOf("android_server_time", "android_received_at").forEach { key -> incoming.raw[key]?.let { merged[key] = it } }
+    }
+    fun authority(row:AgentActivityRecord):List<java.math.BigInteger>? {
+        val values=(row.raw["fresh_authority_versions"] as? JsonArray) ?: return null
+        return values.map {it.jsonPrimitive.content.toBigIntegerOrNull() ?: return null}.takeIf {it.size==3}
+    }
+    val previousAuthority=authority(current);val nextAuthority=authority(incoming)
+    if(nextAuthority!=null) {
+        val dominates=previousAuthority==null || nextAuthority.indices.all {nextAuthority[it]>=previousAuthority[it]}
+        val older=previousAuthority!=null && nextAuthority.indices.all {nextAuthority[it]<=previousAuthority[it]} && nextAuthority!=previousAuthority
+        val live=when {dominates->incoming.raw.bool("fresh_live_proof")==true;older->current.raw.bool("fresh_live_proof")==true;else->false}
+        merged["fresh_live_proof"]=JsonPrimitive(live)
+        merged["lease_health"]=JsonPrimitive(if(live) "live" else "stale")
+        merged["fresh_authority_versions"]=JsonArray(nextAuthority.indices.map {JsonPrimitive((previousAuthority?.get(it)?.max(nextAuthority[it]) ?: nextAuthority[it]).toString())})
     }
     return AgentActivityRecord.parse(JsonObject(merged))
 }

@@ -31,6 +31,34 @@ class TextAttachmentServiceTest {
     private fun Rig.begin(text: String, fileId: String? = null, base: String? = null, id: String = Fixtures.newId()) =
         service.beginEdit(id, "conn", ws, ch, app, message, original, "Pasted text.txt", text, fileId, base)
 
+    @Test fun nativeEditCarriesPersistedUploadIdentityThroughRetryAndRefusesAnotherSigner()=runBlocking {
+        val r=rig()
+        val signer=studio.otherstuff.ambulando.core.support.TestKeys.NPUB
+        val service=TextAttachmentService(r.service.edits,r.service.cache,signer,"conn")
+        val id=Fixtures.newId()
+        service.beginEdit(id,"conn",ws,ch,app,message,r.original,"Pasted text.txt","new bytes",null,null,Fixtures.ORIGIN)
+        val contexts=mutableListOf<studio.otherstuff.ambulando.core.appdata.FreshCoreMessagingContext>()
+        val observed=object:HttpTransport {
+            override suspend fun send(request:HttpRequest):HttpResponse {
+                if(request.url.contains("/storage/") || request.method=="POST" && request.url.endsWith("/files"))
+                    contexts+=checkNotNull(kotlinx.coroutines.currentCoroutineContext()[studio.otherstuff.ambulando.core.appdata.FreshCoreMessagingContext])
+                return r.tower.send(request)
+            }
+        }
+        val api=TowerAPI(TowerClient(r.api.client.origin,observed,r.api.client.signer))
+        r.tower.dropReplyOnNext={it.method=="POST" && it.url.endsWith("/files")}
+        service.save(api,id)
+        assertEquals(signer,service.edits.get(id)!!.signerNpub)
+        val reopened=TextAttachmentService(service.edits,service.cache,signer,"conn")
+        assertEquals(TextEditState.SAVED,reopened.save(api,id).state)
+        assertTrue(contexts.isNotEmpty())
+        assertTrue(contexts.all {it.attachmentId==id && it.channelId==ch && it.boundary.signerNpub==signer && it.boundary.origin==Fixtures.ORIGIN})
+        val requests=r.tower.requests.size
+        try {TextAttachmentService(service.edits,service.cache,studio.otherstuff.ambulando.core.support.TestKeys.syntheticNpub(0x55),"conn").save(api,id);fail("foreign signer")}
+        catch(_:IllegalArgumentException) {}
+        assertEquals(requests,r.tower.requests.size)
+    }
+
     @Test fun firstEditCreatesLineageFileAndKeepsTheOriginalUntouched() = runBlocking {
         val r = rig()
         val text = "edited\r\nbody é 😀"

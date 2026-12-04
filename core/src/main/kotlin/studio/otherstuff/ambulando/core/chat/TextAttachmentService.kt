@@ -37,7 +37,7 @@ import studio.otherstuff.ambulando.core.transport.store
  * its local copy ([TextEditStore]) until Tower accepts it, and an uncertain answer is reconciled against Tower's state
  * before anything is sent again.
  */
-class TextAttachmentService(val edits: TextEditStore, val cache: TextCache) {
+class TextAttachmentService(val edits: TextEditStore, val cache: TextCache, private val signerNpub: String? = null, private val connectionId: String? = null) {
     /** One readable state of the attachment: the original as sent, or a later file version. */
     @Serializable
     data class Entry(
@@ -110,7 +110,7 @@ class TextAttachmentService(val edits: TextEditStore, val cache: TextCache) {
         attachment: MessageAttachment, filename: String, text: String, fileId: String?, baseVersionId: String?, backendOrigin: String = "", localOnly: Boolean = false,
     ): TextEdit {
         val base = TextEdit(
-            id = id, connectionId = connectionId, backendOrigin = backendOrigin, localOnly = localOnly, workspaceId = workspaceId, channelId = channelId, appNpub = appNpub,
+            id = id, connectionId = connectionId, backendOrigin = backendOrigin, signerNpub = signerNpub, localOnly = localOnly, workspaceId = workspaceId, channelId = channelId, appNpub = appNpub,
             originMessageId = messageId, originObjectId = attachment.storageObjectId, originFilename = attachment.filename,
             filename = TextAttachments.normalizeName(filename, attachment.filename), staged = "", sha256 = "", sizeBytes = 0,
             info = TextAttachmentInfo.of("", TextAttachmentInfo.SOURCE_EDIT), fileId = fileId, baseVersionId = baseVersionId,
@@ -123,7 +123,16 @@ class TextAttachmentService(val edits: TextEditStore, val cache: TextCache) {
      * version. Always returns the stored state; failures never lose the local copy.
      */
     private val saveMutex = Mutex()
-    suspend fun save(api: TowerAPI, id: String): TextEdit = saveMutex.withLock { saveLocked(api, id) }
+    suspend fun save(api: TowerAPI, id: String): TextEdit = saveMutex.withLock {
+        val edit = edits.get(id) ?: error("No such edit")
+        require(connectionId == null || edit.connectionId == connectionId) { "Original connection required" }
+        require(edit.signerNpub == null || edit.signerNpub == signerNpub) { "Original signer required" }
+        val context = (edit.signerNpub ?: signerNpub)?.let {
+            studio.otherstuff.ambulando.core.appdata.FreshCoreMessagingContext(
+                studio.otherstuff.ambulando.core.workspaces.WorkspaceBoundary(api.client.origin.url,it,edit.appNpub,edit.workspaceId),edit.channelId,edit.id)
+        }
+        if (context == null) saveLocked(api,id) else kotlinx.coroutines.withContext(context) { saveLocked(api,id) }
+    }
 
     private suspend fun saveLocked(api: TowerAPI, id: String): TextEdit {
         var e = edits.get(id) ?: throw IllegalStateException("No such edit")

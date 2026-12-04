@@ -45,6 +45,11 @@ internal fun activeFailureCategory(key: String): Stage = when {
     key.startsWith("notifications-archive:") -> Stage.ACTIVE_FAILED_NOTIFICATIONS_ARCHIVE
     key.startsWith("notification-item:") -> Stage.ACTIVE_FAILED_NOTIFICATION_ITEM
     key.startsWith("notification-prefs:") -> Stage.ACTIVE_FAILED_NOTIFICATION_PREFS
+    key.startsWith("context-edit:") -> Stage.ACTIVE_FAILED_CONTEXT
+    key.startsWith("hierarchy-move:") -> Stage.ACTIVE_FAILED_MANAGE
+    key.startsWith("file-organization:") -> Stage.ACTIVE_FAILED_FILES
+    key.startsWith("agent-enrollment:") -> Stage.ACTIVE_FAILED_AGENTS
+    key.startsWith("agent-inbox-grant:") -> Stage.ACTIVE_FAILED_NOTIFICATION_PREFS
     key.startsWith("context:") -> Stage.ACTIVE_FAILED_CONTEXT
     key.startsWith("context-refs:") -> Stage.ACTIVE_FAILED_CONTEXT_REFS
     key.startsWith("canvases:") -> Stage.ACTIVE_FAILED_CANVASES

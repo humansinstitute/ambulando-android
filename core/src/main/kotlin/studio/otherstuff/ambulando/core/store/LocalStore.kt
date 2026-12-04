@@ -78,6 +78,12 @@ internal fun newerGuard(table: String, flagged: Boolean = table in Schema.flagge
  */
 class StoreClosedException : kotlinx.coroutines.CancellationException("The workspace store was closed")
 
+/** Optional sync materialization fence, checked after waiting for the writer dispatcher.
+ * Local drafts and ordinary offline writes do not install it. */
+class StoreWriteFence(val check: suspend () -> Unit) : kotlin.coroutines.AbstractCoroutineContextElement(Key) {
+    companion object Key : kotlin.coroutines.CoroutineContext.Key<StoreWriteFence>
+}
+
 /** The state of one writer step: its connection and the change keys it reports after commit. */
 class WriteTx internal constructor(val db: SqlConnection) {
     internal val keys = LinkedHashSet<ChangeKey>()
@@ -113,6 +119,7 @@ class StoreWriter internal constructor(path: String, val changes: ChangeCoalesce
     /** Runs `body` as one transaction on the writer connection, then reports the keys it emitted. */
     internal suspend fun <T> write(body: WriteTx.() -> T): T = withContext(dispatcher) {
         if (closed) throw StoreClosedException()
+        kotlinx.coroutines.currentCoroutineContext()[StoreWriteFence]?.check?.invoke()
         val tx = WriteTx(db)
         val result = db.transaction { tx.body() }
         changes.record(tx.keys)

@@ -134,6 +134,7 @@ class DocumentSaveRunner(
     private val identity: IdentityService,
     private val transport: HttpTransport,
     private val transfers: ObjectTransfers? = null,
+    private val freshBoundary: studio.otherstuff.ambulando.core.workspaces.WorkspaceBoundary? = null,
 ) {
     /** The saver (the screen also uses it for `hasLease` and `forgetAll`). */
     val saver: DocumentSaver = DocumentSaver(store.writer.docDraftStore(store.reader), ::api)
@@ -157,7 +158,22 @@ class DocumentSaveRunner(
 
     suspend fun save(draft: DocDraft, connection: ConnectionRecord, workspace: WorkspaceRecord, editorSessionId: String? = null, asRecovery: Boolean = false): DocSaveResult {
         val target = target(connection, workspace)
-        return engine.perform(key(target, draft.docId, "save"), SyncPriority.USER) { saver.save(draft, target, editorSessionId, asRecovery) }
+        return engine.perform(key(target, draft.docId, "save"), SyncPriority.USER) {
+            val boundary = freshBoundary
+            if(boundary == null) saver.save(draft,target,editorSessionId,asRecovery)
+            else {
+                require(boundary == studio.otherstuff.ambulando.core.workspaces.WorkspaceBoundary.of(connection,workspace))
+                // Draft content/base is persisted by DocumentSaver before network I/O. Its exact
+                // identity deterministically retains the upload mutation across process restart.
+                val input = kotlinx.serialization.json.JsonArray(listOf(boundary.id,draft.docId,draft.title,draft.contentType,
+                    draft.baseRowVersion.toString(),draft.baseSha256,draft.baseStorageObjectId,
+                    studio.otherstuff.ambulando.core.nostr.Sha256Hex.of(draft.body),asRecovery.toString()).map { kotlinx.serialization.json.JsonPrimitive(it) })
+                val mutation = java.util.UUID.nameUUIDFromBytes(input.toString().toByteArray()).toString()
+                kotlinx.coroutines.withContext(studio.otherstuff.ambulando.core.appdata.FreshCoreDocumentContext(boundary,"docs",draft.docId,mutation)) {
+                    saver.save(draft,target,editorSessionId,asRecovery)
+                }
+            }
+        }
     }
 
     suspend fun acquire(connection: ConnectionRecord, workspace: WorkspaceRecord, docId: String, editorSessionId: String? = null): EditLease {

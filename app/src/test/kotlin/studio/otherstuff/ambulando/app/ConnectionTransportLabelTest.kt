@@ -9,6 +9,7 @@ class ConnectionTransportLabelTest {
     @Test fun usesCanonicalSendingParser() {
         assertEquals("Shared FIPS + NIP-98", connectionTransportLabel("http://$npub.fips:4443"))
         assertEquals("HTTPS + NIP-98", connectionTransportLabel("https://example.invalid"))
+        assertEquals("Invalid connection endpoint", connectionTransportLabel("http://example.invalid"))
         assertEquals("Invalid connection endpoint", connectionTransportLabel("https://$npub.fips:4443"))
         assertEquals("Invalid connection endpoint", connectionTransportLabel("http://$npub.fips.:4443"))
     }

@@ -731,8 +731,10 @@ class DocumentEditControllerTest {
         assertFalse("resumed on the unchanged base", editor.authorityLost)
         assertEquals("same editor session", original.session, tower.exclusive!!.session)
         // Now it lapses and the shared head moves: no resume.
-        tower.exclusive = null
+        // Move the head before expiring the lease: the renew coroutine must not
+        // race between these fake-server writes and resume on the old base.
         tower.externalSave(Docs.rich("One", "Two", "Three moved"))
+        tower.exclusive = null
         eventually { editor.authorityLost }
         assertTrue(editor.authorityLost)
     }

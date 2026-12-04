@@ -73,9 +73,11 @@ class GenericNappletTransport(private val api: TowerAPI,private val workspace: S
         val old=delivered ?: throw Conflict(); if(uncertain || old.version!=base) throw Conflict()
         val bytes=GenericJson.canonical(GenericJson.validate(value)).toByteArray()
         val fresh=snapshot(); if(fresh.version!=base) throw Conflict(); require(fresh.canWrite)
-        val objectId=api.store(workspace,app,bytes,"application/json","napplet.json",null) { }
+        val uploadBoundary=studio.otherstuff.ambulando.core.workspaces.WorkspaceBoundary(api.client.origin.url,viewer,app,workspace)
+        val mutation=fileContentMutation(uploadBoundary,binding.resource,base,bytes)
+        val objectId=api.storeFileObject(uploadBoundary,binding.resource,mutation,bytes,"application/json","napplet.json")
         currentCoroutineContext().ensureActive(); require(authorize()); uncertain=true
-        val outcome=api.addFileVersion(workspace,app,binding.resource,base,objectId,UUID.randomUUID().toString())
+        val outcome=api.addFileVersion(workspace,app,binding.resource,base,objectId,mutation)
         when(outcome) {
             is VersionOutcome.Conflict -> throw Conflict()
             is VersionOutcome.Denied -> error("Unavailable")

@@ -264,7 +264,7 @@ private data class HtmlArtefactRead(
         check(!saving && currentBoundary()) { "HTML is busy or locked. Retry Send." }
         saving = true
         try {
-            val savedVersion = sourceSave.save(edit, upload = { pending -> api.store(w.id, w.appNpub, pending.source.toByteArray(), "text/html", "artefact.html", null) { } },
+            val savedVersion = sourceSave.save(edit, upload = { pending -> api.storeFileObject(runtime.boundary, file.id, pending.mutationId, pending.source.toByteArray(), "text/html", "artefact.html") },
                 commit = { pending -> api.addFileVersion(w.id, w.appNpub, file.id, pending.base, requireNotNull(pending.uploadedObjectId), pending.mutationId) },
                 head = { api.genericNappletHead(w.id,w.appNpub,file.id).currentVersionId },
                 read = { id -> api.savedHtmlBytes(w.id,w.appNpub,file.id,id) },
@@ -408,7 +408,7 @@ private data class HtmlArtefactRead(
                 }
                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
                 check(currentBoundary())
-                commentList = list
+                commentList = mergeFreshFileComments(commentList,list)
                 commentsAccessRevoked = false
                 commentsError = null
             } catch (e: kotlinx.coroutines.CancellationException) { throw e }
@@ -786,6 +786,7 @@ private data class HtmlArtefactRead(
                             commentId = comment.id,
                             rowVersion = comment.rowVersion,
                             commentStatus = nextStatus,
+                            expectedStatusRowVersion = comment.statusRowVersion,
                         )
                         commentsReload++
                     } catch (e: kotlinx.coroutines.CancellationException) { throw e }
@@ -860,7 +861,7 @@ private data class HtmlArtefactRead(
                 store.reader.withArtefactAccess(w,file.id,::currentBoundary) { Unit }
                 val edit = recovery?.takeIf { it.base == expected && it.source == draft } ?: HtmlDraftStore.Draft(expected, draft)
                 sourceSave.save(edit, upload = { pending ->
-                    api.store(w.id, w.appNpub, pending.source.toByteArray(), "text/html", "artefact.html", null) { }
+                    api.storeFileObject(runtime.boundary, file.id, pending.mutationId, pending.source.toByteArray(), "text/html", "artefact.html")
                 }, commit = { pending ->
                     api.addFileVersion(w.id, w.appNpub, file.id, pending.base, requireNotNull(pending.uploadedObjectId), pending.mutationId)
                 }, head = {

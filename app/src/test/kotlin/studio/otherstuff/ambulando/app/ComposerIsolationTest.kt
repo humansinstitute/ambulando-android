@@ -38,6 +38,7 @@ class ComposerIsolationTest {
 
     @Before fun open() {
         Dispatchers.setMain(Dispatchers.Unconfined)
+        compose.setContent { androidx.compose.material3.Text("Composer isolation fixture") }
         root = Files.createTempDirectory("composer-isolation").toFile()
         val base = RuntimeEnvironment.getApplication() as Context
         val context = object : ContextWrapper(base) { override fun getCacheDir() = File(root, "cache").also { it.mkdirs() } }

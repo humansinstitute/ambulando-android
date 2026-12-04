@@ -1,5 +1,7 @@
 package studio.otherstuff.ambulando.core.surfaces
 
+import studio.otherstuff.ambulando.core.store.removeUnavailableAgentActivities
+
 import studio.otherstuff.ambulando.core.store.*
 import studio.otherstuff.ambulando.core.sync.*
 import studio.otherstuff.ambulando.core.transport.TowerError
@@ -50,6 +52,7 @@ suspend fun WorkspaceSync.refreshAgentActivity(
                     val page = api(connection).agentActivityPage(workspace.id, workspace.appNpub, channelId, previous.threadId,
                         activityId = previous.activityId, afterCommentaryCursor = after)
                     checkCancelled()
+                    store.writer.removeUnavailableAgentActivities(workspace.id,channelId,page.unavailableIds)
                     val sameTurn = page.rows.filter { it.id == previous.id && it.turnId == previous.turnId }
                     val row = sameTurn.singleOrNull() ?: throw TowerError.Malformed("agent commentary association")
                     val next = row.raw.string("commentary_next_cursor")
@@ -64,6 +67,7 @@ suspend fun WorkspaceSync.refreshAgentActivity(
         enqueueRecovery()
     }
     suspend fun persist(page: AgentActivityPage, traversal: AgentActivityTraversal, head: Boolean): AgentActivityTraversal {
+        store.writer.removeUnavailableAgentActivities(workspace.id,channelId,page.unavailableIds)
         val retained = if (beforeSequence == null) store.reader.agentActivitiesById(workspace.id, channelId, page.rows.map { it.id }).associateBy { it.id } else emptyMap()
         val saved = store.writer.saveAgentActivityPage(workspace.id, channelId, page.rows, checkpoint, traversal, syncKey, head, reuseRecent = !force)
         for (latest in page.rows) {

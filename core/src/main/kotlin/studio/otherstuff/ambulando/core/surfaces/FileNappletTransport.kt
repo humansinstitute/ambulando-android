@@ -60,12 +60,14 @@ class FileNappletTransport(
         val fresh = snapshot()
         if (fresh.version != base) throw Conflict()
         require(fresh.canWrite)
-        val objectId = api.store(workspace, app, value.toString().toByteArray(), "application/json", "napplet.json", null) { }
+        val uploadBoundary=studio.otherstuff.ambulando.core.workspaces.WorkspaceBoundary(api.client.origin.url,viewer,app,workspace)
+        val mutation=fileContentMutation(uploadBoundary,dataId,base,value.toString().toByteArray())
+        val objectId = api.storeFileObject(uploadBoundary,dataId,mutation,value.toString().toByteArray(), "application/json", "napplet.json")
         currentCoroutineContext().ensureActive()
         // Recheck after the upload, before committing its reference.
         require(authorize())
         uncertain = true
-        when (api.addFileVersion(workspace, app, dataId, base, objectId, UUID.randomUUID().toString())) {
+        when (api.addFileVersion(workspace, app, dataId, base, objectId, mutation)) {
             is VersionOutcome.Conflict -> throw Conflict()
             is VersionOutcome.Denied -> error("Access unavailable")
             else -> Unit // Also resolve a lost reply through an exact current readback.
@@ -86,6 +88,7 @@ suspend fun TowerAPI.createDailyTracker(workspace: String, app: String, viewer: 
         client.request(method = "POST", path = path, appNpub = app, jsonBody = jsonBody(body)).toString(Charsets.UTF_8),
     ).jsonObject
     val dmScope = scopes(workspace, app).firstOrNull { it.kind == "dm" }
+        ?: freshFiles?.ensureDmScope(this,viewer)
         ?: ScopeRecord.parse(post("$base/scopes", jsonObjectOf("name" to "DMs", "description" to "Direct message conversations", "kind" to "dm")).getValue("scope").jsonObject)
     fun self(channel: ChannelRecord) = channel.workspaceId == workspace && channel.kind == "dm" &&
         channel.raw["participant_npubs"] == JsonArray(listOf(JsonPrimitive(viewer)))
@@ -96,6 +99,7 @@ suspend fun TowerAPI.createDailyTracker(workspace: String, app: String, viewer: 
     require(self(channel))
     suspend fun create(name: String, bytes: ByteArray, type: String, metadata: JsonObject): FileRecord {
         currentCoroutineContext().ensureActive()
+        freshFiles?.let { return it.create(this,channel.id,name,type,bytes,metadata) }
         val objectId = store(workspace, app, bytes, type, name, null) { }
         currentCoroutineContext().ensureActive()
         val file = FileRecord.parse(post("$base/channels/${TowerAPI.uuid(channel.id)}/files", buildJsonObject {

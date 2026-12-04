@@ -81,6 +81,13 @@ class BoundaryGuardTransport(private val base: HttpTransport, private val bounda
         return base.send(request)
     }
 
+    private fun matchesOrigin(uri: URI): Boolean {
+        val scheme=if(origin.isFips) "http" else "https"
+        val effectivePort=uri.port.takeIf { it>=0 } ?: if(uri.scheme=="https") 443 else 80
+        return uri.scheme==scheme && uri.host?.lowercase()==origin.host && uri.rawUserInfo==null &&
+            uri.rawFragment==null && effectivePort==(origin.port ?: 443)
+    }
+
     internal fun check(url: String, appHeader: String?, method: String = "GET") {
         val uri = runCatching { URI(url) }.getOrNull() ?: throw BoundaryViolation("unreadable URL")
         val path = uri.rawPath ?: ""
@@ -106,14 +113,14 @@ class BoundaryGuardTransport(private val base: HttpTransport, private val bounda
             // NStack App Data: the exact workspace and application of this boundary, on its own origin, and nothing but the
             // client routes (registration and manifest management never pass).
             if (!TowerOrigin.APP_DATA_PATH.matches(path)) throw BoundaryViolation("app data path")
-            if (uri.host?.lowercase() != origin.host || (uri.port.takeIf { it >= 0 && it != 443 }) != origin.port) throw BoundaryViolation("origin")
+            if (!matchesOrigin(uri)) throw BoundaryViolation("origin")
             val parts = path.removePrefix("/api/v5/workspaces/").split('/')
             if (!parts[0].equals(boundary.workspaceId, ignoreCase = true)) throw BoundaryViolation("workspace")
             if (parts[2] != boundary.appNpub) throw BoundaryViolation("application")
             return
         }
         if (!path.startsWith("/api/v4/")) return
-        if (uri.host?.lowercase() != origin.host || (uri.port.takeIf { it >= 0 && it != 443 }) != origin.port) throw BoundaryViolation("origin")
+        if (!matchesOrigin(uri)) throw BoundaryViolation("origin")
         // Revalidating access is the one read of the whole list; it names no other boundary and writes nothing.
         if (path == PREFIX && method != "GET") throw BoundaryViolation("workspace list")
         if (path.startsWith("$PREFIX/")) {
@@ -148,6 +155,17 @@ class BoundaryTransfers(private val base: ObjectTransfers, private val boundary:
 }
 
 /** What a runtime needs from the host app; one value shared by every runtime. */
+/** An explicitly installed app supplies its transport and durable catch-up; legacy runtimes use none. */
+interface WorkspaceApplicationRuntime {
+    val transport: HttpTransport
+    suspend fun catchUp()
+    /** Fresh app create allocation, called inside the durable write's explicit coroutine context. */
+    suspend fun beginDocumentUpload(context: studio.otherstuff.ambulando.core.appdata.FreshCoreDocumentContext, item: studio.otherstuff.ambulando.core.store.WriteItem) {}
+    suspend fun beginDocument(context: studio.otherstuff.ambulando.core.appdata.FreshCoreDocumentContext, channelId: String, name: String, contentType: String, metadata: kotlinx.serialization.json.JsonObject) {
+        throw UnsupportedOperationException("Document allocation is unavailable")
+    }
+}
+
 class RuntimeEnvironment(
     val engine: SyncEngine,
     val identity: IdentityService,
@@ -166,6 +184,8 @@ class RuntimeEnvironment(
     /** Optional host display cache, partitioned below by the complete account/Tower/app/workspace boundary. */
     val fileCacheRoot: File? = null,
     val inboxInstallation: studio.otherstuff.ambulando.core.appdata.InboxInstallation = studio.otherstuff.ambulando.core.appdata.InboxInstallation(),
+    val applicationRuntime: suspend (ConnectionRecord, WorkspaceRecord, LocalStore) -> WorkspaceApplicationRuntime? = { _, _, _ -> null },
+    val applicationDiscovery: (suspend (ConnectionRecord) -> List<WorkspaceRecord>?)? = null,
 )
 
 /**
@@ -183,6 +203,7 @@ class WorkspaceRuntime(
     workspace: WorkspaceRecord,
     val store: LocalStore,
     private val env: RuntimeEnvironment,
+    private val application: WorkspaceApplicationRuntime? = null,
 ) {
     @Volatile var workspace: WorkspaceRecord = workspace
         private set
@@ -192,7 +213,7 @@ class WorkspaceRuntime(
     val engine = ScopedSyncScheduler(env.engine, boundary.id, boundary.connectionNamespace, activity)
 
     /** Reads and everything signed for this boundary only; closed while the workspace is paused. */
-    val readTransport: HttpTransport = WorkspaceHttpTransport(BoundaryGuardTransport(RetainedFileAccessTransport(env.transport, store, workspace.id), boundary), activity)
+    val readTransport: HttpTransport = WorkspaceHttpTransport(BoundaryGuardTransport(RetainedFileAccessTransport(application?.transport ?: env.transport, store, workspace.id), boundary), activity)
     /** Queue senders: also closed until access is revalidated; a closed gate cancels (the queued row waits). */
     private val writeTransport: HttpTransport = WorkspaceHttpTransport(readTransport, writeActivity)
     /** Direct writes from screens (canvas, board, scopes, task tree): same gates, but a closed one is a visible failure. */
@@ -211,8 +232,12 @@ class WorkspaceRuntime(
     val sync = WorkspaceSync(store, engine, env.identity, readTransport, transfers = transfers, discoveryHook = env.discovery, appData = appData, inboxInstallation = env.inboxInstallation)
     val stream = LiveStream(sync, WorkspaceEventStreamTransport(BoundaryGuardEventTransport(env.events, boundary), activity))
     val outbox = OutboxSender(store, engine, env.identity, writeTransport, env.attachmentsStaging, transfers, boundary = boundary)
-    val writes = WriteSender(store, engine, env.identity, writeTransport, env.uploadsStaging, transfers, boundary = boundary, appData = appData, inboxInstallation = env.inboxInstallation)
-    val documents = DocumentSaveRunner(store, engine, env.identity, writeTransport, transfers)
+    val writes = WriteSender(store, engine, env.identity, writeTransport, env.uploadsStaging, transfers, boundary = boundary, appData = appData, inboxInstallation = env.inboxInstallation,
+        beginDocumentUpload = application?.let { app -> { context, item -> app.beginDocumentUpload(context, item) } })
+    val freshDocumentBegin: studio.otherstuff.ambulando.core.appdata.FreshCoreDocumentBegin? = application?.let { app ->
+        { context, channel, name, type, metadata -> app.beginDocument(context,channel,name,type,metadata) }
+    }
+    val documents = DocumentSaveRunner(store, engine, env.identity, writeTransport, transfers, freshBoundary = if(application != null) boundary else null)
     init {
         env.afterWikiCreate?.let { hook -> writes.afterWikiCreate = { c, item, created -> hook(this, c, item, created) } }
     }
@@ -234,6 +259,7 @@ class WorkspaceRuntime(
     /** Makes "close both gates and forget validation" and "validated, so open the write gate" one step each: neither can interleave. */
     private val gate = Any()
     private var starting: Job? = null
+    private var applicationPoll: Job? = null
     private val _validationIssue = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
     val validationIssue: kotlinx.coroutines.flow.StateFlow<String?> = _validationIssue
     @Volatile var validated = false
@@ -286,19 +312,22 @@ class WorkspaceRuntime(
                             return@validation
                         }
                         // Routes are settled before the first read or send, so no personal write is ever sent to the wrong transport.
-                        engine.perform("app-data-routes", SyncPriority.VISIBLE) { appData.resolve(sync.api(connection), force = true) }
+                        if (application == null) engine.perform("app-data-routes", SyncPriority.VISIBLE) { appData.resolve(sync.api(connection), force = true) }
                         activity.check(lease)
                         sync.refreshWorkspace(connection, workspace, SyncPriority.VISIBLE)
-                        val caught = LocalStages.trace(Stage.CATCH_UP) { sync.catchUpEventsAndWait(connection, workspace, priority = SyncPriority.VISIBLE) }
+                        val caught = LocalStages.trace(Stage.CATCH_UP) {
+                            if (application == null) sync.catchUpEventsAndWait(connection, workspace, priority = SyncPriority.VISIBLE)
+                            else { application.catchUp(); null }
+                        }
                         if (!activity.isCurrent(lease)) return@validation
-                        if (caught.accessLost) { closeAccess(); return@validation }
-                        if (!caught.complete) { _validationIssue.value = "Connection catch-up is incomplete. Refresh to validate before sending."; return@validation }
+                        if (caught?.accessLost == true) { closeAccess(); return@validation }
+                        if (caught?.complete == false) { _validationIssue.value = "Connection catch-up is incomplete. Refresh to validate before sending."; return@validation }
                         // A pause that landed after the checks above must not be undone by a stale "validated".
                         synchronized(gate) { if (!activity.isCurrent(lease)) return@validation; validated = true }
                     }
                     openWrites(lease)
                     onValidated()
-                    if (foreground) stream.start(connection, workspace)
+                    if (foreground) startForegroundUpdates()
                 }
             } catch (c: CancellationException) {
                 throw c
@@ -403,9 +432,27 @@ class WorkspaceRuntime(
     }
 
     /** Opens or closes the stream with the app's foreground state (never while paused, locked or access is gone). */
+    private suspend fun startForegroundUpdates() {
+        if (application == null) { stream.start(connection, workspace); return }
+        if (applicationPoll?.isActive == true) return
+        applicationPoll = scope.launch {
+            while (activity.isOpen && validated && !closed) {
+                kotlinx.coroutines.delay(5_000)
+                try {
+                    engine.perform("app-catch-up", SyncPriority.BACKGROUND) { application.catchUp() }
+                } catch (cancel: CancellationException) { throw cancel }
+                catch (error: Exception) {
+                    synchronized(gate) { validated = false; writeActivity.pause() }
+                    _validationIssue.value = ConnectionFailure.validationMessage(error)
+                    break
+                }
+            }
+        }
+    }
+
     suspend fun setForeground(foreground: Boolean) {
-        if (!foreground) { stream.stop(); return }
-        if (activity.isOpen && validated && !workspace.accessRemoved) stream.start(connection, workspace)
+        if (!foreground) { applicationPoll?.cancel(); applicationPoll = null; stream.stop(); return }
+        if (activity.isOpen && validated && !workspace.accessRemoved) startForegroundUpdates()
     }
 
     /**
@@ -431,6 +478,7 @@ class WorkspaceRuntime(
     private suspend fun closeAccess() {
         synchronized(gate) { writeActivity.pause(); validated = false }
         engine.pause()
+        applicationPoll?.cancel(); applicationPoll = null
         stream.stop()
         documents.forgetAll()
         withContext(NonCancellable) { runCatching { store.writer.markWorkspaceAccessRemoved(connection.id, workspace.id) } }
@@ -445,6 +493,7 @@ class WorkspaceRuntime(
         enabled = false
         starting?.cancel(); starting = null
         engine.pause()
+        applicationPoll?.cancel(); applicationPoll = null
         stream.stop()
         documents.forgetAll()
     }
@@ -453,6 +502,7 @@ class WorkspaceRuntime(
     suspend fun close() {
         synchronized(gate) { closed = true; writeActivity.pause(); activity.pause(); validated = false }
         pause()
+        applicationPoll?.cancel(); applicationPoll = null
         stream.close()
         scope.coroutineContext[Job]?.cancel()
     }

@@ -46,10 +46,11 @@ class ScreenInvalidationTests {
 
     @Test fun aMessageOrThreadMovingChannelNotifiesBothChannels() = runBlocking {
         StoreFixtures.store().use { store ->
-            store.writer.upsertMessages(listOf(message("m1", "Hello", at, ch1)))
-            store.writer.upsertThreads(W, listOf(ThreadRecord(W, thread, ch1, null, "Topic", updatedAt = at)))
-            delay(50)
             val stream = store.changes.subscribe()
+            store.writer.upsertMessages(listOf(message("m1", "Hello", at, ch1)))
+            assertEquals(setOf(ChangeKey(StoreTable.MESSAGES,W,ch1)),stream.next())
+            store.writer.upsertThreads(W, listOf(ThreadRecord(W, thread, ch1, null, "Topic", updatedAt = at)))
+            assertEquals(setOf(ChangeKey(StoreTable.THREADS,W,ch1)),stream.next())
             store.writer.upsertMessages(listOf(message("m1", "Hello", at, ch2, rowVersion = 2)))
             assertEquals(setOf(ChangeKey(StoreTable.MESSAGES, W, ch2), ChangeKey(StoreTable.MESSAGES, W, ch1)), stream.next())
             store.writer.upsertThreads(W, listOf(ThreadRecord(W, thread, ch2, null, "Topic", rowVersion = 2, updatedAt = at, raw = Fixtures.obj(mapOf("id" to thread, "row_version" to 2)))))

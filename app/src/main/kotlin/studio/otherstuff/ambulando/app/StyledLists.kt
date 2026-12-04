@@ -239,6 +239,7 @@ import studio.otherstuff.ambulando.core.transport.obj
     GroupedSurface(Modifier.fillMaxSize()) {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
             item(key = "h:agents") { GroupedHeader("Agents in this workspace") }
+            item(key = "agent-connect") {AgentEnrollment(model)}
             val agents = rows
             if (agents.isNullOrEmpty()) item(key = "agents-empty") {
                 Text(if (agents == null) "Loading…" else "No agents are installed in this workspace.", fontSize = AmbType.footnote, color = amb.mutedForeground,
@@ -251,6 +252,7 @@ import studio.otherstuff.ambulando.core.transport.obj
                             Text(agentName(agent.agentNpub), fontSize = AmbType.subheadline, fontWeight = FontWeight.SemiBold, color = amb.foreground)
                             Text((listOf(agent.agentNpub.take(12) + "…") + agent.capabilities.take(3)).joinToString(" · "), fontSize = AmbType.caption, color = amb.mutedForeground, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
+                        AgentInboxPermission(model,agent,ids)
                         val busy = agent.agentNpub in working
                         Text(if (busy) "Working" else "Idle", fontSize = AmbType.caption, fontWeight = FontWeight.SemiBold, color = if (busy) amb.primaryText else amb.mutedForeground)
                     }
@@ -265,7 +267,7 @@ import studio.otherstuff.ambulando.core.transport.obj
             item(key = "unavailable") {
                 GroupedRow(first = true, last = true) {
                     Icon(Icons.Outlined.AltRoute, null, Modifier.size(18.dp), tint = amb.mutedForeground)
-                    Text("Pipeline runs and session control are not implemented in this native app. Agent setup uses advertised HTTPS.", fontSize = AmbType.footnote, color = amb.mutedForeground)
+                    Text("Pipeline runs and session control need their supported runtime interfaces. Agent connections use explicit owner approval over HTTPS or shared FIPS.", fontSize = AmbType.footnote, color = amb.mutedForeground)
                 }
             }
         }
@@ -328,11 +330,11 @@ private fun activityState(item: AgentActivityRecord): String =
     var filter by remember(s) { mutableStateOf("") }
     val tree = rows?.let { filterContext(it, filter.trim()) } ?: emptyList()
     GroupedSurface(Modifier.fillMaxSize()) {
-        ListHeaderBar { FilterField(filter, { filter = it }, "Find component", Modifier.weight(1f), tag = "context.filter") }
+        ListHeaderBar { FilterField(filter, { filter = it }, "Find component", Modifier.weight(1f), tag = "context.filter"); ContextEditing(model,s) }
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(bottom = 24.dp)) {
             if (tree.isNotEmpty()) {
                 item(key = "tree") { GroupedCard { tree.forEachIndexed { i, node -> ContextBranch(model, node, 0, filter.isNotBlank(), i == tree.lastIndex) } } }
-                item(key = "footer") { GroupedFooter("Creating, renaming, moving and linking components is done in the web app for now.") }
+                if(model.active?.freshDocumentBegin==null) item(key = "footer") { GroupedFooter("Creating, renaming, moving and linking components is done in the web app for now.") }
             } else if (rows != null) item(key = "empty") {
                 EmptyNote(if (filter.isBlank()) "No components" else "No matches", Icons.Outlined.AccountTree,
                     if (filter.isBlank()) "This scope's Context Tree is empty." else "No component title contains “${filter.trim()}”.")
@@ -364,6 +366,7 @@ private fun filterContext(nodes: List<ContextNode>, query: String): List<Context
     ) {
         Icon(if (node.children.isEmpty()) Icons.Outlined.CropSquare else Icons.Outlined.Layers, null, Modifier.size(20.dp), tint = amb.mutedForeground)
         Text(node.component.title, fontSize = AmbType.body, color = amb.foreground, modifier = Modifier.weight(1f))
+        ContextEditing(model,node.component.scopeId,node)
         if (node.children.isNotEmpty() || references.isNotEmpty()) Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null, Modifier.size(18.dp), tint = amb.mutedForeground)
     }
     if (node.accessRemoved) AccessRemovedNote(Modifier.padding(start = (46 + depth * 20).dp, bottom = 6.dp))

@@ -66,8 +66,10 @@ class MultiWorkspaceRuntimeTests {
         val catalog: LocalStore = LocalStore(tempDir())
         val pool = WorkspaceStorePool(catalog, File(tempDir(), "Workspaces"))
         val cacheRoot = tempDir()
+        var requireAppUpdate = false
         val runtimes = WorkspaceRuntimes(catalog, pool) { hook ->
-            RuntimeEnvironment(engine, identity, http, events, null, tempDir(), tempDir(), tempDir(), null, Dispatchers.Unconfined, hook, fileCacheRoot = cacheRoot)
+            RuntimeEnvironment(engine, identity, http, events, null, tempDir(), tempDir(), tempDir(), null, Dispatchers.Unconfined, hook, fileCacheRoot = cacheRoot,
+                applicationRuntime = { _,_,_ -> if(requireAppUpdate) AppUpdateRequiredRuntime("Owner approval is needed; cached work is preserved") else null })
         }
         val catalogSync = WorkspaceSync(catalog, engine, identity, http)
 
@@ -91,6 +93,30 @@ class MultiWorkspaceRuntimeTests {
     private fun <T> test(block: suspend World.() -> T): T = runBlocking { val w = world(); try { withTimeout(60_000) { w.block() } } finally { runCatching { w.runtimes.close() }; w.engine.close() } }
 
     private suspend fun World.settle() { withTimeout(20_000) { engine.waitUntilIdle() } }
+
+    @Test fun appUpdateRequirementKeepsCachedWorkspaceAndRebuildsOnlyAfterVerifiedModeChanges() = test {
+        val connection=connect(a);val workspace=studio(connection)
+        val original=runtimes.enable(connection,workspace)
+        waitFor(20_000) { original.canSend };settle()
+        val cached=original.store.reader.latestMessages(workspace.id,SampleIds.GENERAL,20)
+        val partition=original.store.path
+        requireAppUpdate=true
+        runtimes.invalidateApplication(original.boundary)
+        assertFalse(original.canSend)
+        val held=runtimes.enable(connection,workspace)
+        held.awaitStarted();settle()
+        assertFalse(held.canSend)
+        assertFalse(held.workspace.accessRemoved)
+        assertEquals(partition,held.store.path)
+        assertEquals(cached,held.store.reader.latestMessages(workspace.id,SampleIds.GENERAL,20))
+        assertTrue(catalog.reader.workspaces(connection.id).any { it.id==workspace.id && !it.accessRemoved })
+        requireAppUpdate=false
+        runtimes.invalidateApplication(held.boundary)
+        val updated=runtimes.enable(connection,workspace)
+        waitFor(20_000) {updated.canSend};settle()
+        assertTrue(updated !== held);assertEquals(partition,updated.store.path)
+        assertEquals(cached,updated.store.reader.latestMessages(workspace.id,SampleIds.GENERAL,20))
+    }
 
     @Test fun uploadedBytesStayWithOriginatingBoundaryThroughFailureRetrySendAndReopen() = test {
         val ca = connect(a); val cb = connect(b)

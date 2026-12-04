@@ -86,8 +86,8 @@ import java.util.UUID
             studio.otherstuff.ambulando.app.ui.work.CommentRow(row, studio.otherstuff.ambulando.app.ui.work.personFor(people, author, c.signerNpub, names), actions)
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (!reply) TextButton(enabled = enabled && !row.accessRemoved, onClick = { replyTo = row.id }, modifier = Modifier.testTag("doc.comment.reply")) { Text("Reply", fontSize = studio.otherstuff.ambulando.app.ui.theme.AmbType.caption) }
-                TextButton(enabled = enabled && !row.accessRemoved, onClick = { model.submit(WriteIntent(WriteKind.DOC_COMMENT_STATUS, row.id, buildJsonObject {
-                    put("doc_id", docId); put("status", if (row.status == "resolved") "open" else "resolved"); put("row_version", row.rowVersion)
+                TextButton(enabled = enabled && !row.accessRemoved && (model.active?.freshDocumentBegin==null || row.statusRowVersion!=null), onClick = { model.submit(WriteIntent(WriteKind.DOC_COMMENT_STATUS, row.id, buildJsonObject {
+                    put("doc_id", docId); put("status", if (row.status == "resolved") "open" else "resolved"); put("row_version", row.rowVersion); row.statusRowVersion?.let {put("expected_status_row_version",it)}
                 })) }) { Text(if (row.status == "resolved") "Reopen" else "Resolve", fontSize = studio.otherstuff.ambulando.app.ui.theme.AmbType.caption) }
             }
         }
@@ -111,7 +111,7 @@ import java.util.UUID
         } }
         Row(verticalAlignment = androidx.compose.ui.Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             studio.otherstuff.ambulando.app.ui.work.MentionTextEntry(draft.text, { draft.text = it }, draft.mentions, { draft.mentions = it },
-                { query -> model.mentionCandidates(query) }, if (replyTo != null) "Reply" else "Comment on this document", Modifier.weight(1f).padding(vertical = 8.dp), Modifier.fillMaxWidth().testTag("doc.comment.field"), enabled = enabled, lookupBoundary = model.activeBoundaryId to docId, localLookup = model::localMentionCandidates)
+                { query -> model.commentMentionCandidates(query) }, if (replyTo != null) "Reply" else "Comment on this document", Modifier.weight(1f).padding(vertical = 8.dp), Modifier.fillMaxWidth().testTag("doc.comment.field"), enabled = enabled, lookupBoundary = model.activeBoundaryId to docId, localLookup = { query -> model.commentMentionCandidates(query,local=true) })
             IconButton(enabled = enabled && !draft.isBlank, modifier = Modifier.testTag("doc.comment.send"), onClick = {
                 val encoded = draft.encoded()
                 if (model.submit(WriteIntent(WriteKind.DOC_COMMENT, docId, buildJsonObject {

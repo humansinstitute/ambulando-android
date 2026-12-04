@@ -169,6 +169,8 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
             studio.otherstuff.ambulando.core.profiles.RelayProfileSource(), Dispatchers.Main.immediate, hook,
             afterWikiCreate = { runtime, c, item, created -> bindCreatedWikiPage(runtime, c, item, created) },
             fileCacheRoot = File(androidContext.cacheDir, "AmbulandoFiles"),
+            applicationRuntime = { connection, workspace, store -> coreApplicationRuntime(connection, workspace, store) },
+            applicationDiscovery = { connection -> coreApplicationDiscovery(connection) },
             inboxInstallation = (dependencies?.inboxInstallation ?: studio.otherstuff.ambulando.core.appdata.InboxInstallation()).copy(cardNow = { if (environment.isSample) studio.otherstuff.ambulando.core.sample.SampleClock.NOW_MILLIS else System.currentTimeMillis() }),
         )
     }
@@ -258,7 +260,7 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
     private val textServices = mutableMapOf<String, TextAttachmentService>()
     fun textAttachments(c: ConnectionRecord, workspaceId: String): TextAttachmentService {
         val key = TextCache.scopeKey(c.id, c.origin, c.signerNpub, workspaceId)
-        return textServices.getOrPut(key) { TextAttachmentService(textEdits, TextCache(File(File(environment.baseDir, "text-cache-v2"), key))) }
+        return textServices.getOrPut(key) { TextAttachmentService(textEdits, TextCache(File(File(environment.baseDir, "text-cache-v2"), key)), c.signerNpub, c.id) }
     }
     val textAttachments: TextAttachmentService get() = textAttachments(requireNotNull(connection), requireNotNull(workspace).id)
     /** A Tower API for direct reads and writes of the workspace in front: its own guarded, write-gated transport only. */
@@ -583,8 +585,12 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
                     // Tower authorizes the message attachment in the original channel; do not pre-register a File.
                     val bytes = withContext(Dispatchers.IO) { file.readBytes() }
                     val previous = draft.objectId?.let { id -> draft.uploadURL?.let { PreparedObject(id, it) } }
-                    val objectId = api.store(destination.workspaceId, destination.appNpub, bytes, "audio/mp4", draft.filename, previous) { prepared ->
-                        voice.drafts.save(requireNotNull(voice.state.value).copy(objectId = prepared.objectId, uploadURL = prepared.uploadURL, fileId = null))
+                    val uploadContext = studio.otherstuff.ambulando.core.appdata.FreshCoreMessagingContext(
+                        studio.otherstuff.ambulando.core.workspaces.WorkspaceBoundary(destination.origin,destination.signerNpub,destination.appNpub,destination.workspaceId), destination.channelId,draft.id)
+                    val objectId = withContext(uploadContext) {
+                        api.store(destination.workspaceId, destination.appNpub, bytes, "audio/mp4", draft.filename, previous) { prepared ->
+                            voice.drafts.save(requireNotNull(voice.state.value).copy(objectId = prepared.objectId, uploadURL = prepared.uploadURL, fileId = null))
+                        }
                     }
                     // Atomic producer receipt prevents a crash between enqueue and clearing the audio from creating another message.
                     owner.store.writer.enqueueSend(destination.target, destination.origin, destination.signerNpub, destination.appNpub,
@@ -723,7 +729,7 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
     }
     suspend fun unlock(pin: String) { identityState = identity.unlock(pin); restore(); resumeEnabled(force = true); refresh(); androidPush?.launch { reconcile(this@AppModel) }; resolvePushTap() }
     /** Locking pauses every runtime (jobs, streams, leases); the enabled set is kept, so unlocking resumes exactly it. */
-    fun lock() = act { studio.otherstuff.ambulando.app.ui.rich.MarkdownCache.clear(); screenSnapshots.clear(); StoredBitmapCache.clear(); sidebarDestination = null; sharedFips.releaseAll(); clearTowerDiscovery(); browser.updateLocked(true); browser.hide(); runtimes.pauseAll(); sharedEngine.cancelAll(); wikiContextEpoch++; identityState = identity.lock() }
+    fun lock() = act { coreConnectionFlow = null; studio.otherstuff.ambulando.app.ui.rich.MarkdownCache.clear(); screenSnapshots.clear(); StoredBitmapCache.clear(); sidebarDestination = null; sharedFips.releaseAll(); clearTowerDiscovery(); browser.updateLocked(true); browser.hide(); runtimes.pauseAll(); sharedEngine.cancelAll(); wikiContextEpoch++; identityState = identity.lock() }
     suspend fun connectWorkspaceQr(envelope: String, mode: String) {
         val qr = studio.otherstuff.ambulando.core.transport.WorkspaceConnection.parse(envelope)
         val signer = (identity.state() as? IdentityState.Unlocked)?.npub ?: throw IdentityError.Locked
@@ -782,11 +788,42 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
     suspend fun descriptor(origin: String) = catalogSync.checkDescriptor(TowerOrigin(origin))
 
     /** Connects a Tower for the unlocked identity (the first one, or another: each is its own connection and boundary set). */
+    var coreConnectionFlow by mutableStateOf<studio.otherstuff.ambulando.core.appdata.CoreConnectionFlow?>(null); internal set
+    internal fun coreSetupTransport(): HttpTransport = transport
+    fun closeCoreConnection() { coreConnectionFlow = null }
+    internal suspend fun completeCoreConnection(origin: TowerOrigin, signer: String, service: String, workspace: WorkspaceRecord, app: studio.otherstuff.ambulando.core.appdata.CoreAppPackage) {
+        check((identityState as? IdentityState.Unlocked)?.npub == signer) { "Identity changed" }
+        check(app.runtimeEnabled) { "Fresh-core runtime has not passed its data journey checks" }
+        val boundary = WorkspaceBoundary(origin.url, signer, app.appNpub, workspace.id)
+        catalog.writer.setState("ambulando.core.mode:" + boundary.id, workspace.raw.getValue("ambulando_core").toString())
+        catalog.writer.setState("ambulando.core.backend:" + boundary.connectionNamespace, service)
+        if (!environment.isSample) WorkspaceCatalog.prepareExplicitConnection(catalog)
+        val existing = catalog.reader.connections().firstOrNull { it.origin == origin.url && it.signerNpub == signer }
+        check(existing?.towerNpub == null || existing.towerNpub == service) { "Stored backend identity differs" }
+        val c = existing ?: catalog.writer.saveConnection(ConnectionRecord.create(origin, signer, service))
+        val old = catalog.reader.workspaces(c.id)
+        catalog.writer.replaceWorkspaces(c.id, old.filterNot { it.id == workspace.id && it.appNpub == workspace.appNpub } + workspace)
+        connections = connections.filterNot { it.id == c.id } + c
+        runtimes.invalidateApplication(boundary)
+        startCatalogObserver(); applyListings()
+        val entry = entries.single { it.connection.id == c.id && it.workspace.id == workspace.id && it.workspace.appNpub == workspace.appNpub }
+        if (!entry.enabled) { entry.enabled = true; preferences = preferences.withEnabled(entry.id, true); WorkspaceCatalog.save(catalog, preferences) }
+        activate(entry)
+        coreConnectionFlow = null
+    }
     suspend fun connect(origin: String) = connectTower(origin, null)
     private suspend fun connectTower(origin: String, expectedTowerNpub: String?) {
-        // Fresh installations must choose a workspace explicitly. Existing installation preferences are preserved.
+        val selectedOrigin = TowerOrigin(origin)
+        val descriptor = catalogSync.checkDescriptor(selectedOrigin)
+        val capabilities = descriptor.tower?.capabilities.orEmpty()
+        if ("workspaces.core.v1" in capabilities && "flightdeck.pg" !in capabilities) {
+            beginCoreConnection(selectedOrigin, descriptor, expectedTowerNpub)
+            return
+        }
+        coreConnectionFlow = null
+        // Existing installations retain their original discovery path.
         if (!environment.isSample) WorkspaceCatalog.prepareExplicitConnection(catalog)
-        val c = catalogSync.connect(TowerOrigin(origin), expectedTowerNpub)
+        val c = catalogSync.connect(selectedOrigin, expectedTowerNpub)
         connections = (connections.filter { it.id != c.id } + c)
         startCatalogObserver()
         runtimes.discover(c, SyncPriority.USER, true)

@@ -128,6 +128,7 @@ data class FileCommentRecord(
     val canEdit: Boolean,
     val canResolve: Boolean,
     val canDelete: Boolean,
+    val statusRowVersion: Long? = null,
 ) {
     val isResolved: Boolean get() = commentStatus == "resolved"
     val isRoot: Boolean get() = parentCommentId == null
@@ -164,6 +165,7 @@ data class FileCommentRecord(
                 canEdit = o.bool("can_edit") == true,
                 canResolve = o.bool("can_resolve") == true,
                 canDelete = o.bool("can_delete") == true,
+                statusRowVersion = flexibleLong(o["status_row_version"]),
             )
         }
     }
@@ -515,10 +517,12 @@ suspend fun TowerAPI.updateFileComment(
     rowVersion: Int,
     commentStatus: String? = null,
     body: String? = null,
+    expectedStatusRowVersion: Long? = null,
 ): FileCommentRecord {
     val payload = buildJsonObject {
         put("row_version", rowVersion)
         commentStatus?.let { put("comment_status", it) }
+        expectedStatusRowVersion?.let { put("expected_status_row_version", it) }
         body?.let { put("body", it.trim()) }
     }
     val o = obj(
@@ -546,4 +550,23 @@ suspend fun TowerAPI.deleteFileComment(
         query = listOf("row_version" to rowVersion.toString()),
         appNpub = appNpub,
     )
+}
+
+/** Fresh comment body and resolution have independent revisions. A delayed
+ * response may advance one without rolling the other back. Missing incoming
+ * comments remain authoritative removals; permission flags always come from the
+ * latest authorized fetch rather than a retained body. */
+fun mergeFreshFileComments(previous: FileCommentList?, incoming: FileCommentList): FileCommentList {
+    if(previous == null || previous.fileId != incoming.fileId) return incoming
+    val old=previous.comments.associateBy {it.id}
+    return incoming.copy(comments=incoming.comments.map { next ->
+        val prior=old[next.id]
+        if(prior==null || prior.workspaceId!=next.workspaceId || prior.fileId!=next.fileId || prior.statusRowVersion==null || next.statusRowVersion==null) next
+        else {
+            val body=if(prior.rowVersion>next.rowVersion) prior else next
+            val status=if(prior.statusRowVersion>next.statusRowVersion) prior else next
+            body.copy(commentStatus=status.commentStatus,statusRowVersion=status.statusRowVersion,
+                canEdit=next.canEdit,canResolve=next.canResolve,canDelete=next.canDelete)
+        }
+    })
 }

@@ -1,5 +1,7 @@
 package studio.otherstuff.ambulando.core.store
 
+import studio.otherstuff.ambulando.core.transport.string
+
 import studio.otherstuff.ambulando.core.surfaces.AgentActivityRecord
 import studio.otherstuff.ambulando.core.surfaces.BoardSceneRecord
 import studio.otherstuff.ambulando.core.surfaces.CanvasRecord
@@ -131,9 +133,9 @@ private fun canvasRow(c: CanvasRecord): List<Any?> = listOf(c.id, c.title, c.pos
  * Replaces the visible canvas list. Canvases no longer listed are flagged (Android: their snapshots and boards stay
  * readable under the flag).
  */
-suspend fun StoreWriter.replaceCanvases(workspaceId: String, records: List<CanvasRecord>): Int = write {
+suspend fun StoreWriter.replaceCanvases(workspaceId: String, records: List<CanvasRecord>, complete: Boolean = true): Int = write {
     val rows = records.filter { it.workspaceId == workspaceId }
-    val changed = replace("canvases", CANVAS_COLUMNS, rows.map(::canvasRow), rows.map { it.id }, workspaceId, partition = null, missing = Missing.FLAG)
+    val changed = replace("canvases", CANVAS_COLUMNS, rows.map(::canvasRow), rows.map { it.id }, workspaceId, partition = null, missing = if(complete) Missing.FLAG else Missing.KEEP)
     if (changed > 0) emit(StoreTable.CANVASES, workspaceId)
     changed
 }
@@ -471,4 +473,22 @@ suspend fun StoreReader.agentActivitiesById(workspaceId: String, channelId: Stri
         query("SELECT raw FROM agent_activities WHERE workspace_id = ? AND channel_id = ? AND id IN ($placeholders)",
             workspaceId, channelId, *ids.toTypedArray()) { AgentActivityRecord.parse(parseRaw(it.text(0))) }
     }
+}
+
+/** A canonical reference tombstone removes its navigation without deleting the source. */
+suspend fun StoreWriter.removeCoreContextReference(workspaceId:String,id:String) = write {
+    db.run("UPDATE context_references SET access_removed=1 WHERE workspace_id=? AND id=?",workspaceId,id)
+    emit(StoreTable.CONTEXT_TREE,workspaceId)
+}
+
+/** Current fresh proof/source authority explicitly rejected these exact rows. */
+suspend fun StoreWriter.removeUnavailableAgentActivities(workspaceId:String,channelId:String,ids:Set<String>) = write {
+    var changed=0
+    for(id in ids) changed+=db.run("DELETE FROM agent_activities WHERE workspace_id=? AND channel_id=? AND id=?",workspaceId,channelId,id)
+    if(changed>0) emit(StoreTable.AGENTS,workspaceId)
+}
+
+/** A canonical fresh journal tombstone is already workspace-authorized. */
+suspend fun StoreWriter.removeCoreAgentActivity(workspaceId:String,id:String) = write {
+    if(db.run("DELETE FROM agent_activities WHERE workspace_id=? AND id=?",workspaceId,id)>0) emit(StoreTable.AGENTS,workspaceId)
 }

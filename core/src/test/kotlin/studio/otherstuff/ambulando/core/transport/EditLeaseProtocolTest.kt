@@ -80,6 +80,21 @@ class EditLeaseProtocolTest {
         catch (e: LeaseError.Invalid) { assertEquals("takeover_not_supported", e.code) }
     }
 
+    @Test fun invalidExpiredReleasedAndSupersededSessionsAreNotReportedAsAnotherEditor() = runBlocking {
+        for (reason in listOf("expired", "released", "taken_over")) {
+            val denied = api { 409 to mapOf("code" to "edit_session_invalid", "details" to mapOf("reason" to reason)) }.first
+            try {
+                denied.acquireLease(Fixtures.WORKSPACE_ID, Fixtures.APP_NPUB, "document", docId, session, takeoverLeaseId = other)
+                fail("invalid session must not be acquired")
+            } catch (error: LeaseError.Invalid) { assertEquals("edit_session_invalid", error.code) }
+        }
+        for (code in listOf("edit_session_held", "lease_held")) {
+            val held = api { 409 to mapOf("code" to code, "details" to mapOf("holder_actor_npub" to Fixtures.APP_NPUB, "expires_at" to "later")) }.first
+            try { held.acquireLease(Fixtures.WORKSPACE_ID, Fixtures.APP_NPUB, "document", docId, session); fail() }
+            catch (error: LeaseError.Held) { assertEquals(Fixtures.APP_NPUB, error.by); assertEquals("later", error.until) }
+        }
+    }
+
     @Test fun inspectionReportsTheHolderIdentityAndWhichProtocolsAreAdvertised() = runBlocking {
         val (api, transport) = api { request ->
             assertTrue(pathOf(request.url).endsWith("/edit-leases"))

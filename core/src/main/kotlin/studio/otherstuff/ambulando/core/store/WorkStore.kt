@@ -103,8 +103,14 @@ suspend fun StoreWriter.upsertComments(
              row_version=excluded.row_version, updated_at=excluded.updated_at, raw=excluded.raw, access_removed=0
            ${newerGuard("comments")}""",
     ).use { s ->
-        for (r in rows) changed += s.run(workspaceId, r.id, r.parent.wire, r.parentId, r.parentCommentId, r.body, r.senderNpub, r.status, r.deleted,
-            r.clientRecordId, r.rowVersion, r.createdAt, r.updatedAt, canonical(r.raw))
+        for (incoming in rows) {
+            val previous=if(incoming.parent==CommentRecord.Parent.DOC) db.query("SELECT raw FROM comments WHERE workspace_id=? AND id=?",workspaceId,incoming.id) {
+                runCatching {CommentRecord.parse(parseRaw(it.text(0)),incoming.parent)}.getOrNull()
+            }.singleOrNull() else null
+            val r=studio.otherstuff.ambulando.core.transport.mergeFreshCommentRecords(previous,incoming)
+            changed += s.run(workspaceId, r.id, r.parent.wire, r.parentId, r.parentCommentId, r.body, r.senderNpub, r.status, r.deleted,
+                r.clientRecordId, r.rowVersion, r.createdAt, r.updatedAt, canonical(r.raw))
+        }
     }
     if (complete != null) {
         val (kind, id) = complete
@@ -423,8 +429,11 @@ suspend fun StoreWriter.replaceReactions(workspaceId: String, targets: List<Stri
 
 internal fun WriteTx.writeReactions(records: List<ReactionRecord>) {
     db.prepare(
-        """INSERT OR REPLACE INTO reactions(workspace_id, id, target_type, target_id, emoji, reactor_npub, deleted, row_version, updated_at)
-           VALUES(?,?,?,?,?,?,0,?,?)""",
+        """INSERT INTO reactions(workspace_id, id, target_type, target_id, emoji, reactor_npub, deleted, row_version, updated_at)
+           VALUES(?,?,?,?,?,?,0,?,?) ON CONFLICT(workspace_id,id) DO UPDATE SET
+           target_type=excluded.target_type,target_id=excluded.target_id,emoji=excluded.emoji,reactor_npub=excluded.reactor_npub,
+           deleted=0,row_version=excluded.row_version,updated_at=excluded.updated_at
+           WHERE excluded.row_version > reactions.row_version OR (excluded.row_version = reactions.row_version AND excluded.updated_at >= reactions.updated_at)""",
     ).use { s ->
         for (r in records) if (!r.deleted) s.run(r.workspaceId, r.id, r.targetType, r.targetId, r.emoji, r.reactorNpub, r.rowVersion, r.updatedAt)
     }
@@ -574,10 +583,10 @@ suspend fun StoreReader.files(workspaceId: String, channelId: String? = null, li
     ) { file(it, workspaceId) }
 }
 
-suspend fun StoreReader.files(workspaceId: String, context: WorkContext, limit: Int = 500): List<FileRecord> = read {
+suspend fun StoreReader.files(workspaceId: String, context: WorkContext, limit: Int = 500, includeArchived: Boolean = false): List<FileRecord> = read {
     val f = ContextQueries.contextFilter(context, workspaceId)
     query(
-        "SELECT $FILE_COLUMNS FROM files WHERE workspace_id = ? AND ${f.sql} AND archived = 0 ORDER BY display_name COLLATE NOCASE, id LIMIT ?",
+        "SELECT $FILE_COLUMNS FROM files WHERE workspace_id = ? AND ${f.sql} AND ${if(includeArchived) "1=1" else "archived=0"} ORDER BY display_name COLLATE NOCASE, id LIMIT ?",
         workspaceId, *f.bindings.toTypedArray(), limit,
     ) { file(it, workspaceId) }
 }

@@ -141,7 +141,7 @@ internal suspend fun TowerAPI.selfConversation(workspace: String, app: String, v
     val dmScopes = (knownScopes.ifEmpty { scopes(workspace, app) }).filter { it.workspaceId == workspace && it.kind == "dm" }
     for (scope in dmScopes) channels(workspace, scope.id, app).firstOrNull(::isSelf)?.let { return it }
     if (!create) return null
-    val scope = dmScopes.firstOrNull() ?: ScopeRecord.parse(
+    val scope = dmScopes.firstOrNull() ?: freshFiles?.ensureDmScope(this,viewer) ?: ScopeRecord.parse(
         obj(client.request(method = "POST", path = TowerAPI.base(workspace) + "/scopes", appNpub = app, jsonBody = jsonBody(
             jsonObjectOf("name" to "DMs", "description" to "Direct message conversations", "kind" to "dm"))), "scope").obj("scope") ?: throw TowerError.Malformed("scope"),
     )

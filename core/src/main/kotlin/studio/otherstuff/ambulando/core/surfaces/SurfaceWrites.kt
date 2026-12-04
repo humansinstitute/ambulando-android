@@ -65,6 +65,7 @@ class StoreCanvasEditBackend(
     private val workspace: WorkspaceRecord,
     private val refreshList: suspend () -> Unit = {},
     private val refreshOne: suspend (String) -> Unit = {},
+    private val beginFile: studio.otherstuff.ambulando.core.appdata.FreshCoreDocumentBegin? = null,
 ) : CanvasEditBackend {
     private val client = TowerClient(TowerOrigin(connection.origin), transport, identity)
     private val api = TowerAPI(client)
@@ -75,7 +76,16 @@ class StoreCanvasEditBackend(
     suspend fun createBoard(channelId: String, title: String): String {
         requireSigner()
         if (workspace.accessRemoved) throw SurfaceHttpException(403, "access_removed")
-        return surfaceHttp { api.createBoardFile(workspace.id, workspace.appNpub, channelId, title) }
+        val allocate=beginFile
+        if(allocate == null) return surfaceHttp { api.createBoardFile(workspace.id, workspace.appNpub, channelId, title) }
+        val name=JsonFields.prefix(title.trim(),CanvasEditor.MAX_TITLE).ifEmpty { "Untitled board" }
+        val boundary=studio.otherstuff.ambulando.core.workspaces.WorkspaceBoundary.of(connection,workspace)
+        val mutation=java.util.UUID.randomUUID().toString()
+        val context=studio.otherstuff.ambulando.core.appdata.FreshCoreDocumentContext(boundary,"files",java.util.UUID.randomUUID().toString(),mutation)
+        return kotlinx.coroutines.withContext(context) {
+            allocate(context,channelId,BoardScene.fileName(name),BoardScene.CONTENT_TYPE,jsonObjectOf("kind" to "excalidraw_board","title" to name))
+            surfaceHttp { api.createBoardFile(workspace.id,workspace.appNpub,channelId,title) }
+        }
     }
 
     override suspend fun exchange(method: String, path: String, body: ByteArray): Pair<Int, ByteArray> {
@@ -157,7 +167,7 @@ suspend fun TowerAPI.createBoardVersion(
 ): BoardVersion {
     val objectId = store(workspaceId, appNpub, bytes, BoardScene.CONTENT_TYPE, BoardScene.fileName(title), null) { }
     TowerAPI.uuid(baseVersionId)
-    val body = BoardRequests.createVersionBody(baseVersionId, objectId, summary, newRequestId())
+    val body = BoardRequests.createVersionBody(baseVersionId, objectId, summary, kotlinx.coroutines.currentCoroutineContext()[studio.otherstuff.ambulando.core.appdata.FreshCoreDocumentContext]?.clientMutationId ?: newRequestId())
     val o = obj(client.request(method = "POST", path = TowerAPI.base(workspaceId) + "/files/" + TowerAPI.uuid(fileId) + "/versions", appNpub = appNpub,
         jsonBody = jsonBody(body)), "board version")
     val version = (o["version"] as? JsonObject)?.let(BoardVersion::parse) ?: throw TowerError.Malformed("board version")
@@ -197,7 +207,11 @@ class TowerBoardTransport(
 
     override suspend fun publish(baseVersionId: String, bytes: ByteArray, summary: String): BoardVersion {
         requireSigner()
-        return surfaceHttp { api.createBoardVersion(workspace.id, workspace.appNpub, fileId, baseVersionId, bytes, title, summary) }
+        val boundary=studio.otherstuff.ambulando.core.workspaces.WorkspaceBoundary.of(connection,workspace)
+        val mutation=studio.otherstuff.ambulando.core.transport.fileContentMutation(boundary,fileId,baseVersionId,bytes)
+        return kotlinx.coroutines.withContext(studio.otherstuff.ambulando.core.appdata.FreshCoreDocumentContext(boundary,"files",fileId,mutation)) {
+            surfaceHttp { api.createBoardVersion(workspace.id, workspace.appNpub, fileId, baseVersionId, bytes, title, summary) }
+        }
     }
 
     override suspend fun canSign(): Boolean = runCatching { identity.requireSigner(connection.signerNpub) }.isSuccess

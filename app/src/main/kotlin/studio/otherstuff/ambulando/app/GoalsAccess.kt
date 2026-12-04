@@ -53,6 +53,16 @@ internal fun AppModel.goalsController(allAccessible: Boolean = false): GoalsCont
 internal fun AppModel.bindGoals(api: TowerAPI, c: studio.otherstuff.ambulando.core.store.ConnectionRecord): TowerAPI {
     val runtime=active ?: return api
     val w=workspace ?: return api
+    runtime.freshDocumentBegin?.let { begin ->
+        // The verified fresh profile uses the existing Goal File v1 format explicitly.
+        // Existing relational installations retain their independently recorded authority.
+        api.freshFiles=studio.otherstuff.ambulando.core.appdata.FreshCoreNativeFiles(runtime.boundary,
+            studio.otherstuff.ambulando.core.appdata.FreshCoreSqliteIntentStore(runtime.store),begin) {
+            check(active===runtime && workspace?.id==w.id && connection?.id==c.id) {"Open the original workspace to finish this save."}
+            identity.requireSigner(c.signerNpub)
+        }
+        return api
+    }
     val owner=w.ownerNpub ?: return api
     if(runtime.connection.id!=c.id) return api
     val boundary=activeBoundaryId

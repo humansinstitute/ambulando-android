@@ -311,6 +311,7 @@ suspend fun TowerAPI.acquireLease(
     val reply = client.exchange("POST", TowerAPI.base(workspaceId) + "/edit-leases/acquire", appNpub, body)
     val o = parseJsonObjectOrNull(reply.body)
     if (reply.status == 409) {
+        if (o?.string("code") == "edit_session_invalid") throw LeaseError.Invalid("edit_session_invalid")
         val details = o?.obj("details") ?: o
         throw LeaseError.Held(details?.string("holder_actor_npub"), details?.string("expires_at"))
     }
@@ -477,6 +478,21 @@ suspend fun TowerAPI.store(
         flexibleLong(done["size_bytes"]) != bytes.size.toLong() || done.bool("is_public") == true
     ) throw FileTransferError.NotAttachable
     return prepared.objectId
+}
+
+/** Stable per exact file edit, including its full authority boundary and immutable base. */
+fun fileContentMutation(boundary: studio.otherstuff.ambulando.core.workspaces.WorkspaceBoundary, fileId: String, base: String, bytes: ByteArray): String =
+    java.util.UUID.nameUUIDFromBytes(kotlinx.serialization.json.JsonArray(listOf(boundary.id,fileId,base,Sha256Hex.of(bytes)).map { kotlinx.serialization.json.JsonPrimitive(it) }).toString().toByteArray()).toString()
+
+/** Native file editors supply their exact record/mutation instead of relying on an open editor or lease. */
+suspend fun TowerAPI.storeFileObject(
+    boundary: studio.otherstuff.ambulando.core.workspaces.WorkspaceBoundary, fileId: String, mutationId: String,
+    bytes: ByteArray, contentType: String, fileName: String,
+): String {
+    require(client.origin.url == boundary.origin)
+    return kotlinx.coroutines.withContext(studio.otherstuff.ambulando.core.appdata.FreshCoreDocumentContext(boundary,"files",fileId,mutationId)) {
+        store(boundary.workspaceId,boundary.appNpub,bytes,contentType,fileName,null) {}
+    }
 }
 
 /** Unsigned upload to a presigned object-store URL. Never carries the NIP-98 header or cookies. */

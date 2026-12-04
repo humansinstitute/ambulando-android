@@ -67,8 +67,11 @@ import java.util.UUID
                 return runtime.sync.genericNappletRead(file.id) { api.fileVersionBytes(w.id, w.appNpub, file.id, version) }
             }
             override suspend fun save(base: String, bytes: ByteArray): VersionOutcome {
-                val objectId = api.store(w.id, w.appNpub, bytes, ArtefactType.SYSTEM_FLOW.mime, "flow.json", null) { }
-                return api.addFileVersion(w.id, w.appNpub, file.id, base, objectId, UUID.randomUUID().toString())
+                val mutation = UUID.nameUUIDFromBytes((runtime.boundary.id+"|system-flow|"+file.id+"|"+base+"|"+studio.otherstuff.ambulando.core.nostr.Sha256Hex.of(bytes)).toByteArray()).toString()
+                return kotlinx.coroutines.withContext(studio.otherstuff.ambulando.core.appdata.FreshCoreDocumentContext(runtime.boundary,"files",file.id,mutation)) {
+                    val objectId = api.storeFileObject(runtime.boundary,file.id,mutation,bytes,ArtefactType.SYSTEM_FLOW.mime,"flow.json")
+                    api.addFileVersion(w.id,w.appNpub,file.id,base,objectId,mutation)
+                }
             }
         }, File(model.htmlDraftFile(file.id).parentFile, "flow-${file.id}.json"))
     }

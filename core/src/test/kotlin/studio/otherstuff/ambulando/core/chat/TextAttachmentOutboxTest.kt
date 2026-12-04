@@ -14,7 +14,8 @@ import java.io.File
 
 /** Staged text attachments through the durable draft, the outbox and a synthetic Tower. */
 class TextAttachmentOutboxTest {
-    private class Rig(val store: LocalStore, val engine: SyncEngine, val sender: OutboxSender, val sync: WorkspaceSync, val tower: SampleTower)
+    private class Rig(val store: LocalStore, val engine: SyncEngine, val sender: OutboxSender, val sync: WorkspaceSync, val tower: SampleTower,
+        val uploadContexts: MutableList<studio.otherstuff.ambulando.core.appdata.FreshCoreMessagingContext>)
 
     private suspend fun <T> withRig(directory: File = tempDir(), staging: File = tempDir(), body: suspend (Rig, studio.otherstuff.ambulando.core.store.ConnectionRecord, studio.otherstuff.ambulando.core.transport.WorkspaceRecord, ChatTarget) -> T): T {
         val identity = makeIdentity()
@@ -27,8 +28,18 @@ class TextAttachmentOutboxTest {
             sync.discover(connection)
             withTimeout(15_000) { engine.waitUntilIdle() }
             val workspace = store.reader.workspaces(connection.id).first { it.id == SampleIds.STUDIO }
-            val sender = OutboxSender(store, engine, identity, tower, staging)
-            return body(Rig(store, engine, sender, sync, tower), connection, workspace, ChatTarget(connection.id, workspace.id, SampleIds.GENERAL))
+            val contexts=java.util.Collections.synchronizedList(mutableListOf<studio.otherstuff.ambulando.core.appdata.FreshCoreMessagingContext>())
+            val observed=object: studio.otherstuff.ambulando.core.transport.HttpTransport {
+                override suspend fun send(request: studio.otherstuff.ambulando.core.transport.HttpRequest): studio.otherstuff.ambulando.core.transport.HttpResponse {
+                    val path=java.net.URI(request.url).path
+                    if(path.endsWith("/storage/prepare") || path.startsWith("/api/v4/storage/")) {
+                        contexts+=checkNotNull(kotlinx.coroutines.currentCoroutineContext()[studio.otherstuff.ambulando.core.appdata.FreshCoreMessagingContext]) { "Native outbox upload lost durable attachment context" }
+                    }
+                    return tower.send(request)
+                }
+            }
+            val sender = OutboxSender(store, engine, identity, observed, staging)
+            return body(Rig(store, engine, sender, sync, tower,contexts), connection, workspace, ChatTarget(connection.id, workspace.id, SampleIds.GENERAL))
         } finally { engine.cancelAll(); engine.close(); store.close() }
     }
 
@@ -72,6 +83,9 @@ class TextAttachmentOutboxTest {
             assertTrue(r.store.reader.outbox(target).isEmpty())
             val sent = r.store.reader.latestMessages(w.id, SampleIds.GENERAL, 500).filter { it.clientRequestId == item!!.id }
             assertEquals(1, sent.size)
+            assertTrue(r.uploadContexts.isNotEmpty())
+            assertTrue(r.uploadContexts.all { it.attachmentId==a.id && it.channelId==target.channelId &&
+                it.boundary==studio.otherstuff.ambulando.core.workspaces.WorkspaceBoundary(c.origin,c.signerNpub,w.appNpub,w.id) })
             val att = studio.otherstuff.ambulando.core.transport.MessageAttachment.from(sent[0].raw).single()
             assertEquals("file", att.kind)
             assertEquals("Pasted text.txt", att.filename)

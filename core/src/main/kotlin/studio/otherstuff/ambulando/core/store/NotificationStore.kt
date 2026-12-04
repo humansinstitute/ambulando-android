@@ -416,3 +416,12 @@ suspend fun StoreWriter.removeNotificationRow(connectionId: String, workspaceId:
     db.run("DELETE FROM notification_items WHERE connection_id = ? AND workspace_id = ? AND id = ? AND change_seq <= ?", connectionId, workspaceId, id, changeSeq)
     emit(StoreTable.NOTIFICATIONS, workspaceId)
 }
+
+/** Fresh resource authority changed: discard derived presentation before another
+ * snapshot. Canonical producer rows and durable pending user writes are retained. */
+suspend fun StoreWriter.resetFreshNotificationAccess(connectionId: String,workspaceId: String) = write {
+    db.run("DELETE FROM notification_items WHERE connection_id = ? AND workspace_id = ?",connectionId,workspaceId)
+    setSync(connectionId,workspaceId,NotificationSyncState.Phase.UNSYNCED,null,null,null)
+    db.run("UPDATE notification_sync SET snapshot_cursor=NULL,snapshot_seq=NULL,snapshot_rules_revision=NULL,rules_revision=NULL,archive_cursor=NULL WHERE connection_id=? AND workspace_id=?",connectionId,workspaceId)
+    emit(StoreTable.NOTIFICATIONS,workspaceId)
+}

@@ -82,6 +82,7 @@ class TowerAPI(
     val transfers: ObjectTransfers? = null,
 ) {
     var inboxInstallation = studio.otherstuff.ambulando.core.appdata.InboxInstallation()
+    var freshFiles: studio.otherstuff.ambulando.core.appdata.FreshCoreNativeFiles? = null
     var goalsRelational: studio.otherstuff.ambulando.core.goals.GoalsRelational? = null
 
     /**

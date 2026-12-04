@@ -2,6 +2,7 @@ package studio.otherstuff.ambulando.core.transport
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 // Typed views over the Tower serializers used by tasks, documents, files, inbox and reactions
 // (`serializeFlightDeckPgTask/TaskComment/Doc/DocComment/File/FileFolder/ResourceViewState/Reaction`).
@@ -111,6 +112,7 @@ data class CommentRecord(
      *  readable, labelled and excluded from sync. Always false for records parsed from Tower. */
     val accessRemoved: Boolean = false,
 ) {
+    val statusRowVersion: Long? get() = flexibleLong(raw["status_row_version"])
     enum class Parent(val wire: String) { TASK("task"), DOC("doc") }
 
     companion object {
@@ -247,6 +249,7 @@ data class FolderRecord(
     /** Local store flag (Android: access loss is non-destructive): the record is no longer visible to this identity but kept
      *  readable, labelled and excluded from sync. Always false for records parsed from Tower. */
     val accessRemoved: Boolean = false,
+    val archived: Boolean = false,
 ) {
     companion object {
         fun parse(raw: JsonObject): FolderRecord {
@@ -256,7 +259,7 @@ data class FolderRecord(
             if (id == null || w == null || c == null) throw TowerError.Malformed("folder")
             return FolderRecord(
                 workspaceId = w, id = id, channelId = c, parentFolderId = lowerUUID(raw.string("parent_folder_id")),
-                title = raw.string("title") ?: "Folder", deleted = raw.string("deleted_at") != null,
+                title = raw.string("title") ?: "Folder", archived = raw.string("archived_at")!=null || raw.string("record_state")=="archived", deleted = raw.string("deleted_at") != null,
                 rowVersion = flexibleLong(raw["row_version"]) ?: 0, updatedAt = raw.string("updated_at") ?: "", raw = raw,
             )
         }
@@ -422,4 +425,15 @@ data class MessageAttachment(
             }
         }
     }
+}
+
+/** Fresh resolution and authored body are independent monotonic records. */
+fun mergeFreshCommentRecords(previous: CommentRecord?, incoming: CommentRecord): CommentRecord {
+    if(previous==null || previous.workspaceId!=incoming.workspaceId || previous.id!=incoming.id || previous.parent!=incoming.parent || previous.parentId!=incoming.parentId || previous.statusRowVersion==null && incoming.statusRowVersion==null) return incoming
+    val body=if(previous.rowVersion>incoming.rowVersion) previous else incoming
+    val status=if((previous.statusRowVersion ?: -1)>(incoming.statusRowVersion ?: -1)) previous else incoming
+    if(status.statusRowVersion==null) return body
+    val metadata=body.raw.obj("metadata") ?: JsonObject(emptyMap())
+    val raw=JsonObject(body.raw + jsonObjectOf("status_row_version" to status.raw["status_row_version"],"metadata" to JsonObject(metadata + ("comment_status" to JsonPrimitive(status.status ?: "open")))))
+    return body.copy(status=status.status,raw=raw,accessRemoved=incoming.accessRemoved)
 }

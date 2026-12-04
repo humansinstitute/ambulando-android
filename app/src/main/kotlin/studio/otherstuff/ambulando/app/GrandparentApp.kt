@@ -52,6 +52,7 @@ import studio.otherstuff.ambulando.core.transport.*
                     OutlinedButton(onClick = { settings = false; model.lock() }) { Text("Sign out and lock") }
                     Text("Sign back in with your PIN. Your identity and drafts stay safely on this device.")
                 }
+                model.coreConnectionFlow != null -> studio.otherstuff.ambulando.app.ui.onboarding.CoreConnectionPanel(model.coreConnectionFlow!!, model::closeCoreConnection)
                 model.connections.isEmpty() -> ConnectScreen(identity.npub, model.notice, { origin -> runCatching {
                     val d = model.descriptor(origin)
                     DescriptorSummaryModel(d.tower?.availability?.status ?: "Available", d.tower?.protocols ?: emptyList(), d.services.map { it.kind }, d.advertisesFIPS)

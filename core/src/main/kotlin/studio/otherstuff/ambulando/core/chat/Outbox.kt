@@ -319,10 +319,14 @@ class OutboxSender(
             if (Sha256Hex.of(bytes) != a.sha256) throw FileTransferError.Integrity
             val previous = a.objectId?.let { id -> a.uploadURL?.let { PreparedObject(id, it) } }
             val current = attachments.toList()
-            val objectId = api.store(item.workspaceId, item.appNpub, bytes, a.mimeType, a.filename, previous) { fresh ->
-                val next = current.toMutableList()
-                next[index] = next[index].copy(objectId = fresh.objectId, uploadURL = fresh.uploadURL)
-                store.writer.updateOutboxAttachments(item.id, next)
+            val context = studio.otherstuff.ambulando.core.appdata.FreshCoreMessagingContext(
+                studio.otherstuff.ambulando.core.workspaces.WorkspaceBoundary(item.origin,item.signerNpub,item.appNpub,item.workspaceId), item.channelId, a.id)
+            val objectId = kotlinx.coroutines.withContext(context) {
+                api.store(item.workspaceId, item.appNpub, bytes, a.mimeType, a.filename, previous) { fresh ->
+                    val next = current.toMutableList()
+                    next[index] = next[index].copy(objectId = fresh.objectId, uploadURL = fresh.uploadURL)
+                    store.writer.updateOutboxAttachments(item.id, next)
+                }
             }
             attachments[index] = a.copy(objectId = objectId, complete = true)
             store.writer.updateOutboxAttachments(item.id, attachments)

@@ -46,7 +46,15 @@ suspend fun TowerAPI.notificationItems(
     cursor?.let { query.add("cursor" to it) }
     category?.let { query.add("category" to it) }
     sourceApp?.let { query.add("source_app_id" to it) }
-    val o = obj(client.request(path = notificationsBase(workspaceId) + "/items", query = query, appNpub = appNpub), "notification items")
+    suspend fun page() = client.request(path = notificationsBase(workspaceId) + "/items", query = query, appNpub = appNpub)
+    val response = try { page() } catch(error: TowerError.Http) {
+        if(error.status != 503 || error.code != "fresh_inbox_not_initialized") throw error
+        // The explicit fresh adapter asks the recipient to begin an empty inbox.
+        // This grants no producer permission and imports no historical activity.
+        client.request(method="POST",path=notificationsBase(workspaceId)+"/initialize",appNpub=appNpub,jsonBody="{}".toByteArray())
+        page()
+    }
+    val o = obj(response, "notification items")
     val rows = o.objects("items") ?: throw TowerError.Malformed("notification items")
     // An item for another workspace is refused outright: nothing may be filed under a workspace it does not belong to.
     val items = rows.map { NotificationItem.parse(it) }

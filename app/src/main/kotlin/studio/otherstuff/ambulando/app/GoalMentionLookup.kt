@@ -78,3 +78,10 @@ internal suspend fun AppModel.mentionCandidates(query: String): List<MentionCand
         throw MentionLookupFailure(if (current()) regular else emptyList(), "Personal goals unavailable: ${e.message ?: "Try again when connected."}")
     }
 }
+
+/** Fresh comment execution has no host route yet; person notifications remain supported. */
+internal suspend fun AppModel.commentMentionCandidates(query:String,local:Boolean=false):List<MentionCandidate> {
+    fun supported(rows:List<MentionCandidate>)=if(active?.freshDocumentBegin!=null) rows.filter {it.mention.type!=MentionType.AGENT} else rows
+    return try {supported(if(local) localMentionCandidates(query) else mentionCandidates(query))}
+    catch(error:MentionLookupFailure) {throw MentionLookupFailure(supported(error.candidates),error.message ?: "Search unavailable")}
+}

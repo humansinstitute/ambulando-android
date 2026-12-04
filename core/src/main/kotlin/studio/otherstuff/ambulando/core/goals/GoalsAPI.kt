@@ -58,6 +58,12 @@ suspend fun TowerAPI.createLegacyGoal(workspace: String, app: String, channelId:
     goal.validated()
     val bytes = goal.encode().toByteArray(Charsets.UTF_8)
     currentCoroutineContext().ensureActive()
+    freshFiles?.let { fresh ->
+        require(fresh.boundary.workspaceId==workspace && fresh.boundary.appNpub==app)
+        val file=fresh.create(this,channelId,GoalFiles.fileName(goal),Goal.MIME,bytes,GoalFiles.metadata())
+        if(file.sha256!=Sha256Hex.of(bytes) || file.sizeBytes!=bytes.size.toLong()) throw TowerError.Malformed("saved goal bytes")
+        return GoalDocument(file,file.raw.string("current_version_id") ?: throw TowerError.Malformed("saved goal version"),goal)
+    }
     val objectId = store(workspace, app, bytes, Goal.MIME, GoalFiles.fileName(goal), null) { }
     currentCoroutineContext().ensureActive()
     val reply = obj(client.request(method = "POST", path = TowerAPI.base(workspace) + "/channels/" + TowerAPI.uuid(channelId) + "/files", appNpub = app,
@@ -83,8 +89,14 @@ suspend fun TowerAPI.editLegacyGoal(workspace: String, app: String, fileId: Stri
         val next = GoalEdit.applyAll(head.goal, edits)
         if (next == head.goal) return head
         val bytes = next.encode().toByteArray(Charsets.UTF_8)
-        val objectId = store(workspace, app, bytes, Goal.MIME, GoalFiles.fileName(next), null) { }
-        when (val outcome = addFileVersion(workspace, app, fileId, head.versionId, objectId, UUID.randomUUID().toString())) {
+        val outcome=freshFiles?.let { fresh ->
+            require(fresh.boundary.workspaceId==workspace && fresh.boundary.appNpub==app)
+            fresh.save(this,fileId,head.versionId,GoalFiles.fileName(next),Goal.MIME,bytes)
+        } ?: run {
+            val objectId = store(workspace, app, bytes, Goal.MIME, GoalFiles.fileName(next), null) { }
+            addFileVersion(workspace, app, fileId, head.versionId, objectId, UUID.randomUUID().toString())
+        }
+        when (outcome) {
             is VersionOutcome.Saved -> {
                 // Verify the exact version we wrote, not whatever is newest now: a later save by someone else is not our failure.
                 val savedId = outcome.versionId ?: outcome.file.currentVersionId ?: throw GoalSaveFailed("Saved, but the new version could not be identified. Reload to check.", retryable = true)

@@ -156,6 +156,7 @@ object ManagementPermissions {
     /** System and direct-message channels are never managed here (as on the web). */
     fun canManage(channel: ChannelRecord, membership: WorkspaceMembership?, isDirectMessageChannel: Boolean): Boolean {
         if (isDirectMessageChannel || channel.kind?.lowercase() == "system") return false
+        channel.raw.bool("can_manage")?.let {return it}
         membership ?: return false
         return membership.canAdminister || "channel.manage" in membership.permissions
     }

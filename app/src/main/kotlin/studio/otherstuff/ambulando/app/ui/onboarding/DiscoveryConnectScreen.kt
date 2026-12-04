@@ -23,13 +23,17 @@ fun DiscoveryConnectScreen(model: AppModel, done: () -> Unit = {}) {
     var error by remember { mutableStateOf<String?>(null) }
     var invitation by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    model.coreConnectionFlow?.let { flow ->
+        CoreConnectionPanel(flow, model::closeCoreConnection, done)
+        return
+    }
     if (invitation) { InvitedOnboardingFlow(model, null, onConnected = { invitation = false; done() }, onClose = { invitation = false }); return }
     DiscoveryOnboardingFrame(manual = manual && !model.environment.isSample, onBack = { manual = false }) {
         if (manual || model.environment.isSample) {
             ConnectScreen(model.identityState?.npub, model.notice, { origin -> runCatching {
                 val d = model.descriptor(origin)
                 DescriptorSummaryModel(d.tower?.availability?.status ?: "Available", d.tower?.protocols ?: emptyList(), d.services.map { it.kind }, d.advertisesFIPS)
-            } }, connectWorkspaceQr = { envelope, mode -> model.connectWorkspaceQr(envelope, mode); done() }) { origin -> model.connect(origin); done() }
+            } }, connectWorkspaceQr = { envelope, mode -> model.connectWorkspaceQr(envelope, mode); done() }) { origin -> model.connect(origin); if (model.coreConnectionFlow == null) done() }
         } else {
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Text("Choose a Tower", style = MaterialTheme.typography.headlineMedium)
@@ -40,7 +44,7 @@ fun DiscoveryConnectScreen(model: AppModel, done: () -> Unit = {}) {
                         modifier = Modifier.fillMaxWidth().testTag("discovery.tower.${tower.origin}"), onClick = {
                             connecting = true; error = null
                             scope.launch {
-                                try { model.connectDiscoveredTower(tower); done() }
+                                try { model.connectDiscoveredTower(tower); if (model.coreConnectionFlow == null) done() }
                                 catch (e: CancellationException) { throw e }
                                 catch (_: Exception) { error = "This Tower could not be connected. Discover again or enter its address." }
                                 finally { connecting = false }
