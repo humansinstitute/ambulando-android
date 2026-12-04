@@ -170,6 +170,13 @@ val buildBundledFips = tasks.register<Exec>("buildBundledFips") {
     outputs.dir(output)
     environment("ANDROID_NDK_HOME", System.getenv("ANDROID_NDK_HOME") ?: File(androidComponents.sdkComponents.sdkDirectory.get().asFile, "ndk/28.2.13676358").absolutePath)
     environment("RUSTUP_TOOLCHAIN", "stable")
+    // Panic/caller strings can otherwise retain absolute developer paths after ELF stripping.
+    val pathMapping = listOf(
+        "--remap-path-prefix=${System.getProperty("user.home")}=build-home",
+        "--remap-path-prefix=${rootProject.projectDir.absolutePath}=ambulando",
+    ).joinToString("\u001f")
+    inputs.property("rustPathMapping", pathMapping)
+    environment("CARGO_ENCODED_RUSTFLAGS", pathMapping)
     environment("PATH", "/opt/homebrew/opt/rustup/bin:${System.getProperty("user.home")}/.cargo/bin:${System.getenv("PATH")}")
     commandLine("cargo", "ndk", "-t", "arm64-v8a", "-o", output.get().asFile.absolutePath,
         "build", "--locked", "--release")
