@@ -57,5 +57,13 @@ internal object FipsNative {
         }.getOrNull()
     }
 
+    suspend fun awaitMesh() = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val ready = kotlinx.coroutines.withTimeoutOrNull(5_000) {
+            while (!FipsMeshReadiness.connected(nativePeerStatus())) kotlinx.coroutines.delay(200)
+            true
+        }
+        if (ready != true) throw java.io.IOException("FIPS has no authenticated mesh peers. Check bootstrap reachability in Advanced connection settings. Normal internet remains available.")
+    }
+
     private const val PUBLIC_DNS_TIMEOUT_SECONDS = 5L
 }

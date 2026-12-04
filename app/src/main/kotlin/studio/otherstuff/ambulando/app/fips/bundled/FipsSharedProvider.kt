@@ -75,7 +75,7 @@ class FipsSharedProvider : ContentProvider() {
         val context = context ?: return FipsSharedAccess.reply("unavailable")
         val caller = runCatching {
             val packageName = callingPackage ?: if (Binder.getCallingUid() == android.os.Process.myUid()) context.packageName else return@runCatching null
-            FipsSharedAccess.authenticate(context, Binder.getCallingUid(), packageName)
+            FipsSharedAccess.authenticate(context, Binder.getCallingUid(), packageName)?.copy(identityNpub = extras?.getString("identityNpub").orEmpty())
         }.getOrNull() ?: return FipsSharedAccess.reply("unauthorized")
         if (extras?.getInt("version", 0) != 1) return FipsSharedAccess.reply("unsupported_version")
         val identity = Binder.clearCallingIdentity()
@@ -106,6 +106,10 @@ class FipsSharedProvider : ContentProvider() {
         val request = FipsSharedAccess.policy.request(caller, endpoint)
             ?: return FipsSharedAccess.reply(if (FipsSharedAccess.policy.hasBinding()) "busy" else "unavailable")
         FipsSharedAccess.watch(request.id, messenger)
+        if (FipsRememberedPermissions(context).allows(caller, endpoint)) {
+            if (!FipsSharedAccess.policy.decide(request.id, caller, true)) return FipsSharedAccess.reply("revoked")
+            return check(caller, request.id)
+        }
         if (FipsSharedAccess.policy.view(request.id) == null) return FipsSharedAccess.reply("revoked")
         // Clear IPC identity only AFTER authentication; PendingIntent must belong to provider.
         val identity = Binder.clearCallingIdentity()

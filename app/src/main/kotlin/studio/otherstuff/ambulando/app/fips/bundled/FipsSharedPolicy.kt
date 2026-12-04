@@ -49,7 +49,7 @@ internal data class FipsSharedEndpoint(val endpoint: String, val peerNpub: Strin
     }
 }
 
-internal data class FipsSharedCaller(val uid: Int, val packageName: String, val certificate: String)
+internal data class FipsSharedCaller(val uid: Int, val packageName: String, val certificate: String, val identityNpub: String = "")
 internal object FipsSharedEnrollment {
 
     fun authorized(caller: FipsSharedCaller, uidPackages: List<String>, currentSigners: List<String>, entries: List<String>): Boolean =
@@ -128,6 +128,9 @@ internal class FipsSharedPolicy(
     }
 
     @Synchronized fun revokeAll() { requests.keys.toList().forEach { release(it) } }
+    @Synchronized fun revokeEndpoint(caller: FipsSharedCaller, endpoint: FipsSharedEndpoint) {
+        requests.values.filter { it.caller == caller && it.endpoint == endpoint }.map { it.id }.forEach { release(it) }
+    }
     @Synchronized fun sweep() {
         val time = now()
         requests.values.filter {
@@ -153,6 +156,17 @@ internal object FipsSharedNetworkPolicy {
         dnsServers: List<String>, routes: List<Pair<List<Byte>, Int>>,
     ): Boolean = ownUid == ownerUid && isVpn && expectedAddress.size == 16 &&
         expectedAddress.first() == 0xfd.toByte() &&
-        addresses.contains(expectedAddress to 128) && dnsServers == listOf("10.1.1.1") &&
-        routes.contains((listOf(0xfd.toByte()) + List(15) { 0.toByte() }) to 8)
+        addresses == listOf(expectedAddress to 128) && dnsServers.isEmpty() &&
+        routes.contains((listOf(0xfd.toByte()) + List(15) { 0.toByte() }) to 8) &&
+        routes.all { it == ((listOf(0xfd.toByte()) + List(15) { 0.toByte() }) to 8) || it == (expectedAddress to 128) }
+}
+
+/** Local engine startup is not an authenticated route into the mesh. */
+internal object FipsMeshReadiness {
+    fun connected(raw: String): Boolean = runCatching {
+        val reply = org.json.JSONObject(raw)
+        if (reply.optString("status") != "ok") return false
+        val peers = reply.getJSONObject("data").getJSONArray("peers")
+        (0 until peers.length()).any { peers.getJSONObject(it).optString("connectivity") == "connected" }
+    }.getOrDefault(false)
 }

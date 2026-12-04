@@ -33,7 +33,7 @@ class FipsConsentRequired internal constructor(
 }
 
 /** Consumes NBrowser's enrolled shared-VPN grants. Never creates a VPN, node, key or global binding. */
-class SharedFipsTransport(private val context: Context, ordinaryBase: OkHttpClient = OkHttpClient(), private val bundled: Boolean = false) : HttpTransport, EventStreamTransport, AutoCloseable {
+class SharedFipsTransport(private val context: Context, ordinaryBase: OkHttpClient = OkHttpClient(), private val bundled: Boolean = false, private val identityNpub: () -> String? = { null }) : HttpTransport, EventStreamTransport, AutoCloseable {
     private val manager = context.getSystemService(ConnectivityManager::class.java)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val handler = Handler(Looper.getMainLooper())
@@ -185,6 +185,7 @@ class SharedFipsTransport(private val context: Context, ordinaryBase: OkHttpClie
     private fun call(uri: Uri, method: String, id: String? = null, extras: Bundle = Bundle()): Bundle {
         if (provider(forRelease = method == "release") != uri) unavailable("provider signing certificate changed")
         extras.putInt("version", 1)
+        if (bundled) extras.putString("identityNpub", identityNpub())
         val stage = when (method) { "request" -> Stage.PROVIDER_REQUEST; "check" -> Stage.PROVIDER_CHECK; else -> Stage.PROVIDER_RELEASE }
         val result = LocalStages.blocking(stage) { context.contentResolver.call(uri, method, id, extras) } ?: unavailable("empty provider reply")
         if (provider(forRelease = method == "release") != uri) unavailable("provider changed during call")
@@ -258,6 +259,7 @@ class SharedFipsTransport(private val context: Context, ordinaryBase: OkHttpClie
         if (closing) unavailable("client closed; restart Ambulando and verify the connection again")
         val e = endpoint(request.url) ?: return http.send(request)
         val l = lease(e)
+        if (bundled) studio.otherstuff.ambulando.app.fips.bundled.FipsNative.awaitMesh()
         l.localCheck()
         return OkHttpTransport(base = l.client, allowFips = true, preserveDispatcher = true).send(request).also { l.localCheck() }
     }

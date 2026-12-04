@@ -64,7 +64,10 @@ class BundledFipsDeviceTest {
                 }
                 assertTrue("Exact peer consent dialog must appear", allowed)
                 Thread.sleep(250)
-                val response = transport.send(request)
+                android.util.Log.i("FipsMeshProbe", studio.otherstuff.ambulando.app.fips.bundled.FipsNative.nativePeerStatus())
+                val response = try { transport.send(request) } finally {
+                    android.util.Log.i("FipsMeshProbe", studio.otherstuff.ambulando.app.fips.bundled.FipsNative.nativePeerStatus())
+                }
                 assertEquals(200, response.status)
                 val descriptor = NStackDescriptor.parse(response.body, origin)
                 assertNotNull(descriptor.stack?.towerNpub)

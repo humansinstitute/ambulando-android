@@ -1,5 +1,6 @@
 package studio.otherstuff.ambulando.app.fips
 
+import kotlinx.coroutines.launch
 import android.app.Activity
 import android.content.Intent
 import android.net.VpnService
@@ -19,16 +20,40 @@ import studio.otherstuff.ambulando.app.ui.theme.PrimaryButton
         return
     }
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var shared by remember(origin) { mutableStateOf(origin?.let { FipsRouteSelection.shared(context, it) } ?: false) }
     var status by remember { mutableStateOf(BundledFipsService.status) }
     val start = {
         context.startForegroundService(Intent(context, BundledFipsService::class.java))
-        status = "Starting FIPS. Check the service again when the VPN is ready."
+        status = "Starting FIPS…"
     }
     val consent = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == Activity.RESULT_OK) start() else status = "VPN permission declined. No connection was opened."
     }
     Column {
+        Text("FIPS connections")
+        val remembered = remember { studio.otherstuff.ambulando.app.fips.bundled.FipsRememberedPermissions(context) }
+        var permissions by remember { mutableStateOf(remembered.all()) }
+        val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+        DisposableEffect(owner) {
+            val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) permissions = remembered.all()
+            }
+            owner.lifecycle.addObserver(observer)
+            onDispose { owner.lifecycle.removeObserver(observer) }
+        }
+        if (permissions.isEmpty()) Text("No remembered endpoint permissions.")
+        permissions.forEach { permission ->
+            Text("${permission.endpoint}\nIdentity: ${permission.identityNpub}\nApp: ${permission.packageName}\nCertificate: ${permission.certificate}\nPurpose: NStack")
+            PrimaryButton("Revoke endpoint permission", onClick = {
+                remembered.revoke(permission)
+                // A remembered decision is separate from a live lease; close every matching live request.
+                val caller = studio.otherstuff.ambulando.app.fips.bundled.FipsSharedCaller(android.os.Process.myUid(), permission.packageName, permission.certificate, permission.identityNpub)
+                val endpoint = studio.otherstuff.ambulando.app.fips.bundled.FipsSharedEndpoint.parse(permission.endpoint, permission.peerNpub)
+                studio.otherstuff.ambulando.app.fips.bundled.FipsSharedAccess.policy.revokeEndpoint(caller, endpoint)
+                permissions = remembered.all()
+            })
+        }
         Text("FIPS connects directly to a peer host. Android permits one VPN at a time; starting Ambulando’s VPN may replace another VPN. Only Ambulando traffic uses its mesh routes.")
         if (origin != null) {
             PrimaryButton(if (shared) "Use bundled FIPS instead" else "Use shared Nostr Browser instead", onClick = {
@@ -44,7 +69,16 @@ import studio.otherstuff.ambulando.app.ui.theme.PrimaryButton
                     if (intent != null) consent.launch(intent) else start()
                 } catch (_: Exception) { status = "FIPS could not start. Return to this screen and retry." }
             })
-            PrimaryButton("Check FIPS status", onClick = { status = BundledFipsService.status })
+            PrimaryButton("Check FIPS status", onClick = {
+                scope.launch {
+                    status = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        val peers = runCatching { studio.otherstuff.ambulando.app.fips.bundled.FipsNative.nativePeerStatus() }.getOrDefault("")
+                        if (studio.otherstuff.ambulando.app.fips.bundled.FipsMeshReadiness.connected(peers))
+                            "Authenticated mesh peer connected. Verify the selected NStack separately."
+                        else "${BundledFipsService.status} No authenticated mesh peers; check bootstrap reachability."
+                    }
+                }
+            })
             PrimaryButton("Stop bundled FIPS", onClick = {
                 context.stopService(Intent(context, BundledFipsService::class.java))
                 status = "Bundled FIPS stopped. Active peer connections are revoked."

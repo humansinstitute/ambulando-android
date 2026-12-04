@@ -144,7 +144,7 @@ fun ImportIdentityScreen(notice: String?, onImport: suspend (nsec: String, pin: 
                 }) { Text(if (recovering) "Use an existing nsec instead" else "Recover from a hosted backup") }
             }
             if (creating) Text("This identity starts on this phone only. Before you can set up a hosted workspace or pay, you will back it up to NStack, locked with a password you choose. " +
-                "There is no password reset: if you lose that password and this phone's copy, or the backup, access is lost for good. Until you make that backup, losing the phone, uninstalling the app, removing the identity or forgetting the PIN can lose access. A new identity needs its own Tower invitation; it does not inherit your existing workspaces.",
+                "There is no password reset: if you lose that password and this phone's copy, or the backup, access is lost for good. Until you make that backup, losing the phone, uninstalling the app, removing the identity or forgetting the PIN can lose access. A new identity needs its own NStack invitation; it does not inherit your existing workspaces.",
                 style = MaterialTheme.typography.bodySmall, color = amb.mutedForeground, modifier = Modifier.testTag("create.recovery"))
             if (recovering) {
                 OutlinedTextField(address, { address = it }, singleLine = true, label = { Text("https://your-nstack.example") }, modifier = Modifier.fillMaxWidth().testTag("recover.address"),
@@ -241,9 +241,9 @@ fun IdentityUnavailableScreen(damaged: Boolean, onRetry: suspend () -> Unit) {
             modifier = Modifier.testTag("identity.unavailable"))
         Text(
             if (damaged) "The identity file on this device could not be opened: it looks damaged. It has been left exactly as it is, " +
-                "together with your Tower connection and saved work. Nothing was replaced."
+                "together with your NStack connection and saved work. Nothing was replaced."
             else "It can't be opened right now. This happens when Ambulando was started while the device was locked. Your key, " +
-                "Tower connection and saved work are kept; nothing needs to be imported again.",
+                "NStack connection and saved work are kept; nothing needs to be imported again.",
             style = MaterialTheme.typography.bodyMedium, color = amb.foreground, textAlign = TextAlign.Center,
             modifier = Modifier.widthIn(max = 360.dp).semantics { contentDescription = if (damaged) "identity.damaged" else "identity.sealed" },
         )

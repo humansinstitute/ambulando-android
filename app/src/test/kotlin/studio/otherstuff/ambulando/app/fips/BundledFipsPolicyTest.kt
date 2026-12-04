@@ -71,6 +71,26 @@ class BundledFipsPolicyTest {
         assertNull(policy.check(second.id, caller))
         assertEquals(2, revoked.size)
     }
+    @Test fun startedEngineIsNotMeshReadiness() {
+        assertFalse(FipsMeshReadiness.connected("{}"))
+        assertFalse(FipsMeshReadiness.connected("""{"status":"ok","data":{"peers":[]}}"""))
+        assertFalse(FipsMeshReadiness.connected("""{"status":"ok","data":{"peers":[{"connectivity":"connecting"}]}}"""))
+        assertTrue(FipsMeshReadiness.connected("""{"status":"ok","data":{"peers":[{"connectivity":"connected"}]}}"""))
+        assertFalse(FipsMeshReadiness.connected("""{"status":"failed","data":{"peers":[{"connectivity":"connected"}]}}"""))
+    }
+    @Test fun readinessRejectsDnsCaptureDefaultRoutesAndOtherAddresses() {
+        val address = FipsSharedEndpoint.parse(origin, peer).address
+        val mesh = (listOf(0xfd.toByte()) + List(15) { 0.toByte() }) to 8
+        fun matches(routes: List<Pair<List<Byte>, Int>> = listOf(mesh, address to 128),
+                    dns: List<String> = emptyList(), addresses: List<Pair<List<Byte>, Int>> = listOf(address to 128)) =
+            FipsSharedNetworkPolicy.matches(12, 12, true, address, addresses, dns, routes)
+        assertTrue(matches())
+        assertFalse(matches(dns = listOf("10.1.1.1")))
+        assertFalse(matches(routes = listOf(mesh, List(16) { 0.toByte() } to 0)))
+        assertFalse(matches(routes = listOf(mesh, List(4) { 0.toByte() } to 0)))
+        assertFalse(matches(addresses = listOf(address to 128, List(4) { 0.toByte() } to 32)))
+        assertFalse(matches(routes = emptyList()))
+    }
     @Test fun privateProviderIsNotExportedAndAuthenticatesOnlyOwnUid() {
         val context = RuntimeEnvironment.getApplication()
         val provider = context.packageManager.resolveContentProvider("${context.packageName}.fips.bundled", 0)!!

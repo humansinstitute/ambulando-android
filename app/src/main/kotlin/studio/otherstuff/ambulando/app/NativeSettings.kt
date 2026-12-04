@@ -75,7 +75,7 @@ import studio.otherstuff.ambulando.core.sync.setNotificationInbox
                 if (npub != null) { FormDivider(); SettingsAction("Remove identity from this device", destructive = true, tag = "settings.remove") { remove = true } }
             }
             if (c != null) FormGroup("Connection") {
-                SettingsValue("Tower", c.origin)
+                SettingsValue("NStack", c.origin)
                 FormDivider(); SettingsValue("Transport", connectionTransportLabel(c.origin))
                 FormDivider(); SettingsValue("Workspaces", "${model.workspaces.size}")
                 FormDivider(); SettingsValue("Status", studio.otherstuff.ambulando.core.sync.connectionStatus(failing, syncStatus), tag = "settings.status")
@@ -141,12 +141,12 @@ import studio.otherstuff.ambulando.core.sync.setNotificationInbox
                 FormDivider(); SettingsValue("Platform", "Android", "settings.platform")
                 FormDivider()
                 studio.otherstuff.ambulando.app.fips.BundledFipsControls()
-                Text("FIPS can use Ambulando’s bundled VPN or the explicitly selected enrolled Nostr Browser provider, with native peer approval. Notifications are read from Tower's inbox.", fontSize = AmbType.caption, color = amb.mutedForeground, modifier = Modifier.padding(16.dp))
+                Text("FIPS can use Ambulando’s bundled VPN or the explicitly selected enrolled Nostr Browser provider, with native peer approval. Notifications are read from NStack's inbox.", fontSize = AmbType.caption, color = amb.mutedForeground, modifier = Modifier.padding(16.dp))
             }
         }
     }
     if (remove) AlertDialog(onDismissRequest = { remove = false }, title = { Text("Remove identity?") }, text = { Text("This deletes the local identity, history, drafts and unsent work. Keep your own backup before proceeding.") }, confirmButton = { TextButton(onClick = { model.removeIdentity(); done() }) { Text("Remove") } }, dismissButton = { TextButton(onClick = { remove = false }) { Text("Cancel") } })
-    if (confirm) AlertDialog(onDismissRequest = { confirm = false }, title = { Text("Disconnect this Tower?") }, text = { Text("This Tower's workspaces, drafts and unsent work are removed from the app and move to a private recovery folder it does not read. Removing the identity deletes that folder too.") }, confirmButton = {
+    if (confirm) AlertDialog(onDismissRequest = { confirm = false }, title = { Text("Disconnect this NStack?") }, text = { Text("This NStack's workspaces, drafts and unsent work are removed from the app and move to a private recovery folder it does not read. Removing the identity deletes that folder too.") }, confirmButton = {
         TextButton(onClick = { model.disconnect(); confirm = false; done() }) { Text("Disconnect") }
     }, dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancel") } })
 }
@@ -154,7 +154,7 @@ import studio.otherstuff.ambulando.core.sync.setNotificationInbox
 private fun nameSourceLine(me: studio.otherstuff.ambulando.core.profiles.PersonDisplay?): String = when (me?.nameSource) {
     studio.otherstuff.ambulando.core.profiles.PersonDisplay.NameSource.WORKSPACE -> "Your name in this workspace"
     studio.otherstuff.ambulando.core.profiles.PersonDisplay.NameSource.AGENT -> "Agent name in this workspace"
-    studio.otherstuff.ambulando.core.profiles.PersonDisplay.NameSource.MESSAGE -> "Name from Tower"
+    studio.otherstuff.ambulando.core.profiles.PersonDisplay.NameSource.MESSAGE -> "Name from NStack"
     studio.otherstuff.ambulando.core.profiles.PersonDisplay.NameSource.NOSTR -> "From your public Nostr profile"
     else -> "No name in this workspace or your public profile"
 }
@@ -217,7 +217,7 @@ private fun nameSourceLine(me: studio.otherstuff.ambulando.core.profiles.PersonD
                             ready.copy(preferences = result.preferences, saving = false)
                         }
                         is NotificationPreferenceResult.Rejected -> {
-                            model.showNotificationMessage("Tower did not accept that change. The current settings are shown.")
+                            model.showNotificationMessage("NStack did not accept that change. The current settings are shown.")
                             ready.copy(preferences = result.preferences, saving = false)
                         }
                     }

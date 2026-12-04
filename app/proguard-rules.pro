@@ -14,3 +14,6 @@
 -keep class com.garmin.android.connectiq.**$* { *; }
 
 -keep class studio.otherstuff.ambulando.app.fips.bundled.FipsNative { *; }
+# The private provider and its lifecycle/consent seams are also exercised by
+# durable-certificate release instrumentation. Keep those callable boundaries.
+-keep class studio.otherstuff.ambulando.app.fips.** { *; }

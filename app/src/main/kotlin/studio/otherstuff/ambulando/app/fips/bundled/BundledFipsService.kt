@@ -23,6 +23,7 @@ class BundledFipsService : VpnService() {
     @Volatile private var stopped = false
     override fun onCreate() {
         super.onCreate()
+        status = "Starting FIPS…"
         startForeground(7931, notification("Starting FIPS…"))
     }
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -42,30 +43,42 @@ class BundledFipsService : VpnService() {
             tun?.close(); tun = null
         }
         val cm = getSystemService(ConnectivityManager::class.java)
-        val underlay = cm.allNetworks.firstOrNull { n -> cm.getNetworkCapabilities(n)?.let {
+        fun usable(n: android.net.Network) = cm.getNetworkCapabilities(n)?.let {
             it.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) && !it.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
-        } == true } ?: error("No internet underlay")
+        } == true
+        val underlay = cm.activeNetwork?.takeIf(::usable)
+            ?: cm.allNetworks.filter(::usable).sortedByDescending {
+                cm.getNetworkCapabilities(it)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+            }.firstOrNull() ?: error("No internet underlay")
         val directory = File(noBackupFilesDir, "fips").apply { mkdirs() }
         val meta = JSONObject(FipsNative.nativePrepare(File(directory, "fips.machine.key").path, File(directory, "control.sock").path))
         check(fence.active())
         val ipv6 = meta.getString("ipv6")
-        val descriptor = Builder().setSession("Ambulando FIPS").addAllowedApplication(packageName)
-            .addAddress(ipv6, 128).addAddress("10.1.1.2", 32)
-            .addRoute("fd00::", 8).addRoute("10.1.1.1", 32).addDnsServer("10.1.1.1")
-            .setUnderlyingNetworks(arrayOf(underlay)).setMtu(1280).setBlocking(true).establish()
-            ?: error("VPN permission unavailable")
-        tun = descriptor
-        check(fence.active())
         val started = JSONObject(FipsNative.nativeStartNode())
         check(started.optBoolean("ok"))
         val sockets = started.getJSONArray("transportSockets")
         check(sockets.length() > 0)
-        for (i in 0 until sockets.length()) check(protect(sockets.getJSONObject(i).getInt("fd")))
+        for (i in 0 until sockets.length()) {
+            val socketFd = sockets.getJSONObject(i).getInt("fd")
+            check(protect(socketFd))
+            // Bind the actual kernel socket to the selected physical network;
+            // duplicating the descriptor does not transfer native ownership.
+            ParcelFileDescriptor.fromFd(socketFd).use { underlay.bindSocket(it.fileDescriptor) }
+        }
+        val descriptor = Builder().setSession("Ambulando FIPS").addAllowedApplication(packageName)
+            .addAddress(ipv6, 128).addRoute("fd00::", 8)
+            // Peer lookup uses the private resolver directly. Public DNS and IPv4
+            // stay on Android's ordinary network, including its Private DNS policy.
+            .allowFamily(android.system.OsConstants.AF_INET)
+            .setUnderlyingNetworks(arrayOf(underlay)).setMtu(1280).setBlocking(true).establish()
+            ?: error("VPN permission unavailable")
+        tun = descriptor
+        check(fence.active())
         val fd = ParcelFileDescriptor.dup(descriptor.fileDescriptor).detachFd()
         check(JSONObject(FipsNative.nativeRunNode(fd, underlay.networkHandle)).optString("state") == "running")
         check(fence.publish {
             FipsSharedRuntime.start(this, ipv6, underlay)
-            status = "Bundled FIPS running. Confirm the exact host to approve access."
+            status = "FIPS transport started. NStack access still requires endpoint approval and service verification."
             getSystemService(NotificationManager::class.java).notify(7931, notification("FIPS active for Ambulando"))
         })
     }
@@ -73,6 +86,7 @@ class BundledFipsService : VpnService() {
         fence.invalidate { FipsSharedRuntime.stop() }
         if (stopped) return
         stopped = true
+        if (!status.contains("revoked") && !status.contains("could not start")) status = "Bundled FIPS is stopped."
         runCatching { FipsNative.nativeStop() }
         runCatching { tun?.close() }; tun = null
         stopForeground(STOP_FOREGROUND_REMOVE)

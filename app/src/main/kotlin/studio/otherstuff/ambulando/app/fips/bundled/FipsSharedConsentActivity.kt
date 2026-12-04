@@ -24,40 +24,42 @@ class FipsSharedConsentActivity : Activity() {
             finish()
             return
         }
-        val caller = FipsSharedAccess.authenticate(this, request.caller.uid, request.caller.packageName)
+        val caller = FipsSharedAccess.authenticate(this, request.caller.uid, request.caller.packageName)?.copy(identityNpub = request.caller.identityNpub)
         if (caller != request.caller) { FipsSharedAccess.policy.release(request.id); finish(); return }
         val dialog = AlertDialog.Builder(this)
             .setTitle("Connect through bundled FIPS?")
             .setMessage("App: ${caller.packageName}\nSigning certificate SHA-256:\n${caller.certificate}\n\n" +
                 "Endpoint: ${request.endpoint.endpoint}\nPeer: ${request.endpoint.peerNpub}\nPort: ${request.endpoint.port}\nPurpose: NStack\n\n" +
-                "Allow this app to use Ambulando’s own VPN for this exact endpoint for up to 10 minutes. " +
-                "No signing permission, keys or credentials are shared. Stop the VPN or lock the device to revoke.")
+                "Identity: ${caller.identityNpub.ifEmpty { "unavailable (allow once only)" }}\n\n" +
+                "Allow once lasts up to 10 minutes. Always allow remembers only this identity, app certificate and exact peer/port for NStack. " +
+                "No signing or workspace permission is granted. Locking closes live connections. Revoke remembered permission in Settings → FIPS connections.")
             .setPositiveButton("Allow once") { _, _ -> decide(true) }
             .setNegativeButton("Deny") { _, _ -> decide(false) }
-            .setNeutralButton("Revoke all shared grants") { _, _ ->
-                decided = true
-                FipsSharedAccess.policy.revokeAll()
-                finish()
-            }
+            .setNeutralButton("Always allow") { _, _ -> decide(true, remember = true) }
             .setOnCancelListener { decide(false) }
             .create()
         dialog.setOnShowListener {
             listOf(AlertDialog.BUTTON_POSITIVE, AlertDialog.BUTTON_NEGATIVE, AlertDialog.BUTTON_NEUTRAL).forEach {
                 dialog.getButton(it).filterTouchesWhenObscured = true
+                if (it == AlertDialog.BUTTON_NEUTRAL) dialog.getButton(it).isEnabled = caller.identityNpub.isNotEmpty()
             }
         }
         dialog.show()
     }
 
-    private fun decide(allow: Boolean) {
+    private fun decide(allow: Boolean, remember: Boolean = false) {
         if (decided) return
         decided = true
         FipsSharedRuntime.refresh()
         id?.let { key -> FipsSharedAccess.policy.view(key)?.let { request ->
-            val caller = FipsSharedAccess.authenticate(this, request.caller.uid, request.caller.packageName)
-            if (caller == request.caller && !getSystemService(KeyguardManager::class.java).isDeviceLocked)
+            val caller = FipsSharedAccess.authenticate(this, request.caller.uid, request.caller.packageName)?.copy(identityNpub = request.caller.identityNpub)
+            if (caller == request.caller && !getSystemService(KeyguardManager::class.java).isDeviceLocked) {
+                if (remember && allow) {
+                    try { FipsRememberedPermissions(this).remember(caller, request.endpoint) }
+                    catch (_: Exception) { FipsSharedAccess.policy.decide(key, caller, false); return@let }
+                }
                 FipsSharedAccess.policy.decide(key, caller, allow)
-            else FipsSharedAccess.policy.release(key)
+            } else FipsSharedAccess.policy.release(key)
         } }
         finish()
     }

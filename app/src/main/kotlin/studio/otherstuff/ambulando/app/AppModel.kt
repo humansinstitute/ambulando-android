@@ -83,20 +83,20 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
         val expected = identityState?.npub
         discoveredTowers = emptyList()
         towerDiscoveryBusy = true
-        towerDiscoveryMessage = "Discovering your Towers…"
+        towerDiscoveryMessage = "Discovering your NStacks…"
         towerDiscoveryJob = viewModelScope.launch {
             try {
                 val result = studio.otherstuff.ambulando.core.discovery.TowerIndexDiscovery(identity, transport, privateIndexRelay).discover()
                 if (identityState?.npub == expected && identityState is IdentityState.Unlocked) {
                     discoveredTowers = result.towers
-                    towerDiscoveryMessage = "${result.towers.size} Towers found. Choose a Tower, then explicitly enable a workspace." +
+                    towerDiscoveryMessage = "${result.towers.size} NStacks found. Choose a NStack, then explicitly enable a workspace." +
                         (if (result.skipped > 0) " Stale or inaccessible connections were skipped." else "") +
                         (if (result.partial) " Some relays were unavailable; retry to check again." else "")
                 }
             } catch (e: CancellationException) {
                 if (e !is TimeoutCancellationException) throw e
-                towerDiscoveryMessage = "Tower discovery timed out. Retry or enter an address."
-            } catch (_: Exception) { towerDiscoveryMessage = "Tower discovery failed. Unlock and retry, or enter an address." }
+                towerDiscoveryMessage = "NStack discovery timed out. Retry or enter an address."
+            } catch (_: Exception) { towerDiscoveryMessage = "NStack discovery failed. Unlock and retry, or enter an address." }
             finally { towerDiscoveryBusy = false }
         }
     }
@@ -149,7 +149,7 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
     /** Sample data also has a second synthetic Tower serving the same workspace ids, so adding a Tower can be exercised on a device. */
     private val secondSample = if (environment.isSample) SampleTower(File(environment.baseDir, "tower2"), originUrl = "https://second.sample.invalid") else null
     private val sampleRouter = if (sample != null && secondSample != null) studio.otherstuff.ambulando.core.sample.SampleTowerRouter(listOf(sample, secondSample)) else null
-    private val sharedFips = studio.otherstuff.ambulando.app.fips.FipsTransport(androidContext)
+    private val sharedFips = studio.otherstuff.ambulando.app.fips.FipsTransport(androidContext) { (identityState as? IdentityState.Unlocked)?.npub }
     private val sessionTransport = dependencies?.transport ?: sampleRouter ?: sharedFips
     val transport = ObservedTransport(if (BuildConfig.GRANDPARENT_CHAT) FamilyGuardTransport(sessionTransport, catalog, identity) else sessionTransport, diagnostics)
     internal val secondSampleTower: SampleTower? get() = secondSample
@@ -668,7 +668,7 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
                 if (activeBoundaryId != runtime.boundary.id || n.connectionId != runtime.connection.id) return@collect
                 notificationMessage = when (n.kind) {
                     NotificationNotice.Kind.CHANGED_ELSEWHERE -> "That notification had new activity, so your change was not applied. It is unread again."
-                    NotificationNotice.Kind.REJECTED -> "Tower rejected that change and the notifications were reloaded."
+                    NotificationNotice.Kind.REJECTED -> "NStack rejected that change and the notifications were reloaded."
                 }
                 if (identityState is IdentityState.Unlocked) act { runtime.sync.refreshNotifications(runtime.connection, runtime.workspace, SyncPriority.USER, force = true) }
             }
@@ -732,8 +732,9 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
         val qr = withContext(Dispatchers.Default) { studio.otherstuff.ambulando.core.transport.InstanceConnection.parse(envelope) }
         val signer = (identity.state() as? IdentityState.Unlocked)?.npub ?: throw IdentityError.Locked
         val epoch = wikiContextEpoch
+        val attemptJob = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
         val origin = qr.origin(mode)
-        fun current() = (identityState as? IdentityState.Unlocked)?.npub == signer && wikiContextEpoch == epoch
+        fun current() = attemptJob?.isActive != false && (identityState as? IdentityState.Unlocked)?.npub == signer && wikiContextEpoch == epoch
         suspend fun pins() {
             check(catalog.reader.connections().filter { it.origin == origin.url }.none { it.towerNpub != null && it.towerNpub != qr.serviceNpub }) { "Stored backend identity differs from this QR" }
         }
@@ -764,7 +765,7 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
         val signer = (identity.state() as? IdentityState.Unlocked)?.npub ?: throw IdentityError.Locked
         val origin = qr.origin(mode)
         val pinned = catalog.reader.connections().filter { it.origin == origin.toString() }
-        check(pinned.none { it.towerNpub != null && it.towerNpub != qr.serviceNpub }) { "Existing Tower identity differs from this QR" }
+        check(pinned.none { it.towerNpub != null && it.towerNpub != qr.serviceNpub }) { "Existing NStack identity differs from this QR" }
         for (c in pinned.filter { it.signerNpub == signer }) {
             for (w in catalog.reader.workspaces(c.id).filter { it.id == qr.workspaceId }) {
                 val oldAuthority = w.raw["identity"]?.jsonObject?.get("workspace_service_npub")?.jsonPrimitive?.content
@@ -774,25 +775,26 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
         sharedFips.selectConsentOrigin(origin.toString())
         val api = catalogSync.api(origin)
         val consentEpoch = wikiContextEpoch
+        val attemptJob = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
         val proofRuntime = active?.takeIf { activeEntry?.enabled == true && it.connection.origin == origin.toString() && it.workspace.id == qr.workspaceId }
         val proofLease = proofRuntime?.activity?.lease()
         val workspace = try { api.connectionWorkspace(qr) }
         catch (e: studio.otherstuff.ambulando.app.fips.FipsConsentRequired) {
             // The transport never launches UI. Keep the explicit confirmation's account/revision fence at handoff.
             throw studio.otherstuff.ambulando.app.fips.FipsConsentRequired(handoff = { isResumed ->
-                if ((identityState as? IdentityState.Unlocked)?.npub != signer || wikiContextEpoch != consentEpoch) {
+                if (attemptJob?.isActive == false || (identityState as? IdentityState.Unlocked)?.npub != signer || wikiContextEpoch != consentEpoch) {
                     e.abandonConsent()
                     throw studio.otherstuff.ambulando.core.transport.SharedConnectionException(studio.otherstuff.ambulando.core.transport.ConnectionIssue.CONSENT)
                 }
                 e.takeConsent(isResumed)
             }, abandon = e::abandonConsent)
         }
-        check((identity.state() as? IdentityState.Unlocked)?.npub == signer && wikiContextEpoch == consentEpoch) { "Connection context changed; preview again" }
+        check(attemptJob?.isActive != false && (identity.state() as? IdentityState.Unlocked)?.npub == signer && wikiContextEpoch == consentEpoch) { "Connection context changed; preview again" }
         if (!origin.isFips) {
             val descriptor = catalogSync.checkDescriptor(origin)
-            check(descriptor.stack?.towerNpub == qr.serviceNpub) { "Tower service identity mismatch" }
+            check(descriptor.stack?.towerNpub == qr.serviceNpub) { "NStack service identity mismatch" }
         }
-        check((identity.state() as? IdentityState.Unlocked)?.npub == signer && wikiContextEpoch == consentEpoch) { "Connection context changed; preview again" }
+        check(attemptJob?.isActive != false && (identity.state() as? IdentityState.Unlocked)?.npub == signer && wikiContextEpoch == consentEpoch) { "Connection context changed; preview again" }
         if (!environment.isSample) WorkspaceCatalog.prepareExplicitConnection(catalog)
         val c = catalog.writer.saveConnection(ConnectionRecord.create(origin, signer, qr.serviceNpub))
         val existing = catalog.reader.workspaces(c.id)

@@ -4,9 +4,9 @@ import android.content.Context
 import studio.otherstuff.ambulando.core.transport.*
 
 /** An explicit, persisted per-origin choice. Failure never changes providers or transports. */
-class FipsTransport(private val context: Context) : HttpTransport, EventStreamTransport, AutoCloseable {
+class FipsTransport(private val context: Context, identityNpub: () -> String? = { null }) : HttpTransport, EventStreamTransport, AutoCloseable {
     private val shared = SharedFipsTransport(context)
-    private val bundled = SharedFipsTransport(context, bundled = true)
+    private val bundled = SharedFipsTransport(context, bundled = true, identityNpub = identityNpub)
     private val preferences = context.getSharedPreferences("fips_routes", Context.MODE_PRIVATE)
     private val preferenceChanged = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, origin ->
         if (origin != null) releaseOrigin(origin)

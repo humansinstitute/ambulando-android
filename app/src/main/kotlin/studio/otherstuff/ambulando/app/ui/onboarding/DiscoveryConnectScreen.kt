@@ -36,7 +36,7 @@ fun DiscoveryConnectScreen(model: AppModel, done: () -> Unit = {}) {
             } }, connectInstanceQr = { envelope, mode -> model.connectInstanceQr(envelope, mode) }, connectWorkspaceQr = { envelope, mode -> model.connectWorkspaceQr(envelope, mode); done() }) { origin -> model.connect(origin); if (model.coreConnectionFlow == null) done() }
         } else {
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                Text("Choose a Tower", style = MaterialTheme.typography.headlineMedium)
+                Text("Choose a NStack", style = MaterialTheme.typography.headlineMedium)
                 Text(model.towerDiscoveryMessage, modifier = Modifier.testTag("discovery.status"))
                 if (model.towerDiscoveryBusy || connecting) CircularProgressIndicator()
                 model.discoveredTowers.forEach { tower ->
@@ -46,16 +46,16 @@ fun DiscoveryConnectScreen(model: AppModel, done: () -> Unit = {}) {
                             scope.launch {
                                 try { model.connectDiscoveredTower(tower); if (model.coreConnectionFlow == null) done() }
                                 catch (e: CancellationException) { throw e }
-                                catch (_: Exception) { error = "This Tower could not be connected. Discover again or enter its address." }
+                                catch (_: Exception) { error = "This NStack could not be connected. Discover again or enter its address." }
                                 finally { connecting = false }
                             }
                         }) { Column { Text(tower.label); Text(tower.origin, style = MaterialTheme.typography.bodySmall) } }
                 }
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                TextButton(enabled = !connecting && !model.towerDiscoveryBusy, onClick = model::discoverTowers, modifier = Modifier.testTag("discovery.retry")) { Text("Discover Towers again") }
-                TextButton(enabled = !connecting, onClick = { manual = true }, modifier = Modifier.testTag("discovery.manual")) { Text("Enter a Tower address") }
+                TextButton(enabled = !connecting && !model.towerDiscoveryBusy, onClick = model::discoverTowers, modifier = Modifier.testTag("discovery.retry")) { Text("Discover NStacks again") }
+                TextButton(enabled = !connecting, onClick = { manual = true }, modifier = Modifier.testTag("discovery.manual")) { Text("Enter a NStack address") }
                 if (!studio.otherstuff.ambulando.app.BuildConfig.GRANDPARENT_CHAT) TextButton(enabled = !connecting, onClick = { invitation = true }, modifier = Modifier.testTag("discovery.invitation")) { Text("I have an invitation to a hosted workspace") }
-                Text("Discovery never enables a workspace automatically. Choose which workspaces to enable after selecting a Tower.", style = MaterialTheme.typography.bodySmall)
+                Text("Discovery never enables a workspace automatically. Choose which workspaces to enable after selecting a NStack.", style = MaterialTheme.typography.bodySmall)
             }
         }
     }
@@ -71,7 +71,7 @@ internal fun DiscoveryOnboardingFrame(
 ) {
     BackHandler(enabled = manual, onBack = onBack)
     Column(Modifier.fillMaxSize().windowInsetsPadding(insets)) {
-        if (manual) TextButton(onClick = onBack, modifier = Modifier.testTag("discovery.manual.back")) { Text("Back to discovered Towers") }
+        if (manual) TextButton(onClick = onBack, modifier = Modifier.testTag("discovery.manual.back")) { Text("Back to discovered NStacks") }
         Box(Modifier.weight(1f).fillMaxWidth(), content = content)
     }
 }

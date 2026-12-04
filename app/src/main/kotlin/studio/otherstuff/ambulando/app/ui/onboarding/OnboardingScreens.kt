@@ -454,7 +454,7 @@ private fun DoneStep(
                 catch (e: Exception) { error = "Could not connect yet. Your workspace is safe on the NStack; try again." }
                 finally { busy = false }
             }
-        }) else Body("This NStack is already connected. Enable the new workspace from Towers and workspaces.")
+        }) else Body("This NStack is already connected. Enable the new workspace from NStacks and workspaces.")
         OutlinedButton(onClick = { run { controller.finish() }; onFinished() }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("onboarding.finish")) { Text("Done") }
     }
 }

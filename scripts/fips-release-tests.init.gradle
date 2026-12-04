@@ -1,0 +1,14 @@
+// Opt-in dependency-free Java instrumentation against the optimized release APK.
+// Normal Kotlin/Compose device tests remain on debug instrumentation.
+gradle.beforeProject { project ->
+    project.pluginManager.withPlugin('com.android.application') {
+        project.android.testBuildType = 'release'
+        project.androidComponents.finalizeDsl { androidDsl ->
+            androidDsl.defaultConfig.testInstrumentationRunner = 'studio.otherstuff.ambulando.app.FipsReleaseRunner'
+        }
+    }
+}
+gradle.projectsEvaluated {
+    def app = gradle.rootProject.findProject(':app')
+    app.tasks.named('compileReleaseAndroidTestKotlin') { setSource([]) }
+}
