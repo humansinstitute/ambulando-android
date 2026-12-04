@@ -39,3 +39,7 @@ protobuf-global-extension-registry@google.com
 # in com/google/android/gms/common/{zzi,zzn}.class (also present in upstream 18.8.0).
 # This is SDK certificate verification data, not an app/developer contact.
 android@android.com
+
+# ARMv8 CRYPTOGAMS attribution in Cargo.lock ring 0.17.14 crypto assembly.
+# Verified in ring/crypto/{chacha,fipsmodule}/asm sources, retained in the bundled FIPS library.
+appro@openssl.org
