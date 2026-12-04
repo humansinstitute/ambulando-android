@@ -37,7 +37,39 @@ into a newer session. Account/workspace ownership and current read-only/access c
 Unsaved message edits are screen-local and are cancelled on navigation; queued edits survive through the durable
 write queue. There is no backend or schema change.
 
+## Send ordering and artefact preparation
+
+Draft saves, staged-attachment changes and enqueue are ordered per conversation target (connection, workspace,
+channel, thread); edits and Chief of Staff tags are ordered per message. No remote request runs inside these local
+lanes, so one conversation never waits for another's network work. Send first saves the text exactly as pressed and
+captures that draft's durable revision (a monotonic per-store sequence, never reused) and staged attachments. Remote
+artefact preparation (membership refresh, board/document save and exact version reads) then runs outside every lane
+and can be cancelled from the composer; typing, paste and attaching stay available meanwhile and only Send waits. The
+captured message is enqueued with exactly its captured attachments. The draft is cleared only if it still has the
+captured revision; content is never compared, so text edited away and back, or cleared and retyped identically, is a
+newer draft and stays, as do later attachments. The visible composer follows the same rule: it clears only when the
+person has not edited it since Send, then shows the stored draft once the Send is queued.
+
+The model holds at most one pending Send per exact target (full workspace boundary and conversation), so a recreated
+composer or a repeated call finds the same Send instead of starting another; other conversations stay independent.
+Cancel is offered only while the Send is preparing. Committing starts on the target's lane by atomically claiming the
+commit phase, so a cancel either wins before that (nothing is ever queued) or is refused with "being queued" wording.
+After the claim, the original identity (unlocked, same signer), workspace (still on the device, enabled, not removed)
+and conversation (channel and thread not locally access-removed) are re-checked for that original boundary, never the
+workspace now in front; a refused check or failed enqueue queues nothing, keeps the draft and leaves the lane working.
+A board publish already in flight when a Send is cancelled completes and becomes that board's new base. Chief of Staff tagging reads the assignment and message first, then re-checks identity,
+access and the edit queue on the message's lane before submitting.
+
 ## Regression checks
+
+`ComposerIsolationTest` holds artefact preparation in one conversation and checks that another conversation's and
+another workspace's draft and send reach SQLite meanwhile, that text and attachments added after Send stay in the
+draft (including identical text retyped meanwhile), that a failed preparation keeps the draft and that a cancelled Send
+queues nothing. It also holds preparation while the identity locks, the original workspace pauses or the conversation is
+revoked (nothing queued, draft kept), refuses a second Send for the same target, holds the commit itself to check that a
+late cancel is refused and the message is queued once, and checks that a failed commit leaves the lane alive.
+`ArtefactSendResponsivenessTest` (dedicated emulator) repeats the held preparation, Cancel and identical-retype cases
+through the real composer.
 
 `UploadedImageRefreshTest` exercises a mounted bitmap reader while an authenticated download completes and asserts
 that composer completion has cached local bytes before publishing Markdown. `UploadedImageFlowTest` drives the native

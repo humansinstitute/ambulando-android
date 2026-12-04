@@ -359,23 +359,40 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
     var appearance by mutableStateOf(studio.otherstuff.ambulando.app.ui.theme.AppearancePreference.SYSTEM)
     private var observation: Job? = null
     private var chiefOfStaffObservation: Job? = null
-    // Draft persistence and enqueue are ordered, so a late draft cannot resurrect already-sent text.
     internal val threadArtefacts = mutableMapOf<String, ThreadArtefacts>()
 
-    private val composerCommands = kotlinx.coroutines.channels.Channel<suspend () -> Unit>(kotlinx.coroutines.channels.Channel.UNLIMITED)
-    private val composerWriter = viewModelScope.launch {
-        for (command in composerCommands) try { command() } catch (e: CancellationException) { throw e } catch (e: Exception) { notice = ConnectionFailure.userMessage(e) }
+    // Draft persistence and enqueue are ordered per conversation target, so a late draft cannot resurrect already-sent
+    // text. Each target (and each edited message) has its own local lane: remote work never runs inside a lane, and one
+    // conversation's commands never wait behind another's.
+    private val composerLanes = HashMap<String, kotlinx.coroutines.channels.Channel<suspend () -> Unit>>()
+    private fun composerLane(key: String, command: suspend () -> Unit) {
+        val lane = composerLanes.getOrPut(key) {
+            kotlinx.coroutines.channels.Channel<suspend () -> Unit>(kotlinx.coroutines.channels.Channel.UNLIMITED).also { commands ->
+                viewModelScope.launch {
+                    // A command's own cancellation (a closed store, a cancelled Send) ends that command, never the lane.
+                    for (next in commands) try { next() } catch (e: CancellationException) { currentCoroutineContext().ensureActive() } catch (e: Exception) { notice = ConnectionFailure.userMessage(e) }
+                }
+            }
+        }
+        lane.trySend(command)
+    }
+    private fun messageLane(connectionId: String, workspaceId: String, messageId: String) = "message:$connectionId:$workspaceId:$messageId"
+    /** Runs [block] on [key]'s lane and returns its result to the caller (who may wait without holding the lane). */
+    private suspend fun <T> inLane(key: String, block: suspend () -> T): T {
+        val result = CompletableDeferred<T>()
+        composerLane(key) { try { result.complete(block()) } catch (e: Throwable) { result.completeExceptionally(e) } }
+        return result.await()
     }
     /** The runtime that owns a target's connection and workspace, however the screen has moved since (never "whatever is in front"). */
     private fun runtimeFor(connectionId: String, workspaceId: String): WorkspaceRuntime? =
         runtimeMap.values.firstOrNull { it.connection.id == connectionId && it.workspace.id == workspaceId }
     private fun ownerOf(target: ChatTarget): WorkspaceRuntime = runtimeFor(target.connectionId, target.workspaceId) ?: error("That workspace is not open on this device")
     fun saveDraft(target: ChatTarget, text: String, mentions: List<Mention> = emptyList()) {
-        composerCommands.trySend { ownerOf(target).store.writer.saveDraft(target, Draft(text, mentions)) }
+        composerLane(target.draftKey) { ownerOf(target).store.writer.saveDraft(target, Draft(text, mentions)) }
     }
     /** An edit leaves the composer only after its canonical update is durably queued. */
     fun enqueueMessageEdit(target: ChatTarget, message: MessageRecord, encoded: studio.otherstuff.ambulando.core.chat.EncodedMentions, done: (Boolean) -> Unit) {
-        composerCommands.trySend {
+        composerLane(messageLane(target.connectionId, target.workspaceId, message.id)) {
             try {
                 val owner = ownerOf(target)
                 check(identityState is IdentityState.Unlocked && identityState?.npub == owner.connection.signerNpub) { "Unlock the original account to save." }
@@ -390,50 +407,149 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
             catch (e: Exception) { notice = ConnectionFailure.userMessage(e); done(false) }
         }
     }
-    /** Ordered with composer edits; resolve fresh assignment and message before making an append-only edit. */
+    /**
+     * Resolves the fresh assignment and message remotely (outside any composer lane, so a slow read holds no draft or
+     * send), then re-checks and makes the append-only edit on the message's lane, ordered with its composer edits.
+     */
     internal fun tagChiefOfStaff(message: MessageRecord, done: (String?) -> Unit) {
         val entry = activeEntry ?: return done("Workspace is not open.")
-        composerCommands.trySend {
+        val runtime = entry.runtime ?: return done("Workspace is not open.")
+        val c = entry.connection; val w = entry.workspace
+        val lane = messageLane(c.id, w.id, message.id)
+        suspend fun checkAccess(current: MessageRecord) {
+            check(activeEntry === entry && entry.enabled && !w.accessRemoved && identityState is IdentityState.Unlocked && identityState?.npub == c.signerNpub) { "Unlock the original workspace to save." }
+            check(message.workspaceId == w.id && current.workspaceId == w.id && current.channelId == message.channelId &&
+                canTagChiefMessage(message, c.signerNpub) && canTagChiefMessage(current, c.signerNpub)) { "This message cannot be edited." }
+            check(!runtime.store.reader.isAccessRemoved(w.id, FlaggedTable.CHANNELS, current.channelId) && (message.effectiveThreadId ?: message.threadId)?.let { !runtime.store.reader.isAccessRemoved(w.id, FlaggedTable.THREADS, it) } != false) { "This conversation is no longer available." }
+        }
+        suspend fun noQueuedEdit() = check(runtime.store.reader.workspaceWrites(c.id, w.id, message.id).none { it.kind == WriteKind.MESSAGE_EDIT }) { "Resolve the queued edit before tagging this message again." }
+        viewModelScope.launch {
             try {
-                val runtime = requireNotNull(entry.runtime)
-                val c = entry.connection; val w = entry.workspace
-                suspend fun checkAccess(current: MessageRecord) {
-                    check(activeEntry === entry && entry.enabled && !w.accessRemoved && identityState is IdentityState.Unlocked && identityState?.npub == c.signerNpub) { "Unlock the original workspace to save." }
-                    check(message.workspaceId == w.id && current.workspaceId == w.id && current.channelId == message.channelId &&
-                        canTagChiefMessage(message, c.signerNpub) && canTagChiefMessage(current, c.signerNpub)) { "This message cannot be edited." }
-                    check(!runtime.store.reader.isAccessRemoved(w.id, FlaggedTable.CHANNELS, current.channelId) && (message.effectiveThreadId ?: message.threadId)?.let { !runtime.store.reader.isAccessRemoved(w.id, FlaggedTable.THREADS, it) } != false) { "This conversation is no longer available." }
-                }
-                checkAccess(message)
-                check(runtime.store.reader.workspaceWrites(c.id, w.id, message.id).none { it.kind == WriteKind.MESSAGE_EDIT }) { "Resolve the queued edit before tagging this message again." }
+                inLane(lane) { checkAccess(message); noQueuedEdit() }
                 val loaded = refreshChiefOfStaffAssignment(runtime, w, priority = SyncPriority.USER)
                 val assignment = (loaded as? studio.otherstuff.ambulando.core.chiefofstaff.AssignmentLoadResult.Ready)?.assignment
                 val npub = assignment?.assignedNpub ?: error("No Chief of Staff is currently assigned in this workspace.")
                 val current = withContext(Dispatchers.IO) { towerAPI(c).message(w.id, w.appNpub, message.id) } ?: error("This message is no longer available.")
-                checkAccess(current)
-                val label = chiefTagName(npub, runtime.store.reader.people(c.id, w.id).person(npub), assignment.assignedDisplayName)
-                runtime.store.writer.upsertMessages(listOf(current))
-                chiefTagIntent(current, Mention(MentionType.AGENT, npub, label))?.let { runtime.writes.submit(it, c, w) }
+                inLane(lane) {
+                    // Identity, access and the edit queue may have changed during the remote reads.
+                    checkAccess(current); noQueuedEdit()
+                    val label = chiefTagName(npub, runtime.store.reader.people(c.id, w.id).person(npub), assignment.assignedDisplayName)
+                    runtime.store.writer.upsertMessages(listOf(current))
+                    chiefTagIntent(current, Mention(MentionType.AGENT, npub, label))?.let { runtime.writes.submit(it, c, w) }
+                }
                 done(null)
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { done(e.message ?: "Could not save the tag. The original message is unchanged.") }
         }
     }
-    /** The composer's staged text attachments are read in the same ordered step, so none added just before Send is missed. */
-    fun send(target: ChatTarget, text: String, connection: ConnectionRecord, workspace: WorkspaceRecord, mentions: List<Mention> = emptyList(), prepareArtefacts: suspend () -> String? = { null }, sendFinished: () -> Unit = {}, sendFailed: ((Exception) -> Unit)? = null, enqueued: (String) -> Unit = {}, accepted: () -> Unit) {
-        composerCommands.trySend {
+    /**
+     * One Send of one exact target. It is [Phase.PREPARING] while remote artefact context is read; [cancel] can stop it
+     * only then. Committing (the local authority re-check and the durable enqueue) starts on the target's lane by claiming
+     * [Phase.COMMITTING], so a cancel either wins before that (nothing is ever queued) or is refused (the message is queued).
+     */
+    class PendingSend internal constructor(val target: ChatTarget) {
+        enum class Phase { PREPARING, COMMITTING, ENQUEUED, CANCELLED, FAILED }
+        private val state = java.util.concurrent.atomic.AtomicReference(Phase.PREPARING)
+        /** The observable phase (the atomic state is the authority). */
+        var phase by mutableStateOf(Phase.PREPARING); private set
+        internal var job: Job? = null
+        /** Completes with the final phase: [Phase.ENQUEUED], [Phase.CANCELLED] or [Phase.FAILED]. */
+        val outcome = CompletableDeferred<Phase>()
+        /** True when this Send is stopped and nothing will be queued; false when it is already committing or finished. */
+        fun cancel(): Boolean {
+            if (!state.compareAndSet(Phase.PREPARING, Phase.CANCELLED)) return false
+            phase = Phase.CANCELLED
+            job?.cancel()
+            return true
+        }
+        internal fun beginCommit(): Boolean = state.compareAndSet(Phase.PREPARING, Phase.COMMITTING).also { if (it) phase = Phase.COMMITTING }
+        internal fun finish(final: Phase) {
+            // A claimed commit that ends without enqueueing (its transaction did not complete) failed; it was not cancelled.
+            val result = if (final == Phase.CANCELLED && state.get() == Phase.COMMITTING) Phase.FAILED else final
+            state.set(result); phase = result
+            outcome.complete(result)
+        }
+    }
+
+    /** At most one Send per exact target (full boundary and conversation), whichever composer started it. */
+    private val pendingSends = mutableStateMapOf<String, PendingSend>()
+    private fun sendKey(boundary: WorkspaceBoundary, target: ChatTarget) = "${boundary.id}|${target.draftKey}"
+    fun pendingSend(target: ChatTarget, connection: ConnectionRecord, workspace: WorkspaceRecord): PendingSend? =
+        pendingSends[sendKey(WorkspaceBoundary.of(connection, workspace), target)]
+    /** Cancels [pending] if it has not started committing, and says truthfully whether anything will be sent. */
+    fun cancelSend(pending: PendingSend): Boolean = pending.cancel().also { stopped ->
+        notice = if (stopped) "Send cancelled. Nothing was sent; your draft is kept." else "Can't cancel now: this message is being queued. If it can't be queued, your draft is kept and you'll see why."
+    }
+    /** The target's stored draft once every composer command queued before this call has been applied. */
+    internal suspend fun settledDraft(target: ChatTarget): Draft? = inLane(target.draftKey) { ownerOf(target).store.reader.draft(target) }
+    /** Test seam: runs on the lane after a Send has claimed its commit and before its authority re-check and enqueue. */
+    internal var sendCommitProbe: (suspend (ChatTarget) -> Unit)? = null
+
+    /**
+     * Sends in three steps. On the target's lane, the composer's text is saved exactly as pressed and captured with its
+     * draft revision and staged attachments. Remote artefact preparation then runs outside every lane (cancellable), so
+     * drafts and sends here and in any other conversation keep flowing. Back on the lane, the Send claims its commit,
+     * re-checks the original identity, workspace and conversation authority, and enqueues exactly the captured message and
+     * attachments; a draft composed after Send keeps its text and later attachments. A refused re-check queues nothing and
+     * keeps the draft. While one Send of a target is pending, another for the same target is refused (returned unchanged).
+     */
+    fun send(target: ChatTarget, text: String, connection: ConnectionRecord, workspace: WorkspaceRecord, mentions: List<Mention> = emptyList(), prepareArtefacts: suspend () -> String? = { null }, sendFinished: () -> Unit = {}, sendFailed: ((Exception) -> Unit)? = null, enqueued: (String) -> Unit = {}, accepted: () -> Unit): PendingSend {
+        val boundary = WorkspaceBoundary.of(connection, workspace)
+        val key = sendKey(boundary, target)
+        pendingSends[key]?.let { existing ->
+            notice = "A Send is still in progress in this conversation. Your draft is kept."
+            return existing
+        }
+        fun owner() = runtimeMap.values.firstOrNull { it.boundary == boundary } ?: error("That workspace is not open on this device")
+        /** The original target's local authority, never whichever workspace is in front now. */
+        suspend fun authorised(): WorkspaceRuntime {
+            check(target.connectionId == connection.id && target.workspaceId == workspace.id) { "This conversation belongs to another workspace." }
+            val entry = entries.firstOrNull { it.boundary == boundary } ?: error("That workspace was removed from this device. Nothing was sent; your draft is kept.")
+            val owner = owner()
+            val unlocked = identityState as? IdentityState.Unlocked
+            check(unlocked != null && unlocked.npub == connection.signerNpub && entry.connection.signerNpub == connection.signerNpub) { "Unlock the original account to send. Nothing was sent; your draft is kept." }
+            check(entry.enabled) { "That workspace is paused. Nothing was sent; your draft is kept." }
+            check(!entry.workspace.accessRemoved && !owner.workspace.accessRemoved) { "You no longer have access to that workspace. Nothing was sent; your draft is kept." }
+            check(!owner.store.reader.isAccessRemoved(workspace.id, FlaggedTable.CHANNELS, target.channelId) &&
+                target.threadId?.let { !owner.store.reader.isAccessRemoved(workspace.id, FlaggedTable.THREADS, it) } != false) { "This conversation is no longer available. Nothing was sent; your draft is kept." }
+            return owner
+        }
+        val pending = PendingSend(target)
+        pendingSends[key] = pending
+        pending.job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            var final = PendingSend.Phase.FAILED
             try {
-                val owner = runtimeMap.values.firstOrNull { it.boundary == WorkspaceBoundary.of(connection, workspace) }
-                    ?: error("That workspace is not open on this device")
+                // Nothing stored at Send means any draft found at enqueue is newer (revision -1 never matches a row).
+                val snapshot = inLane(target.draftKey) { owner().store.writer.captureDraft(target, Draft(text, mentions)) }
+                    ?: Draft("", emptyList(), revision = -1)
                 val context = prepareArtefacts()
-                val item = owner.outbox.send(text, mentions, target, connection, workspace,
-                    owner.store.reader.draft(target)?.attachments ?: emptyList(), artefactContext = context)
+                // Once claimed on the lane the commit always finishes there (never cancelled midway), so a Send is
+                // never reported cancelled after its message was queued, and a cancel before the claim queues nothing.
+                val item = withContext(kotlinx.coroutines.NonCancellable) {
+                    inLane(target.draftKey) {
+                        if (!pending.beginCommit()) throw CancellationException("Send cancelled")
+                        sendCommitProbe?.invoke(target)
+                        val owner = authorised()
+                        // Attachments are the captured ones still staged now (one removed meanwhile is not sent).
+                        val staged = owner.store.reader.draft(target)?.attachments.orEmpty()
+                        val attachments = snapshot.attachments.mapNotNull { sent -> staged.firstOrNull { it.id == sent.id } }
+                        owner.outbox.send(text, mentions, target, connection, workspace, attachments, artefactContext = context, expectedDraft = snapshot)
+                    }
+                }
+                final = PendingSend.Phase.ENQUEUED
                 accepted()
                 // The durable row owns the exact request id and captured context across every retry.
                 item?.let { enqueued(it.id) }
-            } catch (e: CancellationException) { throw e }
-            catch (e: Exception) { if (sendFailed != null) sendFailed(e) else throw e }
-            finally { sendFinished() }
+            } catch (e: CancellationException) { final = PendingSend.Phase.CANCELLED; throw e }
+            catch (e: Exception) { if (sendFailed != null) sendFailed(e) else notice = ConnectionFailure.userMessage(e) }
+            finally {
+                if (pendingSends[key] === pending) pendingSends.remove(key)
+                pending.finish(final)
+                sendFinished()
+            }
         }
+        pending.job!!.start()
+        return pending
     }
     private var voiceSendJob: Job? = null
     /** All upload and message authority comes from the original recording, never the active navigation. */
@@ -484,11 +600,11 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
     }
     /** Pasted text becomes a staged `.txt` attachment (ordered with draft saves and sends). */
     fun addPastedText(target: ChatTarget, text: String, added: (PendingAttachment) -> Unit) {
-        composerCommands.trySend { added(ownerOf(target).outbox.addDraftText(target, text)) }
+        composerLane(target.draftKey) { added(ownerOf(target).outbox.addDraftText(target, text)) }
     }
-    fun removeDraftAttachment(target: ChatTarget, id: String) { composerCommands.trySend { ownerOf(target).outbox.removeDraftText(target, id) } }
+    fun removeDraftAttachment(target: ChatTarget, id: String) { composerLane(target.draftKey) { ownerOf(target).outbox.removeDraftText(target, id) } }
     fun saveDraftAttachment(target: ChatTarget, id: String, text: String, filename: String, done: (Boolean) -> Unit) {
-        composerCommands.trySend {
+        composerLane(target.draftKey) {
             try { done(ownerOf(target).outbox.replaceDraftText(target, id, text, filename) != null) }
             catch (e: CancellationException) { throw e } catch (e: Exception) { done(false) }
         }

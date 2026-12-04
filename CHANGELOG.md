@@ -1,3 +1,9 @@
+## 0.9.104 (132)
+
+- Sending with an open attached board or document no longer holds other conversations: drafts and sends in any chat or workspace save immediately while that Send prepares, and you can keep typing in the same chat. A Send being prepared can be cancelled until it starts queuing; locking, pausing the workspace or losing access meanwhile sends nothing and keeps your draft.
+- Text and pasted files added after pressing Send stay in the draft for the next message instead of being cleared or sent early.
+- Reopening a whiteboard with unsaved changes on this device shows them right away, read-only, while the saved version is checked. Editing and saving resume once it is verified; offline, the draft stays visible with Retry.
+
 ## 0.9.103 (131)
 
 - Solo opens the assigned agent’s existing Deck by exact participant identity, with cached offline navigation and no replacement conversation creation.

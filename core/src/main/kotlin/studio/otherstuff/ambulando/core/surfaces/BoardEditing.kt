@@ -194,19 +194,24 @@ data class BoardState(
     /** Increases with every change, so a screen receiving states across threads keeps the newest. */
     val revision: Int = 0,
 ) {
-    enum class Status { LOADING, READY, DENIED, ERROR }
+    /**
+     * `RECOVERY`: this device's unsaved draft is shown read-only while its original base version is read (or could not
+     * be read). Nothing can be edited, saved or sent from it until that base is verified and the board is `READY`.
+     */
+    enum class Status { LOADING, RECOVERY, READY, DENIED, ERROR }
     enum class Save { SAVED, UNSAVED, SAVING, ERROR, STALE }
 
     data class SaveAction(val label: String, val enabled: Boolean)
 
     val newerAvailable: Boolean get() = dirty && latestVersionId.isNotEmpty() && baseVersionId.isNotEmpty() && latestVersionId != baseVersionId
-    val readOnly: Boolean get() = !canWrite || viewingVersionId.isNotEmpty()
+    val readOnly: Boolean get() = !canWrite || viewingVersionId.isNotEmpty() || status == Status.RECOVERY
 
     /** The compact title-bar status of the web board window ("Unsaved · v7"). */
     val headerStatus: String
         get() {
             when (status) {
                 Status.LOADING -> return ""
+                Status.RECOVERY -> return "Draft · checking"
                 Status.DENIED -> return "No access"
                 Status.ERROR -> return "Error"
                 Status.READY -> Unit
@@ -274,6 +279,8 @@ class BoardController(
     private var metaCanWrite = false
     private var base: Base? = null
     private var working: JsonObject? = null
+    /** The stored draft scene shown read-only before its base is verified; never edited, saved or used as a base. */
+    private var recovery: JsonObject? = null
     private var viewing: Viewing? = null
     private var loadKey = ""
     private val sessions = LinkedHashMap<String, Session>()
@@ -339,6 +346,17 @@ class BoardController(
         val meta = meta ?: run { loading = null; return }
         try {
             val draft = drafts.load(fileId)
+            // Show this device's draft at once, read-only, under its original base; the base read below verifies it.
+            draft?.let { runCatching { BoardScene.normalize(it.scene) }.getOrNull() }?.let { scene ->
+                recovery = scene
+                loadKey = "recovery:${draft.baseVersionId}:${UUID.randomUUID()}"
+                emit {
+                    it.copy(status = BoardState.Status.RECOVERY, dirty = true, save = BoardState.Save.UNSAVED, error = "",
+                        notice = "Unsaved draft from this $DEVICE_NAME. Checking its saved version before editing.",
+                        baseVersionId = draft.baseVersionId, baseVersionNumber = draft.baseVersionNumber)
+                }
+                broadcastLoad()
+            }
             // A stored canvas snapshot can lag behind a save (this device's or another's): without a draft, open
             // Tower's current version. The projection is used when the version list cannot be read.
             var head = Head(meta.versionId, meta.versionNumber, meta.sha256)
@@ -356,6 +374,7 @@ class BoardController(
             val scene = readVersion(baseId, if (baseId == head.id && head.sha256.isNotEmpty()) head.sha256 else null)
             val fingerprint = BoardScene.fingerprint(scene)
             base = Base(baseId, baseNumber, scene, fingerprint)
+            recovery = null
             var dirty = false
             val restored = draft?.let { runCatching { BoardScene.normalize(it.scene) }.getOrNull() }
             if (restored != null && BoardScene.fingerprint(restored) != fingerprint) {
@@ -385,12 +404,17 @@ class BoardController(
             // Revocation clears the viewer, never the unsent local recovery.
             if (state.dirty && working != null) persistDraft()
             cache.clear()
-            base = null; working = null; viewing = null
-            emit { it.copy(status = BoardState.Status.DENIED, dirty = false, save = BoardState.Save.SAVED, error = "Ask your workspace owner for access.") }
+            base = null; working = null; viewing = null; recovery = null
+            emit { it.copy(status = BoardState.Status.DENIED, dirty = false, save = BoardState.Save.SAVED, error = "Ask your workspace owner for access.", notice = "") }
             for (session in sessions.values) session.send(message(mapOf("type" to JsonPrimitive("clear"))))
             return
         }
-        emit { it.copy(status = if (base == null) BoardState.Status.ERROR else BoardState.Status.READY, error = classified.message ?: "") }
+        val status = when {
+            base != null -> BoardState.Status.READY
+            recovery != null -> BoardState.Status.RECOVERY
+            else -> BoardState.Status.ERROR
+        }
+        emit { it.copy(status = status, error = if (status == BoardState.Status.RECOVERY) "Its saved version could not be checked: ${classified.message ?: "try again"}. The draft is unchanged." else classified.message ?: "") }
     }
 
     // MARK: Editor sessions
@@ -399,6 +423,7 @@ class BoardController(
 
     private fun editorContent(): EditorContent? {
         viewing?.let { return EditorContent(it.scene, true, "history:${it.versionId}") }
+        if (base == null) recovery?.let { return EditorContent(it, true, loadKey) }
         val working = working ?: return null
         return EditorContent(working, !state.canWrite, loadKey)
     }
@@ -427,7 +452,7 @@ class BoardController(
     suspend fun receive(sessionId: String, json: String) = confined {
         val message = JsonFields.parseObject(json) ?: return@confined
         when (JsonFields.string(message["type"])) {
-            "ready" -> if (state.status == BoardState.Status.READY) sendLoad(sessionId)
+            "ready" -> if (state.status == BoardState.Status.READY || state.status == BoardState.Status.RECOVERY) sendLoad(sessionId)
             "change" -> message["scene"]?.let { editorChanged(sessionId, it) }
             "comment-op" -> (message["operation"] as? JsonObject)?.let { commentOperation(sessionId, it) }
             "flushed" -> JsonFields.string(message["token"])?.let { token -> sessions[sessionId]?.flushes?.remove(token)?.complete(true) }
@@ -516,7 +541,12 @@ class BoardController(
 
     /** Publishes the draft as a new version against the version it started from. A stale base keeps the draft. */
     /** Flush the mounted editor, save its current draft, then read the exact immutable version. */
-    suspend fun prepareChatReference(): studio.otherstuff.ambulando.core.chat.ArtefactChatReference = confined {
+    suspend fun prepareChatReference(): studio.otherstuff.ambulando.core.chat.ArtefactChatReference =
+        // Owned by the board, not the caller: cancelling a Send stops waiting, while a publish Tower may already have
+        // accepted completes here and becomes the board's new base (a retried Send then references it, never re-publishes).
+        scope.async { prepareChatReferenceLocked() }.await()
+
+    private suspend fun prepareChatReferenceLocked(): studio.otherstuff.ambulando.core.chat.ArtefactChatReference = confined {
         check(state.status == BoardState.Status.READY && !saving) { "Board is not ready. Retry after loading." }
         check(flushEditors()) { "Board did not confirm pending edits. Retry Send." }
         check(state.conflicts == 0) { "Review overlapping board edits and explicitly Save before Send." }
@@ -718,6 +748,16 @@ class BoardController(
         broadcastLoad()
     }
 
+    /**
+     * Retries reading the base after a transient failure of a recovery preview (for example offline). A denied board
+     * stays withdrawn: only a new open re-verifies it.
+     */
+    suspend fun retryLoad() = confined {
+        if (base != null || meta == null || state.status != BoardState.Status.RECOVERY) return@confined
+        val job = loading ?: scope.async { initialLoad() }.also { loading = it }
+        job.await()
+    }
+
     suspend fun clearMessages() = confined { emit { it.copy(error = "", notice = "") } }
 
     /** Renames the board: 1–200 characters, only with write access and an unlocked signer. */
@@ -747,7 +787,7 @@ class BoardController(
      */
     suspend fun suspendBoard() = confined {
         loading?.cancel(); loading = null
-        base = null; working = null; viewing = null
+        base = null; working = null; viewing = null; recovery = null
         cache.clear()
         emit { it.copy(status = BoardState.Status.LOADING, canWrite = false, versions = emptyList()) }
         for (session in sessions.values) session.send(message(mapOf("type" to JsonPrimitive("clear"))))

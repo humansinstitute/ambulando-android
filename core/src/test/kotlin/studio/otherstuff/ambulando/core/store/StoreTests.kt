@@ -59,6 +59,23 @@ class StoreTests {
         }
     }
 
+    @Test fun upgradingDraftsKeepsTheirTextAndStartsTheRevisionSequence() {
+        SqlConnection.memory().use { db ->
+            Schema.migrate(db, Schema.migrations.filter { it.version <= 11 })
+            assertEquals(11, db.userVersion)
+            db.executeAll(listOf(
+                "INSERT INTO connections(id, origin, signer_npub, created_at) VALUES('c', 'https://tower.example', 'npub1x', '2026-10-01T10:00:00.000Z')",
+                "INSERT INTO drafts(key, connection_id, workspace_id, channel_id, thread_id, text, mentions, updated_at, attachments) " +
+                    "VALUES('c:w:ch:_channel','c','w','ch',NULL,'kept across the upgrade','[]','2026-10-01T10:00:00.000Z','[]')"))
+            Schema.migrate(db)
+            assertEquals(Schema.VERSION, db.userVersion)
+            assertEquals("kept across the upgrade", db.textValue("SELECT text FROM drafts WHERE key = 'c:w:ch:_channel'"))
+            assertEquals(0L, db.longValue("SELECT revision FROM drafts WHERE key = 'c:w:ch:_channel'"))
+            assertEquals(1L, db.nextDraftRevision())
+            assertEquals(2L, db.nextDraftRevision())
+        }
+    }
+
     @Test fun closingTheStoreWaitsForWritesAndReadsStillRunning() = runBlocking {
         // Closing used to free the native connection under a statement still running on the store's dispatcher (SIGSEGV).
         repeat(15) {

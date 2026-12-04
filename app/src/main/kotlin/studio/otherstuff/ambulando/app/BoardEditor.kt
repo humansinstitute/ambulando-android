@@ -96,12 +96,28 @@ import java.util.UUID
             .onSuccess { host -> page = host; host.load() }.onFailure { error = it.message }
         onDispose { current = false; page?.destroy(); controller.close() }
     }
+    val restoringHistory = restoringRevision != null && (tab?.pinnedRevision != null || restoringRevision != board.versionId)
+    suspend fun attachPage(host: EditorWebHost) {
+        controller.attach(session) { json -> scope.launch {
+            if (page !== host || model.activeBoundaryId != boundaryId) return@launch
+            authorNames.sent(json)
+            host.call("window.ambulandoBoard.deliver", json)
+        } }
+        // A fast page may have reported ready while source/history was loading.
+        if (pageReady) controller.receive(session, "{\"type\":\"ready\"}")
+    }
+    // This device's unsaved draft is drawn read-only while its base version is read. A pinned history restore keeps the
+    // page detached until that exact revision is shown, so it never briefly presents (or flushes) the wrong scene.
+    LaunchedEffect(page, state.status == BoardState.Status.RECOVERY) {
+        val host = page ?: return@LaunchedEffect
+        if (state.status == BoardState.Status.RECOVERY && !restoringHistory && !controller.attached()) attachPage(host)
+    }
     LaunchedEffect(controller, page) {
         val host = page ?: return@LaunchedEffect
         // Restore the exact local view before a new page can edit or be asked to flush.
         // Existing mounted editors still use the controller's normal history flush barrier.
         controller.sync(board, title)
-        if (restoringRevision != null && (tab?.pinnedRevision != null || restoringRevision != board.versionId)) {
+        if (restoringHistory) {
             controller.loadVersions()
             val version = controller.current().versions.firstOrNull { it.id == restoringRevision }
             if (version != null) {
@@ -111,13 +127,7 @@ import java.util.UUID
                 if (restorationFailure) error = "Pinned revision could not be restored. Reopen its exact history before Send."
             } else { restorationFailure = true; error = "Pinned revision unavailable. Reopen its history; no latest substitution was made." }
         } else restorationComplete = true
-        controller.attach(session) { json -> scope.launch {
-            if (page !== host || model.activeBoundaryId != boundaryId) return@launch
-            authorNames.sent(json)
-            host.call("window.ambulandoBoard.deliver", json)
-        } }
-        // A fast page may have reported ready while source/history was loading.
-        if (pageReady) controller.receive(session, "{\"type\":\"ready\"}")
+        attachPage(host)
     }
     LaunchedEffect(page, state.status, restorationComplete) {
         if (state.status == BoardState.Status.READY && restorationComplete && !viewportRestored) {
@@ -179,7 +189,7 @@ import java.util.UUID
                     }
                     if (!state.dirty && state.viewingVersionId.isBlank()) DropdownMenuItem(text = { Text("Reload latest") }, leadingIcon = { Icon(Icons.Outlined.Refresh, null) },
                         modifier = Modifier.testTag("board.reload"), onClick = { menu = false; scope.launch { controller.loadLatest() } })
-                    if (state.canWrite) DropdownMenuItem(text = { Text("Rename board…") }, leadingIcon = { Icon(Icons.Outlined.Edit, null) },
+                    if (state.canWrite && state.status == BoardState.Status.READY) DropdownMenuItem(text = { Text("Rename board…") }, leadingIcon = { Icon(Icons.Outlined.Edit, null) },
                         modifier = Modifier.testTag("board.rename"), onClick = { menu = false; renaming = true })
                 }
             }
@@ -197,7 +207,7 @@ import java.util.UUID
                 }
                 BoardState.Status.DENIED -> Box(Modifier.fillMaxSize().background(amb.background)) { EmptyNote("Board unavailable", Icons.Outlined.Lock, state.error.ifBlank { "Ask your workspace owner for access." }) }
                 BoardState.Status.ERROR -> Box(Modifier.fillMaxSize().background(amb.background)) { EmptyNote("Board cannot be shown", Icons.Outlined.WarningAmber, state.error.ifBlank { "Try again later." }) }
-                BoardState.Status.READY -> Unit
+                BoardState.Status.READY, BoardState.Status.RECOVERY -> Unit
             }
         }
     }
@@ -229,6 +239,10 @@ import java.util.UUID
             Text("Version ${state.latestVersionNumber} was saved by someone else.", Modifier.weight(1f), fontSize = studio.otherstuff.ambulando.app.ui.theme.AmbType.footnote)
             TextButton(onClick = { scope.launch { controller.mergeLatest() } }, modifier = Modifier.testTag("board.merge")) { Text("Merge my changes") }
             TextButton(onClick = onDiscard, modifier = Modifier.testTag("board.discard")) { Text("Discard mine", color = studio.otherstuff.ambulando.app.ui.theme.Amb.colors.destructive) }
+        }
+        if (state.status == BoardState.Status.RECOVERY && state.error.isNotBlank()) Row(Modifier.fillMaxWidth().testTag("board.recovery"), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            Text("Showing your unsaved draft read-only.", Modifier.weight(1f), fontSize = studio.otherstuff.ambulando.app.ui.theme.AmbType.footnote)
+            TextButton(onClick = { scope.launch { controller.retryLoad() } }, modifier = Modifier.testTag("board.recovery.retry")) { Text("Retry") }
         }
         val message = state.error.ifBlank { state.notice }
         if (message.isNotBlank()) Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {

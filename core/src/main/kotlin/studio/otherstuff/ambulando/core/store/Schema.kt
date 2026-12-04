@@ -67,6 +67,13 @@ object Schema {
             "ALTER TABLE view_states ADD COLUMN inbox_dismissed INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE view_states ADD COLUMN inbox_local INTEGER NOT NULL DEFAULT 0",
         )),
+        Migration(12, listOf(
+            // A durable, monotonic draft revision (never reused, even after a row is deleted and recreated), so a send
+            // prepared remotely can tell its own draft from text composed after Send was pressed.
+            "ALTER TABLE drafts ADD COLUMN revision INTEGER NOT NULL DEFAULT 0",
+            "CREATE TABLE draft_revision(id INTEGER PRIMARY KEY CHECK(id = 1), value INTEGER NOT NULL)",
+            "INSERT INTO draft_revision(id, value) VALUES(1, 0)",
+        )),
         Migration(8, listOf(
             """CREATE TABLE thread_message_members(workspace_id TEXT NOT NULL, thread_id TEXT NOT NULL,
               message_id TEXT NOT NULL, PRIMARY KEY(workspace_id, thread_id, message_id))""",

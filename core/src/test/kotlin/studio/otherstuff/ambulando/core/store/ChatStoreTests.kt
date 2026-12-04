@@ -80,6 +80,133 @@ class ChatStoreTests {
         }
     }
 
+    private fun attachment(name: String) = PendingAttachment(filename = "$name.txt", mimeType = "text/plain", sizeBytes = 1, sha256 = "0".repeat(64), staged = "$name-staged")
+
+    @Test fun draftRevisionIsDurableAndMonotonicAcrossDeletionAndRelaunch() = runBlocking {
+        val dir = tempDir()
+        val target: ChatTarget
+        val last: Long
+        harness(dir).let { h ->
+            target = h.target()
+            val first = h.store.writer.captureDraft(target, Draft("a", emptyList()))!!.revision
+            assertTrue(first > 0)
+            assertEquals("an unchanged save is not a new revision", first, h.store.writer.captureDraft(target, Draft("a", emptyList()))!!.revision)
+            h.store.writer.saveDraft(target, Draft("b", emptyList()))
+            val second = h.store.reader.draft(target)!!.revision
+            assertTrue(second > first)
+            h.store.writer.saveDraft(target, Draft("", emptyList()))
+            assertNull(h.store.reader.draft(target))
+            h.store.writer.saveDraft(target, Draft("b", emptyList()))
+            val recreated = h.store.reader.draft(target)!!.revision
+            assertTrue("a recreated row never reuses an earlier revision", recreated > second)
+            h.store.writer.editDraftAttachments(target) { it + attachment("x") }
+            last = h.store.reader.draft(target)!!.revision
+            assertTrue("attachment changes are revisions too", last > recreated)
+            assertTrue(h.store.writer.replaceDraftToken(target, "b", "c"))
+            assertTrue(h.store.reader.draft(target)!!.revision > last)
+            h.store.close()
+        }
+        StoreFixtures.store(dir).use { store ->
+            val reopened = store.reader.draft(target)!!.revision
+            assertTrue(reopened > last)
+            store.writer.saveDraft(target, Draft("d", emptyList()))
+            assertTrue("the sequence survives relaunch", store.reader.draft(target)!!.revision > reopened)
+        }
+    }
+
+    @Test fun guardedEnqueueKeepsANewerDraftAndOnlyItsOwnAttachments() = runBlocking {
+        val h = harness()
+        h.store.use { store ->
+            val sent = attachment("sent"); val later = attachment("later")
+            store.writer.editDraftAttachments(h.target()) { listOf(sent) }
+            val snapshot = store.writer.captureDraft(h.target(), Draft("hello", emptyList()))!!
+            assertEquals(listOf(sent), snapshot.attachments)
+            // The person keeps composing while remote preparation runs.
+            store.writer.saveDraft(h.target(), Draft("hello and more", emptyList()))
+            store.writer.editDraftAttachments(h.target()) { it + later }
+            val item = store.writer.enqueueSend(h.target(), h.connection.origin, TestKeys.NPUB, Fixtures.APP_NPUB, "hello", emptyList(),
+                snapshot.attachments, expectedDraft = snapshot)
+            assertEquals("hello", item.body)
+            assertEquals(listOf(sent), store.reader.outboxItem(item.id)!!.attachments)
+            val kept = store.reader.draft(h.target())!!
+            assertEquals("the newer text is never deleted by the earlier send", "hello and more", kept.text)
+            assertEquals("only the sent attachment leaves the draft", listOf(later), kept.attachments)
+            assertTrue(kept.revision > snapshot.revision)
+        }
+    }
+
+    @Test fun guardedEnqueueClearsTheDraftItSent() = runBlocking {
+        val h = harness()
+        h.store.use { store ->
+            val snapshot = store.writer.captureDraft(h.target(), Draft("hello", emptyList()))!!
+            store.writer.enqueueSend(h.target(), h.connection.origin, TestKeys.NPUB, Fixtures.APP_NPUB, "hello", emptyList(), expectedDraft = snapshot)
+            assertNull(store.reader.draft(h.target()))
+
+            // A send whose draft was cleared meanwhile does not resurrect anything.
+            val cleared = store.writer.captureDraft(h.target(), Draft("gone", emptyList()))!!
+            store.writer.saveDraft(h.target(), Draft("", emptyList()))
+            store.writer.enqueueSend(h.target(), h.connection.origin, TestKeys.NPUB, Fixtures.APP_NPUB, "gone", emptyList(), expectedDraft = cleared)
+            assertNull(store.reader.draft(h.target()))
+        }
+    }
+
+    @Test fun guardedEnqueueKeepsIdenticalTextComposedAfterSend() = runBlocking {
+        val h = harness()
+        h.store.use { store ->
+            // Edited away and back to exactly what was sent: a newer draft by revision, never deleted by content equality.
+            val awayAndBack = store.writer.captureDraft(h.target(), Draft("again", emptyList()))!!
+            store.writer.saveDraft(h.target(), Draft("again!", emptyList()))
+            store.writer.saveDraft(h.target(), Draft("again", emptyList()))
+            store.writer.enqueueSend(h.target(), h.connection.origin, TestKeys.NPUB, Fixtures.APP_NPUB, "again", emptyList(), expectedDraft = awayAndBack)
+            val kept = store.reader.draft(h.target())!!
+            assertEquals("again", kept.text)
+            assertTrue(kept.revision > awayAndBack.revision)
+            store.writer.saveDraft(h.target(), Draft("", emptyList()))
+
+            // Cleared and retyped identically: the row was deleted and recreated, so it is newer too.
+            val retyped = store.writer.captureDraft(h.target(), Draft("same", emptyList()))!!
+            store.writer.saveDraft(h.target(), Draft("", emptyList()))
+            assertNull(store.reader.draft(h.target()))
+            store.writer.saveDraft(h.target(), Draft("same", emptyList()))
+            store.writer.enqueueSend(h.target(), h.connection.origin, TestKeys.NPUB, Fixtures.APP_NPUB, "same", emptyList(), expectedDraft = retyped)
+            assertEquals("same", store.reader.draft(h.target())?.text)
+        }
+    }
+
+    @Test fun guardedEnqueueKeepsANewerAttachmentBehindIdenticalText() = runBlocking {
+        val h = harness()
+        h.store.use { store ->
+            val sent = attachment("sent"); val newer = attachment("newer")
+            store.writer.editDraftAttachments(h.target()) { listOf(sent) }
+            val snapshot = store.writer.captureDraft(h.target(), Draft("same text", emptyList()))!!
+            // Text unchanged; only an attachment added after Send (then the sent one removed and re-added).
+            store.writer.editDraftAttachments(h.target()) { it + newer }
+            store.writer.editDraftAttachments(h.target()) { it.filter { a -> a.id != sent.id } }
+            store.writer.editDraftAttachments(h.target()) { listOf(sent) + it }
+            store.writer.enqueueSend(h.target(), h.connection.origin, TestKeys.NPUB, Fixtures.APP_NPUB, "same text", emptyList(), listOf(sent), expectedDraft = snapshot)
+            val kept = store.reader.draft(h.target())!!
+            assertEquals("same text", kept.text)
+            assertEquals(listOf(newer), kept.attachments)
+        }
+    }
+
+    @Test fun draftRevisionSequenceSurvivesDeletingEveryDraft() = runBlocking {
+        val dir = tempDir()
+        val target: ChatTarget
+        val before: Long
+        harness(dir).let { h ->
+            target = h.target()
+            before = h.store.writer.captureDraft(target, Draft("one", emptyList()))!!.revision
+            h.store.writer.saveDraft(target, Draft("", emptyList()))
+            assertNull(h.store.reader.draft(target))
+            h.store.close()
+        }
+        StoreFixtures.store(dir).use { store ->
+            val after = store.writer.captureDraft(target, Draft("one", emptyList()))!!.revision
+            assertTrue("no revision is reused after every draft was deleted and the store reopened", after > before)
+        }
+    }
+
     @Test fun outboxStateMachineFreezesOnceAndRetriesFromFailure() = runBlocking {
         val h = harness()
         h.store.use { store ->

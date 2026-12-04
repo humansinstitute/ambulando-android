@@ -10,6 +10,11 @@ Legacy MIME types, HTML markers and Excalidraw filenames remain discoverable. Un
 fall back to ordinary File handling. Presentations and spreadsheets are deferred.
 
 Opening a whiteboard directly uses the existing Excalidraw editor, immutable File history and durable board drafts.
+When this device holds an unsaved board draft, reopening draws it at once, read-only ("Draft · checking"), while the
+draft's original base version is read. Editing, comments, Save, rename and Send preparation wait until that base is
+verified; the draft keeps its recorded base id (never the newer head, never the working scene) and is not deleted
+before verification. A transient read failure keeps the preview with Retry; a definitive denial clears the viewer and
+keeps the local draft, as before; Retry never redraws a withdrawn preview (only a new open re-verifies it). A pinned history restore keeps the page detached until that exact revision is shown.
 HTML opens through the authenticated `/files/:id/html` projection in the isolated, network-blocked WebView without a
 signer or host bridge. Approved manifest image assets are fetched through exact private File-version routes, checked
 for type, size and SHA-256, and supplied in memory. Unavailable assets do not receive bytes.

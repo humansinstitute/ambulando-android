@@ -308,6 +308,212 @@ class BoardEditingTests {
         board.close()
     }
 
+    // MARK: Local recovery before the base version arrives
+
+    /** A transport whose version-bytes read waits for [gate] (or fails with [failure]) once armed. */
+    private class HeldReads(store: Store) : BoardController.Transport by store.transport() {
+        private val inner = store.transport()
+        @Volatile var gate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+        @Volatile var failure: Exception? = null
+        @Volatile var reads = 0
+        override suspend fun read(versionId: String, sha256: String?): ByteArray {
+            reads++
+            gate?.await()
+            failure?.let { throw it }
+            return inner.read(versionId, sha256)
+        }
+    }
+
+    private fun draftScene(elements: List<Map<String, Any?>>) = BoardScene.parse(sceneJSON(elements))
+
+    private suspend fun awaitStatus(board: BoardController, status: BoardState.Status) {
+        kotlinx.coroutines.withTimeout(5_000) { while (board.current().status != status) delay(5) }
+    }
+
+    @Test fun heldBaseShowsTheLocalDraftReadOnlyAndKeepsItsOriginalBase() = runBlocking {
+        val store = Store(sceneJSON(listOf(element("a", 1))))
+        val original = store.head
+        val local = drafts(); val out = Outbox()
+        local.save(fileId, original.id, original.number, draftScene(listOf(element("a", 2, mapOf("x" to 77)))))
+        store.external(sceneJSON(listOf(element("a", 5))))
+        val transport = HeldReads(store).apply { gate = kotlinx.coroutines.CompletableDeferred() }
+        val board = controller(store, local, out, transport)
+        board.attach("s1", out::send)
+        val opening = launch(Dispatchers.Default) { board.sync(reference(store), "Plan") }
+
+        awaitStatus(board, BoardState.Status.RECOVERY)
+        board.receive("s1", """{"type":"ready"}""")
+        val preview = out.last("load")!!
+        assertEquals("the recovery preview cannot be edited", "true", preview["readOnly"]!!.jsonPrimitive.content)
+        assertEquals("77", BoardScene.elements(preview["scene"]!!.jsonObject).first()["x"]!!.jsonPrimitive.content)
+        val held = board.current()
+        assertNull("no Save while the base is unverified", held.saveAction)
+        assertTrue(held.readOnly)
+        assertEquals(original.id, held.baseVersionId)
+        assertEquals("Draft · checking", held.headerStatus)
+
+        // Editor input, comments, Save and chat preparation cannot act on the unverified preview.
+        board.receive("s1", change(listOf(j(element("a", 9, mapOf("x" to 1))))))
+        assertFalse(board.save("nope"))
+        assertTrue(runCatching { board.prepareChatReference() }.isFailure)
+        assertEquals("77", BoardScene.elements(local.load(fileId)!!.scene).first()["x"]!!.jsonPrimitive.content)
+        assertEquals(original.id, local.load(fileId)!!.baseVersionId)
+        assertEquals(2, store.head.number)
+
+        transport.gate!!.complete(Unit)
+        opening.join()
+        val ready = board.current()
+        assertEquals(BoardState.Status.READY, ready.status)
+        assertTrue(ready.dirty)
+        assertEquals("the original merge base, not the newer head", original.id, ready.baseVersionId)
+        assertEquals(original.id, local.load(fileId)!!.baseVersionId)
+        board.receive("s1", """{"type":"ready"}""")
+        assertEquals("false", out.last("load")!!["readOnly"]!!.jsonPrimitive.content)
+        board.close()
+    }
+
+    @Test fun transientBaseFailureKeepsThePreviewAndRetryVerifies() = runBlocking {
+        val store = Store(sceneJSON(listOf(element("a", 1))))
+        val local = drafts(); val out = Outbox()
+        local.save(fileId, store.head.id, store.head.number, draftScene(listOf(element("a", 2, mapOf("x" to 55)))))
+        val transport = HeldReads(store).apply { failure = java.io.IOException("offline") }
+        val board = controller(store, local, out, transport)
+        board.attach("s1", out::send)
+        board.sync(reference(store), "Plan")
+        val failed = board.current()
+        assertEquals(BoardState.Status.RECOVERY, failed.status)
+        assertTrue(failed.error.isNotBlank())
+        board.receive("s1", """{"type":"ready"}""")
+        assertEquals("55", BoardScene.elements(out.last("load")!!["scene"]!!.jsonObject).first()["x"]!!.jsonPrimitive.content)
+        assertNull(out.last("clear"))
+        assertNotNull(local.load(fileId))
+
+        transport.failure = null
+        board.retryLoad()
+        assertEquals(BoardState.Status.READY, board.current().status)
+        assertTrue(board.current().dirty)
+        board.close()
+    }
+
+    @Test fun draftMatchingTheBaseIsKeptUntilTheBaseIsVerified() = runBlocking {
+        val store = Store(sceneJSON(listOf(element("a", 1))))
+        val local = drafts(); val out = Outbox()
+        local.save(fileId, store.head.id, store.head.number, BoardScene.parse(store.bytes(store.head.id)!!))
+        val transport = HeldReads(store).apply { gate = kotlinx.coroutines.CompletableDeferred() }
+        val board = controller(store, local, out, transport)
+        val opening = launch(Dispatchers.Default) { board.sync(reference(store), "Plan") }
+        awaitStatus(board, BoardState.Status.RECOVERY)
+        assertNotNull("an unverified comparison never deletes the draft", local.load(fileId))
+        transport.gate!!.complete(Unit)
+        opening.join()
+        assertEquals(BoardState.Status.READY, board.current().status)
+        assertFalse(board.current().dirty)
+        assertNull("a draft equal to the verified base is removed as before", local.load(fileId))
+        board.close()
+    }
+
+    @Test fun denialDuringPreviewClearsTheViewerButKeepsTheDraft() = runBlocking {
+        val store = Store(sceneJSON(listOf(element("a", 1))))
+        val local = drafts(); val out = Outbox()
+        local.save(fileId, store.head.id, store.head.number, draftScene(listOf(element("a", 2, mapOf("x" to 33)))))
+        val transport = HeldReads(store).apply { gate = kotlinx.coroutines.CompletableDeferred(); failure = SurfaceHttpException(403, "forbidden") }
+        val board = controller(store, local, out, transport)
+        board.attach("s1", out::send)
+        val opening = launch(Dispatchers.Default) { board.sync(reference(store), "Plan") }
+        awaitStatus(board, BoardState.Status.RECOVERY)
+        transport.gate!!.complete(Unit)
+        opening.join()
+        assertEquals(BoardState.Status.DENIED, board.current().status)
+        assertNotNull(out.last("clear"))
+        board.receive("s1", """{"type":"ready"}""")
+        assertEquals("no preview is redelivered after denial", "clear", JsonFields.string(out.messages.last()["type"]))
+        assertNotNull("revocation clears the viewer, never the unsent local recovery", local.load(fileId))
+        board.close()
+    }
+
+    @Test fun transientFailureThenDenialOnRetryWithdrawsThePreviewAndKeepsTheOriginalDraft() = runBlocking {
+        val store = Store(sceneJSON(listOf(element("a", 1))))
+        val original = store.head
+        val local = drafts(); val out = Outbox()
+        local.save(fileId, original.id, original.number, draftScene(listOf(element("a", 2, mapOf("x" to 66)))))
+        val stored = local.load(fileId)!!
+        val transport = HeldReads(store).apply { failure = java.io.IOException("offline") }
+        val board = controller(store, local, out, transport)
+        board.attach("s1", out::send)
+        board.sync(reference(store), "Plan")
+        assertEquals("a transient failure keeps the preview", BoardState.Status.RECOVERY, board.current().status)
+
+        transport.failure = SurfaceHttpException(403, "forbidden")
+        board.retryLoad()
+        val denied = board.current()
+        assertEquals(BoardState.Status.DENIED, denied.status)
+        assertEquals("no recovery notice survives the denial", "", denied.notice)
+        assertNotNull(out.last("clear"))
+        board.receive("s1", """{"type":"ready"}""")
+        assertEquals("clear", JsonFields.string(out.messages.last()["type"]))
+        // Android's revocation policy: the viewer is withdrawn; the unsent draft and its original base are kept exactly.
+        val kept = local.load(fileId)!!
+        assertEquals(original.id, kept.baseVersionId)
+        assertEquals(BoardScene.fingerprint(stored.scene), BoardScene.fingerprint(kept.scene))
+
+        // A withdrawn preview is not redrawn by a stale Retry; only a new open re-verifies.
+        transport.failure = null
+        board.retryLoad()
+        assertEquals(BoardState.Status.DENIED, board.current().status)
+        board.close()
+    }
+
+    @Test fun lockDuringPreviewClearsTheSceneAndKeepsTheDraft() = runBlocking {
+        val store = Store(sceneJSON(listOf(element("a", 1))))
+        val local = drafts(); val out = Outbox()
+        local.save(fileId, store.head.id, store.head.number, draftScene(listOf(element("a", 2, mapOf("x" to 44)))))
+        val transport = HeldReads(store).apply { gate = kotlinx.coroutines.CompletableDeferred() }
+        val board = controller(store, local, out, transport)
+        board.attach("s1", out::send)
+        launch(Dispatchers.Default) { runCatching { board.sync(reference(store), "Plan") } }
+        awaitStatus(board, BoardState.Status.RECOVERY)
+        board.suspendBoard()
+        assertEquals(BoardState.Status.LOADING, board.current().status)
+        board.receive("s1", """{"type":"ready"}""")
+        assertEquals("clear", JsonFields.string(out.messages.last()["type"]))
+        assertNotNull(local.load(fileId))
+        transport.gate!!.complete(Unit)
+        board.close()
+    }
+
+    @Test fun cancelledChatPreparationStillRecordsAnAcceptedPublish() = runBlocking {
+        val store = Store(sceneJSON(listOf(element("a", 1))))
+        val local = drafts(); val out = Outbox()
+        val publishing = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val inner = store.transport()
+        val transport = object : BoardController.Transport by inner {
+            override suspend fun publish(baseVersionId: String, bytes: ByteArray, summary: String): BoardVersion {
+                publishing.complete(Unit)
+                release.await()
+                return inner.publish(baseVersionId, bytes, summary)
+            }
+        }
+        val board = controller(store, local, out, transport)
+        board.attach("chat") { raw ->
+            val m = JsonFields.parseObject(raw)!!
+            if (JsonFields.string(m["type"]) == "flush") launch { board.receive("chat", BoardController.message(mapOf("type" to JsonPrimitive("flushed"), "token" to m["token"]!!))) }
+        }
+        board.sync(reference(store), "Plan")
+        board.receive("chat", change(listOf(element("a", 2))))
+        val send = launch(Dispatchers.Default) { board.prepareChatReference() }
+        publishing.await()
+        send.cancel()
+        release.complete(Unit)
+        kotlinx.coroutines.withTimeout(5_000) { while (board.current().dirty) delay(5) }
+        assertEquals("exactly one accepted publish", 2, store.head.number)
+        assertEquals(store.head.id, board.current().baseVersionId)
+        assertNull(local.load(fileId))
+        assertEquals("a retried Send references the accepted version without publishing again", store.head.id, board.prepareChatReference().revision)
+        assertEquals(2, store.head.number)
+        board.close()
+    }
+
     // MARK: Pure scene rules
 
     @Test fun rebaseCountsBothSidedChangesAndKeepsTheDraft() {
@@ -394,5 +600,9 @@ class BoardEditingTests {
         assertEquals("Unsaved · newer v8 saved", ready.copy(dirty = true, latestVersionId = "l", latestVersionNumber = 8).headerStatus)
         assertEquals("Viewing v3 · read-only", ready.copy(viewingVersionId = "h", viewingVersionNumber = 3).headerStatus)
         assertEquals("Saving…", ready.copy(save = BoardState.Save.SAVING).headerStatus)
+        val recovery = BoardState(status = BoardState.Status.RECOVERY, canWrite = true, dirty = true, baseVersionId = "b", baseVersionNumber = 7)
+        assertEquals("Draft · checking", recovery.headerStatus)
+        assertNull(recovery.saveAction)
+        assertTrue(recovery.readOnly)
     }
 }

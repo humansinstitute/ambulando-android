@@ -14,6 +14,7 @@ import studio.otherstuff.ambulando.core.docs.DocumentSaver
 import studio.otherstuff.ambulando.core.nostr.EventSigner
 import studio.otherstuff.ambulando.core.nostr.Sha256Hex
 import studio.otherstuff.ambulando.core.store.ChatTarget
+import studio.otherstuff.ambulando.core.store.Draft
 import studio.otherstuff.ambulando.core.store.ConnectionRecord
 import studio.otherstuff.ambulando.core.store.LocalStore
 import studio.otherstuff.ambulando.core.store.workspaces
@@ -275,7 +276,7 @@ class OutboxSender(
     /** Composes a message into the outbox (clearing that draft) and starts sending if unlocked. */
     suspend fun send(
         text: String, mentions: List<Mention>, target: ChatTarget, connection: ConnectionRecord, workspace: WorkspaceRecord,
-        attachments: List<PendingAttachment> = emptyList(), artefactContext: String? = null,
+        attachments: List<PendingAttachment> = emptyList(), artefactContext: String? = null, expectedDraft: Draft? = null,
     ): OutboxItem? {
         if (target.connectionId != connection.id || target.workspaceId != workspace.id) throw TowerError.UnsafePath
         boundary?.requireOwns(connection, workspace)
@@ -286,7 +287,7 @@ class OutboxSender(
         if (attachments.any { it.staged.isEmpty() || !File(staging ?: throw FileTransferError.NotAttachable, it.staged).isFile }) throw FileTransferError.NotAttachable
         // A pasted item still uploading would otherwise be sent as its placeholder text.
         if (UploadToken.containsAny(body)) throw ComposerUploadException(ComposerUploadError.UNRESOLVED)
-        val item = store.writer.enqueueSend(target, connection.origin, connection.signerNpub, workspace.appNpub, body, encoded.mentions, attachments, artefactContext = artefactContext)
+        val item = store.writer.enqueueSend(target, connection.origin, connection.signerNpub, workspace.appNpub, body, encoded.mentions, attachments, artefactContext = artefactContext, expectedDraft = expectedDraft)
         kick(connection)
         return item
     }

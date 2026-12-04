@@ -107,6 +107,8 @@ internal class ThreadArtefacts {
     var shown by mutableStateOf(false)
     var browsing by mutableStateOf(false)
     var busy by mutableStateOf(false)
+    /** A Send is preparing this thread's artefacts (the composer stays usable for the next message meanwhile). */
+    var sending by mutableStateOf(false)
     var failure by mutableStateOf<String?>(null)
     var discuss by mutableStateOf(false)
     /** The exact [failure] text a membership refresh set, so a later success clears only its own warning. */
@@ -414,7 +416,8 @@ internal suspend fun routeThreadReference(kind: String, id: String, state: Threa
     val focus = androidx.compose.ui.platform.LocalFocusManager.current
     val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
     LaunchedEffect(state.shown) { focus.clearFocus(force = true); keyboard?.hide() }
-    LaunchedEffect(state.busy) { if (state.busy) focus.clearFocus(force = true) }
+    // A Send's preparation keeps the composer focused: the person may keep typing the next message.
+    LaunchedEffect(state.busy) { if (state.busy && !state.sending) focus.clearFocus(force = true) }
     val exit = studio.otherstuff.ambulando.app.ui.shell.LocalRouteExit.current
     suspend fun checkpoint(): Boolean {
         if (state.busy) return false

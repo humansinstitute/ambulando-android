@@ -36,9 +36,11 @@ data class ChatTarget(val connectionId: String, val workspaceId: String, val cha
 
 /**
  * Composer state for one target. `updatedAt` is when the stored draft was last written (millisecond precision), so a
- * composer can tell a draft written after its own send (an Edit restore) from one read before it.
+ * composer can tell a draft written after its own send (an Edit restore) from one read before it. `revision` is the
+ * store's durable monotonic revision of that write: every change to text, mentions or attachments takes a new, larger
+ * value, never reused after the row is deleted (0 = not read from the store).
  */
-data class Draft(val text: String, val mentions: List<Mention>, val updatedAt: Instant? = null, val attachments: List<PendingAttachment> = emptyList())
+data class Draft(val text: String, val mentions: List<Mention>, val updatedAt: Instant? = null, val attachments: List<PendingAttachment> = emptyList(), val revision: Long = 0)
 
 /** Outbox lifecycle. A row is deleted when Tower acknowledges it (or a synced copy with its `client_request_id` arrives). */
 enum class OutboxState(val wire: String) {
@@ -161,22 +163,48 @@ internal object JsonText {
 // MARK: Writer — drafts
 
 /** Saves (or clears, when empty) the composer state for one target. */
-suspend fun StoreWriter.saveDraft(target: ChatTarget, draft: Draft) = write {
+suspend fun StoreWriter.saveDraft(target: ChatTarget, draft: Draft) = write { writeDraftText(target, draft) }
+
+/**
+ * Saves the composer's text exactly as a Send is pressed and returns the stored draft (with its revision and staged
+ * attachments) in the same writer step: the immutable snapshot that send enqueues, whatever is composed afterwards.
+ */
+suspend fun StoreWriter.captureDraft(target: ChatTarget, draft: Draft): Draft? = write {
+    writeDraftText(target, draft)
+    db.draftRow(target)
+}
+
+private fun WriteTx.writeDraftText(target: ChatTarget, draft: Draft) {
     val empty = draft.text.isBlank() && draft.mentions.isEmpty()
+    val current = db.draftRow(target)
     // Attachments are owned by setDraftAttachments; a text save never touches them.
-    val keptAttachments = db.textValue("SELECT attachments FROM drafts WHERE key = ?", target.draftKey)?.let { it != "[]" } == true
+    val keptAttachments = current?.attachments?.isNotEmpty() == true
     if (empty && !keptAttachments) {
+        if (current == null) return
         db.run("DELETE FROM drafts WHERE key = ?", target.draftKey)
     } else {
+        // Saving what is already stored is not a new revision (focus changes and re-saves must not look like edits).
+        if (current != null && current.text == draft.text && current.mentions == draft.mentions) return
         db.run(
-            """INSERT INTO drafts(key, connection_id, workspace_id, channel_id, thread_id, text, mentions, updated_at, attachments) VALUES(?,?,?,?,?,?,?,?,'[]')
-               ON CONFLICT(key) DO UPDATE SET text = excluded.text, mentions = excluded.mentions, updated_at = excluded.updated_at""",
+            """INSERT INTO drafts(key, connection_id, workspace_id, channel_id, thread_id, text, mentions, updated_at, attachments, revision) VALUES(?,?,?,?,?,?,?,?,'[]',?)
+               ON CONFLICT(key) DO UPDATE SET text = excluded.text, mentions = excluded.mentions, updated_at = excluded.updated_at, revision = excluded.revision""",
             target.draftKey, target.connectionId, target.workspaceId, target.channelId, target.threadId, draft.text,
-            JsonText.mentions(draft.mentions), StoreTime.precise(),
+            JsonText.mentions(draft.mentions), StoreTime.precise(), db.nextDraftRevision(),
         )
     }
     emit(StoreTable.DRAFTS, target.workspaceId)
 }
+
+/** The next value of the store's durable draft revision sequence (strictly increasing, never reused). */
+internal fun SqlConnection.nextDraftRevision(): Long {
+    run("UPDATE draft_revision SET value = value + 1 WHERE id = 1")
+    return longValue("SELECT value FROM draft_revision WHERE id = 1") ?: error("draft revision sequence is missing")
+}
+
+private fun SqlConnection.draftRow(target: ChatTarget): Draft? =
+    first("SELECT text, mentions, updated_at, attachments, revision FROM drafts WHERE key = ?", target.draftKey) {
+        Draft(it.text(0) ?: "", JsonText.mentions(it.text(1)), StoreTime.parse(it.text(2)), JsonText.attachments(it.text(3)), it.long(4))
+    }
 
 /**
  * Changes one target's staged composer attachments (pasted text files) in a single writer step: [transform] sees the
@@ -189,14 +217,16 @@ suspend fun StoreWriter.editDraftAttachments(
 ): List<PendingAttachment> = write {
     val current = db.textValue("SELECT attachments FROM drafts WHERE key = ?", target.draftKey)?.let { JsonText.attachments(it) } ?: emptyList()
     val next = transform(current)
+    if (next == current) return@write next
     if (next.isEmpty()) {
-        db.run("UPDATE drafts SET attachments = '[]', updated_at = ? WHERE key = ?", StoreTime.precise(), target.draftKey)
+        db.run("UPDATE drafts SET attachments = '[]', updated_at = ?, revision = ? WHERE key = ?", StoreTime.precise(), db.nextDraftRevision(), target.draftKey)
         db.run("DELETE FROM drafts WHERE key = ? AND trim(text) = '' AND mentions = '[]'", target.draftKey)
     } else {
         db.run(
-            """INSERT INTO drafts(key, connection_id, workspace_id, channel_id, thread_id, text, mentions, updated_at, attachments) VALUES(?,?,?,?,?,'','[]',?,?)
-               ON CONFLICT(key) DO UPDATE SET attachments = excluded.attachments, updated_at = excluded.updated_at""",
+            """INSERT INTO drafts(key, connection_id, workspace_id, channel_id, thread_id, text, mentions, updated_at, attachments, revision) VALUES(?,?,?,?,?,'','[]',?,?,?)
+               ON CONFLICT(key) DO UPDATE SET attachments = excluded.attachments, updated_at = excluded.updated_at, revision = excluded.revision""",
             target.draftKey, target.connectionId, target.workspaceId, target.channelId, target.threadId, StoreTime.precise(), JsonText.attachments(next),
+            db.nextDraftRevision(),
         )
     }
     emit(StoreTable.DRAFTS, target.workspaceId)
@@ -212,7 +242,7 @@ suspend fun StoreWriter.setDraftAttachments(target: ChatTarget, attachments: Lis
 suspend fun StoreWriter.replaceDraftToken(target: ChatTarget, token: String, replacement: String): Boolean = write {
     val text = db.textValue("SELECT text FROM drafts WHERE key = ?", target.draftKey) ?: return@write false
     val next = ComposerText.replacing(token, replacement, text, null) ?: return@write false
-    db.run("UPDATE drafts SET text = ?, updated_at = ? WHERE key = ?", next.text, StoreTime.precise(), target.draftKey)
+    db.run("UPDATE drafts SET text = ?, updated_at = ?, revision = ? WHERE key = ?", next.text, StoreTime.precise(), db.nextDraftRevision(), target.draftKey)
     emit(StoreTable.DRAFTS, target.workspaceId)
     true
 }
@@ -222,11 +252,15 @@ suspend fun StoreWriter.replaceDraftToken(target: ChatTarget, token: String, rep
 /**
  * Moves a composed message into the outbox and clears that target's draft in one transaction: the text is never held
  * only in memory between the two. The row starts `AWAITING_SIGNATURE`.
+ *
+ * With [expectedDraft] (the [captureDraft] snapshot taken when Send was pressed), the draft is cleared only if it still
+ * has that snapshot's durable revision. Content is never compared: text edited away and back, or cleared and retyped
+ * identically, is a newer draft. A draft changed after Send keeps its text and loses only the attachments this message took.
  */
 suspend fun StoreWriter.enqueueSend(
     target: ChatTarget, origin: String, signerNpub: String, appNpub: String, body: String, mentions: List<Mention>,
     attachments: List<PendingAttachment> = emptyList(), id: String = UUID.randomUUID().toString().lowercase(),
-    preserveDraft: Boolean = false, once: Boolean = false, artefactContext: String? = null,
+    preserveDraft: Boolean = false, once: Boolean = false, artefactContext: String? = null, expectedDraft: Draft? = null,
 ): OutboxItem = write {
     artefactContext?.let { studio.otherstuff.ambulando.core.chat.ArtefactChatContext.validate(it, target) }
     val stamp = StoreTime.now()
@@ -244,7 +278,18 @@ suspend fun StoreWriter.enqueueSend(
         body, JsonText.mentions(mentions), OutboxState.AWAITING_SIGNATURE.wire, stamp, stamp, JsonText.attachments(attachments), artefactContext,
     )
     if (once) db.run("INSERT OR REPLACE INTO app_state(key,value) VALUES(?,?)", receipt, "enqueued")
-    if (!preserveDraft) db.run("DELETE FROM drafts WHERE key = ?", target.draftKey)
+    if (!preserveDraft) {
+        val current = expectedDraft?.let { db.draftRow(target) }
+        val sent = attachments.mapTo(HashSet()) { it.id }
+        if (current == null || current.revision == expectedDraft.revision) {
+            db.run("DELETE FROM drafts WHERE key = ?", target.draftKey)
+        } else {
+            val remaining = current.attachments.filter { it.id !in sent }
+            if (remaining.isEmpty() && current.text.isBlank() && current.mentions.isEmpty()) db.run("DELETE FROM drafts WHERE key = ?", target.draftKey)
+            else if (remaining != current.attachments) db.run("UPDATE drafts SET attachments = ?, updated_at = ?, revision = ? WHERE key = ?",
+                JsonText.attachments(remaining), StoreTime.precise(), db.nextDraftRevision(), target.draftKey)
+        }
+    }
     emit(StoreTable.OUTBOX, target.workspaceId)
     emit(StoreTable.DRAFTS, target.workspaceId)
     OutboxItem(id, target.connectionId, origin, signerNpub, target.workspaceId, appNpub, target.channelId, target.threadId, target.threadId == null,
@@ -324,10 +369,10 @@ suspend fun StoreWriter.discardOutbox(id: String, restoreDraft: Boolean) = write
         val restored = item.attachments.filter { it.isText }.map { it.copy(objectId = null, uploadURL = null, complete = false) }
         val existing = db.textValue("SELECT attachments FROM drafts WHERE key = ?", item.target.draftKey)?.let { JsonText.attachments(it) } ?: emptyList()
         db.run(
-            """INSERT INTO drafts(key, connection_id, workspace_id, channel_id, thread_id, text, mentions, updated_at, attachments) VALUES(?,?,?,?,?,?,?,?,?)
-               ON CONFLICT(key) DO UPDATE SET attachments = excluded.attachments""",
+            """INSERT INTO drafts(key, connection_id, workspace_id, channel_id, thread_id, text, mentions, updated_at, attachments, revision) VALUES(?,?,?,?,?,?,?,?,?,?)
+               ON CONFLICT(key) DO UPDATE SET attachments = excluded.attachments, revision = excluded.revision""",
             item.target.draftKey, item.connectionId, item.workspaceId, item.channelId, item.threadId, decoded.text,
-            JsonText.mentions(decoded.mentions), StoreTime.precise(), JsonText.attachments(existing + restored),
+            JsonText.mentions(decoded.mentions), StoreTime.precise(), JsonText.attachments(existing + restored), db.nextDraftRevision(),
         )
     }
     db.run("DELETE FROM outbox WHERE id = ?", id)
@@ -520,11 +565,7 @@ suspend fun StoreReader.outboxCount(connectionId: String): Int = read {
     longValue("SELECT COUNT(*) FROM outbox WHERE connection_id = ?", connectionId)?.toInt() ?: 0
 }
 
-suspend fun StoreReader.draft(target: ChatTarget): Draft? = read {
-    first("SELECT text, mentions, updated_at, attachments FROM drafts WHERE key = ?", target.draftKey) {
-        Draft(it.text(0) ?: "", JsonText.mentions(it.text(1)), StoreTime.parse(it.text(2)), JsonText.attachments(it.text(3)))
-    }
-}
+suspend fun StoreReader.draft(target: ChatTarget): Draft? = read { draftRow(target) }
 
 /** Every staged composer attachment of one connection (to delete their bytes with the connection). */
 suspend fun StoreReader.draftAttachments(connectionId: String): List<PendingAttachment> = read {

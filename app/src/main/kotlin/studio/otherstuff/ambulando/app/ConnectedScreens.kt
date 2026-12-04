@@ -194,7 +194,10 @@ internal class ComposeOnly(val channelId: String, val onEnqueued: (String) -> Un
     var editSession by remember(target) { mutableStateOf<String?>(null) }
     var editSaving by remember(target) { mutableStateOf(false) }
     val editUploads = remember(target) { mutableSetOf<String>() }
-    fun persistComposer() { if (editing == null) model.saveDraft(target, text, mentions) }
+    // Counts the person's own composer edits, so completing a Send never decides by comparing text (identical text
+    // composed after Send is a newer draft and must survive).
+    var composerEdits by remember(target) { mutableLongStateOf(0L) }
+    fun persistComposer() { if (editing == null) { composerEdits++; model.saveDraft(target, text, mentions) } }
     fun finishEdit() {
         // Remove edit-owned jobs before restoring the reply. A late completion cannot find its token there.
         editUploads.toList().forEach { uploads.remove(it) }; editUploads.clear()
@@ -307,9 +310,28 @@ internal class ComposeOnly(val channelId: String, val onEnqueued: (String) -> Un
     // Editing and delete confirmation belong to the screen, independently of recycled message rows.
     var deleting by remember(target) { mutableStateOf<MessageRecord?>(null) }
     LaunchedEffect(removed) { if (removed && editing != null) finishEdit() }
-    var sendPending by remember(target) { mutableStateOf(false) }
-    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
-    val composing = !sendPending && artefacts?.busy != true && ready && !removed && !editSaving
+    // The model owns this target's pending Send, so a recreated composer still waits for (and can cancel) it.
+    val pendingSend = model.pendingSend(target, c, w)
+    // Typing, pasting and attaching stay available while an artefact Send prepares; only Send (and artefact actions)
+    // wait. That Send was captured when pressed, so anything composed now stays in the draft for the next one.
+    val typing = ready && !removed && !editSaving
+    // Once a Send is queued the composer shows the stored draft: empty, or whatever was composed after Send was pressed.
+    // Send stays unavailable until then, so the text just sent is never offered for sending again.
+    var settling by remember(target) { mutableStateOf<AppModel.PendingSend?>(null) }
+    LaunchedEffect(pendingSend) { if (pendingSend != null) settling = pendingSend }
+    LaunchedEffect(settling) {
+        val send = settling ?: return@LaunchedEffect
+        try {
+            if (send.outcome.await() != AppModel.PendingSend.Phase.ENQUEUED) return@LaunchedEffect
+            val edits = composerEdits; val editingBefore = editing
+            val saved = runCatching { model.settledDraft(target) }.getOrElse { return@LaunchedEffect }
+            // Applied only if nothing was edited while reading (any such edit was itself saved after this read).
+            if (composerEdits != edits || editing !== editingBefore) return@LaunchedEffect
+            if (editing == null) { text = saved?.text ?: ""; mentions = saved?.mentions ?: emptyList() }
+            else { replyValue = androidx.compose.ui.text.input.TextFieldValue(saved?.text ?: ""); replyMentions = saved?.mentions ?: emptyList() }
+        } finally { if (settling === send) settling = null }
+    }
+    val composing = pendingSend == null && settling == null && artefacts?.busy != true && typing
     val voiceAction = if (!family) studio.otherstuff.ambulando.app.voice.rememberVoiceRecorderAction(model, c, w, target, composing) else null
     val amb = studio.otherstuff.ambulando.app.ui.theme.Amb.colors
     val composerFocus = remember(target) { androidx.compose.ui.focus.FocusRequester() }
@@ -469,7 +491,7 @@ internal class ComposeOnly(val channelId: String, val onEnqueued: (String) -> Un
             Text("${added.filename} added from your paste", style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f).testTag("chat.paste.notice"))
             TextButton(onClick = { model.removeDraftAttachment(target, added.id); justAdded = null }, modifier = Modifier.testTag("chat.paste.undo")) { Text("Undo") }
         } }
-        if (!family && composing && activeMention != null) mentionLookup.let { result ->
+        if (!family && typing && activeMention != null) mentionLookup.let { result ->
             studio.otherstuff.ambulando.app.ui.chat.MentionLookahead(result.candidates, status = if (result.loading) "Searching…" else result.error, onPick = { mention ->
                 field.value = studio.otherstuff.ambulando.app.ui.chat.ComposerInsert.mention(field.value, mention)
                 mentions = (mentions.filter { it.npub != mention.npub || it.type != mention.type } + mention)
@@ -505,19 +527,25 @@ internal class ComposeOnly(val channelId: String, val onEnqueued: (String) -> Un
                 }
             }
         }
+        if (pendingSend != null && artefacts?.sending == true) Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp).testTag("chat.send.pending"), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            val preparing = pendingSend.phase == AppModel.PendingSend.Phase.PREPARING
+            Text(if (preparing) "Preparing attached artefacts for Send… You can keep typing." else "Queuing your message…", modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
+            // Cancel is offered only before the Send starts committing, so it can always keep its promise.
+            if (preparing) TextButton(onClick = { model.cancelSend(pendingSend) }, modifier = Modifier.testTag("chat.send.cancel")) { Text("Cancel") }
+        }
         editing?.let { message -> Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp).testTag("chat.edit.banner"), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
             Text("Editing message", modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
             TextButton(onClick = { finishEdit() }, modifier = Modifier.testTag("chat.edit.cancel")) { Text("Cancel") }
         } }
         HorizontalDivider(thickness = 1.dp, color = amb.border)
-        Row(Modifier.readingWidth().align(androidx.compose.ui.Alignment.CenterHorizontally).clickable(enabled = composing) { composerFocus.requestFocus(); keyboard?.show() }.testTag("chat.composer.area").padding(start = 6.dp, end = 10.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = androidx.compose.ui.Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            if (family) TextButton(onClick = { pickerOwner = target to editSession; picker.launch(arrayOf("image/*")) }, enabled = composing) { Text("Photo") }
-            else studio.otherstuff.ambulando.app.ui.chat.ComposerControls(composing, onRecord = { voiceAction?.record?.invoke() }, recordEnabled = editing == null && voiceAction?.available == true, onPick = { pickerOwner = target to editSession; picker.launch(arrayOf("image/*", "*/*")) }, onPaste = { pasteClipboard() }, onMention = { composerFocus.requestFocus(); keyboard?.show(); field.value = studio.otherstuff.ambulando.app.ui.chat.ComposerInsert.at(field.value); persistComposer() })
+        Row(Modifier.readingWidth().align(androidx.compose.ui.Alignment.CenterHorizontally).clickable(enabled = typing) { composerFocus.requestFocus(); keyboard?.show() }.testTag("chat.composer.area").padding(start = 6.dp, end = 10.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = androidx.compose.ui.Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (family) TextButton(onClick = { pickerOwner = target to editSession; picker.launch(arrayOf("image/*")) }, enabled = typing) { Text("Photo") }
+            else studio.otherstuff.ambulando.app.ui.chat.ComposerControls(typing, onRecord = { voiceAction?.record?.invoke() }, recordEnabled = editing == null && voiceAction?.available == true, onPick = { pickerOwner = target to editSession; picker.launch(arrayOf("image/*", "*/*")) }, onPaste = { pasteClipboard() }, onMention = { composerFocus.requestFocus(); keyboard?.show(); field.value = studio.otherstuff.ambulando.app.ui.chat.ComposerInsert.at(field.value); persistComposer() })
             val channelName = labels[channel]
             Column(Modifier.weight(1f)) {
-            ComposerRichInput(composing, { uri, release -> pasteUri(uri, release) }, { pasteClipboard() }) {
+            ComposerRichInput(typing, { uri, release -> pasteUri(uri, release) }, { pasteClipboard() }) {
             androidx.compose.foundation.text.BasicTextField(field.value, { value -> changeValue(value)
-            }, enabled = composing, maxLines = if (family) 3 else 8, visualTransformation = pills,
+            }, enabled = typing, maxLines = if (family) 3 else 8, visualTransformation = pills,
                 textStyle = androidx.compose.ui.text.TextStyle(color = amb.foreground, fontSize = AmbType.body),
                 cursorBrush = androidx.compose.ui.graphics.SolidColor(amb.primary),
                 decorationBox = { inner ->
@@ -526,7 +554,7 @@ internal class ComposeOnly(val channelId: String, val onEnqueued: (String) -> Un
                         inner()
                     }
                 },
-                modifier = Modifier.fillMaxWidth().then(Modifier.focusRequester(composerFocus)).testTag("chat.composer").composerImagePasteMenu(clipboard, composing) { pasteClipboard() }.contentReceiver(receiver))
+                modifier = Modifier.fillMaxWidth().then(Modifier.focusRequester(composerFocus)).testTag("chat.composer").composerImagePasteMenu(clipboard, typing) { pasteClipboard() }.contentReceiver(receiver))
             }
             if (PastedTextPolicy.showsCounter(text)) Text("${PastedTextPolicy.remaining(text)} characters left", fontSize = AmbType.caption, color = amb.mutedForeground, modifier = Modifier.padding(start = 12.dp, top = 2.dp).testTag("chat.counter"))
             }
@@ -545,10 +573,11 @@ internal class ComposeOnly(val channelId: String, val onEnqueued: (String) -> Un
                     }
                 } else {
                     val savingArtefacts = artefacts?.tabs?.any { it.open } == true
-                    if (savingArtefacts) { sendPending = true; focusManager.clearFocus(force = true); keyboard?.hide() }
-                    model.send(target, body, c, w, mentions, prepareArtefacts = { artefacts?.prepare(target) }, sendFinished = { artefacts?.busy = false; sendPending = false }, sendFailed = artefacts?.let { state -> { e -> state.failure = "Send paused: ${e.message}. Resolve the tab and press Send to retry; your draft is retained." } }, enqueued = { composeOnly?.onEnqueued?.invoke(it) }) {
-                    if (editing == null && text == body) text = ""
-                    else if (editing != null && replyValue?.text == body) { replyValue = androidx.compose.ui.text.input.TextFieldValue(""); replyMentions = emptyList() }
+                    if (savingArtefacts) artefacts?.sending = true
+                    val editsAtSend = composerEdits
+                    model.send(target, body, c, w, mentions, prepareArtefacts = { artefacts?.prepare(target) }, sendFinished = { artefacts?.busy = false; artefacts?.sending = false }, sendFailed = artefacts?.let { state -> { e -> state.failure = "Send paused: ${e.message}. Resolve the tab and press Send to retry; your draft is retained." } }, enqueued = { composeOnly?.onEnqueued?.invoke(it) }) {
+                    // Cleared at once only when not edited since Send; the stored draft then decides what is shown.
+                    if (editing == null && composerEdits == editsAtSend) { text = ""; mentions = emptyList() }
                     sent++
                 }
                 }
