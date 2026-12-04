@@ -84,6 +84,22 @@ class FipsConsentRecoveryTest {
     private suspend fun rejected(t: SharedFipsTransport) {
         assertTrue(runCatching { t.send(HttpRequest("POST", "$origin/api/v4/fixture")) }.isFailure)
     }
+    @Test fun canonicalPort80SelectionKeepsPendingExactPeerConsentAndReleasesIt() = runBlocking {
+        SharedFipsTransport(context).use { t ->
+            val canonical = "http://$npub.fips"
+            suspend fun pending(): FipsConsentRequired {
+                try { t.send(HttpRequest("GET", "$canonical/api/v4/fixture")); fail("No request may pass consent gate") }
+                catch (e: FipsConsentRequired) { return e }
+                error("Expected consent")
+            }
+            val original = pending()
+            t.selectConsentOrigin(canonical)
+            assertSame(consent, pending().takeConsent())
+            assertEquals(1, requestCount)
+            t.releaseOrigin(canonical)
+            assertTrue(runCatching { original.takeConsent() }.isFailure)
+        }
+    }
     @Test @Config(sdk = [30]) fun android11UsesEnrolledProviderImmutableConstructionAndCreatorBinding() = runBlocking {
         assertTrue(Shadows.shadowOf(consent).flags and PendingIntent.FLAG_IMMUTABLE != 0)
         assertTrue(Shadows.shadowOf(consent).flags and PendingIntent.FLAG_ONE_SHOT != 0)

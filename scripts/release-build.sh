@@ -19,7 +19,7 @@ trap 'unset AMBULANDO_RELEASE_STORE_PASSWORD' EXIT
 
 ./gradlew --no-configuration-cache clean :app:assembleRelease "$@"
 
-apk=app/build/outputs/apk/release/app-release.apk
+apk="${AMBULANDO_RELEASE_APK:-app/build/outputs/apk/release/app-release.apk}"
 build_tools="${ANDROID_HOME:-$HOME/Library/Android/sdk}/build-tools"
 apksigner="$(ls -d "$build_tools"/*/apksigner | sort -V | tail -1)"
 "$apksigner" verify --verbose --print-certs "$apk" | grep -E "Verified using|Signer #1 certificate SHA-256"

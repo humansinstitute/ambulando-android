@@ -22,8 +22,8 @@ android {
         applicationId = "studio.otherstuff.ambulando.android"
         minSdk = 29
         targetSdk = 36
-        versionCode = 133
-        versionName = "0.9.105"
+        versionCode = 134
+        versionName = "0.9.106"
         buildConfigField("boolean", "GRANDPARENT_CHAT", "false")
         // Exact HOSTING_STRIPE_RETURN_URLS member for invited-onboarding card checkout. Empty keeps card checkout visibly switched off.
         buildConfigField("String", "ONBOARDING_RETURN_URL", "\"${(project.findProperty("ambulandoOnboardingReturnUrl") as String?).orEmpty()}\"")
@@ -70,6 +70,7 @@ android {
     sourceSets.getByName("test").kotlin.directories.add("../core/src/test/kotlin/studio/otherstuff/ambulando/core/onboarding/fixtures")
     sourceSets.getByName("androidTest").kotlin.directories.add("../core/src/test/kotlin/studio/otherstuff/ambulando/core/onboarding/fixtures")
     sourceSets.getByName("androidTest").assets.directories.add("../core/src/test/resources")
+    sourceSets.getByName("test").resources.srcDir("../core/src/test/resources")
     testOptions { unitTests.isIncludeAndroidResources = true }
     packaging { resources.excludes += setOf("/META-INF/{AL2.0,LGPL2.1}", "/META-INF/versions/**") }
     dependenciesInfo {
@@ -82,6 +83,7 @@ android {
 kotlin { jvmToolchain(21) }
 
 dependencies {
+    implementation("com.journeyapps:zxing-android-embedded:4.3.0")
     implementation("com.google.zxing:core:3.5.3")
     implementation("com.google.firebase:firebase-messaging:26.0.0")
     implementation(project(":core"))

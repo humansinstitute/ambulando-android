@@ -41,6 +41,8 @@
         android:usesCleartextTraffic="false"
         android:networkSecurityConfig="@xml/network_security_config"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        <activity android:name=".ui.onboarding.ConnectionCaptureActivity" android:exported="false"
+            android:screenOrientation="fullSensor" android:configChanges="orientation|screenSize|keyboardHidden" />
         <service android:name=".fips.bundled.BundledFipsService" android:permission="android.permission.BIND_VPN_SERVICE" android:exported="false" android:foregroundServiceType="specialUse">
             <intent-filter><action android:name="android.net.VpnService" /></intent-filter>
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Peer-authenticated FIPS mesh VPN scoped to Ambulando" />

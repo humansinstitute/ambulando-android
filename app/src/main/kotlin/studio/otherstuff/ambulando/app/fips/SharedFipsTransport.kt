@@ -270,11 +270,13 @@ class SharedFipsTransport(private val context: Context, ordinaryBase: OkHttpClie
     /** Only explicit connection selection discards consent for a different endpoint; active grants are untouched. */
     @Synchronized fun selectConsentOrigin(origin: String) {
         pendingEpoch++ // Also fence a previous selection's request whose reply has not arrived yet.
-        pending.keys.filter { it != origin }.forEach { clearPending(it)?.let(::releasePending) }
+        val selected = runCatching { endpoint(origin)?.origin }.getOrNull() ?: origin
+        pending.keys.filter { it != selected }.forEach { clearPending(it)?.let(::releasePending) }
     }
     @Synchronized fun releaseOrigin(origin: String) {
-        leases[origin]?.close()
-        clearPending(origin)?.let(::releasePending)
+        val selected = runCatching { endpoint(origin)?.origin }.getOrNull() ?: origin
+        leases[selected]?.close()
+        clearPending(selected)?.let(::releasePending)
     }
     @Synchronized fun releaseAll() {
         pendingEpoch++

@@ -36,3 +36,10 @@ Developer Agreement specified by its Maven POM. This dependency is not covered
 by Ambulando's MIT license. Terms: https://developer.garmin.com/downloads/connect-iq/sdks/agreement.html .
 The watch app source is Ambulando code; Garmin SDK tools and device definitions
 are obtained separately from Garmin and are not included in the source export.
+
+## Connection QR scanner
+
+ZXing core 3.5.3 and ZXing Android Embedded 4.3.0 (JourneyApps), Apache License 2.0.
+Copyright 2012–2022 ZXing authors, Journey Mobile. Upstream:
+https://github.com/zxing/zxing and https://github.com/journeyapps/zxing-android-embedded .
+The Apache 2.0 licence is included in the app's notices.

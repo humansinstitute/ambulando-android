@@ -52,14 +52,16 @@ class TowerOrigin(value: String) {
         catch (_: IllegalArgumentException) { throw TowerError.UnsafeOrigin }
         if (isFips) {
             val peer = rawHost.removeSuffix(".fips")
-            if (uri.scheme != "http" || studio.otherstuff.ambulando.core.nostr.NostrKeys.publicKeyHex(peer)?.let { studio.otherstuff.ambulando.core.nostr.NostrKeys.npub(it) } != peer || uri.port !in 1..65535) throw TowerError.FipsNotSupported
+            if (uri.scheme != "http" || studio.otherstuff.ambulando.core.nostr.NostrKeys.publicKeyHex(peer)?.let { studio.otherstuff.ambulando.core.nostr.NostrKeys.npub(it) } != peer || (uri.port != -1 && uri.port !in 1..65535)) throw TowerError.FipsNotSupported
         }
         val path = uri.rawPath ?: ""
         if ((!isFips && uri.scheme?.lowercase() != "https") || uri.rawUserInfo != null || uri.rawQuery != null || uri.rawFragment != null ||
             !(path.isEmpty() || path == "/")
         ) throw TowerError.UnsafeOrigin
         host = rawHost.lowercase()
-        port = uri.port.takeIf { it >= 0 && (isFips || it != 443) }
+        port = if (isFips) uri.port.takeIf { it >= 0 } ?: 80 else uri.port.takeIf { it >= 0 && it != 443 }
+        // Keep installed FIPS boundary identities (including explicit :80). HttpUrl
+        // canonicalizes the actual request URL below, omitting the default HTTP port.
         url = (if (isFips) "http://" else "https://") + host + (port?.let { ":$it" } ?: "")
         if (url.toHttpUrlOrNull() == null) throw TowerError.UnsafeOrigin
     }
@@ -175,10 +177,12 @@ class TowerClient(val origin: TowerOrigin, val transport: HttpTransport, val sig
         const val LIST_PAGE_LIMIT = 200
     }
 
-    /** Unsigned GET for public metadata (the nStack descriptor only). */
-    suspend fun getPublic(path: String): ByteArray {
-        if (path != DESCRIPTOR_PATH) throw TowerError.UnsafePath
-        val request = HttpRequest("GET", origin.url(path), mapOf("Accept" to "application/json"))
+    /** Exact public descriptor or nonce-bound installation proof; never sends identity credentials. */
+    suspend fun getPublic(path: String, query: List<Pair<String, String>> = emptyList()): ByteArray {
+        if (!(path == DESCRIPTOR_PATH && query.isEmpty()) &&
+            !(path == INSTANCE_PROOF_PATH && query.size == 1 && query.single().first == "nonce" &&
+                query.single().second.matches(Regex("[0-9a-f]{64}")))) throw TowerError.UnsafePath
+        val request = HttpRequest("GET", origin.url(path, query), mapOf("Accept" to "application/json"))
         return perform(request, path)
     }
 

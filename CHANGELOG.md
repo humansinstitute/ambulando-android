@@ -1,3 +1,9 @@
+## 0.9.106 (134)
+
+- Scan a NStack connection QR with your phone camera, import its image, or paste the code. Review the backend and explicitly choose its advertised FIPS or HTTPS route.
+- Verify the selected backend before choosing or creating a workspace, then review and approve Ambulando setup separately. Connection codes grant no workspace access; errors never switch transport automatically.
+- Keep existing workspace QR codes, saved connections and raw address entry available.
+
 ## 0.9.105 (133)
 
 - Connect directly to a canonical FIPS NStack host using Ambulando’s bundled transport; Nostr Browser is optional. Start FIPS, approve Android’s VPN permission, then approve the exact peer endpoint.

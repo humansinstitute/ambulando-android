@@ -27,12 +27,13 @@ internal fun coreWorkspaceRecord(workspace:CoreBackendWorkspace,app:CoreAppPacka
 internal suspend fun verifiedCoreMode(store:LocalStore,boundary:WorkspaceBoundary):JsonObject? =
     store.reader.state("ambulando.core.mode:"+boundary.id)?.let { TowerJson.parseToJsonElement(it).jsonObject }
 
-internal suspend fun AppModel.beginCoreConnection(origin:TowerOrigin,descriptor:NStackDescriptor,expected:String?) {
+internal suspend fun AppModel.beginCoreConnection(origin:TowerOrigin,descriptor:NStackDescriptor,expected:String?,stillCurrent:()->Boolean={true}) {
     val signer=(identityState as? IdentityState.Unlocked)?.npub?:error("Unlock your identity first")
     val service=descriptor.stack?.towerNpub?:error("This NStack did not publish its service identity")
     check(expected==null || service==expected){"NStack identity changed; discover again"}
     val backendBoundary=CoreBackendBoundary(origin.url,signer)
     val packageSchema=withContext(Dispatchers.Default){AmbulandoCorePackage.bundled()}
+    check(stillCurrent() && (identityState as? IdentityState.Unlocked)?.npub==signer){"Connection context changed; review again"}
     val client=TowerClient(origin,coreSetupTransport(),identity)
     lateinit var flow:CoreConnectionFlow
     fun current():CoreBackendBoundary? = if(coreConnectionFlow===flow && (identityState as? IdentityState.Unlocked)?.npub==signer)backendBoundary else null

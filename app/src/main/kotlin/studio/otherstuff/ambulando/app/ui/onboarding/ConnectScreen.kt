@@ -60,19 +60,31 @@ fun ConnectScreen(
     notice: String?,
     checkDescriptor: suspend (origin: String) -> Result<DescriptorSummaryModel>,
     connectWorkspaceQr: (suspend (String, String) -> Unit)? = null,
+    connectInstanceQr: (suspend (String, String) -> Unit)? = null,
     connect: suspend (origin: String) -> Unit,
 ) {
     val family = studio.otherstuff.ambulando.app.BuildConfig.GRANDPARENT_CHAT
     val amb = Amb.colors
-    var origin by remember { mutableStateOf("") }
+    var origin by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
     var descriptor by remember { mutableStateOf<DescriptorSummaryModel?>(null) }
     var checkError by remember { mutableStateOf<String?>(null) }
     var qr by remember { mutableStateOf<studio.otherstuff.ambulando.core.transport.WorkspaceConnection?>(null) }
+    var instance by remember { mutableStateOf<studio.otherstuff.ambulando.core.transport.InstanceConnection?>(null) }
     var qrMode by remember { mutableStateOf("https") }
     var working by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    val camera = rememberLauncherForActivityResult(com.journeyapps.barcodescanner.ScanContract()) { result ->
+        if (result.contents == null && result.originalIntent?.getBooleanExtra("MISSING_CAMERA_PERMISSION", false) == true) {
+            checkError = "Camera permission denied. Import a QR image or paste the connection text."
+        }
+        result.contents?.let { value ->
+            if (value.toByteArray().size <= 8192) {
+                origin = value; qr = null; instance = null; descriptor = null; checkError = null
+            } else checkError = "Connection QR is too large."
+        }
+    }
     val fipsConsent = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) {
         // Activity result codes are not grant authority. The next explicit confirmation checks the provider.
         checkError = "Native approval returned. Check or confirm this connection again to verify access."
@@ -91,16 +103,12 @@ fun ConnectScreen(
                     val bitmap = context.contentResolver.openInputStream(uri).use { BitmapFactory.decodeStream(it, null, options) }
                         ?: error("Unreadable QR image")
                     try {
-                        val pixels = IntArray(bitmap.width * bitmap.height)
-                        bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
-                        val codes = QRCodeMultiReader().decodeMultiple(BinaryBitmap(HybridBinarizer(RGBLuminanceSource(bitmap.width, bitmap.height, pixels))))
-                        require(codes.size == 1) { "Choose an image containing exactly one workspace QR" }
-                        codes.single().text
+                        decodeConnectionQr(bitmap)
                     } finally { bitmap.recycle() }
                 }
-                origin = value; qr = null; descriptor = null; checkError = null
+                origin = value; qr = null; instance = null; descriptor = null; checkError = null
             } catch (e: CancellationException) { throw e }
-            catch (e: Exception) { checkError = "Could not scan workspace QR image. Paste the connection text or choose a clearer image." }
+            catch (e: Exception) { checkError = "Could not scan connection QR image. Paste the connection text or choose a clearer image." }
             finally { working = false }
         }
     }
@@ -111,41 +119,49 @@ fun ConnectScreen(
         Spacer(Modifier.height(32.dp))
         BrandHeader(npub?.let { "Signed in as ${shortNpub(it)}" })
         Column(Modifier.ambCard(amb), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(if (family) "Connect to your family" else "Connect your nStack", style = EditorialStyle, color = amb.foreground)
+            Text(if (family) "Connect to your family" else "Connect your NStack", style = EditorialStyle, color = amb.foreground)
             Text(
-                if (family) "Enter the connection address your family gave you. We will check which family chats you can join." else "Paste workspace QR text or enter the HTTPS address or canonical http://npub….fips:port host of your NStack. Ambulando reads its public service descriptor first, then lists the " +
-                    "workspaces your identity can access.",
+                if (family) "Enter the connection address your family gave you. We will check which family chats you can join." else "Scan or paste your NStack connection code, or enter its address. Verify the connection, then choose a workspace and review app setup.",
                 style = MaterialTheme.typography.bodySmall, color = amb.mutedForeground,
             )
             OutlinedTextField(
-                value = origin, singleLine = true, label = { Text("https://your-tower.example") },
-                onValueChange = { origin = it; descriptor = null; qr = null; checkError = null },
+                value = origin, enabled = !working, singleLine = true, label = { Text("https://your-nstack.example") },
+                onValueChange = { origin = it; descriptor = null; qr = null; instance = null; checkError = null },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
                 modifier = Modifier.fillMaxWidth().testTag("connect.origin"),
             )
             val fipsOrigin = runCatching {
-                if (origin.startsWith("nstack:workspace:")) qr?.origin(qrMode)?.takeIf { it.isFips }?.toString()
+                if (origin.startsWith("nstack:instance:")) instance?.origin(qrMode)?.takeIf { it.isFips }?.toString()
+                else if (origin.startsWith("nstack:workspace:")) qr?.origin(qrMode)?.takeIf { it.isFips }?.toString()
                 else studio.otherstuff.ambulando.core.transport.TowerOrigin(origin).takeIf { it.isFips }?.toString()
             }.getOrNull()
             if (fipsOrigin != null) studio.otherstuff.ambulando.app.fips.BundledFipsControls(fipsOrigin)
-            PrimaryButton("Scan workspace QR image", enabled = !working, onClick = { qrImage.launch("image/*") })
+            PrimaryButton("Scan connection QR", enabled = !working, modifier = Modifier.testTag("connect.camera"), onClick = {
+                if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) camera.launch(connectionScanOptions())
+            })
+            PrimaryButton("Import QR image", enabled = !working, modifier = Modifier.testTag("connect.image"), onClick = { qrImage.launch("image/*") })
             checkError?.let { Notice(NoticeTone.ERROR, it) }
             descriptor?.let { if (family) Text("Connection found") else DescriptorSummary(it) }
             notice?.let { Notice(NoticeTone.ERROR, it) }
             val current = descriptor
-            qr?.let { q ->
-                Text("${q.name}\n${q.workspaceId}\n${q.serviceNpub}\n${q.authority}")
-                Text("Trust the QR source before confirming. Your current identity must already have access.")
-                q.modes.forEach { mode ->
+            if (qr != null || instance != null) {
+                val q = qr
+                val i = instance
+                Text(if (i != null) "NStack backend\n${i.serviceNpub}" else "${q!!.name}\n${q.workspaceId}\n${q.serviceNpub}\n${q.authority}")
+                Text(if (i != null) "Review this NStack and choose a transport. Workspace selection and app setup approval follow verification." else "Trust the QR source before confirming. Your current identity must already have access.")
+                (i?.modes ?: q!!.modes).forEach { mode ->
                     PrimaryButton((if (qrMode == mode) "✓ " else "") + mode.uppercase(), enabled = !working, onClick = { qrMode = mode })
                 }
-                Text(q.payload.getValue("transports").toString())
-                PrimaryButton("Confirm and verify workspace", enabled = !working, onClick = {
+                (i?.modes ?: q!!.modes).forEach { mode ->
+                    Text(mode.uppercase() + ": " + (i?.origin(mode) ?: q!!.origin(mode)))
+                }
+                Text("Selected route: " + (i?.origin(qrMode) ?: q!!.origin(qrMode)))
+                PrimaryButton(if (i != null) "Verify NStack and choose workspace" else "Confirm and verify workspace", enabled = !working, onClick = {
                     working = true
                     val confirmedOrigin = origin
                     val confirmedMode = qrMode
                     scope.launch {
-                        try { connectWorkspaceQr!!(confirmedOrigin, confirmedMode) }
+                        try { if (i != null) connectInstanceQr!!(confirmedOrigin, confirmedMode) else connectWorkspaceQr!!(confirmedOrigin, confirmedMode) }
                         catch (e: CancellationException) { throw e }
                         catch (e: studio.otherstuff.ambulando.app.fips.FipsConsentRequired) {
                             checkError = e.message
@@ -166,15 +182,23 @@ fun ConnectScreen(
                         finally { working = false }
                     }
                 })
+                PrimaryButton("Cancel review", enabled = !working, onClick = { qr = null; instance = null; checkError = null })
             }
-            if (current == null && qr == null) {
+            if (current == null && qr == null && instance == null) {
                 PrimaryButton(if (working) "…" else if (family) "Check connection" else "Check service", enabled = origin.isNotEmpty() && !working, modifier = Modifier.testTag("connect.check"), onClick = {
                     working = true
                     scope.launch {
-                        if (origin.startsWith("nstack:workspace:")) {
+                        if (origin.startsWith("nstack:instance:")) {
+                            try {
+                                check(connectInstanceQr != null) { "Instance QR connection is unavailable in this app." }
+                                instance = withContext(Dispatchers.Default) { studio.otherstuff.ambulando.core.transport.InstanceConnection.parse(origin) }
+                                qrMode = instance!!.preferred
+                            } catch (e: CancellationException) { throw e }
+                            catch (_: Exception) { checkError = "Invalid or unsupported instance QR. Check the source and try again." }
+                        } else if (origin.startsWith("nstack:workspace:")) {
                             try {
                                 check(connectWorkspaceQr != null) { "Workspace QR connection is unavailable in this app." }
-                                qr = studio.otherstuff.ambulando.core.transport.WorkspaceConnection.parse(origin)
+                                qr = withContext(Dispatchers.Default) { studio.otherstuff.ambulando.core.transport.WorkspaceConnection.parse(origin) }
                                 qrMode = qr!!.preferred
                             } catch (e: Exception) { checkError = e.message ?: "Invalid workspace QR" }
                         } else checkDescriptor(origin).fold({ descriptor = it }, { failure ->
@@ -237,4 +261,23 @@ internal fun launchConsentIfResumed(
     if (!resumed()) { consent.abandonConsent(); return false }
     launch(intent)
     return true
+}
+
+/** Single-shot capture owns its camera only while its Activity is resumed; a result only fills review input. */
+internal fun connectionScanOptions() = com.journeyapps.barcodescanner.ScanOptions()
+    .setCaptureActivity(ConnectionCaptureActivity::class.java)
+    .setDesiredBarcodeFormats(com.journeyapps.barcodescanner.ScanOptions.QR_CODE)
+    .setPrompt("Scan your NStack connection QR. Review it in Ambulando before connecting.")
+    .setBeepEnabled(false)
+    .setBarcodeImageEnabled(false)
+    .setOrientationLocked(false)
+
+/** Shared image-import decoder; invoked on IO, also exercised with the independent dashboard PNGs. */
+internal fun decodeConnectionQr(bitmap: android.graphics.Bitmap): String {
+    require(bitmap.width in 1..2048 && bitmap.height in 1..2048) { "QR image exceeds decode bounds" }
+    val pixels = IntArray(bitmap.width * bitmap.height)
+    bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+    val codes = QRCodeMultiReader().decodeMultiple(BinaryBitmap(HybridBinarizer(RGBLuminanceSource(bitmap.width, bitmap.height, pixels))))
+    require(codes.size == 1) { "Choose an image containing exactly one connection QR" }
+    return codes.single().text.also { require(it.length <= 8192 && it.toByteArray().size <= 8192) { "Connection QR is too large" } }
 }

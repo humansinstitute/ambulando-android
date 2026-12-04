@@ -728,6 +728,35 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
         restore()
     }
     suspend fun unlock(pin: String) { identityState = identity.unlock(pin); restore(); resumeEnabled(force = true); refresh(); androidPush?.launch { reconcile(this@AppModel) }; resolvePushTap() }
+    suspend fun connectInstanceQr(envelope: String, mode: String) {
+        val qr = withContext(Dispatchers.Default) { studio.otherstuff.ambulando.core.transport.InstanceConnection.parse(envelope) }
+        val signer = (identity.state() as? IdentityState.Unlocked)?.npub ?: throw IdentityError.Locked
+        val epoch = wikiContextEpoch
+        val origin = qr.origin(mode)
+        fun current() = (identityState as? IdentityState.Unlocked)?.npub == signer && wikiContextEpoch == epoch
+        suspend fun pins() {
+            check(catalog.reader.connections().filter { it.origin == origin.url }.none { it.towerNpub != null && it.towerNpub != qr.serviceNpub }) { "Stored backend identity differs from this QR" }
+        }
+        pins()
+        check(current()) { "Connection context changed; review again" }
+        sharedFips.selectConsentOrigin(origin.url)
+        try {
+            TowerClient(origin, transport, identity).verifyInstance(qr, mode)
+            check(current()) { "Connection context changed; review again" }
+            val descriptor = catalogSync.checkDescriptor(origin)
+            check(current()) { "Connection context changed; review again" }
+            pins()
+            check(current()) { "Connection context changed; review again" }
+            check(descriptor.stack?.towerNpub == qr.serviceNpub) { "NStack service identity mismatch" }
+            check("workspaces.core.v1" in descriptor.tower?.capabilities.orEmpty()) { "This NStack does not support workspace setup" }
+            beginCoreConnection(origin, descriptor, qr.serviceNpub, ::current)
+        } catch (e: studio.otherstuff.ambulando.app.fips.FipsConsentRequired) {
+            throw studio.otherstuff.ambulando.app.fips.FipsConsentRequired(handoff = { resumed ->
+                if (!current()) { e.abandonConsent(); error("Connection context changed; review again") }
+                e.takeConsent(resumed)
+            }, abandon = e::abandonConsent)
+        }
+    }
     /** Locking pauses every runtime (jobs, streams, leases); the enabled set is kept, so unlocking resumes exactly it. */
     fun lock() = act { coreConnectionFlow = null; studio.otherstuff.ambulando.app.ui.rich.MarkdownCache.clear(); screenSnapshots.clear(); StoredBitmapCache.clear(); sidebarDestination = null; sharedFips.releaseAll(); clearTowerDiscovery(); browser.updateLocked(true); browser.hide(); runtimes.pauseAll(); sharedEngine.cancelAll(); wikiContextEpoch++; identityState = identity.lock() }
     suspend fun connectWorkspaceQr(envelope: String, mode: String) {
