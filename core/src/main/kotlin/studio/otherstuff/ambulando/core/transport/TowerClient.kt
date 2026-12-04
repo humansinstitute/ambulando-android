@@ -80,11 +80,11 @@ class TowerOrigin(value: String) {
             Regex("^/api/owners/npub1[023456789acdefghjklmnpqrstuvwxyz]{58}/pipelines/definitions/[A-Za-z0-9._-]{1,128}/runs$")
         /**
          * The only NStack App Data v5 routes a client may sign: row read/write, table query, sync, atomic batch and bounded source snapshots for one
-         * workspace and application. Registration and manifest management are administrator operations and stay refused.
+         * workspace and application. Installation preview/approval is a separate exact-boundary owner flow. Raw registration and manifest management stay refused.
          */
         val APP_DATA_PATH = Regex(
             "^/api/v5/workspaces/[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}/apps/npub1[023456789acdefghjklmnpqrstuvwxyz]+/" +
-                "(?:sync|batch|capabilities|sources/[a-z][a-z0-9_]{0,62}/snapshot|tables/[a-z][a-z0-9_]*/(?:query|rows/[A-Za-z0-9._:-]{1,128}))$",
+                "(?:sync|batch|capabilities|installation(?:/preview)?|sources/[a-z][a-z0-9_]{0,62}/snapshot|tables/[a-z][a-z0-9_]*/(?:query|rows/[A-Za-z0-9._:-]{1,128}))$",
         )
     }
 
