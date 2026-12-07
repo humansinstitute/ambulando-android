@@ -1170,11 +1170,10 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
         studio.otherstuff.ambulando.app.ui.rich.MarkdownCache.clear(); screenSnapshots.clear(); StoredBitmapCache.clear()
         // Open editors keep their drafts but lose authority; a slow wiki step cannot act in the workspace now in front.
         active?.documents?.forgetAll(); wikiContextEpoch++
-        // The new workspace's own scopes and channels are in place before it is in front, so nothing of the previous one (even
-        // under identical ids) is drawn for it.
-        loadNavigation(runtime).let { (s, c) -> scopes = s; channels = c }
-        // Clear old Chief of Staff assignment before switching workspaces, then load this boundary's cached value.
-        chiefOfStaffAssignment = if (runtime.workspace.accessRemoved) {
+        // Complete the local reads before publishing any destination state. A store read can suspend: publishing its channels
+        // before the boundary changes would briefly route the previous workspace's UI through the destination's navigation.
+        val (nextScopes, nextChannels) = loadNavigation(runtime)
+        val nextAssignment = if (runtime.workspace.accessRemoved) {
             studio.otherstuff.ambulando.core.chiefofstaff.ChiefOfStaffStore.clearAssignment(
                 runtime.store, runtime.connection.id, runtime.workspace.id, runtime.workspace.appNpub,
             )
@@ -1184,10 +1183,15 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
                 runtime.store, runtime.connection.id, runtime.workspace.id, runtime.workspace.ownerNpub, runtime.workspace.appNpub,
             )
         }
-        context = WorkContext.decode(runtime.store.reader.state(WorkContext.stateKey(runtime.connection.id, runtime.workspace.id))) ?: WorkContext.HOME
-        activeBoundaryId = entry.id
-        editorDoc = null; editorBoard = null; autoEditedDoc = null
-        section = AppSection.landing(context)
+        val nextContext = WorkContext.decode(runtime.store.reader.state(WorkContext.stateKey(runtime.connection.id, runtime.workspace.id))) ?: WorkContext.HOME
+        androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
+            scopes = nextScopes; channels = nextChannels
+            chiefOfStaffAssignment = nextAssignment
+            context = nextContext
+            activeBoundaryId = entry.id
+            editorDoc = null; editorBoard = null; autoEditedDoc = null
+            section = AppSection.landing(nextContext)
+        }
         WorkspaceCatalog.saveSelected(catalog, entry.id)
         catalog.writer.setState("workspace:${runtime.connection.id}", runtime.workspace.id)
         observeActive(runtime)

@@ -30,8 +30,14 @@ Recency is a projection of messages already synced to this device. Offline or in
 active DM from Recent; it remains reachable in All DMs. No sidebar-specific remote history fetch or platform contract
 was added. Access revocation removes the channel from these lists without deleting retained data.
 
-The fixed workspace footer opens the existing workspace chooser. Its Open workspace action switches the selected
-workspace without pausing other enabled workspaces. Checkboxes continue to control syncing independently.
+The fixed workspace footer first lists every enabled workspace by name, marks the current workspace and focuses another
+with one tap. Same-named workspaces show their NStack host, and every action uses the full boundary ID. Unavailable
+workspaces remain labelled and cannot be selected. Choose workspaces and Manage workspace follow the list; the chooser
+retains its enable/pause checkboxes, colours and Add NStack connection control. Enabling and focusing are separate:
+switching never pauses another runtime or clears its cached content, drafts or queued writes. Navigation reads the selected
+partition locally before background refresh. Workspace identity, scopes, channels, context and editor selection publish in one
+Compose snapshot after the local reads finish, preventing intermediate navigation from pairing channels with another workspace.
+An empty or inaccessible workspace does not inherit the previous one's channels.
 
 Validation includes local SQLite tests for boundary times, metadata edits, revocation and workspace isolation;
 Compose tests for fixed/scroll geometry, independent Solo actions, accordion behavior, keyboard activation, and

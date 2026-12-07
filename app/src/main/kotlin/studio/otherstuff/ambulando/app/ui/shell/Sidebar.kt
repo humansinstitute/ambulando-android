@@ -311,16 +311,17 @@ private fun ChannelRow(
     }
 }
 
-/** The workspace chooser entry at the bottom of the sidebar (sol `.sidebar-workspace-footer`). */
+/** Quick workspace focus, with the enable/add chooser kept as a secondary action. */
 @Composable
 private fun WorkspaceFooter(state: SidebarState, actions: SidebarActions, compact: Boolean = false) {
     val amb = Amb.colors
+    var switching by remember(state.boundaryId) { mutableStateOf(false) }
     Column {
         HorizontalDivider(thickness = 0.5.dp, color = amb.border)
         Box(Modifier.padding(12.dp)) {
             Row(
-                Modifier.fillMaxWidth().background(amb.muted, RoundedCornerShape(Amb.radiusControl)).clickable { actions.chooseWorkspaces() }
-                    .semantics { contentDescription = "Choose workspaces, current ${state.workspaceLabel}" + if (state.stacked.size > 1) ", ${state.stacked.size} enabled" else "" }
+                Modifier.fillMaxWidth().background(amb.muted, RoundedCornerShape(Amb.radiusControl)).clickable { switching = true }
+                    .semantics { contentDescription = "Switch workspace, current ${state.workspaceLabel}" + if (state.stacked.size > 1) ", ${state.stacked.size} enabled" else "" }
                     .testTag("sidebar.workspace").padding(10.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -331,6 +332,7 @@ private fun WorkspaceFooter(state: SidebarState, actions: SidebarActions, compac
                 }
                 Icon(Icons.Outlined.UnfoldMore, null, tint = amb.secondaryForeground, modifier = Modifier.size(18.dp))
             }
+            WorkspaceSwitchMenu(state, actions, switching) { switching = false }
         }
     }
 }

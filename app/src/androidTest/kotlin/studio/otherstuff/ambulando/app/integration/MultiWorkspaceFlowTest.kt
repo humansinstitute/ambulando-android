@@ -3,6 +3,7 @@ package studio.otherstuff.ambulando.app.integration
 import android.content.Intent
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -45,7 +46,11 @@ class MultiWorkspaceFlowTest {
     }
 
     private fun shot(name: String) {
-        InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand("screencap -p /data/local/tmp/mw-$name.png").close()
+        // Compose capture also works when the app's secure-window policy redacts shell screenshots.
+        val node = if (compose.onAllNodesWithTag("workspace.switch.menu").fetchSemanticsNodes().isNotEmpty())
+            compose.onNodeWithTag("workspace.switch.menu") else compose.onAllNodes(isRoot()).onFirst()
+        val file = java.io.File(InstrumentationRegistry.getInstrumentation().targetContext.cacheDir, "mw-$name.png")
+        file.outputStream().use { node.captureToImage().asAndroidBitmap().compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
     }
 
     /** The synthetic Towers and the stored sample data outlive a test inside one run, so every test puts back what it changed. */
@@ -74,6 +79,7 @@ class MultiWorkspaceFlowTest {
         try {
             openSidebar()
             compose.onNodeWithTag("sidebar.workspace").performClick()
+            compose.onNodeWithTag("workspace.switch.choose").performClick()
             compose.onNodeWithTag("workspace.enabled.Sample Lab").performScrollTo().performClick()
             compose.onNodeWithTag("workspace.colour.Sample Lab.purple").performScrollTo().performClick()
             compose.waitUntil(10_000) { !lab.enabled && lab.colour == WorkspaceColour.PURPLE }
@@ -97,6 +103,7 @@ class MultiWorkspaceFlowTest {
             compose.waitUntil(10_000) { compose.onAllNodesWithTag("context.bar").fetchSemanticsNodes().isNotEmpty() }
             openSidebar()
             compose.onNodeWithTag("sidebar.workspace").performClick()
+            compose.onNodeWithTag("workspace.switch.choose").performClick()
             compose.onNodeWithTag("workspace.enabled.Sample Lab").performScrollTo().assertIsNotSelected()
             compose.onNodeWithTag("workspace.colour.Sample Lab.purple").assertIsSelected()
             compose.onNodeWithTag("workspace.selection.done").performTouchInput { click() }
@@ -106,7 +113,7 @@ class MultiWorkspaceFlowTest {
         }
     }
 
-    @Test fun selectedWorkspaceSidebarSwitchesThroughChooserWithoutStoppingOtherWorkspaces() = launch { model, _ ->
+    @Test fun selectedWorkspaceSidebarSwitchesDirectlyWithoutStoppingOtherWorkspaces() = launch { model, _ ->
         enableAll(model)
         val studio = model.entry("Sample Studio"); val lab = model.entry("Sample Lab")
         assertNotEquals(studio.runtime!!.store.path, lab.runtime!!.store.path)
@@ -118,7 +125,8 @@ class MultiWorkspaceFlowTest {
         compose.onNodeWithTag("workspace.home.Sample Lab").assertDoesNotExist()
         shot("selected-workspace-sidebar")
         compose.onNodeWithTag("sidebar.workspace").performClick()
-        compose.onNodeWithTag("workspace.open.Sample Lab").performScrollTo().performClick()
+        compose.onNodeWithTag("workspace.switch.${studio.id}").assertIsSelected()
+        compose.onNodeWithTag("workspace.switch.${lab.id}").assertIsNotSelected().performClick()
         compose.waitUntil(20_000) { model.activeBoundaryId == lab.id }
         val labChannel = lab.nav.groups.flatMap { it.channels }.first()
         compose.runOnIdle { model.selectContext(labChannel.scopeId, labChannel.id) }
@@ -133,12 +141,73 @@ class MultiWorkspaceFlowTest {
         shot("working-in-lab")
     }
 
+    @Test fun cachedQuickSwitchAToBToAIsOfflineAndPreservesPartitionsAndDrafts() = launch { model, scenario ->
+        enableAll(model)
+        val studio = model.entry("Sample Studio"); val lab = model.entry("Sample Lab")
+        val targets = listOf(studio, lab).associateWith {
+            ChatTarget(it.connection.id, it.workspace.id, SampleIds.GENERAL)
+        }
+        runBlocking {
+            for ((entry, target) in targets) entry.runtime!!.store.writer.saveDraft(target, Draft("draft ${entry.id}", emptyList()))
+        }
+        compose.runOnIdle { model.openWorkspace(studio) }
+        compose.waitUntil(20_000) { model.activeBoundaryId == studio.id }
+        // Enable a second configured workspace without implicitly focusing it.
+        compose.runOnIdle { model.setWorkspaceEnabled(lab, false) }
+        compose.waitUntil(20_000) { !lab.enabled }
+        openSidebar()
+        compose.onNodeWithTag("sidebar.workspace").performClick()
+        compose.onNodeWithTag("workspace.switch.choose").performClick()
+        compose.onNodeWithTag("workspace.enabled.Sample Lab").performScrollTo().performClick()
+        compose.waitUntil(20_000) { lab.enabled && lab.runtime?.canSend == true }
+        assertEquals(studio.id, model.activeBoundaryId)
+        compose.onNodeWithTag("workspace.selection.done").performClick()
+        model.sampleTower!!.offline = true
+        val paths = listOf(studio, lab).map { it.runtime!!.store.path }
+        val wrongWorkspaceDrawn = java.util.concurrent.atomic.AtomicBoolean()
+        val boundaryObserver = androidx.compose.runtime.snapshots.Snapshot.registerApplyObserver { _, _ ->
+            val current = model.activeEntry?.workspace?.id
+            if (current != null && model.channels.any { it.workspaceId != current }) wrongWorkspaceDrawn.set(true)
+        }
+        try {
+            for (entry in listOf(lab, studio)) {
+                openSidebar()
+                compose.onNodeWithTag("sidebar.workspace").performClick()
+                shot("quick-switch-menu")
+                val switchedAt = java.util.concurrent.atomic.AtomicLong()
+                val observer = androidx.compose.runtime.snapshots.Snapshot.registerApplyObserver { _, _ ->
+                    if (model.activeBoundaryId == entry.id) switchedAt.compareAndSet(0L, android.os.SystemClock.elapsedRealtime())
+                }
+                val start = android.os.SystemClock.elapsedRealtime()
+                try {
+                    compose.onNodeWithTag("workspace.switch.${entry.id}").performClick()
+                    compose.waitUntil(2_000) { model.activeBoundaryId == entry.id && switchedAt.get() > 0 }
+                } finally { observer.dispose() }
+                // Measure publication of the selected partition, excluding Compose's post-action idle/animation wait.
+                val elapsed = switchedAt.get() - start
+                println("WORKSPACE_SWITCH cached offline ${entry.workspace.label}: ${elapsed}ms")
+                assertTrue("Cached switch must not wait for network", elapsed < 2_000)
+                assertEquals(runBlocking { entry.runtime!!.store.reader.channels(entry.workspace.id) }, model.channels)
+                assertEquals(listOf(studio, lab).map { it.id }.toSet(), model.enabledEntries.map { it.id }.toSet())
+                assertEquals(paths, listOf(studio, lab).map { it.runtime!!.store.path })
+                for ((owner, target) in targets) {
+                    assertEquals("draft ${owner.id}", runBlocking { owner.runtime!!.store.reader.draft(target) }?.text)
+                }
+            }
+        } finally { boundaryObserver.dispose() }
+        assertFalse("A navigation snapshot must never pair channels with another workspace", wrongWorkspaceDrawn.get())
+        scenario.recreate()
+        compose.waitUntil(20_000) { model.activeBoundaryId == studio.id }
+        assertEquals(runBlocking { studio.runtime!!.store.reader.channels(studio.workspace.id) }, model.channels)
+    }
+
     @Test fun aSendGoesOnlyToItsOwnWorkspaceAndPendingWorkSurvivesPauseAndReEnable() = launch { model, _ ->
         enableAll(model)
         val studio = model.entry("Sample Studio"); val lab = model.entry("Sample Lab")
         compose.runOnIdle { model.openWorkspace(studio) }
         compose.waitUntil(20_000) { model.activeBoundaryId == studio.id && model.channels.any { it.id == SampleIds.GENERAL } }
         compose.runOnIdle { val c = model.channels.first { it.id == SampleIds.GENERAL }; model.selectContext(c.scopeId, c.id); model.section = AppSection.CHAT }
+        compose.onNodeWithTag("chat.inbox.new").performClick()
         compose.waitUntil(20_000) { compose.onAllNodes(hasTestTag("chat.composer") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
         val body = "Only in Studio ${System.nanoTime()}"
         compose.onNodeWithTag("chat.composer").performTextReplacement(body)
@@ -170,6 +239,7 @@ class MultiWorkspaceFlowTest {
         compose.waitUntil(30_000) { model.entry("Sample Studio").runtime?.canSend == true }
         openSidebar()
         compose.onNodeWithTag("sidebar.workspace").performClick()
+        compose.onNodeWithTag("workspace.switch.choose").performClick()
         compose.waitUntil(10_000) { compose.onAllNodesWithTag("workspace.selection").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithTag("workspace.addTower").performClick()
         compose.onNodeWithTag("connect.origin").performTextReplacement("https://second.sample.invalid")
@@ -189,6 +259,7 @@ class MultiWorkspaceFlowTest {
         compose.runOnIdle { model.openWorkspace(b) }
         compose.waitUntil(20_000) { model.activeBoundaryId == b.id && model.channels.any { it.id == SampleIds.GENERAL } }
         compose.runOnIdle { val c = model.channels.first { it.id == SampleIds.GENERAL }; model.selectContext(c.scopeId, c.id); model.section = AppSection.CHAT }
+        compose.onNodeWithTag("chat.inbox.new").performClick()
         compose.waitUntil(20_000) { compose.onAllNodes(hasTestTag("chat.composer") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
         val body = "For the second Tower ${System.nanoTime()}"
         compose.onNodeWithTag("chat.composer").performTextReplacement(body)
@@ -216,7 +287,9 @@ class MultiWorkspaceFlowTest {
         compose.runOnIdle { model.retryConnection() }
         compose.waitUntil(30_000) { lab.workspace.accessRemoved && lab.runtime?.canSend == false }
         openSidebar()
-        compose.waitUntil(10_000) { compose.onAllNodesWithTag("workspace.lost.Sample Lab").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("sidebar.workspace").performClick()
+        compose.onNodeWithTag("workspace.switch.${lab.id}").assertIsNotEnabled()
+        compose.onNodeWithText("No longer available to you").assertIsDisplayed()
         shot("access-lost")
         assertEquals(before, runBlocking { lab.runtime!!.store.reader.latestMessages(SampleIds.LAB, SampleIds.GENERAL, 500).size })
         assertTrue(studio.runtime!!.canSend)

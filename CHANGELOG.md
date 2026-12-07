@@ -1,3 +1,9 @@
+## 0.9.115 (143)
+
+- Switch directly between enabled workspaces from the workspace button, with a current-workspace indicator and host labels for duplicate names.
+- Keep enabling, pausing and adding workspaces in Choose workspaces, below the switch list alongside Manage workspace.
+- Publish the selected workspace and its cached navigation together, preventing channels from appearing under the previous workspace during a switch.
+
 ## 0.9.114 (142)
 
 - Open Apps after Routines in the workspace sidebar for adaptive cards combining web apps, personal agent links and native Napplets.
