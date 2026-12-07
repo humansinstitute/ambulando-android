@@ -13,7 +13,7 @@ internal object FipsNative {
         System.loadLibrary("ambulando_fips_android")
     }
 
-    external fun nativePrepare(identityPath: String, controlPath: String): String
+    external fun nativePrepare(identityPath: String, controlPath: String, service: BundledFipsService, networkHandle: Long): String
     external fun nativeStartNode(): String
     external fun nativeRunNode(tunFd: Int, publicNetworkHandle: Long): String
     external fun nativeInspect(): String
@@ -21,6 +21,7 @@ internal object FipsNative {
     external fun nativeResolvePeer(npub: String): String
     external fun nativePeerStatus(): String
     external fun nativeProbe(npub: String): String
+    external fun nativeConnectPeer(npub: String): String
 
     /** Uses Android's resolver on the captured non-VPN network, including Private DNS policy. */
     @JvmStatic
@@ -57,12 +58,8 @@ internal object FipsNative {
         }.getOrNull()
     }
 
-    suspend fun awaitMesh() = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-        val ready = kotlinx.coroutines.withTimeoutOrNull(5_000) {
-            while (!FipsMeshReadiness.connected(nativePeerStatus())) kotlinx.coroutines.delay(200)
-            true
-        }
-        if (ready != true) throw java.io.IOException("FIPS has no authenticated mesh peers. Check bootstrap reachability in Advanced connection settings. Normal internet remains available.")
+    suspend fun awaitMesh(peerNpub: String? = null) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        awaitFipsMesh(peerNpub, ::nativeConnectPeer, ::nativePeerStatus)
     }
 
     private const val PUBLIC_DNS_TIMEOUT_SECONDS = 5L

@@ -170,3 +170,22 @@ internal object FipsMeshReadiness {
         (0 until peers.length()).any { peers.getJSONObject(it).optString("connectivity") == "connected" }
     }.getOrDefault(false)
 }
+
+/** A selected peer triggers rendezvous after endpoint consent; engine startup
+ * and an authenticated mesh route are separate from NStack service proof. */
+internal suspend fun awaitFipsMesh(
+    peerNpub: String?,
+    connect: (String) -> String,
+    status: () -> String,
+    timeoutMillis: Long = if (peerNpub == null) 5_000L else 30_000L,
+) {
+    if (peerNpub != null) {
+        val scheduled = org.json.JSONObject(connect(peerNpub))
+        if (scheduled.optString("status") != "ok") throw java.io.IOException("FIPS peer discovery could not start. Retry the selected NStack.")
+    }
+    val ready = kotlinx.coroutines.withTimeoutOrNull(timeoutMillis) {
+        while (!FipsMeshReadiness.connected(status())) kotlinx.coroutines.delay(200)
+        true
+    }
+    if (ready != true) throw java.io.IOException("FIPS has no authenticated mesh peers. Peer discovery timed out; check Advanced connection settings and retry. Normal internet remains available.")
+}

@@ -114,7 +114,7 @@ fn engine_slot() -> &'static Mutex<Option<Engine>> {
     ENGINE.get_or_init(|| Mutex::new(None))
 }
 
-fn prepare(identity_path: &Path, control_path: &Path) -> Result<Value, NativeError> {
+fn prepare(identity_path: &Path, control_path: &Path, initialize: fips::nostr::UdpSocketInitializer) -> Result<Value, NativeError> {
     stop().ok();
     let identity = identity_store::load_or_create(identity_path)?;
     let npub = identity.npub();
@@ -126,6 +126,7 @@ fn prepare(identity_path: &Path, control_path: &Path) -> Result<Value, NativeErr
     config.node.control.socket_path = control_path.to_string_lossy().into_owned();
     secret.zeroize();
     let mut node = Node::new(config).map_err(|e| NativeError::Config(e.to_string()))?;
+    node.set_nostr_udp_initializer(initialize);
     let (outbound, inbound) = node.enable_app_owned_tun();
     let udp_fds = node.enable_app_owned_udp_fd();
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -448,10 +449,22 @@ pub extern "system" fn Java_studio_otherstuff_ambulando_app_fips_bundled_FipsNat
     _: JClass,
     identity_path: JString,
     control_path: JString,
+    service: JObject,
+    network_handle: jlong,
 ) -> jstring {
     let result = rust_string(&mut env, identity_path).and_then(|identity| {
-        rust_string(&mut env, control_path)
-            .and_then(|control| prepare(Path::new(&identity), Path::new(&control)))
+        let control = rust_string(&mut env, control_path)?;
+        let vm = env.get_java_vm().map_err(|e| NativeError::Runtime(e.to_string()))?;
+        let service = env.new_global_ref(service).map_err(|e| NativeError::Runtime(e.to_string()))?;
+        let initialize = Arc::new(move |socket: &std::net::UdpSocket| {
+            use std::os::fd::AsRawFd;
+            let mut env = vm.attach_current_thread().map_err(std::io::Error::other)?;
+            let allowed = env.call_method(service.as_obj(), "prepareTransportSocket", "(IJ)Z",
+                &[JValue::Int(socket.as_raw_fd()), JValue::Long(network_handle)])
+                .and_then(|v| v.z()).map_err(std::io::Error::other)?;
+            if allowed { Ok(()) } else { Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "Android transport socket refused")) }
+        });
+        prepare(Path::new(&identity), Path::new(&control), initialize)
     });
     java_string(&mut env, envelope(result))
 }
@@ -526,6 +539,15 @@ pub extern "system" fn Java_studio_otherstuff_ambulando_app_fips_bundled_FipsNat
     _: JClass,
 ) -> jstring {
     java_string(&mut env, envelope(peer_status()))
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_studio_otherstuff_ambulando_app_fips_bundled_FipsNative_nativeConnectPeer(
+    mut env: JNIEnv, _: JClass, npub: JString,
+) -> jstring {
+    let result = rust_string(&mut env, npub)
+        .and_then(|npub| send_control(json!({"command":"connect_nostr","params":{"npub":npub}})));
+    java_string(&mut env, envelope(result))
 }
 
 #[unsafe(no_mangle)]

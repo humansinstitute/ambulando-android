@@ -9,7 +9,7 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-fips = { git = "https://github.com/jmcorgan/fips.git", rev = "80f8f965aa872296edbce84ade9949ece2596602" }
+fips = { git = "https://github.com/humansinstitute/fips.git", rev = "73b8d804826282e4b5e84df927315812d59a09c5" }
 jni = "0.21"
 libc = "0.2"
 serde_json = "1"

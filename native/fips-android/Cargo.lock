@@ -1063,7 +1063,7 @@ checksum = "09ded33109e99472f809cb7495544506eea45e366725dacf2a383e184f660456"
 [[package]]
 name = "fips"
 version = "0.5.0"
-source = "git+https://github.com/jmcorgan/fips.git?rev=80f8f965aa872296edbce84ade9949ece2596602#80f8f965aa872296edbce84ade9949ece2596602"
+source = "git+https://github.com/humansinstitute/fips.git?rev=73b8d804826282e4b5e84df927315812d59a09c5#73b8d804826282e4b5e84df927315812d59a09c5"
 dependencies = [
  "arc-swap",
  "bech32 0.12.0",

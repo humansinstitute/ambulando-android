@@ -120,3 +120,19 @@ A separate disposable host process using the same bootstrap also received no
 handshake replies. These observations do not establish a working production mesh
 or a fix on the reporting physical phone. Record current mesh acceptance separately
 from the candidate's independently verified DNS, consent and UI behavior.
+
+## Selected-peer rendezvous
+
+After exact endpoint approval, a bundled request schedules authenticated Nostr
+rendezvous for that endpoint's peer npub before waiting for a mesh route. The
+wait is bounded to 30 seconds and remains cancellable; a running engine alone
+is not readiness or NStack service proof. Repeated requests reuse the peer's
+existing discovery/retry state. Static bootstrap reachability is not required
+when direct rendezvous succeeds. Discovery adds no workspace, signer or schema
+authority and does not change the signed connection-code format.
+
+The pinned FIPS fork exposes a synchronous initializer for its private STUN
+and NAT traversal sockets. The VPN service protects and binds each socket to
+the selected physical Android network before its first packet; failure rejects
+the socket. The startup UDP listener still uses the existing protected-fd
+handoff. Ordinary DNS and IPv4 traffic retain Android's normal routing.

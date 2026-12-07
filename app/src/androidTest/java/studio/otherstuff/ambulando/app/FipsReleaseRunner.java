@@ -31,7 +31,7 @@ public final class FipsReleaseRunner extends Instrumentation {
     private final StringBuilder evidence = new StringBuilder();
     private Context target;
     private Activity main;
-    private final String peer = "npub10xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vqpkge6d";
+    private String peer = "npub10xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vqpkge6d";
     @Override public void onCreate(Bundle args) { arguments = args; super.onCreate(args); start(); }
     private void require(boolean value, String message) { if (!value) throw new AssertionError(message); }
     private void record(String message) { evidence.append(message).append('\n'); android.util.Log.i("FipsReleaseProbe", message); }
@@ -44,7 +44,8 @@ public final class FipsReleaseRunner extends Instrumentation {
             record("certificate=" + certificate);
             main = startActivitySync(target.getPackageManager().getLaunchIntentForPackage(target.getPackageName()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             String mode = arguments.getString("mode", "internet");
-            if (mode.equals("internet")) internetJourney();
+            if (mode.equals("mesh")) meshJourney();
+            else if (mode.equals("internet")) internetJourney();
             else if (mode.equals("remember") || mode.equals("revoke")) permissions(mode);
             else throw new IllegalArgumentException("Unknown mode");
             record("PASS " + mode);
@@ -132,6 +133,73 @@ public final class FipsReleaseRunner extends Instrumentation {
             shell("svc wifi enable"); Thread.sleep(3000); internet("mobile-to-wifi");
         } finally { shell("svc wifi enable"); target.stopService(new Intent(target, BundledFipsService.class)); Thread.sleep(500); }
         internet("stopped");
+    }
+    private void meshJourney() throws Exception {
+        peer = arguments.getString("livePeerNpub");
+        require(peer != null && peer.startsWith("npub1"), "Explicit live peer required");
+        String endpoint = "http://" + peer + ".fips:" + arguments.getString("livePort", "43110");
+        String expectedService = arguments.getString("liveServiceNpub");
+        require(expectedService != null, "Explicit expected service required");
+        internet("before");
+        startVpn();
+        Bundle lease = call("request", null, peer, endpoint);
+        String requestId = lease.getString("requestId");
+        if ("consent_required".equals(lease.getString("status"))) {
+            ((PendingIntent) lease.getParcelable("consentIntent")).send();
+            click("Allow once");
+            long consentDeadline = System.currentTimeMillis() + 5000;
+            do {
+                lease = call("check", requestId, peer, endpoint);
+                if ("ready".equals(lease.getString("status"))) break;
+                Thread.sleep(100);
+            } while (System.currentTimeMillis() < consentDeadline);
+        }
+        require("ready".equals(lease.getString("status")), "Exact endpoint consent missing");
+        long started = System.currentTimeMillis();
+        require("ok".equals(new org.json.JSONObject(FipsNative.INSTANCE.nativeConnectPeer(peer)).optString("status")), "Discovery refused");
+        long deadline = System.currentTimeMillis() + 30000;
+        boolean connected = false;
+        while (!connected && System.currentTimeMillis() < deadline) {
+            org.json.JSONArray peers = new org.json.JSONObject(FipsNative.INSTANCE.nativePeerStatus()).getJSONObject("data").getJSONArray("peers");
+            for (int i=0; i<peers.length(); i++) if ("connected".equals(peers.getJSONObject(i).optString("connectivity"))) connected=true;
+            if (!connected) Thread.sleep(200);
+        }
+        require(connected, "No authenticated peers after selected-target rendezvous");
+        String ipv6 = new org.json.JSONObject(FipsNative.INSTANCE.nativeResolvePeer(peer)).getString("ipv6");
+        String descriptor = meshGet(ipv6, endpoint, "/.well-known/nstack.json");
+        require(expectedService.equals(new org.json.JSONObject(descriptor).getJSONObject("stack").getString("tower_npub")), "Descriptor identity mismatch");
+        byte[] nonceBytes = new byte[32]; new java.security.SecureRandom().nextBytes(nonceBytes);
+        StringBuilder nonce = new StringBuilder(); for (byte value : nonceBytes) nonce.append(String.format("%02x", value));
+        String path = "/api/v4/installation/identity-proof?nonce=" + nonce;
+        String proof = meshGet(ipv6, endpoint, path);
+        org.json.JSONObject event = new org.json.JSONObject(proof).getJSONObject("proof");
+        org.json.JSONObject payload = new org.json.JSONObject(event.getString("content"));
+        require(nonce.toString().equals(payload.getString("nonce")), "Proof nonce mismatch");
+        require((endpoint+path).equals(payload.getString("request_url")), "Proof URL mismatch");
+        require(expectedService.equals(payload.getString("service_npub")), "Proof service mismatch");
+        record("mesh elapsedMs=" + (System.currentTimeMillis()-started));
+        record("observedAt=" + System.currentTimeMillis()/1000);
+        record("publicProof=" + proof);
+        internet("mesh-connected");
+        call("release", requestId, peer, endpoint);
+        target.stopService(new Intent(target, BundledFipsService.class)); Thread.sleep(500);
+        internet("stopped");
+    }
+    private String meshGet(String ipv6, String endpoint, String path) throws Exception {
+        java.net.URL origin = new java.net.URL(endpoint);
+        java.net.HttpURLConnection connection = (java.net.HttpURLConnection) new java.net.URL("http://["+ipv6+"]:"+origin.getPort()+path).openConnection();
+        connection.setRequestProperty("Host", origin.getAuthority());
+        connection.setInstanceFollowRedirects(false);
+        connection.setConnectTimeout(8000); connection.setReadTimeout(8000);
+        try {
+            require(connection.getResponseCode() == 200, "Live mesh HTTP status");
+            try (java.io.InputStream input = connection.getInputStream()) {
+                java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+                byte[] buffer = new byte[2048]; int count;
+                while ((count=input.read(buffer)) != -1) { bytes.write(buffer,0,count); require(bytes.size() < 65536, "Oversized proof"); }
+                return bytes.toString("UTF-8");
+            }
+        } finally { connection.disconnect(); }
     }
     private Bundle call(String method, String id, String identity, String endpoint) {
         Bundle values = new Bundle(); values.putInt("version", 1); values.putString("identityNpub", identity);

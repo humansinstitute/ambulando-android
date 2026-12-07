@@ -75,7 +75,7 @@ import studio.otherstuff.ambulando.app.ui.theme.PrimaryButton
                         val peers = runCatching { studio.otherstuff.ambulando.app.fips.bundled.FipsNative.nativePeerStatus() }.getOrDefault("")
                         if (studio.otherstuff.ambulando.app.fips.bundled.FipsMeshReadiness.connected(peers))
                             "Authenticated mesh peer connected. Verify the selected NStack separately."
-                        else "${BundledFipsService.status} No authenticated mesh peers; check bootstrap reachability."
+                        else "${BundledFipsService.status} No authenticated mesh peers yet; verify the selected NStack to start peer discovery."
                     }
                 }
             })

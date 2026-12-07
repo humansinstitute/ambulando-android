@@ -1,3 +1,12 @@
+## 0.9.109 (137)
+
+- Discover the selected NStack peer through authenticated Nostr rendezvous before waiting for the mesh, allowing time for direct NAT traversal when the static bootstrap is unavailable.
+- Protect and bind traversal UDP sockets to the physical Android network before sending. Endpoint, signing, workspace and app-setup approvals remain separate.
+
+## 0.9.108 (136)
+
+- Use NStack in the workspace chooser connection button and its helper text. Workspace names and saved connections are unchanged.
+
 ## 0.9.106 (134)
 
 - Scan a NStack connection QR with your phone camera, import its image, or paste the code. Review the backend and explicitly choose its advertised FIPS or HTTPS route.

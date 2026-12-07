@@ -259,7 +259,7 @@ class SharedFipsTransport(private val context: Context, ordinaryBase: OkHttpClie
         if (closing) unavailable("client closed; restart Ambulando and verify the connection again")
         val e = endpoint(request.url) ?: return http.send(request)
         val l = lease(e)
-        if (bundled) studio.otherstuff.ambulando.app.fips.bundled.FipsNative.awaitMesh()
+        if (bundled) studio.otherstuff.ambulando.app.fips.bundled.FipsNative.awaitMesh(e.peerNpub)
         l.localCheck()
         return OkHttpTransport(base = l.client, allowFips = true, preserveDispatcher = true).send(request).also { l.localCheck() }
     }

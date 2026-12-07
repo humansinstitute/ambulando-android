@@ -51,7 +51,7 @@ class BundledFipsService : VpnService() {
                 cm.getNetworkCapabilities(it)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
             }.firstOrNull() ?: error("No internet underlay")
         val directory = File(noBackupFilesDir, "fips").apply { mkdirs() }
-        val meta = JSONObject(FipsNative.nativePrepare(File(directory, "fips.machine.key").path, File(directory, "control.sock").path))
+        val meta = JSONObject(FipsNative.nativePrepare(File(directory, "fips.machine.key").path, File(directory, "control.sock").path, this, underlay.networkHandle))
         check(fence.active())
         val ipv6 = meta.getString("ipv6")
         val started = JSONObject(FipsNative.nativeStartNode())
@@ -82,6 +82,17 @@ class BundledFipsService : VpnService() {
             getSystemService(NotificationManager::class.java).notify(7931, notification("FIPS active for Ambulando"))
         })
     }
+    /** Called synchronously before each native STUN/punch socket sends a packet. */
+    @androidx.annotation.Keep
+    fun prepareTransportSocket(fd: Int, networkHandle: Long): Boolean = runCatching {
+        check(!stopped && fence.active() && networkHandle != 0L)
+        check(protect(fd))
+        ParcelFileDescriptor.fromFd(fd).use {
+            android.net.Network.fromNetworkHandle(networkHandle).bindSocket(it.fileDescriptor)
+        }
+        !stopped && fence.active()
+    }.getOrDefault(false)
+
     private fun shutdown() {
         fence.invalidate { FipsSharedRuntime.stop() }
         if (stopped) return

@@ -82,9 +82,9 @@ fun WorkspaceChooser(model: AppModel, done: () -> Unit) {
             OutlinedButton(onClick = { model.retryConnection() }, enabled = model.identityState is IdentityState.Unlocked && model.connections.isNotEmpty(), modifier = Modifier.fillMaxWidth().testTag("workspace.retryLists")) { Text("Refresh workspace lists") }
             HorizontalDivider(color = amb.border)
             OutlinedButton(onClick = { adding = true }, enabled = model.identityState is IdentityState.Unlocked, modifier = Modifier.fillMaxWidth().testTag("workspace.addTower")) {
-                Text("Add Tower connection")
+                Text("Add NStack connection")
             }
-            Text("A second Tower uses the same identity. Its workspaces start paused; check the ones you want.", style = MaterialTheme.typography.bodySmall, color = amb.mutedForeground)
+            Text("A second NStack uses the same identity. Its workspaces start paused; check the ones you want.", style = MaterialTheme.typography.bodySmall, color = amb.mutedForeground)
         }
     }
 }
