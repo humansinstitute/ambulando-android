@@ -96,8 +96,21 @@ fn error_category(error: &str) -> &'static str {
         "error_punch_timeout"
     } else if error.contains("timed out") {
         "error_timeout"
-    } else if error.contains("resolve") || error.contains("dns") {
+    } else if error.contains("dns lookup failed")
+        || error.contains("resolve")
+        || error.contains("dns")
+    {
         "error_dns"
+    } else if error.contains("no address for") {
+        "error_no_usable_address"
+    } else if let Some(errno) = stun_errno(error) {
+        match errno {
+            97 | 47 => "error_address_family",
+            100 | 101 | 113 | 51 | 65 => "error_unreachable",
+            1 | 13 => "error_not_permitted",
+            111 => "error_refused",
+            _ => "error_os_other",
+        }
     } else if error.contains("refused") || error.contains("Permission denied") {
         "error_refused"
     } else if error.contains("stun failed") {
@@ -107,6 +120,12 @@ fn error_category(error: &str) -> &'static str {
     } else {
         "error_other_redacted"
     }
+}
+/// The pinned fork reports STUN send failures as fixed text carrying only the
+/// OS error number; any other wording is not interpreted.
+fn stun_errno(error: &str) -> Option<i32> {
+    let digits = error.strip_prefix("stun failed: send failed errno=")?;
+    digits.parse().ok()
 }
 impl Visit for Visitor {
     fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
@@ -180,7 +199,7 @@ fn counts(reply: &Value, array: &str, fields: &[&str]) -> Vec<Value> {
         .collect()
 }
 pub fn snapshot<E>(inspection: Value, mut query: impl FnMut(&str) -> Result<Value, E>) -> Value {
-    let mut out = json!({"runtime":"fips-0.5.0/73b8d804/android-bridge-diagnostics-v1",
+    let mut out = json!({"runtime":"fips-0.5.0/730cd985/android-bridge-diagnostics-v1",
         "identity":"private persistent transport identity; redacted",
         "engine":match inspection.get("state").and_then(Value::as_str) { Some("running")=>"running",Some("starting")=>"starting",Some("notInstalled")=>"stopped",_=>"failed" }});
     for (command, array, fields) in [
@@ -263,6 +282,21 @@ mod tests {
             error_category("signal timeout waiting for answer from npub1-SECRET"),
             "error_signal_timeout"
         );
+        for (text, expected) in [
+            ("stun failed: dns lookup failed errno=0", "error_dns"),
+            (
+                "stun failed: no address for stun:SECRET.example:3478",
+                "error_no_usable_address",
+            ),
+            ("stun failed: send failed errno=97", "error_address_family"),
+            ("stun failed: send failed errno=101", "error_unreachable"),
+            ("stun failed: send failed errno=1", "error_not_permitted"),
+            ("stun failed: send failed errno=22", "error_os_other"),
+            ("stun failed: send failed errno=SECRET", "error_stun"),
+            ("something SECRET else", "error_other_redacted"),
+        ] {
+            assert_eq!(error_category(text), expected);
+        }
     }
     #[test]
     fn pinned_tracing_message_is_captured_without_dynamic_fields() {

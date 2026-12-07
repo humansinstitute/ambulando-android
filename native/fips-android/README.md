@@ -4,9 +4,10 @@ Derived from Nostr Browser `crates/wmapp-fips-android` at source revision
 `33161c82e09754c1d2c52c837da711cf88f8a570` under the retained MIT license.
 The JNI class/package and library name belong to Ambulando. This crate pins the
 FIPS embedded API to the public `humansinstitute/fips` fork at
-`73b8d804826282e4b5e84df927315812d59a09c5`, based on upstream
+`730cd985a06c6671a9ab2a371264cbd338a95065`, based on upstream
 `80f8f965aa872296edbce84ade9949ece2596602`;
-Cargo.lock fixes its dependency resolution.
+Cargo.lock fixes its dependency resolution. The pin adds IPv4-only STUN
+target selection for the IPv4 traversal sockets and fixed-text STUN failures.
 
 Gradle builds arm64 with cargo-ndk from this source. Install the pinned Android
 NDK (28.2.13676358), stable Rust with `aarch64-linux-android`, and cargo-ndk.

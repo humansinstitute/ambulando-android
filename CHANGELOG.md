@@ -1,3 +1,8 @@
+## 0.9.113 (141)
+
+- Use an IPv4 STUN server address for the IPv4 traversal socket. On IPv6-only or DNS64 mobile networks the first resolved address could be IPv6, which failed every STUN server instantly and left the peer without a public candidate. Source-analysis fix; not yet confirmed on a physical phone.
+- FIPS diagnostics report STUN lookup and send failures as fixed redacted categories (DNS, no usable address, address family, unreachable, not permitted).
+
 ## 0.9.111 (139)
 
 - A failed FIPS connection now shows Export FIPS diagnostics and the installed build directly under the error, before any workspace and without opening Advanced connection settings.
