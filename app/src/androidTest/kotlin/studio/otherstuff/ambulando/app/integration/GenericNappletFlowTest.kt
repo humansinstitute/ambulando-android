@@ -125,6 +125,9 @@ class GenericNappletFlowTest {
             evidenceFile.writeText(JsonObject(proof+("backgroundResume" to JsonPrimitive("passed"))).toString())
             i.uiAutomation.takeScreenshot().let { bitmap -> context.getExternalFilesDir(null)!!.resolve("generic-loaded.png").outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it) } }
             compose.onNodeWithTag("generic.close").performClick()
+            // A File host returns to Files; uninstall belongs to the Apps destination.
+            compose.runOnIdle { model.section=AppSection.TOOLBOX }
+            compose.waitUntil(15_000) { compose.onAllNodes(hasTestTag("apps.generic") and hasText(b.id)).fetchSemanticsNodes().isNotEmpty() }
             compose.onNode(hasTestTag("apps.uninstall") and hasAnyAncestor(hasTestTag("apps.generic") and hasText(b.id))).performScrollTo().performClick()
             compose.waitUntil(20_000) { runBlocking { model.store.reader.pin(c.id,w.id,PinRecord.ResourceType.FILE,b.file.id)?.pinned == false } }
             assertEquals(b.file.id,runBlocking { api.artefactFile(w.id,w.appNpub,b.file.id) }.id)
