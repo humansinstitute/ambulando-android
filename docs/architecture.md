@@ -83,7 +83,9 @@ one enabled, the sidebar stacks them under shared **Unread & Active** rows that 
 accessibility description, the header takes a faint 12% tint of the workspace in front and the composer says "Working in
 <workspace>". Colour supplements the name and never decides routing: every action carries the full boundary. The
 **Workspace → Scope → Channel** context of the workspace in front is used by Chat, Tasks, Docs and Files; it, the open section
-and each section's record stack are saved per boundary in that workspace's partition and restored after the process ends.
+and each section's record stack are saved per boundary in that workspace's partition and restored during workspace
+switches and Activity recreation. Ordinary cold startup opens Home; see
+[startup navigation](startup-navigation.md).
 A bottom section bar follows the web client's mobile order: Deck, Chat, Tasks, Docs, Files, Agents and Context (optional),
 with Apps in the workspace sidebar after Routines and before Solo (the saved `toolbox` route key remains supported). Inbox, Search and pins span the workspace in front and move the context when a result is opened. Conversations open in
 a focused thread view over the current section. The whole connected screen is rebuilt when the workspace in front changes, so

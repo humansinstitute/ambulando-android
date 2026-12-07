@@ -21,7 +21,13 @@ class FreshCoreMessagingClient(
     private val manifest: JsonObject
     private val profile: String
     private val signer: EventSigner
-    private val tables = setOf("channels", "channel_participants", "threads", "thread_adoptions", "messages", "message_mentions", "message_attachments", "message_signatures", "reactions", "audio_notes", "files", "file_versions", "private_message_uploads", "message_routing_intents")
+    private val tables = setOf(
+        "scopes", "channels", "channel_participants", "threads", "thread_adoptions", "messages", "message_mentions",
+        "message_attachments", "message_signatures", "reactions", "audio_notes", "files", "file_versions",
+        "private_message_uploads", "message_routing_intents",
+        "inbox_bindings", "capture_items", "capture_preparations", "capture_proposals", "proposal_options",
+        "capture_selections", "capture_handoffs",
+    )
     init {
         require(client.origin.url == boundary.origin && TowerOrigin(boundary.origin).url == boundary.origin)
         uuid(boundary.workspaceId); require(AppDataKeys.isAppNpub(boundary.appNpub))
@@ -50,6 +56,12 @@ class FreshCoreMessagingClient(
         val graph = json("GET", "/resources/graph")
         if (graph.string("workspace_id") != boundary.workspaceId || graph.string("app_npub") != boundary.appNpub) throw TowerError.Malformed("fresh messaging graph boundary")
         return graph
+    }
+    /** Direct grants of a resource the viewer manages (NStack requires resource.manage to read them). */
+    internal suspend fun grants(resourceId: String): List<JsonObject> {
+        val result = json("GET", "/resources/$resourceId/grants")
+        if (result.obj("resource")?.string("id") != resourceId) throw TowerError.Malformed("fresh messaging grants resource")
+        return result.objects("grants") ?: throw TowerError.Malformed("fresh messaging grants")
     }
     internal fun declaration(table: String) = manifest.obj("tables")?.obj(table)
     internal suspend fun sign(template: NostrEventTemplate): NostrEvent = signer.sign(template)
@@ -84,6 +96,7 @@ class FreshCoreMessagingClient(
     internal suspend fun exchange(method: String, suffix: String, bytes: ByteArray? = null, binary: Boolean = false, allowErrors: Boolean = false): HttpResponse {
         guard()
         require(suffix == "/resources/graph" || suffix == "/resources/transaction" ||
+            method == "GET" && Regex("/resources/[a-f0-9-]{36}/grants").matches(suffix) ||
             Regex("/tables/[a-z_]+/(?:query|rows/[a-f0-9-]{36}(?:/objects(?:/[a-f0-9-]{36})?|/edit-sessions(?:/acquire|/[a-f0-9-]{36}/(?:renew|release))?)?)").matches(suffix))
         val url = boundary.origin + base + suffix
         val auth = NIP98.authorization(url, method, bytes, signer)

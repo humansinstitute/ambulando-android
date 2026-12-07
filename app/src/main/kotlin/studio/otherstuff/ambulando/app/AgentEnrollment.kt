@@ -23,27 +23,38 @@ import studio.otherstuff.ambulando.core.transport.*
     val services=studio.otherstuff.ambulando.app.ui.nav.LocalAppServices.current
     var open by remember(runtime.boundary.id) {mutableStateOf(false)}
     TextButton(enabled=services.unlocked && runtime.canSend,onClick={open=true},modifier=Modifier.testTag("agents.connect")) {Text("Connect agent")}
-    if(open) AgentEnrollmentDialog(model) {open=false}
+    if(open) AgentEnrollmentDialog(model,close={open=false})
 }
 
-@Composable private fun AgentEnrollmentDialog(model:AppModel,close:()->Unit) {
+/** The existing enrollment, fixed to the viewer's own Inbox channel with contribution access (proposals need it).
+ * [onConnected] runs only after the host's receipt; the Inbox binds its Chief of Staff from that review. */
+@Composable internal fun InboxAgentEnrollment(model:AppModel,inboxChannelId:String,preferredAgentNpub:String?,
+    onConnected:(FreshCoreAgentEnrollment.Review,FreshCoreAgentEnrollment.Result)->Unit,close:()->Unit) =
+    AgentEnrollmentDialog(model,close,fixedChannel=inboxChannelId,requireEditing=true,preferredAgentNpub=preferredAgentNpub,onConnected=onConnected)
+
+@Composable private fun AgentEnrollmentDialog(model:AppModel,close:()->Unit,fixedChannel:String?=null,requireEditing:Boolean=false,
+    preferredAgentNpub:String?=null,onConnected:((FreshCoreAgentEnrollment.Review,FreshCoreAgentEnrollment.Result)->Unit)?=null) {
     val runtime=model.active ?: return
     val boundary=runtime.boundary
     var dismissed by remember {mutableStateOf(false)}
     fun current()=model.active===runtime && !dismissed
-    val controller=remember(boundary.id) {
+    // Bindings carry the exact installed profile this workspace's runtime verified, never a bundled default.
+    val verifiedSchema by produceState<String?>(null,boundary.id) {
+        value=withContext(Dispatchers.IO) { verifiedCoreMode(model.catalog,boundary)?.let { AmbulandoCorePackage.verified(flexibleLong(it["manifest_version"]),it.string("manifest_sha256")) }?.schemaJson }
+    }
+    val schema=verifiedSchema ?: return
+    val controller=remember(boundary.id,schema) {
         val raw=TowerClient(TowerOrigin(boundary.origin),model.coreSetupTransport(),model.identity)
         val backendBoundary=CoreBackendBoundary(boundary.origin,boundary.signerNpub)
         val backend=CoreBackendApi(raw,backendBoundary,checkNotNull(runtime.connection.towerNpub)) {if(current()) backendBoundary else null}
-        val schema=AmbulandoCorePackage.javaClass.classLoader!!.getResourceAsStream("app-schema/ambulando-core-v1.json")!!.bufferedReader().use {it.readText()}
         FreshCoreAgentEnrollment(raw,boundary,backend,schema,{if(current()) boundary else null},FreshCoreSqliteIntentStore(runtime.store))
     }
     var endpoint by remember {mutableStateOf("")}
     var channels by remember {mutableStateOf<List<ChannelRecord>>(emptyList())}
-    var selectedChannel by remember {mutableStateOf<String?>(model.context.channelId)}
+    var selectedChannel by remember {mutableStateOf<String?>(fixedChannel ?: model.context.channelId)}
     var targets by remember {mutableStateOf<FreshCoreEnrollmentHost.Targets?>(null)}
     var selectedProfile by remember {mutableStateOf<FreshCoreEnrollmentHost.Profile?>(null)}
-    var editing by remember {mutableStateOf(false)}
+    var editing by remember {mutableStateOf(requireEditing)}
     var review by remember {mutableStateOf<FreshCoreAgentEnrollment.Review?>(null)}
     var retry by remember {mutableStateOf(false)}
     var busy by remember {mutableStateOf(false)}
@@ -74,7 +85,10 @@ import studio.otherstuff.ambulando.core.transport.*
         val cached=runtime.store.reader.channels(boundary.workspaceId).filter {!it.accessRemoved && it.raw.string("archived_at")==null}
         if(current()) channels=cached
         val pending=controller.pending()
-        if(current() && pending!=null) {review=pending;endpoint=pending.hostOrigin;selectedChannel=pending.channelId;retry=true}
+        if(current() && pending!=null) {
+            if(fixedChannel!=null && pending.channelId!=fixedChannel) error="Another agent setup is saved. Resume it from the agent list before connecting your Inbox."
+            else {review=pending;endpoint=pending.hostOrigin;selectedChannel=pending.channelId;retry=true}
+        }
     }
     fun dismiss() {if(!busy) {dismissed=true;close()}}
     AlertDialog(onDismissRequest=::dismiss,title={Text(if(review==null) "Connect an agent" else if(retry) "Resume agent setup" else "Review agent connection")},text={
@@ -84,7 +98,7 @@ import studio.otherstuff.ambulando.core.transport.*
                     !result!!.serviceEnabled->"The connection is saved. Its watcher is currently disabled."
                     result!!.serviceRunning->"The watcher is running and waiting for new authorized mentions. No agent task has been started."
                     else->"The connection is saved. Autopilot has not confirmed that the watcher is running."})
-                Text("Inbox delivery is a separate permission in the agent list.")
+                if(fixedChannel==null) Text("Inbox delivery is a separate permission in the agent list.")
             } else if(review!=null) {
                 val approved=review!!
                 AgentEnrollmentSummary(approved.channelName,approved.profileLabel,approved.botNpub,approved.hostOrigin,approved.addsMember,approved.addsEditing)
@@ -94,9 +108,12 @@ import studio.otherstuff.ambulando.core.transport.*
                 Text("Use the configured HTTPS or shared FIPS endpoint. Discovery makes no changes.")
                 TextButton(enabled=!busy && endpoint.isNotBlank(),onClick={perform {
                     val host=controller.host(TowerOrigin(endpoint));val loaded=host.targets();val owned=controller.ownedChannels()
-                    check(current());targets=loaded;channels=owned;selectedProfile=loaded.profiles.firstOrNull()
-                    if(owned.none {it.id==selectedChannel}) selectedChannel=owned.firstOrNull()?.id
+                    check(current());targets=loaded;channels=owned
+                    selectedProfile=loaded.profiles.firstOrNull {it.npub==preferredAgentNpub} ?: loaded.profiles.firstOrNull()
+                    if(fixedChannel!=null) selectedChannel=fixedChannel.takeIf {id->owned.any {it.id==id}}
+                    else if(owned.none {it.id==selectedChannel}) selectedChannel=owned.firstOrNull()?.id
                     if(loaded.profiles.isEmpty()) error="No enabled agent is available to this identity."
+                    else if(fixedChannel!=null && selectedChannel==null) error="Your Inbox is not ready for an agent yet. Open it again after it syncs."
                     else if(owned.isEmpty()) error="No channel owned by this identity is available."
                 }},modifier=Modifier.testTag("agents.enrollment.discover")) {Text("Load agents and owned channels")}
                 if(targets!=null) {
@@ -106,14 +123,15 @@ import studio.otherstuff.ambulando.core.transport.*
                             DropdownMenuItem(text={Text(profile.label)},onClick={selectedProfile=profile;profileMenu=false})
                         }}
                     }
-                    Box {
+                    if(fixedChannel==null) Box {
                         OutlinedButton(enabled=!busy,onClick={channelMenu=true}) {Text(channels.firstOrNull {it.id==selectedChannel}?.name ?: "Choose channel")}
                         DropdownMenu(channelMenu,onDismissRequest={channelMenu=false}) {channels.forEach {channel->
                             DropdownMenuItem(text={Text(channel.name)},onClick={selectedChannel=channel.id;channelMenu=false})
                         }}
-                    }
-                    Row {Checkbox(checked=editing,onCheckedChange={editing=it},enabled=!busy);Text("Add channel contribution access",Modifier.padding(top=12.dp))}
-                    Text("Read access is required. Existing grants are preserved; this never adds channel management rights.")
+                    } else Text("Channel: your Inbox")
+                    if(!requireEditing) Row {Checkbox(checked=editing,onCheckedChange={editing=it},enabled=!busy);Text("Add channel contribution access",Modifier.padding(top=12.dp))}
+                    Text(if(requireEditing) "The agent can read and add proposals to your Inbox. Existing grants are preserved; this never adds channel management rights."
+                        else "Read access is required. Existing grants are preserved; this never adds channel management rights.")
                 }
             }
             error?.let {Text(it,color=MaterialTheme.colorScheme.error,modifier=Modifier.testTag("agents.enrollment.error"))}
@@ -126,9 +144,11 @@ import studio.otherstuff.ambulando.core.transport.*
                 check(current());review=next
             } else perform {
                 retry=true
-                val saved=controller.approve(review!!)
+                val approved=review!!
+                val saved=controller.approve(approved)
                 check(current());result=saved;retry=false
                 runtime.sync.refreshAgents(runtime.connection,runtime.workspace,channels.map {it.id},force=true)
+                if(saved.configured) onConnected?.invoke(approved,saved)
             }
         },modifier=Modifier.testTag("agents.enrollment.confirm")) {Text(if(busy) "Working…" else if(review==null) "Review connection" else if(retry) "Retry approved setup" else "Approve and connect")}
     },dismissButton={

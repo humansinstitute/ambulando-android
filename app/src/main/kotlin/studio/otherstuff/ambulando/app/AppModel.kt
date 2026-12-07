@@ -25,6 +25,10 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
     internal val androidPush get() = if (BuildConfig.GRANDPARENT_CHAT) null else (androidContext.applicationContext as? AmbulandoApplication)?.push
     internal var pendingPushTap by mutableStateOf<Triple<String, String, Long>?>(null)
     internal var pushDestination by mutableStateOf<Pair<String, studio.otherstuff.ambulando.core.notifications.NotificationDestination>?>(null)
+    internal var pendingQuickCapture by mutableStateOf(false)
+    internal fun quickCaptureIntent(intent: android.content.Intent?) {
+        if (intent?.action == "studio.otherstuff.ambulando.QUICK_CAPTURE") pendingQuickCapture = true
+    }
     internal fun pushTap(intent: android.content.Intent?) {
         if (environment.isSample || intent?.action != studio.otherstuff.ambulando.app.push.AndroidPush.TAP) return
         androidPush?.acceptFcmTap(intent)?.let { tap ->
@@ -350,8 +354,17 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
     internal var sidebarDestination by mutableStateOf<Pair<String, String>?>(null)
     var showChat by mutableStateOf(true)
     var showAgents by mutableStateOf(false)
-    /** Set by the Activity at each start: whether the saved open section and record stacks are put back (see [AppEnvironment.restoresNavigation]). */
-    var restoreNavigation = true
+    /** Debug sample opt-in only; ordinary production cold startup opens Home. */
+    var restoreNavigation = false
+    private var hasActivatedWorkspace = false
+    private var startupHomeBoundary: String? = null
+
+    /** Skip old stacks exactly once, so Activity recreation and later workspace switches still restore normally. */
+    internal fun takeRestoreSavedRoutes(boundaryId: String?): Boolean {
+        if (boundaryId == null || startupHomeBoundary != boundaryId) return true
+        startupHomeBoundary = null
+        return false
+    }
     /** The person's default for existing documents: View (the default) or Edit, which starts editing when one opens. */
     var documentOpensInEdit by mutableStateOf(false)
     /** The document whose automatic Edit already ran, so leaving the editor returns to its reader instead of re-entering. */
@@ -1195,7 +1208,12 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
                 runtime.store, runtime.connection.id, runtime.workspace.id, runtime.workspace.ownerNpub, runtime.workspace.appNpub,
             )
         }
-        val nextContext = WorkContext.decode(runtime.store.reader.state(WorkContext.stateKey(runtime.connection.id, runtime.workspace.id))) ?: WorkContext.HOME
+        // This is a local launch decision, before publishing the workspace. Explicit navigation is applied afterwards.
+        val startAtHome = !hasActivatedWorkspace && !restoreNavigation
+        val nextContext = if (startAtHome) WorkContext.HOME else
+            WorkContext.decode(runtime.store.reader.state(WorkContext.stateKey(runtime.connection.id, runtime.workspace.id))) ?: WorkContext.HOME
+        if (startAtHome) startupHomeBoundary = entry.id
+        hasActivatedWorkspace = true
         androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
             scopes = nextScopes; channels = nextChannels
             chiefOfStaffAssignment = nextAssignment
@@ -1204,6 +1222,7 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
             editorDoc = null; editorBoard = null; autoEditedDoc = null
             section = AppSection.landing(nextContext)
         }
+        if (startAtHome) runtime.store.writer.setState(WorkContext.stateKey(runtime.connection.id, runtime.workspace.id), nextContext.encoded())
         WorkspaceCatalog.saveSelected(catalog, entry.id)
         catalog.writer.setState("workspace:${runtime.connection.id}", runtime.workspace.id)
         observeActive(runtime)
@@ -1212,7 +1231,10 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
 
     private suspend fun loadNavigation(runtime: WorkspaceRuntime): Pair<List<ScopeRecord>, List<ChannelRecord>> {
         val w = runtime.workspace
-        return studio.otherstuff.ambulando.core.context.ScopeOrdering.apply(runtime.store.reader.scopes(w.id), studio.otherstuff.ambulando.core.context.ScopeOrdering.decode(runtime.store.reader.state("scope-order:${w.id}"))) { it.id } to runtime.store.reader.channels(w.id)
+        val ordered = studio.otherstuff.ambulando.core.context.ScopeOrdering.apply(runtime.store.reader.scopes(w.id), studio.otherstuff.ambulando.core.context.ScopeOrdering.decode(runtime.store.reader.state("scope-order:${w.id}"))) { it.id }
+        // Inbox has its own destination; its canonical scope and private channel are not ordinary navigation.
+        return studio.otherstuff.ambulando.core.inbox.PersonalInboxProtocol.withoutInboxContainers(
+            w.id, w.appNpub, ordered, runtime.store.reader.channels(w.id), { it.id }, { it.scopeId })
     }
 
     private fun observeActive(runtime: WorkspaceRuntime) {

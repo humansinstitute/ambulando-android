@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="quick_inbox_capture"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_quick_capture_short"
+        android:shortcutLongLabel="@string/shortcut_quick_capture_long">
+        <intent
+            android:action="studio.otherstuff.ambulando.QUICK_CAPTURE"
+            android:targetPackage="studio.otherstuff.ambulando.android"
+            android:targetClass="studio.otherstuff.ambulando.app.MainActivity" />
+    </shortcut>
+</shortcuts>

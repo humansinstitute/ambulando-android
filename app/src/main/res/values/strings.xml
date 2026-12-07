@@ -1,3 +1,5 @@
 <resources>
     <string name="app_name">Ambulando</string>
+    <string name="shortcut_quick_capture_short">Capture</string>
+    <string name="shortcut_quick_capture_long">Capture to Inbox</string>
 </resources>

@@ -504,7 +504,8 @@ class CoreRuntimeLiveBackendTest {
             val upgraded=JsonObject(original+mapOf("version" to JsonPrimitive(app.version+1),"tables" to JsonObject(tables+mapOf(
                 "tasks" to JsonObject(taskSpec+("columns" to JsonObject(columns+("integration_note" to jsonObjectOf("type" to "text","max_len" to 512,"nullable" to true))))),
                 "upgrade_markers" to tables.getValue("private_preferences")))))
-            bundle=JsonObject(root+mapOf("manifest" to upgraded,"manifest_sha256" to JsonPrimitive(AppSchemaManifestDigest.of(upgraded.toString())))).toString()
+            // A synthetic successor declares no production profiles: it accepts only the server's preceding version.
+            bundle=JsonObject(root-"installation_profiles"+mapOf("manifest" to upgraded,"manifest_sha256" to JsonPrimitive(AppSchemaManifestDigest.of(upgraded.toString())))).toString()
             val app2=CoreAppPackage.parse(bundle).also {assertTrue(it.runtimeEnabled)}
             val installApi=AppSchemaInstallationApi(raw,boundary){boundary}
             fun upgradeFlow()=CoreConnectionFlow(backend,app2,CatalogCoreConnectionDraft(local,origin.url,npub),CatalogInstallationStore(local),{ b->AppSchemaInstallationApi(raw,b){b} },{ _,_-> })

@@ -56,7 +56,8 @@ internal suspend fun AppModel.coreApplicationRuntime(connection:ConnectionRecord
         check(catalog.reader.state("ambulando.core.backend:"+boundary.connectionNamespace)==null) { "Fresh core requires a verified app installation for this workspace" }
         return null
     }
-    val app=AmbulandoCorePackage.bundled()
+    // The bundled profile matching this workspace's verified evidence; any other evidence is an app update.
+    val app=AmbulandoCorePackage.verified(flexibleLong(mode["manifest_version"]),mode.string("manifest_sha256")) ?: AmbulandoCorePackage.bundled()
     if(workspace.raw.string("ambulando_update_status")=="app_update_required") return studio.otherstuff.ambulando.core.workspaces.AppUpdateRequiredRuntime(
         "Update Ambulando to use this workspace. Cached work and pending changes are preserved.")
     if (!app.runtimeEnabled) return studio.otherstuff.ambulando.core.workspaces.AppUpdateRequiredRuntime(
@@ -78,15 +79,28 @@ internal suspend fun AppModel.coreApplicationRuntime(connection:ConnectionRecord
     val client=TowerClient(TowerOrigin(boundary.origin),coreSetupTransport(),identity)
     val backendBoundary=CoreBackendBoundary(boundary.origin,boundary.signerNpub)
     val backend=CoreBackendApi(client,backendBoundary,service) { if(current()==boundary)backendBoundary else null }
-    val schema=AmbulandoCorePackage.javaClass.classLoader!!.getResourceAsStream("app-schema/ambulando-core-v1.json")!!.bufferedReader().use { it.readText() }
+    val schema=app.schemaJson
     val intents=FreshCoreSqliteIntentStore(store)
     val composition=FreshCoreComposition(client,boundary,backend,schema,{current()},intents)
     val adapter=composition.journal
     val documents=composition.documents
+    val personalInboxEngine=FreshCorePersonalInboxEngine(composition.messaging.messaging,store)
     var personalBootstrapReady=false
     return studio.otherstuff.ambulando.core.workspaces.CoreApplicationRuntime(adapter,store,boundary,
         guard={check(current()==boundary){"Workspace boundary changed"}}, transport=composition.transport, connectionId=connection.id,
         documentCreate=documents::begin,
+        // The runtime kicks this through its own write-gated scheduler after validation, on every sender kick and after each
+        // successful foreground catch-up, so queued or uncertain Inbox operations recover while Inbox is offscreen.
+        pendingWrites={ store.reader.retryablePersonalInboxOutbox(boundary.workspaceId, includeFailed = false).isNotEmpty() },
+        drainWrites={
+            val binding = store.reader.personalInboxBinding(studio.otherstuff.ambulando.core.inbox.PersonalInboxKeys.of(boundary.workspaceId, boundary.appNpub, boundary.signerNpub))
+            personalInboxEngine.drainOutbox(
+                assignedCosNpub = binding?.assignedCosNpub,
+                assignedCosDisplayName = binding?.assignedCosDisplayName,
+                runtimeKind = binding?.runtimeKind,
+                includeFailed = false,
+            )
+        },
         beginUpload={context,item ->
             val input=item.payloadObject
             documents.begin(context,input.string("channel_id") ?: error("Missing upload channel"),
@@ -124,10 +138,130 @@ internal suspend fun AppModel.coreApplicationDiscovery(connection:ConnectionReco
         val installed=api.installations(workspace.workspaceId).singleOrNull { it.appNpub==app.appNpub }
         // Membership and installation compatibility are independent. Keep the canonical
         // workspace/cached partition visible while an owner reviews an app update.
-        val record=coreWorkspaceRecord(workspace,app,boundary.origin,boundary.signerNpub)
-        val ready=installed?.version==app.version && installed.sha256==app.sha256 && mode.string("manifest_sha256")==app.sha256
-        val status=if(ready) "ready" else if(installed != null && installed.version>=app.version && installed.sha256!=app.sha256) "app_update_required"
+        val resolved=installed?.let { app.resolve(AppSchemaInstallationStatus(true,it.version,it.sha256)) }
+        val profile=(resolved as? CoreAppResolution.Current)?.app
+        val record=coreWorkspaceRecord(workspace,profile ?: app,boundary.origin,boundary.signerNpub)
+        val ready=profile!=null && mode.string("manifest_sha256")==profile.sha256 && flexibleLong(mode["manifest_version"])==profile.version
+        val status=if(ready) "ready" else if(resolved is CoreAppResolution.Unsupported) "app_update_required"
             else if(workspace.ownerNpub==boundary.signerNpub) "owner_review_required" else "workspace_owner_update_required"
         WorkspaceRecord.parse(JsonObject(record.raw + ("ambulando_update_status" to JsonPrimitive(status))))
+    }
+}
+
+internal suspend fun AppModel.freshPersonalInboxEngineFor(
+    connection: ConnectionRecord,
+    workspace: WorkspaceRecord,
+    boundary: WorkspaceBoundary,
+    targetStore: LocalStore,
+): FreshCorePersonalInboxEngine? {
+    if (WorkspaceBoundary.of(connection, workspace) != boundary) return null
+    val mode = verifiedCoreMode(catalog, boundary) ?: return null
+    val service = catalog.reader.state("ambulando.core.backend:" + boundary.connectionNamespace) ?: return null
+    if (connection.towerNpub != service) return null
+    if ((identity.state() as? IdentityState.Unlocked)?.npub != boundary.signerNpub) return null
+    suspend fun current(): WorkspaceBoundary? {
+        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+        if ((identity.state() as? IdentityState.Unlocked)?.npub != boundary.signerNpub) return null
+        if (catalog.reader.connections().none { it.id == connection.id && it.origin == boundary.origin && it.signerNpub == boundary.signerNpub && it.towerNpub == service }) return null
+        if (verifiedCoreMode(catalog, boundary) != mode || catalog.reader.state("ambulando.core.backend:" + boundary.connectionNamespace) != service) return null
+        return boundary
+    }
+    val client = TowerClient(TowerOrigin(boundary.origin), coreSetupTransport(), identity)
+    val backendBoundary = CoreBackendBoundary(boundary.origin, boundary.signerNpub)
+    val backend = CoreBackendApi(client, backendBoundary, service) { if (current() == boundary) backendBoundary else null }
+    val schema = AmbulandoCorePackage.verified(flexibleLong(mode["manifest_version"]), mode.string("manifest_sha256"))?.schemaJson ?: return null
+    val intents = FreshCoreSqliteIntentStore(targetStore)
+    val messaging = FreshCoreMessagingClient(client, boundary, backend, schema, { current() }, intents)
+    return FreshCorePersonalInboxEngine(messaging, targetStore)
+}
+
+internal suspend fun AppModel.syncAndDrainPersonalInboxFor(
+    connection: ConnectionRecord,
+    workspace: WorkspaceRecord,
+    boundary: WorkspaceBoundary,
+    targetStore: LocalStore,
+    scheduler: studio.otherstuff.ambulando.core.sync.SyncScheduler,
+    background: Boolean = false,
+    includeFailed: Boolean = false,
+    onlyCaptureItemId: String? = null,
+    provisionIfMissing: Boolean = false,
+): String? {
+    if (workspace.accessRemoved) return null
+    val inboxEngine = freshPersonalInboxEngineFor(connection, workspace, boundary, targetStore) ?: return if (background) null else {
+        "Personal Inbox sync requires an upgraded generic NStack workspace; your capture remains safely stored locally."
+    }
+    // Fresh Inbox uses authoritative generic `inbox_bindings` (never old typed `/v4/` CoS files or hardcoded agents).
+    val existingBinding = targetStore.reader.personalInboxBinding(studio.otherstuff.ambulando.core.inbox.PersonalInboxKeys.of(boundary.workspaceId, boundary.appNpub, boundary.signerNpub))
+    if (background) {
+        val hasPending = targetStore.reader.retryablePersonalInboxOutbox(
+            workspace.id,
+            includeFailed = includeFailed,
+            captureItemId = onlyCaptureItemId,
+        ).isNotEmpty()
+        if (existingBinding == null && !hasPending && !provisionIfMissing) return null
+    }
+
+    val priority = if (background) studio.otherstuff.ambulando.core.sync.SyncPriority.BACKGROUND
+        else studio.otherstuff.ambulando.core.sync.SyncPriority.VISIBLE
+    return scheduler.perform("personal-inbox:sync:${boundary.id}", priority) {
+        val drain = try {
+            inboxEngine.drainOutbox(
+                assignedCosNpub = existingBinding?.assignedCosNpub,
+                assignedCosDisplayName = existingBinding?.assignedCosDisplayName,
+                runtimeKind = existingBinding?.runtimeKind,
+                includeFailed = includeFailed,
+                onlyCaptureItemId = onlyCaptureItemId,
+            )
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            FreshCorePersonalInboxEngine.DrainResult(
+                flushedCount = 0,
+                remainingCount = 1,
+                lastError = e.message ?: "Could not send queued Inbox update; saved locally for retry.",
+            )
+        }
+        val syncError = try {
+            inboxEngine.syncInbox(
+                assignedCosNpub = existingBinding?.assignedCosNpub,
+                assignedCosDisplayName = existingBinding?.assignedCosDisplayName,
+                runtimeKind = existingBinding?.runtimeKind,
+                provisionIfMissing = provisionIfMissing,
+                reconcileUnassigned = false,
+            )
+            null
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            e.message ?: "Could not refresh Inbox from server; cached captures preserved."
+        }
+        drain.lastError ?: syncError
+    }
+}
+
+/**
+ * Explicitly assigns, reassigns, or unassigns the viewer's Personal Inbox Chief of Staff and runtime kind
+ * using ONLY generic NStack workspace authority (`inbox_bindings` + atomic channel grant transition).
+ */
+internal suspend fun AppModel.assignPersonalInboxChiefOfStaffFor(
+    connection: ConnectionRecord,
+    workspace: WorkspaceRecord,
+    boundary: WorkspaceBoundary,
+    targetStore: LocalStore,
+    scheduler: studio.otherstuff.ambulando.core.sync.SyncScheduler,
+    agentNpub: String?,
+    displayName: String?,
+    runtimeKind: String? = null,
+): studio.otherstuff.ambulando.core.inbox.PersonalInboxBinding {
+    val inboxEngine = freshPersonalInboxEngineFor(connection, workspace, boundary, targetStore)
+        ?: error("Fresh generic workspace required")
+    val normalizedRuntime = runtimeKind?.trim()?.lowercase()?.takeIf { it == "autopilot" || it == "cloud" }
+    return scheduler.perform("personal-inbox:assign:${boundary.id}", studio.otherstuff.ambulando.core.sync.SyncPriority.VISIBLE) {
+        inboxEngine.ensureProvisioned(
+            assignedCosNpub = agentNpub,
+            assignedCosDisplayName = displayName,
+            runtimeKind = if (agentNpub != null) normalizedRuntime else null,
+            reconcileUnassigned = agentNpub == null,
+        )
     }
 }

@@ -1,3 +1,12 @@
+## 0.9.118 (146)
+
+- Inbox, between Home and Goals: capture a thought from the + button into your own private Inbox in the workspace. It is saved on the device first and sent when connected; the capture box closes only once the thought is stored.
+- Your Chief of Staff prepares numbered next steps for each capture, oldest first; Option 1 is the recommendation and every prepared instruction, destination and mention can be inspected. Tapping an option signs and sends it at once; the chat button starts a conversation in your Chief of Staff DM and opens it. Processed captures keep the original, the choice and a link to where it went.
+- Connect an Autopilot Chief of Staff to your Inbox through the existing agent setup; the Inbox shows "setup required" until that agent is verified for your Inbox. Retry prepares a failed capture again without changing the original.
+- Inbox records stay private to you and your Chief of Staff and only appear as the Inbox destination, not as an ordinary scope or channel.
+- Workspaces set up with the released Ambulando data model upgrade in place after the owner reviews it; existing data and pending work are kept.
+- An ordinary cold start opens Home.
+
 ## 0.9.116 (144)
 
 - Add a workspace from one field: connection codes are checked as soon as they are pasted, scanned or imported and shown as one card with the server, the route the code prefers and a short server identity, followed by a single Continue. Addresses also need only Continue.

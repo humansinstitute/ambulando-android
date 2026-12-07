@@ -2,6 +2,7 @@ package studio.otherstuff.ambulando.core.workspaces
 
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import studio.otherstuff.ambulando.core.appdata.FreshCoreTransport
 import studio.otherstuff.ambulando.core.store.*
 import studio.otherstuff.ambulando.core.surfaces.PinRecord
@@ -22,8 +23,16 @@ class CoreApplicationRuntime(
     private val project: suspend (studio.otherstuff.ambulando.core.appdata.FreshCoreSyncPage, String, kotlinx.serialization.json.JsonObject) -> kotlinx.serialization.json.JsonObject = { _, _, row -> row },
     private val beginUpload: (suspend (studio.otherstuff.ambulando.core.appdata.FreshCoreDocumentContext, WriteItem) -> Unit)? = null,
     private val documentCreate: studio.otherstuff.ambulando.core.appdata.FreshCoreDocumentBegin? = null,
+    private val pendingWrites: (suspend () -> Boolean)? = null,
+    private val drainWrites: (suspend () -> Unit)? = null,
     private val validate: suspend () -> Unit,
 ) : WorkspaceApplicationRuntime {
+    override suspend fun hasPendingWrites(): Boolean = pendingWrites?.invoke() == true
+    /** App-owned queues send outside the catch-up lock, through the owning runtime's write-gated scheduler. */
+    override suspend fun drainPendingWrites() {
+        val drain = drainWrites ?: return
+        withContext(StoreWriteFence(guard)) { guard(); drain(); guard() }
+    }
     override suspend fun beginDocument(context: studio.otherstuff.ambulando.core.appdata.FreshCoreDocumentContext, channelId: String, name: String, contentType: String, metadata: kotlinx.serialization.json.JsonObject) {
         guard();check(context.boundary == boundary)
         checkNotNull(documentCreate) { "Document allocation is unavailable" }.invoke(context,channelId,name,contentType,metadata)
@@ -103,6 +112,7 @@ class CoreApplicationRuntime(
                         "context_components" -> store.writer.removeContextComponent(w,id)
                         "context_references" -> store.writer.removeCoreContextReference(w,id)
                         "personal_pins" -> connectionId?.let { store.writer.upsertPins(it,w,listOf(PinRecord.parse(kotlinx.serialization.json.JsonObject(row+("pinned" to kotlinx.serialization.json.JsonPrimitive(false))))),complete=false) }
+                        in PERSONAL_INBOX_CORE_TABLES -> store.writer.upsertPersonalInboxRow(w, entry.table, row)
                     }
                     continue
                 }
@@ -142,6 +152,7 @@ class CoreApplicationRuntime(
                     }
                     "personal_pins" -> connectionId?.let { store.writer.upsertPins(it, w, listOf(PinRecord.parse(row)), complete = false) }
                     "personal_wapps" -> connectionId?.let { store.writer.replacePersonalWapps(it,w,listOf(PersonalWappRecord.parse(row)),complete=false) }
+                    in PERSONAL_INBOX_CORE_TABLES -> store.writer.upsertPersonalInboxRow(w, entry.table, row)
                     // Remaining app-owned metadata is retained above, including owner-private
                     // rows and immutable version/asset descriptors. No eager byte hydration.
                 }

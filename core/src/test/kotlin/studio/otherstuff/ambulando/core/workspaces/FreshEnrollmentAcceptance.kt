@@ -13,7 +13,8 @@ import java.util.UUID
 
 /** Native enrollment against actual NStack; only the separately tested owner
  * host route is simulated. No subprocess, model or real watcher is started. */
-internal suspend fun checkNativeEnrollment(raw:TowerClient,boundary:WorkspaceBoundary,backend:CoreBackendApi,schema:String,channel:String,bot:String,service:String,directory:File) {
+internal suspend fun checkNativeEnrollment(raw:TowerClient,boundary:WorkspaceBoundary,backend:CoreBackendApi,schema:String,channel:String,bot:String,service:String,directory:File,
+    sourceWrite:Boolean=false,workspaceOwnerNpub:String=boundary.signerNpub):FreshCoreAgentEnrollment.Review {
     val hostOrigin=TowerOrigin("https://enrollment-fixture.invalid")
     val installation="autopilot_"+Sha256Hex.of(NostrKeys.publicKeyHex(service)!!).take(32)
     var approved:JsonObject?=null;var approvalBytes:String?=null;var approvals=0;var coreWrites=0;val coreBodies=mutableListOf<String>()
@@ -30,7 +31,7 @@ internal suspend fun checkNativeEnrollment(raw:TowerClient,boundary:WorkspaceBou
             path.endsWith("/enrollment/plan")-> {
                 val configuration=input!!.obj("configuration")!!
                 val binding=JsonObject(configuration.obj("binding")!!+("connectionId" to JsonPrimitive(UUID.randomUUID().toString())))
-                val plan=jsonObjectOf("contract" to "ambulando-consumer-enrollment-v1","ownerNpub" to boundary.signerNpub,"workspaceOwnerNpub" to boundary.signerNpub,
+                val plan=jsonObjectOf("contract" to "ambulando-consumer-enrollment-v1","ownerNpub" to boundary.signerNpub,"workspaceOwnerNpub" to workspaceOwnerNpub,
                     "configuration" to JsonObject(configuration+("binding" to binding)),"transport" to input["transport"],"expiresAt" to Instant.now().plusSeconds(600).toString())
                 val canonical=plan.toString()
                 jsonObjectOf("plan" to plan,"planCanonicalJson" to canonical,"planSha256" to Sha256Hex.of(canonical),"changes" to jsonObjectOf("schemaInstallation" to false,"recipientInboxGrant" to false,"enabled" to true,
@@ -53,6 +54,7 @@ internal suspend fun checkNativeEnrollment(raw:TowerClient,boundary:WorkspaceBou
     val storeDir=File(directory,"enrollment-intents")
     var writesAfterUnknown=0
     var snapshot:List<JsonObject> = emptyList()
+    var approvedReview:FreshCoreAgentEnrollment.Review?=null
     suspend fun state(review:FreshCoreAgentEnrollment.Review,store:LocalStore):List<JsonObject> {
         val engine=FreshCorePersonalEngine(raw,boundary,backend,schema,{boundary},FreshCoreSqliteIntentStore(store))
         return listOf(engine.read("autopilot_connections",review.value.string("connection_id")!!),engine.read("workspace_agents",review.value.string("roster_id")!!),
@@ -61,7 +63,7 @@ internal suspend fun checkNativeEnrollment(raw:TowerClient,boundary:WorkspaceBou
     LocalStore(storeDir).use {store->
         val controller=FreshCoreAgentEnrollment(client,boundary,backend,schema,{boundary},FreshCoreSqliteIntentStore(store))
         val host=controller.host(hostOrigin);val profile=host.targets().profiles.single()
-        val before=coreWrites;val review=controller.review(host,channel,profile,false)
+        val before=coreWrites;val review=controller.review(host,channel,profile,sourceWrite)
         assertEquals("Review never grants authority",before,coreWrites)
         try {controller.approve(review);fail("Unknown approval must remain pending")} catch(_:IOException) {}
         assertNotNull(controller.pending());writesAfterUnknown=coreWrites
@@ -70,6 +72,7 @@ internal suspend fun checkNativeEnrollment(raw:TowerClient,boundary:WorkspaceBou
     LocalStore(storeDir).use {store->
         val controller=FreshCoreAgentEnrollment(client,boundary,backend,schema,{boundary},FreshCoreSqliteIntentStore(store))
         val review=controller.pending()!!
+        approvedReview=review
         val result=controller.approve(review)
         assertTrue(result.configured);assertFalse("Replay must not reenable another device's disabled watcher",result.serviceEnabled)
         assertEquals("One exact idempotent core replay",writesAfterUnknown+1,coreWrites)
@@ -79,4 +82,5 @@ internal suspend fun checkNativeEnrollment(raw:TowerClient,boundary:WorkspaceBou
     }
     assertEquals(2,approvals)
     println("NATIVE_ENROLLMENT=actual NStack owner binding/grants; nonmutating review; unknown host approval; exact SQLite reopen retry; disabled current status retained; host route simulated, no actual execution claim")
+    return approvedReview!!
 }

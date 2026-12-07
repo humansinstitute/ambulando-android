@@ -20,4 +20,19 @@ object FreshCoreCanonicalIds {
     }
     internal fun lineage(workspace: String, app: String, key: String): String =
         UUID.nameUUIDFromBytes("ambulando.text-lineage.v1|$workspace|$app|$key".toByteArray(Charsets.UTF_8)).toString()
+    fun personalInboxScope(workspace: String, app: String): String {
+        FreshCoreMessagingProtocol.uuid(workspace)
+        require(NostrKeys.isValidNpub(app))
+        return UUID.nameUUIDFromBytes("ambulando.personal-inbox-scope.v1|$workspace|$app".toByteArray(Charsets.UTF_8)).toString()
+    }
+    fun personalInboxChannel(workspace: String, app: String, ownerNpub: String): String {
+        FreshCoreMessagingProtocol.uuid(workspace)
+        require(NostrKeys.isValidNpub(app) && NostrKeys.isValidNpub(ownerNpub))
+        return UUID.nameUUIDFromBytes("ambulando.personal-inbox-channel.v1|$workspace|$app|$ownerNpub".toByteArray(Charsets.UTF_8)).toString()
+    }
+    fun personalInboxBinding(workspace: String, app: String, ownerNpub: String): String {
+        FreshCoreMessagingProtocol.uuid(workspace)
+        require(NostrKeys.isValidNpub(app) && NostrKeys.isValidNpub(ownerNpub))
+        return UUID.nameUUIDFromBytes("ambulando.personal-inbox-binding.v1|$workspace|$app|$ownerNpub".toByteArray(Charsets.UTF_8)).toString()
+    }
 }

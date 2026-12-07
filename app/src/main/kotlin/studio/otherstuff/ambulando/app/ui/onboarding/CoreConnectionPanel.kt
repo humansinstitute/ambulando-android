@@ -193,9 +193,9 @@ internal fun CoreConnectionPanelContent(state: CoreConnectionUiState, app: CoreA
         }
         TextButton(onClick = { details = !details }, modifier = Modifier.testTag("core.details")) { Text(if (details) "Hide technical details" else "Technical details") }
         if (details) {
-            Text("Signed-in identity: ${state.boundary.signerNpub}\nServer identity: ${state.serviceNpub}\nApplication identity: ${app.appNpub}\nApp data version: ${app.version}\nDigest: ${app.sha256}")
+            Text("Signed-in identity: ${state.boundary.signerNpub}\nServer identity: ${state.serviceNpub}\nApplication identity: ${app.appNpub}\nApp data version: ${(state.target ?: app).version}\nDigest: ${(state.target ?: app).sha256}")
             selected?.let { Text("Workspace identity: ${it.workspaceId}\nWorkspace owner: ${it.ownerNpub}") }
-            state.review?.let { Text("Approval digest: ${it.approvalSha256}") }
+            state.review?.let { Text("Installed now: version ${it.expectedVersion}, digest ${it.expectedSha256 ?: "none"}\nApproval digest: ${it.approvalSha256}") }
             state.issueCode?.let { Text("Last error code: $it") }
         }
     }

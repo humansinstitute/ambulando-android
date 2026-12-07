@@ -12,6 +12,7 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         currentModel?.pushTap(intent)
+        currentModel?.quickCaptureIntent(intent)
     }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -19,6 +20,7 @@ class MainActivity : ComponentActivity() {
         val model = (application as AmbulandoApplication).model(environment)
         currentModel = model
         model.pushTap(intent)
+        model.quickCaptureIntent(intent)
         model.restoreNavigation = environment.restoresNavigation(intent)
         lifecycle.addObserver(object : androidx.lifecycle.DefaultLifecycleObserver {
             override fun onStart(owner: androidx.lifecycle.LifecycleOwner) { model.foreground(true) }

@@ -11,8 +11,9 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 
 /**
- * The open section and each section's stack of records, as saved per connection and workspace so a restart (or Android
- * ending the process) returns to the screens the person was on. Only routes of the same workspace are restored.
+ * The open section and each section's stack of records, as saved per connection and workspace for
+ * in-session workspace switches and Activity recreation. Ordinary cold startup deliberately skips these
+ * stacks for the first workspace and opens Home. Only routes of the same workspace are restored.
  */
 object RouteState {
     data class Snapshot(val section: String?, val stacks: Map<String, List<WorkRoute>>)
@@ -35,6 +36,7 @@ object RouteState {
         when (route) {
             is WorkRoute.WorkspaceReport -> { put("t", "workspace-report") }
             is WorkRoute.DailyMetrics -> { put("t", "daily-tracker") }
+            is WorkRoute.PersonalInbox -> { put("t", "personal-inbox") }
             is WorkRoute.Reminders -> { put("t", "reminders") }
             is WorkRoute.Loops -> { put("t", "loops") }
             is WorkRoute.Goals -> { put("t", "goals") }
@@ -60,6 +62,7 @@ object RouteState {
         return when (s("t")) {
             "workspace-report" -> WorkRoute.WorkspaceReport(w)
             "daily-tracker" -> WorkRoute.DailyMetrics(w)
+            "personal-inbox" -> WorkRoute.PersonalInbox(w)
             "reminders" -> WorkRoute.Reminders(w)
             "loops" -> WorkRoute.Loops(w)
             "goals" -> WorkRoute.Goals(w)

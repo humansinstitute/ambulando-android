@@ -136,6 +136,209 @@ for (const [name, column] of Object.entries({runtime_installation_id: optional(t
 // Native Reminders remain ordinary private-channel tasks. Their source-message
 // references are typed columns on tasks; there is no invented reminders table.
 
+// Personal Inbox & Chief of Staff capture preparation protocol v1.
+// Stored inside each member's private Inbox channel (user holds manage; assigned CoS
+// holds read+write only). User-owned disposition/selection/handoff tables enforce
+// ambulando.manage on all mutations; producer tables enforce own-write / immutable IH
+// and creator-bound foreign keys so contributors cannot forge human selections or
+// mutate another actor's proposals.
+const inboxUserManaged = {
+  mode: 'container',
+  read: 'ambulando.read',
+  insert: 'ambulando.manage',
+  update_own: 'ambulando.manage',
+  update_any: 'ambulando.manage',
+  delete_own: 'ambulando.manage',
+  delete_any: 'ambulando.manage',
+};
+const inboxUserImmutable = {
+  mode: 'container',
+  read: 'ambulando.read',
+  insert: 'ambulando.manage',
+};
+const inboxProducerOwn = {
+  mode: 'container',
+  read: 'ambulando.read',
+  insert: 'ambulando.write',
+  update_own: 'ambulando.write',
+  delete_own: 'ambulando.write',
+};
+const inboxProducerImmutable = {
+  mode: 'container',
+  read: 'ambulando.read',
+  insert: 'ambulando.write',
+};
+const sameCreatorFk = (column, target) => ({ columns: [column], table: target, references: ['id'], on_delete: 'restrict', same_creator: true });
+
+table('inbox_bindings', {
+  owner_actor_id: uuid({ immutable: true }),
+  owner_npub: text(128, { immutable: true }),
+  inbox_scope_id: pointer(),
+  assigned_cos_actor_id: pointer(),
+  assigned_cos_npub: optional(text(128)),
+  assigned_cos_display_name: optional(text(256)),
+  assignment_revision: bigint({ default: '0', monotonic: 'increase' }),
+  runtime_kind: optional(state(['autopilot', 'cloud'])),
+  runtime_installation_id: optional(text(128)),
+  runtime_endpoint_url: optional(text(2048)),
+  contract_version: integer({ default: 1 }),
+  skill_version: text(64, { default: 'processing-inbox.v1' }),
+  provisioning_state: state(['active', 'awaiting_scope', 'unassigned']),
+}, {
+  family: 'personal_inbox_binding',
+  history: true,
+  indexes: [['container_id'], ['owner_actor_id'], ['assigned_cos_actor_id']],
+  unique: [['owner_actor_id']],
+});
+tables.inbox_bindings.policy = { ...inboxUserManaged };
+
+table('capture_items', {
+  source_message_id: uuid({ immutable: true }),
+  source_thread_id: uuid({ immutable: true }),
+  source_row_version: bigint({ default: '1', monotonic: 'increase' }),
+  captured_at: timestamp({ immutable: true }),
+  processing_generation: bigint({ default: '1', monotonic: 'increase' }),
+  disposition: state(['active', 'processed', 'archived']),
+  active_proposal_id: pointer(),
+  active_selection_id: pointer(),
+  active_handoff_id: pointer(),
+  processed_at: optional(timestamp()),
+}, {
+  family: 'personal_inbox_capture',
+  history: true,
+  indexes: [['container_id', 'disposition', 'captured_at'], ['source_message_id'], ['source_thread_id']],
+  unique: [['source_message_id']],
+  foreign_keys: [sameCreatorFk('source_message_id', 'messages'), sameCreatorFk('source_thread_id', 'threads')],
+});
+tables.capture_items.policy = { ...inboxUserManaged };
+
+table('capture_preparations', {
+  capture_item_id: uuid({ immutable: true }),
+  processing_generation: bigint({ immutable: true }),
+  source_row_version: bigint(),
+  assignment_revision: bigint({ immutable: true }),
+  assigned_producer_actor_id: uuid({ immutable: true }),
+  assigned_producer_npub: text(128, { immutable: true }),
+  runtime_kind: state(['autopilot', 'cloud']),
+  status: state(['claimed', 'preparing', 'ready', 'failed', 'expired', 'superseded']),
+  attempt_operation_id: text(128),
+  lease_expires_at: timestamp(),
+  proposal_id: pointer(),
+  error_code: optional(text(128)),
+  error_message: optional(text(1024)),
+  coverage_json: text(8192, { default: '{}' }),
+}, {
+  family: 'personal_inbox_preparation',
+  history: true,
+  indexes: [['capture_item_id', 'processing_generation'], ['status']],
+  unique: [['capture_item_id', 'processing_generation', 'assignment_revision', 'assigned_producer_actor_id']],
+  foreign_keys: [fk('capture_item_id', 'capture_items')],
+});
+tables.capture_preparations.policy = { ...inboxProducerOwn };
+
+table('capture_proposals', {
+  capture_item_id: uuid({ immutable: true }),
+  processing_generation: bigint({ immutable: true }),
+  source_message_id: uuid({ immutable: true }),
+  source_row_version: bigint({ immutable: true }),
+  assignment_revision: bigint({ immutable: true }),
+  preparing_actor_npub: text(128, { immutable: true }),
+  contract_version: integer({ immutable: true }),
+  skill_version: text(64, { immutable: true }),
+  interpretation: text(2048, { immutable: true }),
+  commentary_message_id: pointer(),
+  topics_evidence_json: text(8192, { default: '[]', immutable: true }),
+  coverage_gaps_json: text(4096, { default: '[]', immutable: true }),
+  content_sha256: text(64, { immutable: true }),
+}, {
+  family: 'personal_inbox_proposal',
+  immutable: true,
+  indexes: [['capture_item_id', 'processing_generation'], ['source_message_id']],
+  foreign_keys: [fk('capture_item_id', 'capture_items'), fk('source_message_id', 'messages')],
+});
+tables.capture_proposals.policy = { ...inboxProducerImmutable };
+
+table('proposal_options', {
+  proposal_id: uuid({ immutable: true }),
+  option_key: text(64, { immutable: true }),
+  presentation_order: integer({ immutable: true }),
+  is_recommendation: bool({ default: false, immutable: true }),
+  is_chat_handoff: bool({ default: false, immutable: true }),
+  label: text(256, { immutable: true }),
+  rationale: optional(text(1024, { immutable: true })),
+  action_kind: text(64, { immutable: true }),
+  payload_version: integer({ default: 1, immutable: true }),
+  destination_scope_id: pointer(),
+  destination_channel_id: pointer(),
+  destination_thread_id: pointer(),
+  destination_label: text(256, { immutable: true }),
+  prepared_body: text(16000, { immutable: true }),
+  prepared_mentions_json: text(8192, { default: '[]', immutable: true }),
+  action_payload_json: text(16384, { default: '{}', immutable: true }),
+  referenced_sources_json: text(8192, { default: '[]', immutable: true }),
+  preconditions_json: text(4096, { default: '{}', immutable: true }),
+}, {
+  family: 'personal_inbox_option',
+  immutable: true,
+  indexes: [['proposal_id']],
+  unique: [['proposal_id', 'option_key'], ['proposal_id', 'presentation_order']],
+  foreign_keys: [sameCreatorFk('proposal_id', 'capture_proposals')],
+});
+tables.proposal_options.policy = { ...inboxProducerImmutable };
+
+table('capture_selections', {
+  capture_item_id: uuid({ immutable: true }),
+  processing_generation: bigint({ immutable: true }),
+  proposal_id: pointer(),
+  proposal_content_sha256: optional(text(64, { immutable: true })),
+  option_id: pointer(),
+  option_key: text(64, { immutable: true }),
+  selection_kind: state(['proposal_option', 'chat_handoff', 'archive']),
+  operation_id: text(128, { immutable: true }),
+  destination_channel_id: pointer(),
+  destination_thread_id: pointer(),
+  destination_message_id: pointer(),
+  selected_outgoing_body: optional(text(16000, { immutable: true })),
+  selected_mentions_json: text(8192, { default: '[]', immutable: true }),
+  signed_instruction_event_json: optional(text(32768, { immutable: true })),
+  outgoing_body_sha256: optional(text(64, { immutable: true })),
+  signed_event_id: optional(text(64, { immutable: true })),
+  selected_at: timestamp({ immutable: true }),
+}, {
+  family: 'personal_inbox_selection',
+  immutable: true,
+  indexes: [['capture_item_id'], ['proposal_id']],
+  unique: [['capture_item_id', 'processing_generation'], ['operation_id']],
+  foreign_keys: [sameCreatorFk('capture_item_id', 'capture_items'), fk('proposal_id', 'capture_proposals'), fk('option_id', 'proposal_options')],
+});
+tables.capture_selections.policy = { ...inboxUserImmutable };
+
+table('capture_handoffs', {
+  capture_item_id: uuid({ immutable: true }),
+  selection_id: uuid({ immutable: true }),
+  operation_id: text(128, { immutable: true }),
+  action_kind: text(64, { immutable: true }),
+  status: state(['pending', 'uncertain', 'confirmed', 'failed']),
+  destination_scope_id: pointer(),
+  destination_channel_id: pointer(),
+  destination_thread_id: pointer(),
+  destination_message_id: pointer(),
+  destination_record_type: optional(text(64)),
+  destination_record_id: pointer(),
+  destination_label: text(256),
+  signed_event_id: optional(text(64)),
+  error_code: optional(text(128)),
+  error_message: optional(text(1024)),
+  completed_at: optional(timestamp()),
+}, {
+  family: 'personal_inbox_handoff',
+  history: true,
+  indexes: [['capture_item_id'], ['status']],
+  unique: [['selection_id'], ['operation_id']],
+  foreign_keys: [sameCreatorFk('capture_item_id', 'capture_items'), sameCreatorFk('selection_id', 'capture_selections')],
+});
+tables.capture_handoffs.policy = { ...inboxUserManaged };
+
 // Committed commentary has its own contiguous sequence domain. Lifecycle updates
 // never stand in for a commentary cursor or reserve an uncommitted sequence.
 tables.agent_activities.columns.commentary_head_seq = bigint({ default: '0', monotonic: 'increase' });
@@ -198,6 +401,28 @@ tables.docs.edit_session_required = true;
 tables.agent_activities.columns.visibility.enum = ['user_visible'];
 
 const manifest = { version: 1, app_slug: 'ambulando', verbs: { 'ambulando.read': 'resource.read', 'ambulando.write': 'resource.write', 'ambulando.manage': 'resource.manage' }, tables };
+
+// Installation profiles. NStack never reuses an installed version, so the same
+// reviewed content is offered at the next version above each frozen released
+// base. Fresh workspaces install version 1. Clients accept only these exact
+// version/digest pairs; any other installed state fails closed.
+const releasedBases = await Promise.all(['ambulando-core-v1-60-tables.json'].map(async name => {
+  const frozen = JSON.parse(await readFile(resolve(root, 'tools/app-schema-baselines', name), 'utf8'));
+  if (digest(frozen.manifest) !== frozen.manifest_sha256) throw new Error(`Released base ${name} digest differs`);
+  if (frozen.manifest.app_slug !== manifest.app_slug || digest(frozen.manifest.verbs) !== digest(manifest.verbs)) throw new Error(`Released base ${name} is not an ancestor`);
+  // Upgrades currently only add tables; a released table never changes shape.
+  for (const [table, definition] of Object.entries(frozen.manifest.tables)) if (!tables[table] || digest(definition) !== digest(tables[table])) throw new Error(`Released table ${table} changed`);
+  return frozen.manifest;
+}));
+const profileAt = version => ({ ...manifest, version });
+const profiles = new Map([[1, { manifest_version: 1, manifest_sha256: digest(profileAt(1)), install_from: [{ manifest_version: 0, manifest_sha256: null }] }]]);
+for (const base of releasedBases) {
+  const version = base.version + 1;
+  const profile = profiles.get(version) ?? { manifest_version: version, manifest_sha256: digest(profileAt(version)), install_from: [] };
+  profile.install_from.push({ manifest_version: base.version, manifest_sha256: digest(base) });
+  profiles.set(version, profile);
+}
+const installationProfiles = [...profiles.values()].sort((a, b) => a.manifest_version - b.manifest_version);
 const sourcePaths = [
   'core/src/main/kotlin/studio/otherstuff/ambulando/core/transport/Records.kt',
   'core/src/main/kotlin/studio/otherstuff/ambulando/core/transport/WorkRecords.kt',
@@ -211,6 +436,7 @@ const sourcePaths = [
 ];
 const artifact = {
   contract: 'org.ambulando.schema.v1', deployment_mode: 'fresh_app', app_slug: 'ambulando', app_npub: 'npub1hd37reqgfcnz3pvzj4grknd2nkzc94p9ercmunrxx22razr2rfxsw6dns5', manifest_sha256: digest(manifest), manifest,
+  installation_profiles: installationProfiles,
   required_capabilities: ['workspaces.core.v1','app-data.v5','app-installation.v1','app-resources.v1','app-edit-sessions.v1','app-owner-storage.v1','app-object-publication.v1','app-member-resource-create.v1','app-resource-manage-policy.v1','app-creator-bound-references.v1'],
   required_contracts: ['workspace-authority.v1','app-installation.v1','app-resources.v1','app-resource-hierarchy.v1','app-row-history.v1','app-resource-storage.v1','app-signed-envelopes.v1','app-edit-sessions.v1','app-owner-storage.v1','app-object-publication.v1','app-member-resource-create.v1','app-resource-manage-policy.v1','app-creator-bound-references.v1'].map(id => ({ id, version: 1 })),
   readiness: { status: 'native_candidate', client_routing_enabled: true, existing_installations: 'unchanged', inherited_legacy_grants: false },
@@ -234,9 +460,14 @@ if (modulePath) {
   const validator = await import(pathToFileURL(resolve(modulePath)).href);
   validator.validateManifest(manifest);
   if (validator.digest(manifest) !== artifact.manifest_sha256) throw new Error('Backend and app schema digests differ');
+  for (const base of releasedBases) {
+    const next = profileAt(base.version + 1);
+    validator.validateManifest(next); validator.additive(base, next);
+    if (validator.digest(base) !== digest(base) || validator.digest(next) !== digest(next)) throw new Error('Backend and app profile digests differ');
+  }
 }
 const bytes = JSON.stringify(artifact, null, 2) + '\n';
 if (process.argv.includes('--check')) {
   if (await readFile(destination, 'utf8') !== bytes) throw new Error('Fresh schema artifact differs; regenerate tools/build-core-app-schema.mjs');
 } else await writeFile(destination, bytes);
-console.log(JSON.stringify({ contract: artifact.contract, deployment_mode: artifact.deployment_mode, table_count: Object.keys(tables).length, manifest_sha256: artifact.manifest_sha256, ready_for_client_activation: artifact.readiness.client_routing_enabled }));
+console.log(JSON.stringify({ contract: artifact.contract, deployment_mode: artifact.deployment_mode, table_count: Object.keys(tables).length, manifest_sha256: artifact.manifest_sha256, installation_profiles: installationProfiles, ready_for_client_activation: artifact.readiness.client_routing_enabled }));

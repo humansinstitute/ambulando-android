@@ -61,8 +61,8 @@ import studio.otherstuff.ambulando.core.store.LocalStore
  */
 enum class DeckCard(val key: String, val title: String) {
     HELLO("hello", "Hello and Links"),
-    INBOX("inbox", "Inbox"),
-    ACTIVITY("activity", "Activity"),
+    INBOX("inbox", "Activity"),
+    ACTIVITY("activity", "All activity"),
     PINNED("pinned", "Pinned items"),
     CANVAS("canvas", "Canvas"),
     FEED("feed", "Feed"),

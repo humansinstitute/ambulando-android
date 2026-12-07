@@ -120,7 +120,7 @@ import studio.otherstuff.ambulando.core.store.LocalStore
         val states = snapshot.items.filter { it.isUnread && it.kind in of && it.kind in kinds && attention.includes(it.kind.name.lowercase()) && (search.isBlank() || it.searchText.contains(search.trim().lowercase())) }.mapNotNull { snapshot.viewState(it) }
         if (states.isNotEmpty()) intents.markRead(states)
     }
-    val cardName = if (history) "Activity" else "Inbox"
+    val cardName = if (history) "All activity" else if (channel != null) "Channel activity" else "Activity"
     DeckCardFrame(channel?.let { "$cardName: #${navigation.label(it)}" } ?: cardName, if (history) "activity" else "inbox", actions = {
         channel?.let { PinButton(studio.otherstuff.ambulando.core.surfaces.PinRecord.ResourceType.CHANNEL, it.id, "#" + navigation.label(it), pins, onSetPinned = { on -> intents.setPinned(on, studio.otherstuff.ambulando.core.surfaces.PinRecord.ResourceType.CHANNEL, it.id) }) }
         studio.otherstuff.ambulando.app.ui.theme.IconButton(onClick = intents::openGoals, modifier = Modifier.testTag(deckTag("goals"))) {

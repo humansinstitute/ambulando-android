@@ -24,8 +24,55 @@ object AmbulandoCorePackage {
     const val APP_NPUB = "npub1hd37reqgfcnz3pvzj4grknd2nkzc94p9ercmunrxx22razr2rfxsw6dns5"
     fun bundled(): CoreAppPackage = javaClass.classLoader!!.getResourceAsStream("app-schema/ambulando-core-v1.json")
         ?.bufferedReader()?.use { CoreAppPackage.parse(it.readText()) } ?: error("Ambulando schema is missing from this app")
+    /** The bundled profile matching locally verified installation evidence, or null for any other pair. */
+    fun verified(version: Long?, sha256: String?): CoreAppPackage? =
+        if (version == null || sha256 == null) null else bundled().profile(version, sha256)
 }
-data class CoreAppPackage(val appNpub: String, val version: Long, val manifest: String, val sha256: String, val required: Map<String, Long>, val runtimeEnabled: Boolean = false) {
+
+/** An exact installed manifest the package accepts, and the installed states it may be approved over.
+ * Null [installFrom] (a package without declared profiles) accepts whatever preceding version the server reports. */
+data class CoreAppProfile(val version: Long, val sha256: String, val installFrom: List<CoreAppInstallBase>?) {
+    fun accepts(base: CoreAppInstallBase) = installFrom?.contains(base) ?: (base.version == version - 1)
+}
+data class CoreAppInstallBase(val version: Long, val sha256: String?)
+
+/** How this package relates to a workspace's exact installed manifest. */
+sealed interface CoreAppResolution {
+    /** Already installed: use this exact profile for reads, writes and evidence. */
+    data class Current(val app: CoreAppPackage) : CoreAppResolution
+    /** The owner may review and approve this exact profile over the observed base. */
+    data class Install(val app: CoreAppPackage, val base: CoreAppInstallBase) : CoreAppResolution
+    /** A newer or unrecognized schema. Never downgraded or upgraded from here. */
+    data class Unsupported(val newer: Boolean) : CoreAppResolution
+}
+
+/**
+ * A package instance is one installation profile: [version], [manifest], [sha256] and [schemaJson] describe the same
+ * exact manifest. [profile] derives another declared profile of the same reviewed content; NStack never reuses a version.
+ */
+data class CoreAppPackage(
+    val appNpub: String, val version: Long, val manifest: String, val sha256: String, val required: Map<String, Long>, val runtimeEnabled: Boolean = false,
+    val schemaJson: String = "", val profiles: List<CoreAppProfile> = listOf(CoreAppProfile(version, sha256, null)),
+) {
+    fun profile(version: Long, sha256: String): CoreAppPackage? {
+        if (profiles.none { it.version == version && it.sha256 == sha256 }) return null
+        if (version == this.version) return takeIf { it.sha256 == sha256 }
+        val selected = JsonObject(TowerJson.parseToJsonElement(manifest).jsonObject + ("version" to JsonPrimitive(version)))
+        val canonical = AppSchemaManifestDigest.canonical(selected.toString())
+        if (AppSchemaManifestDigest.of(canonical) != sha256) return null
+        val root = TowerJson.parseToJsonElement(schemaJson).jsonObject
+        val source = JsonObject(root + mapOf("manifest" to TowerJson.parseToJsonElement(canonical), "manifest_sha256" to JsonPrimitive(sha256))).toString()
+        return copy(version = version, manifest = canonical, sha256 = sha256, schemaJson = source)
+    }
+    fun resolve(status: AppSchemaInstallationStatus): CoreAppResolution {
+        val installedSha = if (status.installed) status.sha256 else null
+        if (status.installed) profile(status.version, status.sha256 ?: "")?.let { return CoreAppResolution.Current(it) }
+        val base = CoreAppInstallBase(if (status.installed) status.version else 0L, installedSha)
+        profiles.firstOrNull { it.accepts(base) }?.let { target ->
+            return CoreAppResolution.Install(profile(target.version, target.sha256) ?: error("Ambulando schema profile mismatch"), base)
+        }
+        return CoreAppResolution.Unsupported(newer = base.version >= (profiles.maxOfOrNull { it.version } ?: version))
+    }
     companion object {
         fun parse(source: String): CoreAppPackage {
             require(source.toByteArray().size <= 2_000_000) { "Ambulando schema is too large" }
@@ -37,7 +84,30 @@ data class CoreAppPackage(val appNpub: String, val version: Long, val manifest: 
             require(AppSchemaManifestDigest.of(canonical) == hash && manifest["app_slug"]?.jsonPrimitive?.content == "ambulando") { "Ambulando schema digest mismatch" }
             val required = root.getValue("required_contracts").jsonArray.map { it.jsonObject }.associate { it.getValue("id").jsonPrimitive.content to it.getValue("version").jsonPrimitive.long }
             require(required.isNotEmpty() && required.size == root.getValue("required_contracts").jsonArray.size && required.values.all { it > 0 })
-            return CoreAppPackage(AmbulandoCorePackage.APP_NPUB, manifest.getValue("version").jsonPrimitive.long, canonical, hash, required, (root["readiness"] as? JsonObject)?.get("client_routing_enabled")?.jsonPrimitive?.booleanOrNull == true)
+            val version = manifest.getValue("version").jsonPrimitive.long
+            // A package without declared profiles accepts only its own manifest over the server's preceding version.
+            val profiles = (root["installation_profiles"] as? JsonArray)?.map { parseProfile(it.jsonObject) }
+                ?: listOf(CoreAppProfile(version, hash, null))
+            require(profiles.isNotEmpty() && profiles.map { it.version }.toSet().size == profiles.size && profiles.any { it.version == version && it.sha256 == hash }) { "Ambulando schema profiles are inconsistent" }
+            require(profiles.all { p -> p.installFrom.orEmpty().all { it.version == p.version - 1 } }) { "Ambulando schema profile base is not the preceding version" }
+            require(profiles.flatMap { it.installFrom.orEmpty() }.let { it.size == it.toSet().size }) { "Ambulando schema profile base is ambiguous" }
+            val app = CoreAppPackage(AmbulandoCorePackage.APP_NPUB, version, canonical, hash, required, (root["readiness"] as? JsonObject)?.get("client_routing_enabled")?.jsonPrimitive?.booleanOrNull == true, source, profiles)
+            // Every declared pair must derive from this package's reviewed content.
+            require(profiles.all { app.profile(it.version, it.sha256) != null }) { "Ambulando schema profile digest mismatch" }
+            return app
+        }
+        private fun parseProfile(value: JsonObject): CoreAppProfile {
+            val hash = Regex("^[a-f0-9]{64}$")
+            val version = value.getValue("manifest_version").jsonPrimitive.long
+            val sha = value.getValue("manifest_sha256").jsonPrimitive.content
+            val bases = value.getValue("install_from").jsonArray.map { it.jsonObject }.map { base ->
+                val baseVersion = base.getValue("manifest_version").jsonPrimitive.long
+                val baseSha = (base.getValue("manifest_sha256") as? JsonPrimitive)?.takeIf { it.isString }?.content
+                require(baseVersion >= 0 && (baseVersion == 0L) == (baseSha == null) && (baseSha == null || hash.matches(baseSha))) { "Invalid Ambulando schema profile base" }
+                CoreAppInstallBase(baseVersion, baseSha)
+            }
+            require(version > 0 && hash.matches(sha)) { "Invalid Ambulando schema profile" }
+            return CoreAppProfile(version, sha, bases)
         }
     }
 }
@@ -60,6 +130,8 @@ data class CoreConnectionUiState(
     val review: AppSchemaInstallationReview? = null,
     val phase: AppSchemaInstallationPhase? = null,
     val installed: Boolean = false,
+    /** The exact profile installed (when [installed]) or offered for review over the observed base. */
+    val target: CoreAppPackage? = null,
     val busy: Boolean = false,
     val pendingCreate: Boolean = false,
     val issue: String? = null,
@@ -98,6 +170,8 @@ class CoreConnectionFlow(
     private var operation = CoreOperation.LIST
     private var pendingCreate: CoreWorkspaceCreateIntent? = null
     private var controller: AppSchemaInstallationController? = null
+    /** The declared profile for the selected workspace's exact installed state (see [CoreAppPackage.resolve]). */
+    private var resolution: CoreAppResolution? = null
     /** Status lookups in flight; any command other than listing cancels them so the chosen workspace never queues behind them. */
     @Volatile private var statusJob: Job? = null
     /** Workspace id -> listing whose chip came from that workspace's own selection, which is fresher than a list lookup. */
@@ -218,8 +292,8 @@ class CoreConnectionFlow(
         load()
         if(mutable.value.phase==AppSchemaInstallationPhase.SUBMITTED) error("Check the pending approval before leaving this workspace")
         if(mutable.value.phase==AppSchemaInstallationPhase.REVIEW) controller?.cancel()
-        persist(null,pendingCreate);controller=null
-        mutable.update { s -> s.copy(selected=null,review=null,phase=null,installed=false) }
+        persist(null,pendingCreate);controller=null;resolution=null
+        mutable.update { s -> s.copy(selected=null,review=null,phase=null,installed=false,target=null) }
     }
     private suspend fun selectLocked(workspace:CoreBackendWorkspace) {
         backend.capabilities(workspace.workspaceId).requireSupported(app.required)
@@ -229,17 +303,33 @@ class CoreConnectionFlow(
         var status=api.status()
         // An unknown submitted approval is reconciled by a read as soon as it is shown; this never signs.
         if(saved?.phase==AppSchemaInstallationPhase.SUBMITTED) { controller!!.reconcile(); saved=controller!!.restore(); status=api.status() }
-        val installed=status.installed && status.version==app.version && status.sha256==app.sha256
-        if(status.installed && !installed && status.version>=app.version)throw CoreUpdateRequired("This workspace uses another Ambulando data model. Update Ambulando before opening it.")
+        resolution=null
+        val resolved=resolve(status)
         val verifiedReadiness=readiness(isOwner(workspace),status,app)
         mutable.update { s -> verified[workspace.workspaceId]=s.listing
-            s.copy(selected=workspace,review=saved?.review,phase=saved?.phase,installed=installed,readiness=s.readiness+(workspace.workspaceId to verifiedReadiness)) }
+            s.copy(selected=workspace,review=saved?.review,phase=saved?.phase,installed=resolved is CoreAppResolution.Current,target=resolved.app,
+                readiness=s.readiness+(workspace.workspaceId to verifiedReadiness)) }
     }
+    /** Maps the exact installed state to a declared profile; newer and unrecognized states fail closed as an update need. */
+    private fun resolve(status:AppSchemaInstallationStatus):CoreAppResolution {
+        val resolved=app.resolve(status)
+        if(resolved is CoreAppResolution.Unsupported) {
+            mutable.update { s -> s.copy(installed=false,target=null) }
+            throw CoreUpdateRequired(if(resolved.newer)"This workspace uses another Ambulando data model. Update Ambulando before opening it."
+                else "This workspace has an Ambulando data model this version cannot upgrade safely. Its data is unchanged.")
+        }
+        resolution=resolved
+        return resolved
+    }
+    private val CoreAppResolution.app:CoreAppPackage? get()=when(this){is CoreAppResolution.Current->app;is CoreAppResolution.Install->app;else->null}
     private suspend fun afterChoice() {
         val s=mutable.value;val workspace=s.selected?:return
         if(s.installed){openLocked();return}
         if(s.phase==AppSchemaInstallationPhase.SUBMITTED || s.phase==AppSchemaInstallationPhase.HELD) return
-        val stale=s.review!=null && (s.review.manifestSha256!=app.sha256 || s.review.manifestVersion!=app.version)
+        // A saved review is current only for the profile and exact base resolved now.
+        val install=resolution as? CoreAppResolution.Install
+        val stale=s.review!=null && (install==null || s.review.manifestSha256!=install.app.sha256 || s.review.manifestVersion!=install.app.version ||
+            s.review.expectedVersion!=install.base.version || s.review.expectedSha256!=install.base.sha256)
         if(stale) { operation=CoreOperation.PREVIEW;controller?.cancel();mutable.update { s -> s.copy(review=null,phase=null) } }
         // Review is a read-only owner preview; a non-owner gets an explanation instead of a doomed request. A build that cannot
         // run the core data model explains that an update is needed instead of preparing a setup it could not open.
@@ -250,15 +340,21 @@ class CoreConnectionFlow(
         operation=CoreOperation.PREVIEW
         val selected=mutable.value.selected?:error("Choose a workspace")
         backend.capabilities(selected.workspaceId).requireSupported(app.required)
-        val review=controller!!.prepare(app.manifest,app.sha256)
-        mutable.update { s -> s.copy(review=review,phase=AppSchemaInstallationPhase.REVIEW,installed=false) }
+        val install=resolution as? CoreAppResolution.Install ?: error("This workspace already has the current Ambulando schema")
+        // The server's preview must report exactly the base this profile was resolved from.
+        val review=controller!!.prepare(install.app.manifest,install.app.sha256) { version,sha -> version==install.base.version && sha==install.base.sha256 }
+        mutable.update { s -> s.copy(review=review,phase=AppSchemaInstallationPhase.REVIEW,installed=false,target=install.app) }
     }
     suspend fun approve(reviewedApprovalSha256:String)=command(CoreOperation.APPROVE){approveLocked(reviewedApprovalSha256)}
     private suspend fun approveLocked(reviewedApprovalSha256:String) {
         operation=CoreOperation.APPROVE
-        check(mutable.value.review?.manifestSha256==app.sha256 && mutable.value.review?.manifestVersion==app.version){"Cancel the older review before reviewing this app version"}
+        val install=resolution as? CoreAppResolution.Install
+        val review=mutable.value.review
+        check(install!=null && review?.manifestSha256==install.app.sha256 && review.manifestVersion==install.app.version &&
+            review.expectedVersion==install.base.version && review.expectedSha256==install.base.sha256){"Cancel the older review before reviewing this app version"}
         controller?.approve(reviewedApprovalSha256)?:error("Review the installation first")
-        mutable.update { s -> s.copy(phase=AppSchemaInstallationPhase.INSTALLED,installed=true) }
+        resolution=CoreAppResolution.Current(install.app)
+        mutable.update { s -> s.copy(phase=AppSchemaInstallationPhase.INSTALLED,installed=true,target=install.app) }
     }
     /** The reviewed approval, then the verified opening of this one workspace. An uncertain earlier submission is reconciled first. */
     suspend fun setUpAndOpen(reviewedApprovalSha256:String)=command(CoreOperation.APPROVE){
@@ -274,14 +370,20 @@ class CoreConnectionFlow(
     private suspend fun retryLocked(reviewedApprovalSha256:String) {
         operation=CoreOperation.APPROVE
         val receipt=controller?.retry(reviewedApprovalSha256)?:error("No approval is pending")
-        mutable.update { s -> s.copy(phase=AppSchemaInstallationPhase.INSTALLED,installed=receipt.version==app.version && receipt.sha256==app.sha256) }
+        // Only the reviewed target's receipt counts; opening re-verifies the installed state either way.
+        val reviewed=(resolution as? CoreAppResolution.Install)?.app
+        val installed=app.profile(receipt.version,receipt.sha256)?.takeIf { reviewed==null || it.version==reviewed.version && it.sha256==reviewed.sha256 }
+        if(installed!=null)resolution=CoreAppResolution.Current(installed)
+        mutable.update { s -> s.copy(phase=AppSchemaInstallationPhase.INSTALLED,installed=installed!=null,target=installed ?: s.target) }
     }
     suspend fun reconcile()=command(CoreOperation.RECONCILE){reconcileLocked()}
     private suspend fun reconcileLocked() {
         operation=CoreOperation.RECONCILE
         val status=controller?.reconcile()?:error("No approval is pending")
         val saved=controller!!.restore()
-        mutable.update { s -> s.copy(phase=saved?.phase,review=saved?.review,installed=status.installed && status.version==app.version && status.sha256==app.sha256) }
+        mutable.update { s -> s.copy(phase=saved?.phase,review=saved?.review) }
+        val resolved=resolve(status)
+        mutable.update { s -> s.copy(installed=resolved is CoreAppResolution.Current,target=resolved.app) }
     }
     suspend fun cancelReview()=command(CoreOperation.PREVIEW){
         controller?.cancel();mutable.update { s -> s.copy(review=null,phase=null) }
@@ -310,9 +412,9 @@ class CoreConnectionFlow(
         val selected=mutable.value.selected?:error("Choose a workspace")
         backend.capabilities(selected.workspaceId).requireSupported(app.required)
         val current=backend.read(selected.workspaceId)
-        val status=installationApi(boundary(current)).status()
-        check(status.installed && status.version==app.version && status.sha256==app.sha256){"The reviewed Ambulando version is no longer installed. Review the current state."}
-        attach(current,app)
+        val installed=resolve(installationApi(boundary(current)).status()) as? CoreAppResolution.Current
+            ?: error("The reviewed Ambulando version is no longer installed. Review the current state.")
+        attach(current,installed.app)
         mutable.update { s -> s.copy(opened=true) }
     }
     private fun failure(e:Exception) {
@@ -332,6 +434,7 @@ class CoreConnectionFlow(
             e is AppSchemaInstallationError && status==404 && (op==CoreOperation.PREVIEW || op==CoreOperation.APPROVE) ->
                 CoreIssueKind.NOT_OWNER to "Ambulando isn't set up in ${name?:"this workspace"} yet. Only its owner can do that."
             e is AppSchemaInstallationError && status==404 -> CoreIssueKind.NOT_AVAILABLE to "Your account ($account) can't open ${name?:"this workspace"}. Ask its owner to add you."
+            e is AppSchemaInstallationError && code=="unexpected_installation_base" -> CoreIssueKind.SAVED_STATE to "This workspace's installed data model changed before review. Choose the workspace again to review the current state."
             e is AppSchemaInstallationError && status==409 -> CoreIssueKind.SAVED_STATE to "The workspace's data model changed while setting up. Try again to review the current state."
             e is AppSchemaInstallationError && status==503 -> CoreIssueKind.SERVER_UNSUPPORTED to "Setup is temporarily unavailable on this NStack. Try again shortly."
             e is IllegalStateException && e.message==SAVED_STATE_CHANGED -> CoreIssueKind.SAVED_STATE to "Setup changed on another screen. Close and reopen this connection."
@@ -348,13 +451,13 @@ class CoreConnectionFlow(
         private const val STATUS_CONCURRENCY = 4
         private val INTERRUPTED_CODES = setOf("backend_boundary_changed","boundary_changed","identity_changed","identity_locked","stored_boundary_mismatch")
         /** Pure so every combination of ownership and installed state is verified without a server. */
-        fun readiness(owner:Boolean,status:AppSchemaInstallationStatus,app:CoreAppPackage):CoreWorkspaceReadiness = when {
-            // Ready means this build can open it now, not just that the data model matches.
-            !app.runtimeEnabled -> CoreWorkspaceReadiness.UPDATE_NEEDED
-            status.installed && status.version==app.version && status.sha256==app.sha256 -> CoreWorkspaceReadiness.READY
-            status.installed && status.version>=app.version -> CoreWorkspaceReadiness.UPDATE_NEEDED
-            owner -> CoreWorkspaceReadiness.NEEDS_SETUP
-            else -> CoreWorkspaceReadiness.OWNER_MUST_SET_UP
-        }
+        fun readiness(owner:Boolean,status:AppSchemaInstallationStatus,app:CoreAppPackage):CoreWorkspaceReadiness =
+            // Ready means this build can open it now with a declared profile, not just that some data model is installed.
+            if(!app.runtimeEnabled) CoreWorkspaceReadiness.UPDATE_NEEDED
+            else when(app.resolve(status)) {
+                is CoreAppResolution.Current -> CoreWorkspaceReadiness.READY
+                is CoreAppResolution.Unsupported -> CoreWorkspaceReadiness.UPDATE_NEEDED
+                is CoreAppResolution.Install -> if(owner) CoreWorkspaceReadiness.NEEDS_SETUP else CoreWorkspaceReadiness.OWNER_MUST_SET_UP
+            }
     }
 }

@@ -244,7 +244,8 @@ class CoreConnectionFlowTest {
         val other=AppSchemaInstallationStatus(true,1,"b".repeat(64))
         assertEquals(CoreWorkspaceReadiness.UPDATE_NEEDED,CoreConnectionFlow.readiness(true,other,app))
         val older=AppSchemaInstallationStatus(true,1,"b".repeat(64))
-        assertEquals(CoreWorkspaceReadiness.NEEDS_SETUP,CoreConnectionFlow.readiness(true,older,app.copy(version=2)))
+        // A consistent next-version package (its own profile declared over the preceding version) upgrades an older install.
+        assertEquals(CoreWorkspaceReadiness.NEEDS_SETUP,CoreConnectionFlow.readiness(true,older,app.copy(version=2,profiles=listOf(CoreAppProfile(2,app.sha256,null)))))
         // A build that cannot run the core data model is never "Ready", even for an exact installation.
         assertEquals(CoreWorkspaceReadiness.UPDATE_NEEDED,CoreConnectionFlow.readiness(false,ok,app.copy(runtimeEnabled=false)))
         assertEquals(CoreWorkspaceReadiness.UPDATE_NEEDED,CoreConnectionFlow.readiness(true,none,app.copy(runtimeEnabled=false)))

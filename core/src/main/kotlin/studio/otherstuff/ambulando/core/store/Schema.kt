@@ -79,6 +79,7 @@ object Schema {
               message_id TEXT NOT NULL, PRIMARY KEY(workspace_id, thread_id, message_id))""",
             "CREATE INDEX thread_message_member_message ON thread_message_members(workspace_id, message_id)",
         )),
+        Migration(13, personalInboxTables()),
     )
 
     private fun conversationIndex(): List<String> = buildList {
@@ -117,6 +118,9 @@ object Schema {
         "tasks", "task_relationships", "task_relationship_members", "comments", "docs", "doc_bodies", "files", "folders", "view_states", "reactions", "list_sync",
         "context_components", "context_references", "canvases", "canvas_snapshots", "board_scenes", "board_links",
         "workspace_agents", "agent_activities", "personal_wapps", "pins",
+        "personal_inbox_bindings", "personal_inbox_captures", "personal_inbox_preparations",
+        "personal_inbox_proposals", "personal_inbox_options", "personal_inbox_selections",
+        "personal_inbox_handoffs", "personal_inbox_outbox",
     )
 
     /** Tables carrying the `access_removed` flag. */
@@ -331,6 +335,95 @@ object Schema {
           PRIMARY KEY(connection_id, pubkey))""",
         "CREATE INDEX profiles_checked ON profiles(connection_id, checked_at)",
     ) + SearchIndex.statements
+
+    private fun personalInboxTables(): List<String> = listOf(
+        """CREATE TABLE personal_inbox_bindings(
+          workspace_id TEXT NOT NULL, id TEXT NOT NULL, channel_id TEXT NOT NULL,
+          owner_actor_id TEXT NOT NULL, owner_npub TEXT NOT NULL, inbox_scope_id TEXT,
+          assigned_cos_actor_id TEXT, assigned_cos_npub TEXT, assigned_cos_display_name TEXT,
+          assignment_revision INTEGER NOT NULL DEFAULT 0, runtime_kind TEXT,
+          skill_version TEXT NOT NULL DEFAULT 'processing-inbox.v1', contract_version INTEGER NOT NULL DEFAULT 1,
+          provisioning_state TEXT NOT NULL DEFAULT 'active', row_version INTEGER NOT NULL DEFAULT 1,
+          deleted INTEGER NOT NULL DEFAULT 0, raw TEXT NOT NULL,
+          PRIMARY KEY(workspace_id, id))""",
+        """CREATE TABLE personal_inbox_captures(
+          workspace_id TEXT NOT NULL, id TEXT NOT NULL, channel_id TEXT NOT NULL,
+          source_message_id TEXT NOT NULL, source_thread_id TEXT NOT NULL,
+          source_row_version INTEGER NOT NULL DEFAULT 1, captured_at TEXT NOT NULL,
+          processing_generation INTEGER NOT NULL DEFAULT 1, disposition TEXT NOT NULL DEFAULT 'active',
+          active_proposal_id TEXT, active_selection_id TEXT, active_handoff_id TEXT,
+          processed_at TEXT, row_version INTEGER NOT NULL DEFAULT 0,
+          local_body TEXT, local_attachments_json TEXT NOT NULL DEFAULT '[]',
+          is_pending_local INTEGER NOT NULL DEFAULT 0, deleted INTEGER NOT NULL DEFAULT 0,
+          raw TEXT NOT NULL DEFAULT '{}',
+          PRIMARY KEY(workspace_id, id))""",
+        "CREATE INDEX personal_inbox_captures_fifo ON personal_inbox_captures(workspace_id, disposition, captured_at ASC, id ASC)",
+        "CREATE UNIQUE INDEX personal_inbox_captures_source_msg ON personal_inbox_captures(workspace_id, source_message_id)",
+        """CREATE TABLE personal_inbox_preparations(
+          workspace_id TEXT NOT NULL, id TEXT NOT NULL, capture_item_id TEXT NOT NULL,
+          processing_generation INTEGER NOT NULL, source_row_version INTEGER NOT NULL,
+          assignment_revision INTEGER NOT NULL, created_by_actor_id TEXT NOT NULL,
+          assigned_producer_actor_id TEXT NOT NULL, assigned_producer_npub TEXT NOT NULL,
+          runtime_kind TEXT NOT NULL, status TEXT NOT NULL, attempt_operation_id TEXT NOT NULL,
+          lease_expires_at TEXT NOT NULL, proposal_id TEXT, error_code TEXT, error_message TEXT,
+          coverage_json TEXT NOT NULL DEFAULT '{}', row_version INTEGER NOT NULL DEFAULT 1,
+          deleted INTEGER NOT NULL DEFAULT 0, raw TEXT NOT NULL,
+          PRIMARY KEY(workspace_id, id))""",
+        "CREATE INDEX personal_inbox_preps_item ON personal_inbox_preparations(workspace_id, capture_item_id, processing_generation)",
+        """CREATE TABLE personal_inbox_proposals(
+          workspace_id TEXT NOT NULL, id TEXT NOT NULL, capture_item_id TEXT NOT NULL,
+          processing_generation INTEGER NOT NULL, source_message_id TEXT NOT NULL,
+          source_row_version INTEGER NOT NULL, assignment_revision INTEGER NOT NULL,
+          created_by_actor_id TEXT NOT NULL, preparing_actor_npub TEXT NOT NULL,
+          contract_version INTEGER NOT NULL, skill_version TEXT NOT NULL,
+          interpretation TEXT NOT NULL, commentary_message_id TEXT,
+          topics_evidence_json TEXT NOT NULL DEFAULT '[]', coverage_gaps_json TEXT NOT NULL DEFAULT '[]',
+          content_sha256 TEXT NOT NULL, deleted INTEGER NOT NULL DEFAULT 0, raw TEXT NOT NULL,
+          PRIMARY KEY(workspace_id, id))""",
+        "CREATE INDEX personal_inbox_proposals_item ON personal_inbox_proposals(workspace_id, capture_item_id, processing_generation)",
+        """CREATE TABLE personal_inbox_options(
+          workspace_id TEXT NOT NULL, id TEXT NOT NULL, proposal_id TEXT NOT NULL,
+          option_key TEXT NOT NULL, presentation_order INTEGER NOT NULL,
+          is_recommendation INTEGER NOT NULL DEFAULT 0, is_chat_handoff INTEGER NOT NULL DEFAULT 0,
+          label TEXT NOT NULL, rationale TEXT, action_kind TEXT NOT NULL,
+          payload_version INTEGER NOT NULL DEFAULT 1, destination_scope_id TEXT,
+          destination_channel_id TEXT, destination_thread_id TEXT, destination_label TEXT NOT NULL,
+          prepared_body TEXT NOT NULL, prepared_mentions_json TEXT NOT NULL DEFAULT '[]',
+          action_payload_json TEXT NOT NULL DEFAULT '{}', referenced_sources_json TEXT NOT NULL DEFAULT '[]',
+          preconditions_json TEXT NOT NULL DEFAULT '{}', deleted INTEGER NOT NULL DEFAULT 0,
+          raw TEXT NOT NULL,
+          PRIMARY KEY(workspace_id, id))""",
+        "CREATE INDEX personal_inbox_options_proposal ON personal_inbox_options(workspace_id, proposal_id, presentation_order ASC)",
+        """CREATE TABLE personal_inbox_selections(
+          workspace_id TEXT NOT NULL, id TEXT NOT NULL, capture_item_id TEXT NOT NULL,
+          processing_generation INTEGER NOT NULL, proposal_id TEXT, proposal_content_sha256 TEXT,
+          option_id TEXT, option_key TEXT NOT NULL, selection_kind TEXT NOT NULL,
+          operation_id TEXT NOT NULL, destination_channel_id TEXT, destination_thread_id TEXT,
+          destination_message_id TEXT, selected_outgoing_body TEXT,
+          selected_mentions_json TEXT NOT NULL DEFAULT '[]', signed_instruction_event_json TEXT,
+          outgoing_body_sha256 TEXT, signed_event_id TEXT, selected_at TEXT NOT NULL,
+          deleted INTEGER NOT NULL DEFAULT 0, raw TEXT NOT NULL,
+          PRIMARY KEY(workspace_id, id))""",
+        "CREATE UNIQUE INDEX personal_inbox_selections_gen ON personal_inbox_selections(workspace_id, capture_item_id, processing_generation)",
+        """CREATE TABLE personal_inbox_handoffs(
+          workspace_id TEXT NOT NULL, id TEXT NOT NULL, capture_item_id TEXT NOT NULL,
+          selection_id TEXT NOT NULL, operation_id TEXT NOT NULL, action_kind TEXT NOT NULL,
+          status TEXT NOT NULL, destination_scope_id TEXT, destination_channel_id TEXT,
+          destination_thread_id TEXT, destination_message_id TEXT, destination_record_type TEXT,
+          destination_record_id TEXT, destination_label TEXT NOT NULL, signed_event_id TEXT,
+          error_code TEXT, error_message TEXT, completed_at TEXT, row_version INTEGER NOT NULL DEFAULT 1,
+          deleted INTEGER NOT NULL DEFAULT 0, raw TEXT NOT NULL,
+          PRIMARY KEY(workspace_id, id))""",
+        "CREATE INDEX personal_inbox_handoffs_item ON personal_inbox_handoffs(workspace_id, capture_item_id)",
+        """CREATE TABLE personal_inbox_outbox(
+          workspace_id TEXT NOT NULL, id TEXT NOT NULL, kind TEXT NOT NULL,
+          capture_item_id TEXT NOT NULL, processing_generation INTEGER NOT NULL DEFAULT 1,
+          operation_id TEXT NOT NULL, payload_json TEXT NOT NULL,
+          state TEXT NOT NULL DEFAULT 'queued', error_code TEXT, error_message TEXT,
+          created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+          PRIMARY KEY(workspace_id, id))""",
+        "CREATE UNIQUE INDEX personal_inbox_outbox_op ON personal_inbox_outbox(workspace_id, operation_id)",
+    )
 }
 
 /**

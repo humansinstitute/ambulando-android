@@ -79,4 +79,8 @@ object ScreenInvalidation {
         val messages = conversation(w, channelId)
         return { key -> messages(key) || (key.table == StoreTable.AGENTS && key.inWorkspace(w)) }
     }
+
+    /** Personal Inbox captures, proposals, selections, handoffs and local capture outbox. */
+    fun personalInbox(w: String): (ChangeKey) -> Boolean =
+        tables(w, setOf(StoreTable.PERSONAL_INBOX, StoreTable.MESSAGES, StoreTable.CHANNELS, StoreTable.MEMBERS, StoreTable.AGENTS))
 }

@@ -59,14 +59,15 @@ import studio.otherstuff.ambulando.core.docs.DocumentRender
     val avatars = remember(model) { studio.otherstuff.ambulando.app.media.AvatarStore(java.io.File(androidContext.cacheDir, if (model.environment.isSample) "SampleAvatars" else "AmbulandoAvatars"), if (model.environment.isSample) studio.otherstuff.ambulando.app.media.AvatarTransport { _, _ -> throw java.io.IOException("Sample avatars are offline") } else studio.otherstuff.ambulando.app.media.OkHttpAvatarTransport()) }
     // Navigating to a document makes it eligible to open in the editor again when Edit is the default opening mode.
     val stacks = remember(model.workspace?.id) { SectionStacks().also { it.onNavigate = { route -> if (route is WorkRoute.Doc) model.autoEditedDoc = null } } }
-    // Sections and open records survive the process ending: saved per connection and workspace, restored once at launch.
+    // Keep in-session section stacks; an ordinary cold launch skips the previous session once and starts at Home.
     val navKey = model.workspace?.let { "nav-stacks:${model.connection?.id}:${it.id}" }
     // This composition's own partition: a late write after a switch must land in the workspace it belongs to.
     val navStore = remember(navKey) { model.store }
     var navRestored by remember(navKey) { mutableStateOf(false) }
     LaunchedEffect(navKey) {
         val workspace = model.workspace
-        if (navKey != null && workspace != null && model.restoreNavigation) {
+        val restoreSavedRoutes = model.takeRestoreSavedRoutes(model.activeBoundaryId)
+        if (navKey != null && workspace != null && restoreSavedRoutes) {
             studio.otherstuff.ambulando.app.ui.nav.RouteState.decode(navStore.reader.state(navKey), workspace.id)?.let { saved ->
                 if (stacks.snapshot().values.all { it.isEmpty() }) {
                     stacks.restore(saved.stacks)
@@ -167,7 +168,7 @@ import studio.otherstuff.ambulando.core.docs.DocumentRender
             val target = when (route) {
                 is WorkRoute.WorkspaceReport -> AppSection.TOOLBOX
                 is WorkRoute.DailyMetrics -> AppSection.TOOLBOX
-                is WorkRoute.Loops, is WorkRoute.Reminders -> AppSection.HOME
+                is WorkRoute.Loops, is WorkRoute.Reminders, is WorkRoute.PersonalInbox -> AppSection.HOME
                 is WorkRoute.Goals, is WorkRoute.Goal -> if (model.section == AppSection.HOME) AppSection.HOME else AppSection.DECK
                 is WorkRoute.ChiefOfStaff -> if (model.section == AppSection.HOME) AppSection.HOME else AppSection.DECK
                 is WorkRoute.Task -> if (model.section == AppSection.HOME && stacks.of(AppSection.HOME).any { it is WorkRoute.Reminders }) AppSection.HOME else AppSection.TASKS
@@ -251,6 +252,13 @@ import studio.otherstuff.ambulando.core.docs.DocumentRender
             val entry = model.activeEntry ?: return
             when (name) {
                 "home" -> goHome()
+                "inbox" -> {
+                    stacks.resetContextBound()
+                    model.section = AppSection.HOME
+                    stacks.popToRoot(AppSection.HOME)
+                    services.open(WorkRoute.PersonalInbox(entry.workspace.id))
+                    sidebar = false
+                }
                 "apps" -> { stacks.popToRoot(AppSection.TOOLBOX); model.section = AppSection.TOOLBOX; sidebar = false }
                 "goals", "loops" -> {
                     model.selectContext(null, null); model.section = AppSection.HOME
@@ -272,6 +280,17 @@ import studio.otherstuff.ambulando.core.docs.DocumentRender
             if (!navRestored) return@LaunchedEffect
             model.sidebarDestination?.takeIf { it.first == model.activeBoundaryId }?.let {
                 model.sidebarDestination = null; destinationHere(it.second)
+            }
+        }
+        LaunchedEffect(model.pendingQuickCapture, w?.id) {
+            val ws = w ?: return@LaunchedEffect
+            if (model.pendingQuickCapture) {
+                model.pendingQuickCapture = false
+                stacks.resetContextBound()
+                model.section = AppSection.HOME
+                stacks.popToRoot(AppSection.HOME)
+                services.open(WorkRoute.PersonalInbox(ws.id, openCapture = true))
+                sidebar = false
             }
         }
         val actions = object : ShellActions {
@@ -350,6 +369,7 @@ import studio.otherstuff.ambulando.core.docs.DocumentRender
                 labels, model.scopes.filter { !it.accessRemoved }.map { it.id }.toSet(),
                 if (w == null) studio.otherstuff.ambulando.core.context.NavigationLoadState.FindingWorkspaces else studio.otherstuff.ambulando.core.context.NavigationLoadState.Ready(model.notice), false, stacked, cosLabel,
                 when (stacks.of(model.section).lastOrNull()) {
+                    is WorkRoute.PersonalInbox -> "inbox"
                     is WorkRoute.Goals, is WorkRoute.Goal -> "goals"
                     is WorkRoute.Loops -> "loops"
                     is WorkRoute.Reminders -> "reminders"
@@ -437,6 +457,7 @@ import studio.otherstuff.ambulando.core.docs.DocumentRender
                 is WorkRoute.Task -> Column { Box(Modifier.weight(1f)) { TaskDetailScreen(remember(screen, route.taskId) { TaskDetailState(model.store, screen, route.taskId, coroutineScope) }, screen, intents) }; AddToGoalButton(model, studio.otherstuff.ambulando.core.goals.GoalLinkType.TASK, route.taskId) }
                 is WorkRoute.WorkspaceReport -> WorkspaceReportScreen(model)
                 is WorkRoute.DailyMetrics -> DailyMetricsScreen(model)
+                is WorkRoute.PersonalInbox -> ConnectedPersonalInboxScreen(model, screen, openCaptureInitial = route.openCapture)
                 is WorkRoute.Loops -> LoopsScreen()
                 is WorkRoute.Goals -> GoalsScreen(model)
                 is WorkRoute.Reminders -> ReminderListScreen(model, screen, intents)

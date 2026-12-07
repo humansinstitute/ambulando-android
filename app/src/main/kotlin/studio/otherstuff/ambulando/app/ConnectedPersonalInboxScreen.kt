@@ -1,0 +1,482 @@
+package studio.otherstuff.ambulando.app
+
+import androidx.compose.runtime.*
+import kotlinx.coroutines.CancellationException
+import studio.otherstuff.ambulando.app.ui.inbox.*
+import studio.otherstuff.ambulando.app.ui.nav.LocalAppServices
+import studio.otherstuff.ambulando.app.ui.nav.ScreenScope
+import studio.otherstuff.ambulando.app.ui.nav.WorkRoute
+import studio.otherstuff.ambulando.core.appdata.FreshCoreCanonicalIds
+import studio.otherstuff.ambulando.core.inbox.*
+import studio.otherstuff.ambulando.core.store.*
+import studio.otherstuff.ambulando.core.sync.SyncScheduler
+import studio.otherstuff.ambulando.core.transport.WorkspaceRecord
+import studio.otherstuff.ambulando.core.transport.jsonObjectOf
+import studio.otherstuff.ambulando.core.workspaces.WorkspaceBoundary
+import java.time.Instant
+import java.util.UUID
+
+private data class CapturedInboxBoundary(
+    val connection: ConnectionRecord,
+    val workspace: WorkspaceRecord,
+    val boundary: WorkspaceBoundary,
+    val store: LocalStore,
+    val scheduler: SyncScheduler,
+)
+
+/**
+ * Local-first connected host for [PersonalInboxScreen].
+ *
+ * Reads persisted SQLite state immediately through `liveQuery(ScreenInvalidation.personalInbox(workspaceId))`.
+ * Every UI action captures the full `(connection, workspace, boundary, store, scheduler)` synchronously BEFORE
+ * entering `model.act` so a rapid workspace switch can never enqueue old workspace IDs into a newly active store.
+ * Automatic reconnect/poll outbox draining is kicked by the workspace runtime's write-gated scheduler
+ * ([studio.otherstuff.ambulando.core.workspaces.WorkspaceApplicationRuntime.drainPendingWrites]); no second loop, works offscreen.
+ */
+@Composable
+fun ConnectedPersonalInboxScreen(
+    model: AppModel,
+    screen: ScreenScope,
+    openCaptureInitial: Boolean = false,
+) {
+    val services = LocalAppServices.current
+    val activeEntry = model.activeEntry
+    val activeRuntime = model.active
+    val activeStore = model.store
+    val activeBoundaryId = model.activeBoundaryId
+
+    // Only the exact runtime of this boundary supplies the partition and scoped scheduler: while a switch is in flight
+    // model.store/model.engine can still be the unattached store or the shared engine.
+    val captured = remember(screen.workspaceId, activeEntry, activeRuntime, activeBoundaryId) {
+        val entry = activeEntry ?: return@remember null
+        val runtime = activeRuntime ?: return@remember null
+        if (entry.workspace.id != screen.workspaceId) return@remember null
+        val boundary = WorkspaceBoundary.of(entry.connection, entry.workspace)
+        if (activeBoundaryId != boundary.id || runtime.boundary != boundary) return@remember null
+        CapturedInboxBoundary(
+            connection = entry.connection,
+            workspace = entry.workspace,
+            boundary = boundary,
+            store = runtime.store,
+            scheduler = runtime.engine,
+        )
+    }
+
+    var statusNotice by remember(screen, captured?.boundary?.id) { mutableStateOf<String?>(null) }
+    // Autopilot setup for this Inbox: the preferred agent (may be null) while the enrollment dialog is open.
+    var enrollment by remember(screen, captured?.boundary?.id) { mutableStateOf<Pair<String, String?>?>(null) }
+    // Cleared when this Inbox leaves composition, so a late confirmation never navigates from elsewhere.
+    val inFront = remember(screen) { java.util.concurrent.atomic.AtomicBoolean(true) }
+    DisposableEffect(screen) { inFront.set(true); onDispose { inFront.set(false) } }
+    var openCapture by remember(screen, openCaptureInitial) { mutableStateOf(openCaptureInitial) }
+
+    val snapshot by remember(screen, captured?.store, captured?.boundary?.id) {
+        val queryStore = captured?.store ?: activeStore
+        queryStore.liveQuery(ScreenInvalidation.personalInbox(screen.workspaceId)) {
+            val directory = queryStore.reader.directoryMembers(screen.workspaceId)
+            val members = directory.associate { it.actorId to it.npub }
+            val agents = directory.filter { it.kind == "agent" }.map {
+                PersonalInboxAgentOption(
+                    actorId = it.actorId,
+                    npub = it.npub,
+                    displayName = it.displayName?.takeIf { n -> n.isNotBlank() } ?: it.npub.take(16),
+                )
+            }
+            // Only the viewer's canonical binding/channel in this exact boundary; nothing else enters the Inbox.
+            val keys = captured?.boundary?.let { PersonalInboxKeys.of(it.workspaceId, it.appNpub, it.signerNpub) }
+                ?: return@liveQuery InboxViewSnapshot(agents = agents)
+            val binding = queryStore.reader.personalInboxBinding(keys)
+            val active = queryStore.reader.personalInboxActiveCards(keys, members)
+            val processed = queryStore.reader.personalInboxProcessedCards(keys, members)
+            val connected = PersonalInboxProtocol.isRuntimeConnected(binding, queryStore.reader.workspaceAgents(screen.workspaceId))
+            InboxViewSnapshot(binding, active, processed, agents, connected)
+        }
+    }.collectAsState(InboxViewSnapshot())
+
+    // collectAsState keeps the previous flow's value until the re-keyed query emits; never act on another workspace's rows.
+    val binding = snapshot.binding?.takeIf { it.workspaceId == screen.workspaceId }
+    val cosName = binding?.assignedCosDisplayName
+
+    // Targeted Inbox sync + outbox drain on screen open. Preserves CancellationException and surfaces sync errors.
+    LaunchedEffect(captured?.boundary?.id) {
+        val ctx = captured ?: return@LaunchedEffect
+        if (ctx.workspace.accessRemoved) return@LaunchedEffect
+        val err = try {
+            model.syncAndDrainPersonalInboxFor(
+                connection = ctx.connection,
+                workspace = ctx.workspace,
+                boundary = ctx.boundary,
+                targetStore = ctx.store,
+                scheduler = ctx.scheduler,
+                background = false,
+                includeFailed = false,
+                provisionIfMissing = false,
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            e.message ?: "Could not refresh Inbox; cached captures preserved."
+        }
+        if (err != null && model.activeBoundaryId == ctx.boundary.id) statusNotice = err
+    }
+
+    val actions = remember(screen, captured, binding, cosName) {
+        object : PersonalInboxActions {
+            override fun capture(text: String, onLocalSave: (error: String?) -> Unit) {
+                val trimmed = text.trim()
+                val ctx = captured ?: return onLocalSave("This workspace is not ready for captures yet.")
+                if (trimmed.isEmpty()) return onLocalSave("Write something to capture.")
+                if (ctx.workspace.accessRemoved) return onLocalSave("You no longer have access to this workspace.")
+                statusNotice = null
+                val operationId = UUID.randomUUID().toString().lowercase()
+                val channelId = FreshCoreCanonicalIds.personalInboxChannel(ctx.workspace.id, ctx.workspace.appNpub, ctx.connection.signerNpub)
+                val captureId = UUID.nameUUIDFromBytes("${ctx.boundary.id}|personal-inbox|capture-item|$operationId".toByteArray()).toString()
+                val messageId = UUID.nameUUIDFromBytes("${ctx.boundary.id}|personal-inbox|capture-message|$operationId".toByteArray()).toString()
+                val threadId = UUID.nameUUIDFromBytes("${ctx.boundary.id}|personal-inbox|capture-thread|$operationId".toByteArray()).toString()
+                val capturedAt = Instant.now().toString()
+                val payload = jsonObjectOf(
+                    "raw_text" to trimmed,
+                    "operation_id" to operationId,
+                    "captured_at" to capturedAt,
+                ).toString()
+                model.act {
+                    // Write strictly to the captured boundary's partitioned store (never re-reading model.store).
+                    // The modal closes only after this local commit; sending continues in the background.
+                    try { ctx.store.writer.enqueuePersonalInboxCapture(
+                        workspaceId = ctx.workspace.id,
+                        channelId = channelId,
+                        captureId = captureId,
+                        messageId = messageId,
+                        threadId = threadId,
+                        operationId = operationId,
+                        body = trimmed,
+                        attachmentsJson = "[]",
+                        payloadJson = payload,
+                        capturedAt = capturedAt,
+                    ) } catch (e: CancellationException) {
+                        onLocalSave("Capture was not saved; try again.")
+                        throw e
+                    } catch (e: Exception) {
+                        onLocalSave(e.message ?: "Capture was not saved; try again.")
+                        return@act
+                    }
+                    onLocalSave(null)
+                    val err = try {
+                        model.syncAndDrainPersonalInboxFor(
+                            connection = ctx.connection,
+                            workspace = ctx.workspace,
+                            boundary = ctx.boundary,
+                            targetStore = ctx.store,
+                            scheduler = ctx.scheduler,
+                            background = false,
+                            includeFailed = false,
+                            onlyCaptureItemId = captureId,
+                            provisionIfMissing = true,
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        e.message ?: "Saved offline; will sync automatically when connected."
+                    }
+                    if (err != null && model.activeBoundaryId == ctx.boundary.id) statusNotice = err
+                }
+            }
+
+            override fun selectOption(card: PersonalInboxCard, option: PersonalInboxOption) {
+                val ctx = captured ?: return
+                if (ctx.workspace.accessRemoved) return
+                if (card.capture.workspaceId != ctx.workspace.id) return
+                if (!option.isSupportedPayload) {
+                    statusNotice = "Unsupported action payload (${option.actionKind} v${option.payloadVersion}). Update Ambulando to execute this option."
+                    return
+                }
+                statusNotice = null
+                val operationId = UUID.randomUUID().toString().lowercase()
+                val payload = PersonalInboxProtocol.encodeSelectionOutboxPayload(card.capture, card.proposal, option)
+                model.act {
+                    val fenced = ctx.store.writer.enqueuePersonalInboxSelection(
+                        workspaceId = ctx.workspace.id,
+                        captureItemId = card.capture.id,
+                        processingGeneration = card.capture.processingGeneration,
+                        operationId = operationId,
+                        payloadJson = payload,
+                    )
+                    if (!fenced) {
+                        // Reconcile the existing persisted operationId rather than creating a second one!
+                        val err = try {
+                            model.syncAndDrainPersonalInboxFor(
+                                connection = ctx.connection,
+                                workspace = ctx.workspace,
+                                boundary = ctx.boundary,
+                                targetStore = ctx.store,
+                                scheduler = ctx.scheduler,
+                                background = false,
+                                includeFailed = true,
+                                onlyCaptureItemId = card.capture.id,
+                            )
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            e.message
+                        }
+                        if (model.activeBoundaryId == ctx.boundary.id) {
+                            statusNotice = err ?: "Reconciling your in-progress selection."
+                        }
+                        return@act
+                    }
+                    val err = try {
+                        model.syncAndDrainPersonalInboxFor(
+                            connection = ctx.connection,
+                            workspace = ctx.workspace,
+                            boundary = ctx.boundary,
+                            targetStore = ctx.store,
+                            scheduler = ctx.scheduler,
+                            background = false,
+                            includeFailed = false,
+                            onlyCaptureItemId = card.capture.id,
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        e.message ?: "Could not submit selection; your capture is still active."
+                    }
+                    if (err != null && model.activeBoundaryId == ctx.boundary.id) statusNotice = err
+                    if (option.isChatHandoff) openConfirmedChatHandoff(
+                        ctx.store, PersonalInboxKeys.of(ctx.boundary.workspaceId, ctx.boundary.appNpub, ctx.boundary.signerNpub), card.capture.id,
+                        stillCurrent = { inFront.get() && model.activeBoundaryId == ctx.boundary.id },
+                    ) { channelId, threadId -> openDestination(channelId, threadId) }
+                }
+            }
+
+            override fun handoffToCosChat(card: PersonalInboxCard) {
+                val cosNpub = binding?.assignedCosNpub ?: return
+                val existingChatOption = card.proposal?.options?.firstOrNull { it.isChatHandoff && it.actionKind == "send_cos_dm_thread" }
+                val chatOption = existingChatOption ?: run {
+                    val (body, mentions) = PersonalInboxProtocol.buildChatHandoffPayload(card.sourceBody, cosNpub, cosName)
+                    PersonalInboxOption(
+                        id = "chat_cos_dm",
+                        proposalId = card.proposal?.id ?: "",
+                        optionKey = "chat_cos_dm",
+                        presentationOrder = (card.proposal?.options?.size ?: 0) + 1,
+                        isRecommendation = false,
+                        isChatHandoff = true,
+                        label = "Talk it through with ${cosName ?: "Chief of Staff"}",
+                        rationale = "Start a contextual thread in your Chief of Staff DM",
+                        actionKind = "send_cos_dm_thread",
+                        payloadVersion = 1,
+                        destinationScopeId = null,
+                        destinationChannelId = null,
+                        destinationThreadId = null,
+                        destinationLabel = "Chief of Staff DM",
+                        preparedBody = body,
+                        preparedMentions = mentions,
+                        actionPayloadJson = "{\"handoff_mode\":\"canonical_cos_dm\"}",
+                        referencedSourcesJson = "[]",
+                        preconditionsJson = "{\"requires_cos_binding\":true}",
+                    )
+                }
+                selectOption(card, chatOption)
+            }
+
+            override fun archiveCapture(card: PersonalInboxCard) {
+                val archiveOption = PersonalInboxOption(
+                    id = "archive_capture",
+                    proposalId = card.proposal?.id ?: "",
+                    optionKey = "archive_capture",
+                    presentationOrder = 99,
+                    isRecommendation = false,
+                    isChatHandoff = false,
+                    label = "Archive",
+                    rationale = null,
+                    actionKind = "archive_capture",
+                    payloadVersion = 1,
+                    destinationScopeId = null,
+                    destinationChannelId = null,
+                    destinationThreadId = null,
+                    destinationLabel = "Archived",
+                    preparedBody = "Archive capture",
+                    preparedMentions = emptyList(),
+                    actionPayloadJson = "{}",
+                    referencedSourcesJson = "[]",
+                    preconditionsJson = "{}",
+                )
+                selectOption(card, archiveOption)
+            }
+
+            override fun retryCard(card: PersonalInboxCard) {
+                val ctx = captured ?: return
+                if (card.capture.workspaceId != ctx.workspace.id) return
+                statusNotice = null
+                model.act {
+                    // A failed or expired preparation (nothing local pending) is prepared again under the next generation;
+                    // any local capture/selection keeps its exact operation and is only reconciled. The store refuses a
+                    // re-preparation whenever such an operation exists.
+                    val prepare = card.preparationState in setOf(PreparationDisplayState.FAILED, PreparationDisplayState.EXPIRED) &&
+                        card.selection == null && card.handoff == null && !card.isPendingOffline
+                    if (prepare) {
+                        val retryOp = UUID.randomUUID().toString().lowercase()
+                        ctx.store.writer.enqueuePersonalInboxRetry(
+                            workspaceId = ctx.workspace.id,
+                            captureItemId = card.capture.id,
+                            processingGeneration = card.capture.processingGeneration,
+                            operationId = retryOp,
+                            payloadJson = jsonObjectOf("capture_item_id" to card.capture.id,
+                                "processing_generation" to card.capture.processingGeneration.toString()).toString(),
+                        )
+                    }
+                    // Reconciles the exact persisted operationId & payload for this capture (never a new ID or broad model.refresh()).
+                    val err = try {
+                        model.syncAndDrainPersonalInboxFor(
+                            connection = ctx.connection,
+                            workspace = ctx.workspace,
+                            boundary = ctx.boundary,
+                            targetStore = ctx.store,
+                            scheduler = ctx.scheduler,
+                            background = false,
+                            includeFailed = true,
+                            onlyCaptureItemId = card.capture.id,
+                            provisionIfMissing = true,
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        e.message ?: "Retry failed; your capture remains safely preserved."
+                    }
+                    if (err != null && model.activeBoundaryId == ctx.boundary.id) statusNotice = err
+                }
+            }
+
+            override fun openDestination(channelId: String, threadId: String?) {
+                val ctx = captured ?: return
+                if (threadId != null) services.open(WorkRoute.Thread(ctx.workspace.id, channelId, threadId))
+                else services.open(WorkRoute.Channel(ctx.workspace.id, channelId))
+            }
+
+            override fun assignChiefOfStaff(agentNpub: String?, displayName: String?, runtimeKind: String) {
+                val ctx = captured ?: return
+                statusNotice = null
+                model.act {
+                    try {
+                        model.assignPersonalInboxChiefOfStaffFor(
+                            connection = ctx.connection,
+                            workspace = ctx.workspace,
+                            boundary = ctx.boundary,
+                            targetStore = ctx.store,
+                            scheduler = ctx.scheduler,
+                            agentNpub = agentNpub,
+                            displayName = displayName,
+                            runtimeKind = runtimeKind,
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        if (model.activeBoundaryId == ctx.boundary.id) {
+                            statusNotice = e.message ?: "Could not update Personal Inbox Chief of Staff."
+                        }
+                    }
+                }
+            }
+
+            override fun connectAutopilot(preferredAgentNpub: String?) {
+                val ctx = captured ?: return
+                statusNotice = null
+                model.act {
+                    // Enrollment attaches to the viewer's own Inbox channel, so it must exist first (unassigned is fine).
+                    val ready = try {
+                        if (binding == null) model.assignPersonalInboxChiefOfStaffFor(
+                            ctx.connection, ctx.workspace, ctx.boundary, ctx.store, ctx.scheduler,
+                            agentNpub = null, displayName = null, runtimeKind = null,
+                        )
+                        true
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        if (model.activeBoundaryId == ctx.boundary.id) statusNotice = e.message ?: "Could not prepare your Inbox for agent setup."
+                        false
+                    }
+                    if (ready && inFront.get() && model.activeBoundaryId == ctx.boundary.id) {
+                        enrollment = PersonalInboxKeys.of(ctx.boundary.workspaceId, ctx.boundary.appNpub, ctx.boundary.signerNpub).channelId to preferredAgentNpub
+                    }
+                }
+            }
+
+            override fun refresh() {
+                val ctx = captured ?: return
+                statusNotice = null
+                model.act {
+                    val err = try {
+                        model.syncAndDrainPersonalInboxFor(
+                            connection = ctx.connection,
+                            workspace = ctx.workspace,
+                            boundary = ctx.boundary,
+                            targetStore = ctx.store,
+                            scheduler = ctx.scheduler,
+                            background = false,
+                            includeFailed = false,
+                            provisionIfMissing = false,
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        e.message ?: "Could not refresh Inbox; cached captures preserved."
+                    }
+                    if (err != null && model.activeBoundaryId == ctx.boundary.id) statusNotice = err
+                }
+            }
+        }
+    }
+
+    enrollment?.let { (inboxChannelId, preferred) ->
+        val ctx = captured
+        if (ctx == null) { enrollment = null; return@let }
+        InboxAgentEnrollment(model, inboxChannelId, preferred, onConnected = { review, _ ->
+            // Bind only what the host confirmed: the enrolled agent, pinned to Autopilot.
+            actions.assignChiefOfStaff(review.botNpub, review.profileLabel, "autopilot")
+        }) { enrollment = null }
+    }
+
+    PersonalInboxScreen(
+        state = PersonalInboxUiState(
+            activeCards = snapshot.active.filter { it.capture.workspaceId == screen.workspaceId },
+            processedCards = snapshot.processed.filter { it.capture.workspaceId == screen.workspaceId },
+            binding = binding,
+            cosDisplayName = cosName,
+            availableAgents = snapshot.agents,
+            statusNotice = statusNotice,
+            canCapture = captured != null && !captured.workspace.accessRemoved,
+            runtimeConnected = binding != null && snapshot.runtimeConnected,
+        ),
+        actions = actions,
+        openCaptureInitial = openCapture,
+        onCaptureModalConsumed = { openCapture = false },
+    )
+}
+
+private data class InboxViewSnapshot(
+    val binding: PersonalInboxBinding? = null,
+    val active: List<PersonalInboxCard> = emptyList(),
+    val processed: List<PersonalInboxCard> = emptyList(),
+    val agents: List<PersonalInboxAgentOption> = emptyList(),
+    val runtimeConnected: Boolean = false,
+)
+
+/**
+ * After a chat handoff is sent, opens its confirmed CoS conversation only while the originating Inbox is still the
+ * screen in front of the same boundary. A failed or uncertain handoff leaves the card recoverable; one confirmed later
+ * (offline, after a switch) stays in Processed history and never pulls another workspace's screen away.
+ */
+internal suspend fun openConfirmedChatHandoff(
+    store: LocalStore,
+    keys: PersonalInboxKeys,
+    captureId: String,
+    stillCurrent: () -> Boolean,
+    open: (channelId: String, threadId: String?) -> Unit,
+): Boolean {
+    val handoff = store.reader.personalInboxProcessedCards(keys, emptyMap())
+        .firstOrNull { it.capture.id == captureId }?.handoff
+        ?.takeIf { it.status == "confirmed" && it.actionKind == "send_cos_dm_thread" } ?: return false
+    val channelId = handoff.destinationChannelId ?: return false
+    if (!stillCurrent()) return false
+    open(channelId, handoff.destinationThreadId)
+    return true
+}

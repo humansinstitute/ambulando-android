@@ -195,11 +195,13 @@ class AppSchemaInstallationController(private val api: AppSchemaInstallationApi,
     suspend fun restore(): AppSchemaInstallationState? = mutex.withLock { restoreLocked(); state }
     /** Explicitly reload after another controller won a durable-state CAS; it never signs. */
     suspend fun reload(): AppSchemaInstallationState? = mutex.withLock { loaded = false; restoreLocked(); state }
-    suspend fun prepare(manifestJson: String, manifestSha256: String): AppSchemaInstallationReview = mutex.withLock {
+    /** [acceptBase] rejects a preview whose expected installed version/hash is not the base the caller resolved, before it is saved. */
+    suspend fun prepare(manifestJson: String, manifestSha256: String, acceptBase: (Long, String?) -> Boolean = { _, _ -> true }): AppSchemaInstallationReview = mutex.withLock {
         restoreLocked()
         if (state?.phase == AppSchemaInstallationPhase.SUBMITTED) installationFailure("approval_pending")
         if (state?.phase == AppSchemaInstallationPhase.HELD) installationFailure("approval_requires_new_review")
         val review = api.preview(manifestJson, manifestSha256)
+        if (!acceptBase(review.expectedVersion, review.expectedSha256)) installationFailure("unexpected_installation_base")
         persist(AppSchemaInstallationState(AppSchemaInstallationPhase.REVIEW, review)); review
     }
     suspend fun approve(reviewedApprovalSha256: String): AppSchemaInstallationReceipt = mutex.withLock {

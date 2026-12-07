@@ -175,4 +175,34 @@ class AmbulandoCoreSchemaArtifactTest {
         val blockers = artifact().getValue("blocked_workflows").jsonArray.map { it.jsonObject.text("id") }.toSet()
         assertTrue(blockers.containsAll(setOf("manager_activation", "connected_agent_runtime", "push_delivery", "daily_note_delegation", "managed_napplet_runtime")))
     }
+
+    @Test fun personalInboxTablesEnforceProducerVsUserPolicySplitAndOneChoiceFence() {
+        for (name in listOf("inbox_bindings", "capture_items", "capture_selections", "capture_handoffs")) {
+            val policy = table(name).obj("policy")!!
+            assertEquals(name, "container", policy.string("mode"))
+            assertEquals(name, "ambulando.read", policy.string("read"))
+            assertEquals(name, "ambulando.manage", policy.string("insert"))
+        }
+        assertEquals("IH", table("capture_selections").text("profile"))
+        assertNull(table("capture_selections").obj("policy")!!.string("update_own"))
+        assertNull(table("capture_selections").obj("policy")!!.string("update_any"))
+        val selectionUniques = table("capture_selections").getValue("unique").jsonArray.map { it.jsonArray.map { c -> c.jsonPrimitive.content } }
+        assertTrue(selectionUniques.contains(listOf("capture_item_id", "processing_generation")))
+        assertTrue(selectionUniques.contains(listOf("operation_id")))
+
+        assertEquals("MR", table("capture_preparations").text("profile"))
+        assertEquals("ambulando.write", table("capture_preparations").obj("policy")!!.string("insert"))
+        assertEquals("ambulando.write", table("capture_preparations").obj("policy")!!.string("update_own"))
+        assertNull(table("capture_preparations").obj("policy")!!.string("update_any"))
+
+        for (name in listOf("capture_proposals", "proposal_options")) {
+            assertEquals(name, "IH", table(name).text("profile"))
+            assertEquals(name, "ambulando.write", table(name).obj("policy")!!.string("insert"))
+            assertNull(table(name).obj("policy")!!.string("update_own"))
+            assertNull(table(name).obj("policy")!!.string("update_any"))
+        }
+        val optionFk = table("proposal_options").getValue("foreign_keys").jsonArray.single().jsonObject
+        assertEquals("capture_proposals", optionFk.string("table"))
+        assertTrue(optionFk.getValue("same_creator").jsonPrimitive.boolean)
+    }
 }

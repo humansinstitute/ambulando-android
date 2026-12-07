@@ -59,6 +59,7 @@ internal fun activeFailureCategory(key: String): Stage = when {
     key.startsWith("agent-activity:") -> Stage.ACTIVE_FAILED_AGENT_ACTIVITY
     key.startsWith("napplet-runtime:") -> Stage.ACTIVE_FAILED_NAPPLET_RUNTIME
     key.startsWith("workspace-report:") -> Stage.ACTIVE_FAILED_WORKSPACE_REPORT
+    key.startsWith("personal-inbox:") -> Stage.ACTIVE_FAILED_PERSONAL_INBOX
     key.startsWith("toolbox:") -> Stage.ACTIVE_FAILED_TOOLBOX
     key.startsWith("thread-record:") || key.startsWith("thread-membership-read:") || key.startsWith("thread-membership-write:") -> Stage.ACTIVE_FAILED_THREAD_RECORD
     key.startsWith("thread-file-metadata:") -> Stage.ACTIVE_FAILED_FILES

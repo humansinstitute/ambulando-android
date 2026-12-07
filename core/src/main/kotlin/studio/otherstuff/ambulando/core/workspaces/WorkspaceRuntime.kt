@@ -3,6 +3,8 @@ package studio.otherstuff.ambulando.core.workspaces
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -164,6 +166,10 @@ interface WorkspaceApplicationRuntime {
     suspend fun beginDocument(context: studio.otherstuff.ambulando.core.appdata.FreshCoreDocumentContext, channelId: String, name: String, contentType: String, metadata: kotlinx.serialization.json.JsonObject) {
         throw UnsupportedOperationException("Document allocation is unavailable")
     }
+    /** Cheap local check for app-owned durable writes (for example the Personal Inbox outbox) waiting to be sent. */
+    suspend fun hasPendingWrites(): Boolean = false
+    /** Sends app-owned durable writes. Runs only through the runtime's scheduler while its write gate is open. */
+    suspend fun drainPendingWrites() {}
 }
 
 class RuntimeEnvironment(
@@ -260,6 +266,9 @@ class WorkspaceRuntime(
     private val gate = Any()
     private var starting: Job? = null
     private var applicationPoll: Job? = null
+    /** One coalesced drain of the application's own durable writes; a kick while it runs asks for one more pass. */
+    private var applicationWrites: Job? = null
+    private var applicationWritesAgain = false
     private val _validationIssue = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
     val validationIssue: kotlinx.coroutines.flow.StateFlow<String?> = _validationIssue
     @Volatile var validated = false
@@ -429,6 +438,45 @@ class WorkspaceRuntime(
         if (!writeActivity.isOpen) return
         outbox.kick(connection)
         writes.kick(connection)
+        kickApplicationWrites()
+    }
+
+    /**
+     * Drains the application's own durable queue through this boundary's scheduler, only while the write gate is open.
+     * Called with every sender kick (validation, resume, refresh, background) and after each successful foreground
+     * catch-up, so a transient outage on an open workspace recovers without a switch, reopen or a second loop.
+     * A failure leaves the queued rows for the next kick; it never closes the gates.
+     */
+    private fun kickApplicationWrites() {
+        val app = application ?: return
+        val job = synchronized(gate) {
+            if (closed || !writeActivity.isOpen) return
+            if (applicationWrites != null) { applicationWritesAgain = true; return }
+            applicationWritesAgain = false
+            scope.launch(start = CoroutineStart.LAZY) {
+                try {
+                    while (true) {
+                        if (app.hasPendingWrites()) engine.perform("app-writes", SyncPriority.BACKGROUND) {
+                            if (writeActivity.isOpen) app.drainPendingWrites()
+                        }
+                        val again = synchronized(gate) {
+                            (applicationWritesAgain && !closed && writeActivity.isOpen).also { applicationWritesAgain = false }
+                        }
+                        if (!again) break
+                    }
+                } catch (c: CancellationException) { throw c } catch (_: Exception) {
+                    // Rows keep their recorded state; the next kick retries.
+                } finally {
+                    val self = currentCoroutineContext()[Job]
+                    synchronized(gate) { if (applicationWrites === self) applicationWrites = null }
+                }
+            }.also { applicationWrites = it }
+        }
+        job.start()
+    }
+
+    private fun cancelApplicationWrites() = synchronized(gate) {
+        applicationWrites?.cancel(); applicationWrites = null; applicationWritesAgain = false
     }
 
     /** Opens or closes the stream with the app's foreground state (never while paused, locked or access is gone). */
@@ -440,6 +488,7 @@ class WorkspaceRuntime(
                 kotlinx.coroutines.delay(5_000)
                 try {
                     engine.perform("app-catch-up", SyncPriority.BACKGROUND) { application.catchUp() }
+                    kickApplicationWrites()
                 } catch (cancel: CancellationException) { throw cancel }
                 catch (error: Exception) {
                     synchronized(gate) { validated = false; writeActivity.pause() }
@@ -479,6 +528,7 @@ class WorkspaceRuntime(
         synchronized(gate) { writeActivity.pause(); validated = false }
         engine.pause()
         applicationPoll?.cancel(); applicationPoll = null
+        cancelApplicationWrites()
         stream.stop()
         documents.forgetAll()
         withContext(NonCancellable) { runCatching { store.writer.markWorkspaceAccessRemoved(connection.id, workspace.id) } }
@@ -494,6 +544,7 @@ class WorkspaceRuntime(
         starting?.cancel(); starting = null
         engine.pause()
         applicationPoll?.cancel(); applicationPoll = null
+        cancelApplicationWrites()
         stream.stop()
         documents.forgetAll()
     }

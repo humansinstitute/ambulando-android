@@ -1,0 +1,269 @@
+package studio.otherstuff.ambulando.app
+
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createComposeRule
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import studio.otherstuff.ambulando.app.ui.inbox.*
+import studio.otherstuff.ambulando.app.ui.shell.*
+import studio.otherstuff.ambulando.app.ui.theme.AmbulandoTheme
+import studio.otherstuff.ambulando.core.context.NavigationLoadState
+import studio.otherstuff.ambulando.core.context.WorkContext
+import studio.otherstuff.ambulando.core.inbox.*
+
+@RunWith(RobolectricTestRunner::class)
+class PersonalInboxUiTest {
+    @get:Rule val rule = createComposeRule()
+
+    private fun sampleCard(
+        id: String,
+        body: String,
+        capturedAt: String,
+        state: PreparationDisplayState = PreparationDisplayState.READY,
+        withProposal: Boolean = true,
+        unsupportedOption: Boolean = false,
+    ): PersonalInboxCard {
+        val cap = PersonalInboxCapture(
+            id = id, workspaceId = "w1", channelId = "c1", sourceMessageId = "m-$id",
+            sourceThreadId = "t-$id", sourceRowVersion = 1L, capturedAt = capturedAt,
+            processingGeneration = 1L, disposition = "active", activeProposalId = if (withProposal) "p-$id" else null,
+            activeSelectionId = null, activeHandoffId = null, processedAt = null, rowVersion = 1L,
+        )
+        val proposal = if (!withProposal) null else PersonalInboxProposal(
+            id = "p-$id", workspaceId = "w1", captureItemId = id, processingGeneration = 1L,
+            sourceMessageId = "m-$id", sourceRowVersion = 1L, assignmentRevision = 1L,
+            createdByActorId = "a-rick", preparingActorNpub = "npub1enxvenxvenxvenxvenxvenxvenxvenxvenxvenxvenxvenxvenxqn2pktz",
+            contractVersion = 1, skillVersion = "processing-inbox.v1",
+            interpretation = "Route partner brief to #strategy.",
+            commentaryMessageId = null, topicsEvidenceJson = "[]", coverageGapsJson = "[]",
+            contentSha256 = "a".repeat(64),
+            options = listOf(
+                PersonalInboxOption(
+                    id = "o1-$id", proposalId = "p-$id", optionKey = "opt_1", presentationOrder = 1,
+                    isRecommendation = true, isChatHandoff = false,
+                    label = "Ask Rick to draft partner brief in #strategy",
+                    rationale = "Matches Strategy channel",
+                    actionKind = if (unsupportedOption) "unknown_action" else "send_channel_message",
+                    payloadVersion = if (unsupportedOption) 99 else 1,
+                    destinationScopeId = "s1", destinationChannelId = "ch-strategy", destinationThreadId = null,
+                    destinationLabel = "Strategy / #strategy",
+                    preparedBody = "@[Rick](mention:agent:npub1enxvenxvenxvenxvenxvenxvenxvenxvenxvenxvenxvenxvenxqn2pktz) Please draft Q3 partner brief.",
+                    preparedMentions = listOf(PersonalInboxMention("agent", "npub1enxvenxvenxvenxvenxvenxvenxvenxvenxvenxvenxvenxvenxqn2pktz", "Rick")),
+                    actionPayloadJson = "{}", referencedSourcesJson = "[]", preconditionsJson = "{}",
+                ),
+                PersonalInboxOption(
+                    id = "o2-$id", proposalId = "p-$id", optionKey = "chat_cos_dm", presentationOrder = 2,
+                    isRecommendation = false, isChatHandoff = true,
+                    label = "Talk it through with Rick", rationale = null,
+                    actionKind = "send_cos_dm_thread", payloadVersion = 1,
+                    destinationScopeId = null, destinationChannelId = null, destinationThreadId = null,
+                    destinationLabel = "Chief of Staff DM",
+                    preparedBody = "@[Rick](mention:agent:npub1enxvenxvenxvenxvenxvenxvenxvenxvenxvenxvenxvenxvenxqn2pktz) Let's discuss.",
+                    preparedMentions = listOf(PersonalInboxMention("agent", "npub1enxvenxvenxvenxvenxvenxvenxvenxvenxvenxvenxvenxvenxqn2pktz", "Rick")),
+                    actionPayloadJson = "{}", referencedSourcesJson = "[]", preconditionsJson = "{}",
+                ),
+            ),
+        )
+        return PersonalInboxCard(
+            capture = cap, sourceBody = body, attachmentsSummary = emptyList(),
+            preparationState = state, preparationError = null, proposal = proposal,
+            selection = null, handoff = null, isPendingOffline = false, coverageGaps = emptyList(),
+        )
+    }
+
+    @Test fun sidebarShowsInboxBetweenHomeAndGoals() {
+        var clicked: String? = null
+        val state = SidebarState(
+            workspaceLabel = "Pete", selectedWorkspaceId = "w1", workspaces = listOf("w1" to "Pete"),
+            workspacesLoaded = true, groups = emptyList(), unread = emptySet(), collapsed = emptySet(),
+            context = WorkContext(null, null), labels = emptyMap(), canCreateChannelIn = emptySet(),
+            loadState = NavigationLoadState.Ready(null), identityUnavailable = false, destination = "inbox",
+        )
+        rule.setContent {
+            AmbulandoTheme {
+                SidebarContent(state, object : SidebarActions {
+                    override fun destination(workspaceId: String?, name: String) { clicked = name }
+                    override fun chooseHome() {}
+                    override fun chooseScope(scopeId: String) {}
+                    override fun chooseChannel(scopeId: String, channelId: String) {}
+                    override fun toggleCollapsed(scopeId: String) {}
+                    override fun newChannel(scope: studio.otherstuff.ambulando.core.context.NavScope) {}
+                    override fun channelSettings(channel: studio.otherstuff.ambulando.core.context.NavChannel) {}
+                    override fun manageScopes() {}
+                    override fun selectWorkspace(workspaceId: String) {}
+                    override fun retry() {}
+                    override fun close() {}
+                })
+            }
+        }
+        rule.onNodeWithTag("sidebar.home").assertExists()
+        rule.onNodeWithTag("sidebar.inbox").assertExists()
+        rule.onNodeWithTag("sidebar.goals").assertExists()
+        val homeTop = rule.onNodeWithTag("sidebar.home").fetchSemanticsNode().boundsInRoot.top
+        val inboxTop = rule.onNodeWithTag("sidebar.inbox").fetchSemanticsNode().boundsInRoot.top
+        val goalsTop = rule.onNodeWithTag("sidebar.goals").fetchSemanticsNode().boundsInRoot.top
+        assertTrue("Inbox should be between Home and Goals", inboxTop >= homeTop && goalsTop >= inboxTop)
+        rule.onNodeWithTag("sidebar.inbox").performClick()
+        assertEquals("inbox", clicked)
+    }
+
+    @Test fun captureModalInspectDetailsImmediateTapAndChatHandoffWorkWithoutSecondConfirmation() {
+        val captured = mutableListOf<String>()
+        val selected = mutableListOf<Pair<String, String>>()
+        val chatted = mutableListOf<String>()
+        val openedDest = mutableListOf<Pair<String, String?>>()
+
+        val binding = PersonalInboxBinding(
+            "b1", "w1", "c1", "a1", "npub1hwamhwamhwamhwamhwamhwamhwamhwamhwamhwamhwamhwamhwasxw04hu",
+            "s1", "a-rick", "npub1enxvenxvenxvenxvenxvenxvenxvenxvenxvenxvenxvenxvenxqn2pktz",
+            "Rick", 1L, "autopilot", "processing-inbox.v1", 1, "active", 1L,
+        )
+        val processedCard = sampleCard("cap-done", "Finished capture", "2026-11-20T09:00:00Z").let {
+            it.copy(
+                capture = it.capture.copy(disposition = "processed", processedAt = "2026-11-20T09:05:00Z"),
+                selection = PersonalInboxSelection(
+                    "sel-1", "w1", "cap-done", 1L, "p-cap-done", "a".repeat(64), "o1-cap-done", "opt_1",
+                    "proposal_option", "op-1", "ch-strategy", "thr-1", "msg-1",
+                    "Please draft Q3 partner brief.", "[]", null, null, null, "2026-11-20T09:05:00Z",
+                ),
+                handoff = PersonalInboxHandoff(
+                    "ho-1", "w1", "cap-done", "sel-1", "op-1", "send_channel_message", "confirmed",
+                    "s1", "ch-strategy", "thr-1", "msg-1", "message", "msg-1", "Strategy / #strategy",
+                    null, null, null, "2026-11-20T09:05:00Z", 1L,
+                ),
+            )
+        }
+        val state = PersonalInboxUiState(
+            activeCards = listOf(
+                sampleCard("cap-1", "Draft Q3 partner comparison", "2026-12-01T09:00:00Z"),
+                sampleCard("cap-unsupported", "Future payload test", "2026-12-02T09:00:00Z", unsupportedOption = true),
+            ),
+            processedCards = listOf(processedCard),
+            binding = binding,
+            cosDisplayName = "Rick",
+        )
+        val actions = object : PersonalInboxActions {
+            override fun capture(text: String, onLocalSave: (String?) -> Unit) { captured += text; onLocalSave(null) }
+            override fun selectOption(card: PersonalInboxCard, option: PersonalInboxOption) { selected += card.capture.id to option.optionKey }
+            override fun handoffToCosChat(card: PersonalInboxCard) { chatted += card.capture.id }
+            override fun archiveCapture(card: PersonalInboxCard) {}
+            override fun retryCard(card: PersonalInboxCard) {}
+            override fun openDestination(channelId: String, threadId: String?) { openedDest += channelId to threadId }
+            override fun refresh() {}
+        }
+
+        rule.setContent { AmbulandoTheme { PersonalInboxScreen(state, actions) } }
+
+        // Open capture modal via + button and capture thought with no classification required
+        rule.onNodeWithTag("inbox.fab.capture").performClick()
+        rule.onNodeWithTag("inbox.capture.modal").assertIsDisplayed()
+        rule.onNodeWithTag("inbox.capture.input").performTextInput("Follow up with Perth hardware supplier")
+        rule.onNodeWithTag("inbox.capture.submit").performClick()
+        assertEquals(listOf("Follow up with Perth hardware supplier"), captured)
+
+        // Inspect details expands prepared outgoing instruction & routing mentions
+        rule.onNodeWithTag("inbox.active.list").performScrollToNode(hasTestTag("inbox.inspect.cap-1"))
+        rule.onNodeWithTag("inbox.inspect.cap-1").performClick()
+        rule.onNodeWithTag("inbox.active.list").performScrollToNode(hasTestTag("inbox.inspect.body.cap-1"))
+        rule.onNodeWithTag("inbox.inspect.body.cap-1").assertIsDisplayed()
+
+        // Tap Option 1 executes IMMEDIATELY without a second confirmation dialog
+        rule.onNodeWithTag("inbox.active.list").performScrollToNode(hasTestTag("inbox.option.cap-1.opt_1"))
+        rule.onNodeWithTag("inbox.option.cap-1.opt_1").performClick()
+        assertEquals(listOf("cap-1" to "opt_1"), selected)
+
+        // Chat icon triggers CoS DM handoff
+        rule.onNodeWithTag("inbox.active.list").performScrollToNode(hasTestTag("inbox.chat.cap-1"))
+        rule.onNodeWithTag("inbox.chat.cap-1").performClick()
+        assertEquals(listOf("cap-1"), chatted)
+
+        // Unsupported payload option is disabled and does not execute
+        rule.onNodeWithTag("inbox.active.list").performScrollToNode(hasTestTag("inbox.card.cap-unsupported"))
+        rule.onNodeWithTag("inbox.option.cap-unsupported.opt_1").assertIsNotEnabled()
+
+        // Switch to Processed tab, search, and open destination link
+        rule.onNodeWithTag("inbox.tab.processed").performClick()
+        rule.onNodeWithTag("inbox.processed.search").performTextInput("Strategy")
+        rule.onNodeWithTag("inbox.processed.open.cap-done").performClick()
+        assertEquals(listOf("ch-strategy" to "thr-1"), openedDest)
+    }
+
+    @Test fun captureModalClosesOnlyAfterLocalSaveAndKeepsTextWhenSavingFails() {
+        val calls = mutableListOf<String>()
+        var pending: ((String?) -> Unit)? = null
+        val actions = object : PersonalInboxActions {
+            override fun capture(text: String, onLocalSave: (String?) -> Unit) { calls += text; pending = onLocalSave }
+            override fun selectOption(card: PersonalInboxCard, option: PersonalInboxOption) {}
+            override fun handoffToCosChat(card: PersonalInboxCard) {}
+            override fun archiveCapture(card: PersonalInboxCard) {}
+            override fun retryCard(card: PersonalInboxCard) {}
+            override fun openDestination(channelId: String, threadId: String?) {}
+            override fun refresh() {}
+        }
+        rule.setContent { AmbulandoTheme { PersonalInboxScreen(PersonalInboxUiState(), actions) } }
+        rule.onNodeWithTag("inbox.fab.capture").performClick()
+        rule.onNodeWithTag("inbox.capture.input").performTextInput("Call the venue")
+        rule.onNodeWithTag("inbox.capture.submit").performClick()
+
+        // Saving: still open, text kept, a second submit is refused.
+        rule.onNodeWithTag("inbox.capture.modal").assertIsDisplayed()
+        rule.onNodeWithTag("inbox.capture.submit").assertIsNotEnabled()
+        rule.onNodeWithTag("inbox.capture.submit").performClick()
+        assertEquals(listOf("Call the venue"), calls)
+
+        // Local write failed: the thought is still there with the reason, and can be retried.
+        rule.runOnIdle { pending!!("Storage is full") }
+        rule.onNodeWithTag("inbox.capture.modal").assertIsDisplayed()
+        rule.onNodeWithTag("inbox.capture.input").assertTextContains("Call the venue")
+        rule.onNodeWithTag("inbox.capture.error").assertTextEquals("Storage is full")
+        rule.onNodeWithTag("inbox.capture.submit").assertIsEnabled().performClick()
+        assertEquals(listOf("Call the venue", "Call the venue"), calls)
+
+        // Committed: only now does the modal close.
+        rule.runOnIdle { pending!!(null) }
+        rule.onAllNodesWithTag("inbox.capture.modal").assertCountEquals(0)
+    }
+
+    @Test fun chiefOfStaffRuntimeReadsSetupRequiredUntilConnectedAndAutopilotRoutesToAgentSetup() {
+        val binding = PersonalInboxBinding(
+            "b1", "w1", "c1", "a1", "npub1hwamhwamhwamhwamhwamhwamhwamhwamhwamhwamhwamhwamhwasxw04hu",
+            "s1", "a-rick", "npub1enxvenxvenxvenxvenxvenxvenxvenxvenxvenxvenxvenxvenxqn2pktz",
+            "Rick", 1L, "autopilot", "processing-inbox.v1", 1, "active", 1L,
+        )
+        val connects = mutableListOf<String?>()
+        val assigns = mutableListOf<Triple<String?, String?, String>>()
+        val actions = object : PersonalInboxActions {
+            override fun capture(text: String, onLocalSave: (String?) -> Unit) = onLocalSave(null)
+            override fun selectOption(card: PersonalInboxCard, option: PersonalInboxOption) {}
+            override fun handoffToCosChat(card: PersonalInboxCard) {}
+            override fun archiveCapture(card: PersonalInboxCard) {}
+            override fun retryCard(card: PersonalInboxCard) {}
+            override fun openDestination(channelId: String, threadId: String?) {}
+            override fun refresh() {}
+            override fun assignChiefOfStaff(agentNpub: String?, displayName: String?, runtimeKind: String) { assigns += Triple(agentNpub, displayName, runtimeKind) }
+            override fun connectAutopilot(preferredAgentNpub: String?) { connects += preferredAgentNpub }
+        }
+        val state = androidx.compose.runtime.mutableStateOf(PersonalInboxUiState(binding = binding, cosDisplayName = "Rick",
+            availableAgents = listOf(PersonalInboxAgentOption("a-rick", binding.assignedCosNpub!!, "Rick"))))
+        rule.setContent { AmbulandoTheme { PersonalInboxScreen(state.value, actions) } }
+        rule.onNodeWithTag("inbox.cosSummary").assertTextEquals("Chief of Staff: Rick · Autopilot setup required")
+        rule.runOnIdle { state.value = state.value.copy(runtimeConnected = true) }
+        rule.onNodeWithTag("inbox.cosSummary").assertTextEquals("Chief of Staff: Rick · Autopilot connected")
+
+        // Autopilot goes through agent setup for this Inbox; nothing is assigned until setup confirms.
+        rule.onNodeWithTag("inbox.changeCos").performClick()
+        rule.onNodeWithTag("inbox.assignCos.runtime.autopilot").performClick()
+        rule.onNodeWithTag("inbox.assignCos.connectAutopilot").performClick()
+        assertEquals(listOf<String?>(binding.assignedCosNpub), connects)
+        assertTrue(assigns.isEmpty())
+
+        // Cloud keeps the direct choice.
+        rule.onNodeWithTag("inbox.changeCos").performClick()
+        rule.onNodeWithTag("inbox.assignCos.runtime.cloud").performClick()
+        rule.onNodeWithTag("inbox.assignCos.confirm").performClick()
+        assertEquals(listOf(Triple<String?, String?, String>(binding.assignedCosNpub, "Rick", "cloud")), assigns)
+    }
+}

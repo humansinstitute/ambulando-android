@@ -25,6 +25,7 @@ import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.Topic
 import androidx.compose.material.icons.outlined.Widgets
 import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Inbox
 import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Add
@@ -382,7 +383,7 @@ private fun StatusMessage(fg: Color, bg: Color, text: String, tag: String, retry
 }
 
 @Composable private fun WorkspaceDestinations(state: SidebarState, id: String?, label: String, active: Boolean, actions: SidebarActions, compact: Boolean = false) {
-    val names = listOf("home", "goals", "reminders", "loops", "apps")
+    val names = listOf("home", "inbox", "goals", "reminders", "loops", "apps")
     Column {
         for (chunk in names.chunked(if (compact) 2 else 1)) Row {
             for (name in chunk) {
@@ -394,7 +395,7 @@ private fun StatusMessage(fg: Color, bg: Color, text: String, tag: String, retry
                     .semantics { contentDescription = "$title in $label"; selected = chosen }
                     .testTag("sidebar.$name").padding(horizontal = if (compact) 4.dp else 10.dp, vertical = if (compact) 0.dp else 8.dp), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (!compact) Icon(when (name) { "home" -> Icons.Outlined.Home; "goals" -> Icons.Outlined.Flag; "reminders" -> Icons.Outlined.Notifications; "apps" -> Icons.Outlined.Widgets; else -> Icons.Outlined.Refresh }, null, Modifier.size(20.dp))
+                    if (!compact) Icon(when (name) { "home" -> Icons.Outlined.Home; "inbox" -> Icons.Outlined.Inbox; "goals" -> Icons.Outlined.Flag; "reminders" -> Icons.Outlined.Notifications; "apps" -> Icons.Outlined.Widgets; else -> Icons.Outlined.Refresh }, null, Modifier.size(20.dp))
                     Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = if (chosen) FontWeight.Bold else FontWeight.SemiBold,
                         style = MaterialTheme.typography.bodyMedium)
                 }

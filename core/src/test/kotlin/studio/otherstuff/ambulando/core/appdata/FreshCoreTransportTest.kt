@@ -58,6 +58,7 @@ class FreshCoreTransportTest {
         var syncCursor = "fixture-cursor"
         var reset = false
         var onRequest: (() -> Unit)? = null
+        var extraMembers = emptyList<JsonObject>()
         init {
             seed("scopes",scope,jsonObjectOf("name" to "Scope","kind" to "project"))
             seed("channels",channel,jsonObjectOf("scope_id" to scope,"name" to "Channel","kind" to "channel"))
@@ -83,7 +84,7 @@ class FreshCoreTransportTest {
             val path=URI(request.url).path
             val body=request.body?.let(::parseJsonObjectOrNull)
             if(path.endsWith("/authority")) return reply(body=jsonObjectOf("workspace_id" to w,"revision" to "0",
-                "members" to listOf(jsonObjectOf("actor_id" to actor,"npub" to TestKeys.NPUB,"kind" to "human","role" to "owner")),"groups" to emptyList<Any>(),"group_memberships" to emptyList<Any>()))
+                "members" to listOf(jsonObjectOf("actor_id" to actor,"npub" to TestKeys.NPUB,"kind" to "human","role" to "owner")) + extraMembers,"groups" to emptyList<Any>(),"group_memberships" to emptyList<Any>()))
             if(path == "/api/v5/workspaces/$w") return reply(body=jsonObjectOf("workspace" to jsonObjectOf("workspace_id" to w,
                 "service_npub" to service,"workspace_service_npub" to CoreBackendApi.namespaceIdentity(service,TestKeys.NPUB,w),"workspace_owner_npub" to TestKeys.NPUB,"name" to "Fresh","description" to "")))
             assertEquals("1",request.header(AppDataApi.PROFILE_HEADER))
@@ -162,6 +163,20 @@ class FreshCoreTransportTest {
     private suspend fun messageInput(request:String=id(10),thread:String?=null):JsonObject {
         val signed=MessageInstructionSignature.sign("Hello",w,channel,thread,signer=signer)
         return jsonObjectOf("body" to "Hello","client_request_id" to request,"thread_id" to thread,"message_signature" to signed.requestObject)
+    }
+    /** The Inbox agent picker and proposal trust read the local directory; a fresh client fills it from the generic authority. */
+    @Test fun freshDirectoryProjectsAuthorityActorIdsIntoAnEmptyLocalStore()=runBlocking {
+        val server=Server(); val agent=id(40); val agentNpub=TestKeys.syntheticNpub(0x44)
+        server.extraMembers=listOf(jsonObjectOf("actor_id" to agent,"npub" to agentNpub,"kind" to "agent","role" to "agent"))
+        val store=LocalStore(Files.createTempDirectory("fresh-directory").toFile())
+        assertTrue(store.reader.directoryMembers(w).isEmpty())
+        // The same consumer WorkspaceSync.refreshDirectory runs on validation and every refresh.
+        store.writer.replaceMembers(w,TowerAPI(client(adapter(server))).members(w,app))
+        val directory=store.reader.directoryMembers(w)
+        assertEquals(mapOf(actor to TestKeys.NPUB,agent to agentNpub),directory.associate { it.actorId to it.npub })
+        assertEquals(listOf(agentNpub),directory.filter { it.kind=="agent" }.map { it.npub })
+        assertTrue(server.requests.none { it.url.contains("/v4/") })
+        store.close()
     }
     @Test fun bootstrapListsAndCreatesDecodeThroughExistingConsumers()=runBlocking {
         val server=Server();val client=client(adapter(server));val api=TowerAPI(client)

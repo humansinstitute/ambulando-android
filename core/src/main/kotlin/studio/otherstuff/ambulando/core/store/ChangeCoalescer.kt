@@ -23,6 +23,9 @@ enum class StoreTable {
     /** The notification inbox and its sync state (connection-private, keyed by workspace). */
     NOTIFICATIONS,
 
+    /** Personal Inbox captures, preparations, proposals, selections, handoffs and durable outbox. */
+    PERSONAL_INBOX,
+
     /** Public Nostr profiles; connection-scoped, so their change key has no workspace. */
     PROFILES,
 
