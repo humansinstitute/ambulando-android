@@ -65,9 +65,7 @@ internal class AgentProgressDisclosure {
             }
             if (expanded) {
                 Column(Modifier.padding(start = 20.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    if (activity.historyBefore != null) Text("Earlier updates", fontSize = AmbType.caption, color = amb.primaryText,
-                        modifier = Modifier.clickable(role = Role.Button, onClick = loadEarlier).padding(vertical = 4.dp))
-                    history.forEach { entry ->
+                    history.asReversed().forEach { entry ->
                         Text(entry.body, fontSize = AmbType.caption, color = if (live) amb.foreground else amb.mutedForeground,
                             modifier = Modifier.testTag("chat.agent.update.${activity.id}.${entry.sequence}"))
                     }
@@ -75,6 +73,8 @@ internal class AgentProgressDisclosure {
                     if (activity.state in setOf("failed", "cancelled")) (activity.body ?: activity.summary)?.takeIf { it != latest }?.let {
                         Text(it, fontSize = AmbType.caption, color = tint)
                     }
+                    if (activity.historyBefore != null) Text("Earlier updates", fontSize = AmbType.caption, color = amb.primaryText,
+                        modifier = Modifier.clickable(role = Role.Button, onClick = loadEarlier).padding(vertical = 4.dp))
                 }
             } else if (live) latest?.takeIf { it.isNotBlank() }?.let {
                 Text(it, fontSize = AmbType.caption, color = amb.foreground, maxLines = 2, overflow = TextOverflow.Ellipsis,

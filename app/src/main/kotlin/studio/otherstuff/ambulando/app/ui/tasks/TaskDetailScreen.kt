@@ -196,14 +196,14 @@ private fun Comments(value: TaskDetailSnapshot, scope: ScreenScope, intents: Tas
     val actions = workRichActions()
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("Comments", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = amb.foreground)
-        value.comments.forEach { c ->
-            CommentRow(c, personFor(value.people, c.authorNpub(value.members), scope.signerNpub, value.names), actions)
-        }
-        value.pendingComments.forEach { item ->
+        value.pendingComments.asReversed().forEach { item ->
             Column(Modifier.testTag("comment.pending"), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(item.string("body") ?: "", style = MaterialTheme.typography.bodyLarge, color = amb.mutedForeground)
                 WriteStatusLine(item, "Comment", intents)
             }
+        }
+        value.comments.asReversed().forEach { c ->
+            CommentRow(c, personFor(value.people, c.authorNpub(value.members), scope.signerNpub, value.names), actions)
         }
         if (value.comments.isEmpty() && value.pendingComments.isEmpty()) {
             Text("No comments yet.", style = MaterialTheme.typography.bodySmall, color = amb.mutedForeground)
