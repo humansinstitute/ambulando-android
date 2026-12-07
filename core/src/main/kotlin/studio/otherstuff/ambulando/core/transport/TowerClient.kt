@@ -85,6 +85,9 @@ class TowerOrigin(value: String) {
          * workspace and application. Installation preview/approval is a separate exact-boundary owner flow. Raw registration and manifest management stay refused.
          */
         val CORE_WORKSPACE_PATH = Regex("^/api/v5/workspaces(?:/[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}(?:/(?:capabilities|installations|authority|authority-change))?)?$")
+        val TYPED_MANIFEST_APPROVAL_PATH = Regex(
+            "^/api/v5/workspaces/[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}/apps/npub1[023456789acdefghjklmnpqrstuvwxyz]+/manifest(?:/approve)?$",
+        )
         val APP_DATA_PATH = Regex(
             "^/api/v5/workspaces/[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}/apps/npub1[023456789acdefghjklmnpqrstuvwxyz]+/" +
                 "(?:sync|batch|capabilities|installation(?:/preview)?|sources/[a-z][a-z0-9_]{0,62}/snapshot|tables/[a-z][a-z0-9_]*/(?:query|rows/[A-Za-z0-9._:-]{1,128}))$",
@@ -92,9 +95,15 @@ class TowerOrigin(value: String) {
     }
 
     /** Absolute URL for an exact API path plus optional query items (encoded once, here). */
-    fun url(path: String, query: List<Pair<String, String>> = emptyList()): String {
+    /**
+     * @param typedManifestBase the exact App Data base of ONE workspace and application (`/api/v5/workspaces/{id}/apps/{npub}`);
+     * with it, exactly `{base}/manifest` and `{base}/manifest/approve` are admitted. Null for every general client. Only the
+     * explicit manager review of the reviewed Inbox manifest (TypedInboxApproval) builds a client with it; registration, any other
+     * app, any other workspace and any other path stay refused.
+     */
+    fun url(path: String, query: List<Pair<String, String>> = emptyList(), typedManifestBase: String? = null): String {
         val allowed = path.startsWith("/api/v4/") ||
-            APP_DATA_PATH.matches(path) || CORE_WORKSPACE_PATH.matches(path) ||
+            APP_DATA_PATH.matches(path) || CORE_WORKSPACE_PATH.matches(path) || (typedManifestBase != null && (path == "$typedManifestBase/manifest" || path == "$typedManifestBase/manifest/approve") && TYPED_MANIFEST_APPROVAL_PATH.matches(path)) ||
             path == "/.well-known/nstack.json" ||
             path in AUTOPILOT_ACTIVATION_PATHS ||
             AUTOPILOT_PIPELINE_RUN_PATH.matches(path) ||
@@ -147,7 +156,7 @@ interface HttpTransport {
 class Exchange(val status: Int, val body: ByteArray)
 
 /** Signed Tower API client. Each request gets a fresh NIP-98 event over the exact URL and body bytes sent. */
-class TowerClient(val origin: TowerOrigin, val transport: HttpTransport, val signer: EventSigner?) {
+class TowerClient(val origin: TowerOrigin, val transport: HttpTransport, val signer: EventSigner?, private val typedManifestBase: String? = null) {
     companion object {
         const val APP_NPUB_HEADER = "x-flightdeck-pg-app-npub"
         const val DESCRIPTOR_PATH = "/.well-known/nstack.json"
@@ -215,7 +224,7 @@ class TowerClient(val origin: TowerOrigin, val transport: HttpTransport, val sig
     ): HttpRequest {
         val signer = signer ?: throw IdentityError.Locked
         currentCoroutineContext().ensureActive()
-        val url = origin.url(path, query)
+        val url = origin.url(path, query, typedManifestBase)
         val headers = LinkedHashMap<String, String>()
         headers["Authorization"] = NIP98.authorization(url, method, jsonBody, signer)
         headers["Accept"] = "application/json"

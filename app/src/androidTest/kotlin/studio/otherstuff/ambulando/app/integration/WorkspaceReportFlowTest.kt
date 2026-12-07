@@ -104,7 +104,7 @@ class WorkspaceReportFlowTest {
             tower.workspaceReportFixture={ workspace,range -> studio.otherstuff.ambulando.core.sample.SampleWorkspaceReport.value(workspace,range,identity) }
             page(web!!,"document.getElementById('refresh').click()")
             loaded()
-            compose.onNodeWithTag("report.forget").performClick()
+            compose.menuItem("report", "forget").performClick()
             compose.onNodeWithTag("report.trust").assertIsDisplayed()
             assertEquals(0,writes)
             assertEquals(codeVersions,kotlinx.coroutines.runBlocking { api.fileVersions(w.id,w.appNpub,code.id) })

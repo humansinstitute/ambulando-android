@@ -123,6 +123,8 @@ To guarantee private-source knowledge is never silently promoted workspace-wide 
    - Separate durable list of human/manager corrections (`rename`, `set_description`, `set_aliases`, `set_kind`, `merge_topics`, `reject_evidence`, `pin_evidence`, `archive_topic`).
    - Mutated with `base_version_id` CAS and automatically reapplied on every incremental sync or full rebuild.
 
+**Table storage (source only until approved):** the index also has a table home that removes the 4 MiB ceiling; see [chief-of-staff-tables.md](chief-of-staff-tables.md). The Files above remain authoritative until the owner approves the manifests and a cohort is deliberately switched.
+
 ## Viewer-specific Chief of Staff DM shortcut
 
 The navigation shortcut pinned near the top of the sidebar reads the workspace Assignment File and opens the **viewer's own** authorized DM channel with `assigned_npub` (`participant_npubs` equal to `{viewerNpub, assignedNpub}` in the workspace's DM scope). If no such DM exists yet, it creates one only through the existing authorized `createDirectMessage` path. It never opens another member's DM, never creates duplicates, and grants no authority.

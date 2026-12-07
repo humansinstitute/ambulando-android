@@ -106,6 +106,24 @@ class SoloDeckNavigationDeviceTest {
             ready = true
             offline = cached
             compose.onNodeWithTag("sidebar.open").performClick()
+            if (cached) {
+                // No network is available: persisted incoming activity must update the actual fixed shortcut.
+                val state = ViewStateRecord(w, ViewStateRecord.ResourceType.THREAD, source, scope, board,
+                    2, 1, rowVersion = 1, updatedAt = "2026-12-07T00:00:00Z")
+                runBlocking { model.store.writer.upsertViewStates(w, listOf(state)) }
+                compose.waitUntil(10_000) { compose.onAllNodesWithTag("sidebar.chiefOfStaff.dm.unread", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+                compose.onNodeWithContentDescription("Open Rick’s Deck, unread").assertIsDisplayed()
+                val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+                compose.onNodeWithText("Rick", useUnmergedTree = true).performSemanticsAction(
+                    androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult) { it(layouts) }
+                Assert.assertEquals(androidx.compose.ui.text.font.FontWeight.Bold, layouts.single().layoutInput.style.fontWeight)
+                runBlocking { model.store.writer.markViewedLocally(w, listOf(ViewedResource(state.resourceType, source, 2))) }
+                compose.waitUntil(10_000) { compose.onAllNodesWithTag("sidebar.chiefOfStaff.dm.unread", useUnmergedTree = true).fetchSemanticsNodes().isEmpty() }
+                // An acknowledged own update has no unread cursor gap.
+                runBlocking { model.store.writer.upsertViewStates(w, listOf(state.copy(activityVersion = 3, viewedActivityVersion = 3, rowVersion = 2))) }
+                compose.waitForIdle()
+                compose.onNodeWithTag("sidebar.chiefOfStaff.dm.unread", useUnmergedTree = true).assertDoesNotExist()
+            }
             val start = System.nanoTime()
             compose.onNodeWithTag("sidebar.chiefOfStaff.dm").performClick()
             if (changedAssignment) {

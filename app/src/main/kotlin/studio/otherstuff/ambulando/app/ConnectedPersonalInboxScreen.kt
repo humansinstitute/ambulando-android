@@ -7,6 +7,8 @@ import studio.otherstuff.ambulando.app.ui.nav.LocalAppServices
 import studio.otherstuff.ambulando.app.ui.nav.ScreenScope
 import studio.otherstuff.ambulando.app.ui.nav.WorkRoute
 import studio.otherstuff.ambulando.core.appdata.FreshCoreCanonicalIds
+import studio.otherstuff.ambulando.core.appdata.TypedInboxApprovalException
+import studio.otherstuff.ambulando.core.appdata.TypedInboxState
 import studio.otherstuff.ambulando.core.inbox.*
 import studio.otherstuff.ambulando.core.store.*
 import studio.otherstuff.ambulando.core.sync.SyncScheduler
@@ -69,6 +71,8 @@ fun ConnectedPersonalInboxScreen(
     val inFront = remember(screen) { java.util.concurrent.atomic.AtomicBoolean(true) }
     DisposableEffect(screen) { inFront.set(true); onDispose { inFront.set(false) } }
     var openCapture by remember(screen, openCaptureInitial) { mutableStateOf(openCaptureInitial) }
+    // The exact one-time Inbox update a typed workspace's manager may approve; the profile is held with its review, never inferred later.
+    var inboxUpdate by remember(screen, captured?.boundary?.id) { mutableStateOf<Pair<studio.otherstuff.ambulando.core.appdata.TypedInboxPackage.Profile, InboxUpdateReviewUi>?>(null) }
 
     val snapshot by remember(screen, captured?.store, captured?.boundary?.id) {
         val queryStore = captured?.store ?: activeStore
@@ -88,7 +92,9 @@ fun ConnectedPersonalInboxScreen(
             val binding = queryStore.reader.personalInboxBinding(keys)
             val active = queryStore.reader.personalInboxActiveCards(keys, members)
             val processed = queryStore.reader.personalInboxProcessedCards(keys, members)
-            val connected = PersonalInboxProtocol.isRuntimeConnected(binding, queryStore.reader.workspaceAgents(screen.workspaceId))
+            val agentRoster = queryStore.reader.workspaceAgents(screen.workspaceId)
+            val connected = if (captured?.workspace?.raw?.get("ambulando_core") == null) PersonalInboxProtocol.isTypedRuntimeConnected(binding, agentRoster)
+                else PersonalInboxProtocol.isRuntimeConnected(binding, agentRoster)
             InboxViewSnapshot(binding, active, processed, agents, connected)
         }
     }.collectAsState(InboxViewSnapshot())
@@ -371,6 +377,18 @@ fun ConnectedPersonalInboxScreen(
             override fun connectAutopilot(preferredAgentNpub: String?) {
                 val ctx = captured ?: return
                 statusNotice = null
+                if (ctx.workspace.raw["ambulando_core"] == null) {
+                    // A typed workspace has no per-Inbox enrolment: the assigned agent already holds its exact grant, so connecting is only
+                    // pinning the Inbox runtime to Autopilot for the agent Settings assigned. It never assigns or picks an agent.
+                    val agent = cos.npub ?: return
+                    model.act {
+                        try {
+                            model.assignPersonalInboxChiefOfStaffFor(ctx.connection, ctx.workspace, ctx.boundary, ctx.store, ctx.scheduler, agentNpub = agent, displayName = cos.displayName, runtimeKind = "autopilot")
+                        } catch (e: CancellationException) { throw e }
+                        catch (e: Exception) { if (model.activeBoundaryId == ctx.boundary.id) statusNotice = e.message ?: "Could not set the Inbox runtime." }
+                    }
+                    return
+                }
                 model.act {
                     // Enrollment attaches to the viewer's own Inbox channel, so it must exist first (unassigned is fine).
                     val ready = try {
@@ -390,6 +408,51 @@ fun ConnectedPersonalInboxScreen(
                     }
                 }
             }
+
+            override fun reviewInboxUpdate() {
+                val ctx = captured ?: return
+                model.act {
+                    val offer = try { model.typedInboxUpdateOffer(ctx.connection, ctx.workspace, ctx.boundary) } catch (e: CancellationException) { throw e } catch (e: Exception) { TypedInboxUpdateOffer.Nothing(e.message ?: "Could not check this workspace.") }
+                    if (model.activeBoundaryId != ctx.boundary.id) return@act
+                    when (offer) {
+                        is TypedInboxUpdateOffer.Offer -> inboxUpdate = offer.profile to InboxUpdateReviewUi(offer.summary)
+                        is TypedInboxUpdateOffer.Nothing -> statusNotice = offer.message
+                    }
+                }
+            }
+
+            override fun approveInboxUpdate() {
+                val ctx = captured ?: return
+                val (profile, review) = inboxUpdate ?: return
+                if (review.busy) return
+                inboxUpdate = profile to review.copy(busy = true, error = null)
+                model.act {
+                    val failure = try {
+                        when (val state = model.approveTypedInboxUpdate(ctx.connection, ctx.workspace, ctx.boundary, profile)) {
+                            is TypedInboxState.Ready -> null
+                            else -> "The update was approved but the Inbox tables are not ready yet (${state::class.simpleName}). Refresh in a moment."
+                        }
+                    } catch (e: CancellationException) { throw e }
+                    catch (e: TypedInboxApprovalException) {
+                        // Whether you may approve is Tower's decision (workspace.manage), never this screen's label of your role.
+                        when (e.code) {
+                            "unavailable" -> "Tower does not let you approve this update; only a workspace manager can."
+                            "manifest_conflict", "approval_order_conflict" -> "This workspace's data changed while you were reviewing. Close this and review again."
+                            "approved_readback_mismatch", "staged_manifest_mismatch", "approved_manifest_mismatch" -> "Tower's answer did not match the reviewed update, so nothing was approved or written to your Inbox. Your captures are safe on this phone."
+                            else -> "Tower refused the update (${e.code}). Your captures are safe on this phone."
+                        }
+                    }
+                    catch (e: Exception) { e.message ?: "Could not approve the update." }
+                    if (model.activeBoundaryId != ctx.boundary.id) return@act
+                    if (failure == null) {
+                        inboxUpdate = null; statusNotice = null
+                        try { model.syncAndDrainPersonalInboxFor(ctx.connection, ctx.workspace, ctx.boundary, ctx.store, ctx.scheduler, background = false, provisionIfMissing = cos.reconcile && cos.isAssigned) }
+                        catch (e: CancellationException) { throw e } catch (e: Exception) { statusNotice = e.message }
+                    } else inboxUpdate = profile to review.copy(busy = false, error = failure)
+                }
+            }
+
+            override fun dismissInboxUpdate() { inboxUpdate = null }
 
             override fun refresh() {
                 val ctx = captured ?: return
@@ -451,6 +514,11 @@ fun ConnectedPersonalInboxScreen(
             canCapture = captured != null && !captured.workspace.accessRemoved,
             runtimeConnected = binding != null && snapshot.runtimeConnected,
             syncAvailable = availability == null || availability == PersonalInboxAvailability.Available,
+            // Core connects an agent to the Inbox channel; a typed workspace's agent is connected through its assignment, not a screen.
+            canConnectRuntime = captured?.workspace?.raw?.get("ambulando_core") != null || (cos.isAssigned && cos.runtimeKind == null),
+            canReviewInboxUpdate = captured != null && captured.workspace.raw["ambulando_core"] == null && captured.workspace.ownerNpub == captured.boundary.signerNpub &&
+                availability == PersonalInboxAvailability.TypedWorkspace,
+            inboxUpdateReview = inboxUpdate?.second,
         ),
         actions = actions,
         openCaptureInitial = openCapture,

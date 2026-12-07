@@ -9,6 +9,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { readFile } from 'node:fs/promises';
 import { LocalOntologyStore } from './store.mjs';
+import * as Tables from './tables.mjs';
+import * as Importer from './importer.mjs';
 import * as M from './model.mjs';
 import * as Sync from './sync.mjs';
 import { DEFAULT_PIPELINE_ID, reconcileSchedule, resolveBoundSubscription } from './scheduler.mjs';
@@ -50,7 +52,11 @@ async function createTowerClient(opts) {
   if (!towerUrl) throw new Error('--tower is required');
   const sign=await createBrokerSigner();
   sign.sessionContext=brokerSessionContext();
-  return towerClient({ baseUrl: towerUrl, workspaceId: opts.workspace, sign });
+  const client = towerClient({ baseUrl: towerUrl, workspaceId: opts.workspace, sign });
+  // App Data v5 transport for the topic-index tables (profile header per call). Armed by the engine only after the owner approved
+  // the manifest and the cohort was deliberately cut over; otherwise it is never used and the Files path runs unchanged.
+  client.appDataRequest = process.env.CHIEF_OF_STAFF_TABLES === 'off' ? undefined : Tables.createAppDataRequest({ baseUrl: towerUrl, sign });
+  return client;
 }
 
 async function createAutopilotSchedulerClient(autopilotRepo, ownerNpub) {
@@ -68,7 +74,7 @@ async function main() {
   const { command, opts } = parseArgs(process.argv.slice(2));
   if (!command || command === '--help' || command === '-h') {
     console.log(
-      'Usage: bun cli.mjs <discover|setup-assignment|assign|remove|setup-cohort|prepare-batch|apply-extraction|lookup|fetch-source|correct|reconcile-schedule|status> --workspace UUID --owner NPUB --app NPUB --tower URL [...]',
+      'Usage: bun cli.mjs <discover|setup-assignment|assign|remove|setup-cohort|prepare-batch|apply-extraction|lookup|fetch-source|correct|reconcile-schedule|status|storage-status|import-tables|cutover-tables|rollback-tables> --workspace UUID --owner NPUB --app NPUB --tower URL [...]',
     );
     return;
   }
@@ -376,6 +382,27 @@ async function main() {
     return;
   }
 
+  if (['import-tables', 'cutover-tables', 'rollback-tables', 'storage-status'].includes(command)) {
+    need(opts, 'agent');
+    const assignment = await Sync.readAssignment(client, { workspaceId: opts.workspace, ownerNpub: opts.owner, appNpub: opts.app });
+    const epoch = opts.epoch ? Number(opts.epoch) : assignment.assignment?.assignment_revision || 1;
+    const ctx = { workspaceId: opts.workspace, ownerNpub: opts.owner, appNpub: opts.app, agentNpub: opts.agent, assignmentEpoch: epoch };
+    if (command === 'storage-status') {
+      const decision = await Sync.selectCohortStorage(client, ctx, { request: client.appDataRequest });
+      console.log(JSON.stringify({ ok: true, assignment_epoch: epoch, mode: decision.mode, reason: decision.reason, storage_phase: decision.row?.storage_phase ?? null, capability: decision.capability ?? null }, null, 2));
+      return;
+    }
+    const request = client.appDataRequest;
+    if (!request) throw new Tables.TableError('tables_disabled', 'CHIEF_OF_STAFF_TABLES=off disables the table transport.');
+    const res = command === 'import-tables'
+      ? await Importer.importTables(client, ctx, { request, refresh: opts.refresh === true })
+      : command === 'rollback-tables'
+        ? await Importer.rollbackTables(client, ctx, { request })
+        : await Importer.cutoverTables(client, ctx, { request, acceptFrozenFiles: opts['accept-frozen-files-snapshot'] === true });
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+
   if (command === 'reconcile-schedule') {
     const autopilot = process.env.AUTOPILOT_REPO || path.join(os.homedir(), 'code', 'wm', 'autopilot');
     const assignment = await Sync.readAssignment(client, {
@@ -433,7 +460,29 @@ async function main() {
   throw new Error(`Unknown command: ${command}`);
 }
 
-main().catch((err) => {
-  console.error(JSON.stringify({ok:false,error:err.message,...(Number.isFinite(err.retryAfterMs)?{retryAfterMs:err.retryAfterMs}:{} )}));
+/**
+ * A failed command still answers on stdout, because the pipeline worker parses stdout and used to get nothing: `{ok:false, error,
+ * code, retryable}` plus a non-zero exit code. stderr carries the same message for humans.
+ */
+export function failureResult(err) {
+  const retryable = err?.retryable === true || Number.isFinite(err?.retryAfterMs) || err?.status === 429 || (Number.isInteger(err?.status) && err.status >= 500);
+  return {
+    ok: false,
+    error: String(err?.message ?? err),
+    code: err?.code ?? (Number.isInteger(err?.status) ? `http_${err.status}` : err?.name ?? 'error'),
+    ...(Number.isInteger(err?.status) ? { status: err.status } : {}),
+    retryable,
+    ...(Number.isFinite(err?.retryAfterMs) ? { retryAfterMs: err.retryAfterMs } : {}),
+  };
+}
+
+function reportFailure(err) {
+  process.stdout.write(`${JSON.stringify(failureResult(err))}\n`);
+  console.error(`chief-of-staff: ${String(err?.message ?? err)}`);
   process.exitCode = 1;
-});
+}
+
+if (import.meta.main) {
+  process.on('unhandledRejection', reportFailure);
+  main().catch(reportFailure);
+}

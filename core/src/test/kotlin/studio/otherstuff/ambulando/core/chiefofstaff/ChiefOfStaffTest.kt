@@ -882,6 +882,24 @@ class ChiefOfStaffTest {
         org.junit.Assert.assertThrows(IllegalStateException::class.java) { resolve(listOf(channel, channel.copy(id = assignChannelId))) }
     }
 
+    @Test fun soloUnreadUsesLocalAggregationAndExactVisibleParticipants() {
+        val scope = ScopeRecord(wsA, dmScopeId, "Renamed private scope", kind = "dm", updatedAt = "")
+        val channel = ChannelRecord(wsA, assignChannelId, dmScopeId, "Renamed Rick", kind = "dm", updatedAt = "",
+            raw = jsonObjectOf("participant_npubs" to listOf(memberNpub, agentNpub)))
+        fun unread(ids: Set<String>, rows: List<ChannelRecord> = listOf(channel), scopes: List<ScopeRecord> = listOf(scope)) =
+            ChiefOfStaffOntologyLogic.hasUnreadDeckChannel(wsA, scopes, rows, memberNpub, agentNpub, ids)
+        assertFalse(unread(emptySet())) // Read/own activity does not manufacture unread.
+        assertTrue(unread(setOf(channel.id))) // Incoming activity uses the existing aggregation.
+        assertFalse(unread(emptySet())) // Local mark-read clears immediately, including offline.
+        assertFalse(unread(setOf("another-channel")))
+        assertFalse(unread(setOf(channel.id), listOf(channel, channel.copy(id = "duplicate"))))
+        assertFalse(unread(setOf(channel.id), listOf(channel.copy(workspaceId = wsB))))
+        assertFalse(unread(setOf(channel.id), listOf(channel.copy(accessRemoved = true))))
+        assertFalse(unread(setOf(channel.id), scopes = listOf(scope.copy(accessRemoved = true))))
+        assertFalse(unread(setOf(channel.id), listOf(channel.copy(raw = jsonObjectOf("participant_npubs" to listOf(ownerNpub, agentNpub))))))
+        assertFalse(unread(setOf(channel.id), listOf(channel.copy(raw = jsonObjectOf("participant_npubs" to listOf(memberNpub, agentNpub, ownerNpub))))))
+    }
+
     @Test fun localAssignmentStoreIsolatesWorkspaces() = runBlocking {
         val dir = Files.createTempDirectory("cos-store").toFile()
         val store = LocalStore(dir)

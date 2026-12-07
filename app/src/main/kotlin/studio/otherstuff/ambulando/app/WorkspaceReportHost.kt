@@ -2,6 +2,8 @@ package studio.otherstuff.ambulando.app
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
+import studio.otherstuff.ambulando.app.ui.shell.HostMenuAction
+import studio.otherstuff.ambulando.app.ui.shell.HostTopBar
 import studio.otherstuff.ambulando.app.ui.theme.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -129,11 +131,8 @@ import studio.otherstuff.ambulando.core.transport.*
     }
     LaunchedEffect(visible) { if (!visible) { checking = true; withContext(Dispatchers.Main.immediate) { page?.view?.onPause() } } }
     Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
-        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
-            TextButton(onClick={ clear(); exit?.invoke() },modifier=Modifier.testTag("report.close")) { Text("Close") }
-            Text("Workspace Report",Modifier.weight(1f).padding(12.dp))
-            if(trusted) TextButton(onClick={ clear(); trusted=false; notice=if(approvals.forget(receipt)) "Approval forgotten on this device." else "Could not forget approval. Retry before relying on revocation." },modifier=Modifier.testTag("report.forget")) { Text("Forget approval") }
-        }
+        HostTopBar("Workspace Report",onBack={ clear(); exit?.invoke() },backTag="report.close",menuTag="report.menu",showMenu=trusted,
+            actions=listOf(HostMenuAction("Forget approval","report.forget") { clear(); trusted=false; notice=if(approvals.forget(receipt)) "Approval forgotten on this device." else "Could not forget approval. Retry before relying on revocation." }))
         notice?.let { Text(it,Modifier.padding(12.dp)) }
         when {
             failure!=null -> Text(failure!!,Modifier.padding(16.dp).testTag("report.error"))

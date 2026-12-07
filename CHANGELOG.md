@@ -1,3 +1,10 @@
+## 0.9.121 (149)
+
+- The Inbox now works on existing workspaces that have not moved to the newer NStack data model: your captures are saved as before, and the workspace manager can review and approve a one-time Inbox update from the Inbox itself (exact checksum shown; cancelling changes nothing).
+- A capture sent before a Chief of Staff is assigned keeps its original text; assigning one later sends nothing extra.
+- Connecting the Inbox agent only pins the runtime for the agent your Settings already assigns; there is no second picker.
+- Captures, the outbox and your Chief of Staff assignment are unchanged.
+
 ## 0.9.120 (148)
 
 - The Inbox now says why it cannot sync (the workspace is not on an Ambulando-capable NStack, the connection needs verifying, or the owner must approve a data-model update) instead of one generic message, and no longer offers "Connect" when connecting an agent cannot help.

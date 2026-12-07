@@ -376,6 +376,10 @@ import studio.otherstuff.ambulando.core.docs.DocumentRender
                     else -> if (model.section == AppSection.TOOLBOX) "apps" else if (model.section == AppSection.HOME && model.context.isHome) "home" else if (model.section == AppSection.TASKS && model.context.channelId?.let { id -> model.channels.firstOrNull { it.id == id }?.let { studio.otherstuff.ambulando.core.transport.Reminders.isSelf(it, w?.id ?: "", c.signerNpub) } } == true) "reminders" else ""
                 }, boundaryId = model.activeBoundaryId,
                 conversationActivity = model.activeEntry?.nav?.conversationActivity ?: emptyMap(),
+                chiefOfStaffUnread = model.chiefOfStaffAssignment?.takeIf { it.isAssigned && it.workspaceId == w?.id && it.appNpub == w.appNpub && !w.accessRemoved }?.assignedNpub?.let { agent ->
+                    studio.otherstuff.ambulando.core.chiefofstaff.ChiefOfStaffOntologyLogic.hasUnreadDeckChannel(
+                        w!!.id, model.scopes, model.channels, c.signerNpub, agent, unread)
+                } ?: false,
                 now = { if (model.environment.isSample) studio.otherstuff.ambulando.core.sample.SampleClock.NOW_MILLIS else System.currentTimeMillis() }), object : SidebarActions {
                 override fun destination(workspaceId: String?, name: String) {
                     if (model.viewLocked) return

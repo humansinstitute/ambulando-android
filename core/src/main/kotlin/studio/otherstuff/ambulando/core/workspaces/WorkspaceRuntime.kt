@@ -192,6 +192,8 @@ class RuntimeEnvironment(
     val inboxInstallation: studio.otherstuff.ambulando.core.appdata.InboxInstallation = studio.otherstuff.ambulando.core.appdata.InboxInstallation(),
     val applicationRuntime: suspend (ConnectionRecord, WorkspaceRecord, LocalStore) -> WorkspaceApplicationRuntime? = { _, _, _ -> null },
     val applicationDiscovery: (suspend (ConnectionRecord) -> List<WorkspaceRecord>?)? = null,
+    /** Merges verified core workspaces of a backend that also serves typed ones into the typed listing; never removes a typed workspace. */
+    val combinedDiscovery: (suspend (ConnectionRecord, List<WorkspaceRecord>) -> List<WorkspaceRecord>)? = null,
 )
 
 /**

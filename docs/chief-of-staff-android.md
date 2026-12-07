@@ -45,3 +45,7 @@ Android implements the Ambulando Chief of Staff assignment, viewer-specific DM s
    - Distinguishes `Unassigned`, `Assigned · Index setup pending`, `Scheduled`, `Running`, `Healthy`, `Error`, and `Disabled (stale assignment)`.
    - Android consumes saved ontology snapshots and appends durable corrections (`rename`, `merge_topics`, `reject_evidence`, `pin_evidence`, `archive_topic`) via `base_version_id` CAS with bounded conflict retry; it does not run workspace source scans on-device.
    - Supporting evidence drills through to native `WorkRoute.Task`, `WorkRoute.Doc`, `WorkRoute.File`, `WorkRoute.Thread`, or message mentions.
+
+## Table-backed index
+
+When the owner approved the Chief of Staff manifest and the cohort was switched, `readChiefOfStaffCohort` reads the index from App Data tables by keyset query and corrections append as rows; otherwise nothing changes. See [chief-of-staff-tables.md](chief-of-staff-tables.md).

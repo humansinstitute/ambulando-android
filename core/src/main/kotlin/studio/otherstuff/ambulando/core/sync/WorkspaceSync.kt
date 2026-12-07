@@ -104,12 +104,15 @@ class WorkspaceSync(
      * what each listed workspace needs (the catalog hands them to the enabled runtimes; the single-store app refreshes them).
      */
     suspend fun discoverListing(
-        connection: ConnectionRecord, priority: SyncPriority, force: Boolean, afterListing: suspend (List<WorkspaceRecord>) -> Unit,
+        connection: ConnectionRecord, priority: SyncPriority, force: Boolean,
+        /** Adds workspaces of another contract on the same backend before the list is stored, so a stored listing never loses them. */
+        augment: suspend (List<WorkspaceRecord>) -> List<WorkspaceRecord> = { it },
+        afterListing: suspend (List<WorkspaceRecord>) -> Unit,
     ) {
         engine.enqueueRead(discoverKey(connection.id), priority, force) {
             identity.requireReader(connection.signerNpub)
             val origin = TowerOrigin(connection.origin)
-            val workspaces = api(origin).workspaces()
+            val workspaces = augment(api(origin).workspaces())
             checkCancelled()
             store.writer.replaceWorkspaces(connection.id, workspaces)
             // Keeps an enabled background credential pinned to exactly the workspaces this identity can see.

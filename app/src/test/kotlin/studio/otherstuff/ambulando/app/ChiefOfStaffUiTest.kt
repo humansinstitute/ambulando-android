@@ -29,6 +29,7 @@ import studio.otherstuff.ambulando.core.chiefofstaff.ChiefOfStaffJobStatus
 import studio.otherstuff.ambulando.core.chiefofstaff.ChiefOfStaffOntology
 import studio.otherstuff.ambulando.core.chiefofstaff.ChiefOfStaffTopic
 import studio.otherstuff.ambulando.core.chiefofstaff.CohortLoadResult
+import studio.otherstuff.ambulando.core.chiefofstaff.CohortStorage
 import studio.otherstuff.ambulando.core.context.NavChannel
 import studio.otherstuff.ambulando.core.context.NavScope
 import studio.otherstuff.ambulando.core.context.NavigationLoadState
@@ -163,33 +164,7 @@ class ChiefOfStaffUiTest {
 
     @Test fun topicDetailDrillsThroughEvidenceAndSubmitsCorrections() {
         val taskId = "99999999-9999-4999-8999-999999999999"
-        val cohort = CohortLoadResult.Ready(
-            channel = ChannelRecord(ws, "66666666-6666-4666-8666-666666666666", "33333333-3333-4333-8333-333333333333", "Index", "channel", updatedAt = ""),
-            assignmentEpoch = 2,
-            jobStatus = ChiefOfStaffJobStatus(
-                workspaceId = ws, workspaceOwnerNpub = ownerNpub, appNpub = appNpub,
-                cohortId = ChiefOfStaffContract.cohortId(ownerNpub, agentNpub, 2),
-                assignmentEpoch = 2, boundAgentNpub = agentNpub, assignmentRevisionSeen = 2,
-                scheduleState = "healthy", autopilotJobId = "job-1", pipelineDefinitionId = "pipe-1",
-                cronExpression = "*/30 * * * *", timezone = "Australia/Perth",
-                lastRunAt = "2026-11-28T01:00:00Z", lastSuccessAt = "2026-11-28T01:00:00Z", lastError = null,
-                topicCount = 1, evidenceCount = 1, cursorSummary = "ok",
-                coverage = ChiefOfStaffCoverage(), updatedAt = "2026-11-28T01:00:00Z",
-            ),
-            jobStatusVersionId = "v1",
-            ontology = ChiefOfStaffOntology(
-                workspaceId = ws, workspaceOwnerNpub = ownerNpub, appNpub = appNpub,
-                cohortId = ChiefOfStaffContract.cohortId(ownerNpub, agentNpub, 2),
-                assignmentEpoch = 2, agentNpub = agentNpub, snapshotRevision = 1, assignmentRevisionSeen = 2,
-                generatedAt = "2026-11-28T01:00:00Z", coverage = ChiefOfStaffCoverage(),
-                topics = listOf(ChiefOfStaffTopic("t1", "Release Readiness", "project", listOf("Ship"), "Tracks release blockers")),
-                evidence = listOf(ChiefOfStaffEvidence("e1", "t1", "task", taskId, sourceTitle = "Checklist task", explanation = "Primary release checklist")),
-            ),
-            ontologyVersionId = "v1",
-            corrections = ChiefOfStaffCorrections(ws, ownerNpub, appNpub, ChiefOfStaffContract.cohortId(ownerNpub, agentNpub, 2), 2, emptyList(), "2026-11-28T01:00:00Z"),
-            correctionsFileId = "f1",
-            correctionsVersionId = "v1",
-        )
+        val cohort = readyCohort(taskId)
         var openedEvidence: ChiefOfStaffEvidence? = null
         val submitted = mutableListOf<ChiefOfStaffCorrection>()
 
@@ -235,10 +210,77 @@ class ChiefOfStaffUiTest {
         assertEquals("rename", submitted.last().kind)
     }
 
+    @Test fun theStatusCardStatesAccessPlainlyAndNeverClaimsEncryptionWhicheverStorageHoldsTheIndex() {
+        val taskId = "99999999-9999-4999-8999-999999999999"
+        for ((storage, expected) in listOf(
+            CohortStorage.FILES to "Storage: versioned private NStack Files (plaintext v1 envelope; encryption deferred).",
+            CohortStorage.TABLES to "Storage: private NStack tables for this workspace (plaintext, readable by the NStack operator; encryption deferred).",
+        )) {
+            val cohort = readyCohort(taskId, storage)
+            assertEquals("Private: you and your Chief of Staff", CHIEF_OF_STAFF_PRIVATE_LABEL)
+            assertEquals(expected, chiefOfStaffStorageLabel(cohort))
+        }
+        assertEquals("Storage: versioned private NStack Files (plaintext v1 envelope; encryption deferred).", chiefOfStaffStorageLabel(null))
+        compose.setContent {
+            AmbulandoTheme {
+                ChiefOfStaffTopicsContent(
+                    workspaceLabel = "Studio", unlocked = true, loading = false, assignment = sampleAssignment, cohort = readyCohort(taskId, CohortStorage.TABLES), error = null,
+                    searchQuery = "", showArchived = false, selectedTopicId = null, savingCorrection = false, correctionNotice = null, viewerNpub = ownerNpub,
+                    onSearchChange = {}, onShowArchivedChange = {}, onSelectTopic = {}, onRefresh = {}, onOpenDm = {}, onOpenEvidence = {}, onSubmitCorrection = {},
+                )
+            }
+        }
+        compose.onNodeWithTag("chiefOfStaff.privateLabel").assertIsDisplayed()
+        compose.onNodeWithText("Private: you and your Chief of Staff").assertIsDisplayed()
+        compose.onNodeWithTag("chiefOfStaff.storageLabel").assertIsDisplayed()
+    }
+
+    @Test fun anOutsiderIsNeverToldTheIndexIsPrivateToThem() {
+        compose.setContent {
+            AmbulandoTheme {
+                ChiefOfStaffTopicsContent(
+                    workspaceLabel = "Studio", unlocked = true, loading = false, assignment = sampleAssignment, cohort = CohortLoadResult.Restricted, error = null,
+                    searchQuery = "", showArchived = false, selectedTopicId = null, savingCorrection = false, correctionNotice = null, viewerNpub = Bech32.encode("npub", ByteArray(32) { 9 }),
+                    onSearchChange = {}, onShowArchivedChange = {}, onSelectTopic = {}, onRefresh = {}, onOpenDm = {}, onOpenEvidence = {}, onSubmitCorrection = {},
+                )
+            }
+        }
+        compose.onNodeWithTag("chiefOfStaff.privateLabel").assertDoesNotExist()
+    }
+
     @Test fun routeStateRoundTripsChiefOfStaffWithinWorkspaceBoundary() {
         val encoded = RouteState.encode("home", mapOf("home" to listOf(WorkRoute.ChiefOfStaff(ws))))
         val restored = RouteState.decode(encoded, ws)!!
         assertEquals(listOf(WorkRoute.ChiefOfStaff(ws)), restored.stacks["home"])
         assertEquals(emptyList<WorkRoute>(), RouteState.decode(encoded, "22222222-2222-4222-8222-222222222222")!!.stacks["home"])
     }
+
+    private fun readyCohort(taskId: String, storage: CohortStorage = CohortStorage.FILES) = CohortLoadResult.Ready(
+        channel = ChannelRecord(ws, "66666666-6666-4666-8666-666666666666", "33333333-3333-4333-8333-333333333333", "Index", "channel", updatedAt = ""),
+        assignmentEpoch = 2,
+        jobStatus = ChiefOfStaffJobStatus(
+            workspaceId = ws, workspaceOwnerNpub = ownerNpub, appNpub = appNpub,
+            cohortId = ChiefOfStaffContract.cohortId(ownerNpub, agentNpub, 2),
+            assignmentEpoch = 2, boundAgentNpub = agentNpub, assignmentRevisionSeen = 2,
+            scheduleState = "healthy", autopilotJobId = "job-1", pipelineDefinitionId = "pipe-1",
+            cronExpression = "*/30 * * * *", timezone = "Australia/Perth",
+            lastRunAt = "2026-11-28T01:00:00Z", lastSuccessAt = "2026-11-28T01:00:00Z", lastError = null,
+            topicCount = 1, evidenceCount = 1, cursorSummary = "ok",
+            coverage = ChiefOfStaffCoverage(), updatedAt = "2026-11-28T01:00:00Z",
+        ),
+        jobStatusVersionId = "v1",
+        ontology = ChiefOfStaffOntology(
+            workspaceId = ws, workspaceOwnerNpub = ownerNpub, appNpub = appNpub,
+            cohortId = ChiefOfStaffContract.cohortId(ownerNpub, agentNpub, 2),
+            assignmentEpoch = 2, agentNpub = agentNpub, snapshotRevision = 1, assignmentRevisionSeen = 2,
+            generatedAt = "2026-11-28T01:00:00Z", coverage = ChiefOfStaffCoverage(),
+            topics = listOf(ChiefOfStaffTopic("t1", "Release Readiness", "project", listOf("Ship"), "Tracks release blockers")),
+            evidence = listOf(ChiefOfStaffEvidence("e1", "t1", "task", taskId, sourceTitle = "Checklist task", explanation = "Primary release checklist")),
+        ),
+        ontologyVersionId = "v1",
+        corrections = ChiefOfStaffCorrections(ws, ownerNpub, appNpub, ChiefOfStaffContract.cohortId(ownerNpub, agentNpub, 2), 2, emptyList(), "2026-11-28T01:00:00Z"),
+        correctionsFileId = "f1",
+        correctionsVersionId = "v1",
+        storage = storage,
+    )
 }

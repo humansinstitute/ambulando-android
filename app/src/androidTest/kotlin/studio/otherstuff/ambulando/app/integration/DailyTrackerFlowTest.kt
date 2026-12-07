@@ -106,11 +106,11 @@ class DailyTrackerFlowTest {
             // Forget is explicit, protects dirty edits, and requires fresh consent without deleting answers.
             page(web!!, "Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Yes').click()")
             compose.waitUntil(5_000) { compose.onAllNodes(hasText("Unsaved")).fetchSemanticsNodes().isNotEmpty() }
-            compose.onNodeWithTag("napplet.forget").performClick()
+            compose.menuItem("napplet", "forget").performClick()
             compose.onNodeWithText("Discard changes and forget approval?").assertIsDisplayed()
             compose.onNodeWithText("Keep editing").performClick()
             assertEquals("true", page(web!!, "Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Yes').getAttribute('aria-pressed')"))
-            compose.onNodeWithTag("napplet.forget").performClick()
+            compose.menuItem("napplet", "forget").performClick()
             compose.onNodeWithText("Discard and forget").performClick()
             compose.onNodeWithTag("napplet.trust").assertIsDisplayed()
             compose.onAllNodesWithTag("napplet.host").assertCountEquals(0)
@@ -140,7 +140,7 @@ class DailyTrackerFlowTest {
             compose.onAllNodesWithTag("napplet.trust").assertCountEquals(0)
             assertEquals("true", page(web!!, "Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='No').getAttribute('aria-pressed')"))
             // Denied local persistence permits explicit session consent, never silent consent after reopening.
-            compose.onNodeWithTag("napplet.forget").performClick()
+            compose.menuItem("napplet", "forget").performClick()
             compose.onNodeWithTag("napplet.close").performClick()
             compose.runOnIdle { model.section = AppSection.TOOLBOX }
             val approvalDirectory = java.io.File(model.environment.baseDir, "napplet-approvals")
@@ -282,7 +282,7 @@ class DailyTrackerFlowTest {
             compose.onNodeWithTag("napplet.trust").performClick()
             var web: WebView? = null
             compose.waitUntil(20_000) { instrumentation.runOnMainSync { web = find(window.decorView) }; web != null && page(web!!, "document.getElementById('controls')?.hidden") == "false" }
-            compose.waitUntil(20_000) { compose.onAllNodes(hasTestTag("napplet.update")).fetchSemanticsNodes().isNotEmpty() }
+            compose.waitUntil(20_000) { compose.onAllNodes(hasTestTag("napplet.host")).fetchSemanticsNodes().isNotEmpty() }
             val saveReached = kotlinx.coroutines.CompletableDeferred<Unit>()
             val releaseSave = kotlinx.coroutines.CompletableDeferred<Unit>()
             model.sampleTower!!.requestGate = { request ->
@@ -293,7 +293,7 @@ class DailyTrackerFlowTest {
             try {
                 page(web!!, "document.getElementById('manage').click();document.querySelector('input[placeholder]').value='Synthetic update test';Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Add metric').click();document.getElementById('checkin').click();Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='No').click();document.getElementById('save').click()")
                 compose.waitUntil(10_000) { saveReached.isCompleted }
-                compose.onNodeWithTag("napplet.update").assertIsNotEnabled()
+                compose.assertMenuItemDisabled("napplet", "update")
                 compose.onNodeWithTag("napplet.close").assertIsNotEnabled()
             } finally { releaseSave.complete(Unit); model.sampleTower!!.requestGate = null }
             compose.waitUntil(20_000) { page(web!!, "document.getElementById('status').textContent")?.startsWith("Saved in NStack") == true }
@@ -302,13 +302,11 @@ class DailyTrackerFlowTest {
             val bytesBefore = kotlinx.coroutines.runBlocking { api.fileVersionBytes(w.id, w.appNpub, created.data.id, dataBefore.versions.last()) }
             page(web!!, "Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Yes').click()")
             compose.waitUntil(5_000) { compose.onAllNodes(hasText("Unsaved")).fetchSemanticsNodes().isNotEmpty() }
-            compose.waitUntil(10_000) { compose.onAllNodes(hasTestTag("napplet.update") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
-            compose.onNodeWithTag("napplet.update").performClick()
+            compose.clickMenuItemWhenEnabled("napplet", "update")
             compose.onNodeWithText("Discard changes and update app?").assertIsDisplayed()
             compose.onNodeWithText("Keep current app").performClick()
             assertEquals("true", page(web!!, "Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Yes').getAttribute('aria-pressed')"))
-            compose.waitUntil(10_000) { compose.onAllNodes(hasTestTag("napplet.update") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
-            compose.onNodeWithTag("napplet.update").performClick()
+            compose.clickMenuItemWhenEnabled("napplet", "update")
             compose.waitUntil(10_000) { compose.onAllNodes(hasTestTag("napplet.confirmUpdate")).fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithTag("napplet.confirmUpdate").performClick()
             compose.waitUntil(20_000) { compose.onAllNodes(hasTestTag("napplet.trust")).fetchSemanticsNodes().isNotEmpty() }
@@ -323,7 +321,7 @@ class DailyTrackerFlowTest {
             compose.onNodeWithTag("napplet.trust").performClick()
             compose.waitUntil(20_000) { instrumentation.runOnMainSync { web = find(window.decorView) }; web != null && page(web!!, "document.getElementById('controls')?.hidden") == "false" }
             assertEquals("true", page(web!!, "Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='No').getAttribute('aria-pressed')"))
-            compose.onAllNodesWithTag("napplet.update").assertCountEquals(0)
+            compose.assertMenuItemAbsent("napplet", "update")
             assertEquals("false", page(web!!, "document.documentElement.scrollWidth>innerWidth"))
             capture("daily-metrics-updated.png", web!!, context)
             page(web!!, "document.getElementById('manage').click();document.querySelector('input[placeholder]').value='Synthetic number';document.querySelector('select').value='number';Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Add metric').click();document.getElementById('checkin').click()")

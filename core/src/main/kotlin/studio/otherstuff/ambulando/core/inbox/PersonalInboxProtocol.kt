@@ -234,10 +234,18 @@ object PersonalInboxProtocol {
      */
     fun <S, C> withoutInboxContainers(
         workspaceId: String, appNpub: String, scopes: List<S>, channels: List<C>, scopeId: (S) -> String, channelScopeId: (C) -> String?,
+        /** A typed workspace's Inbox channel (found by its owner metadata) and the shared scope that holds only such channels. */
+        isTypedInboxChannel: (C) -> Boolean = { false }, isTypedInboxScopeName: (S) -> Boolean = { false },
     ): Pair<List<S>, List<C>> {
         val inbox = runCatching { studio.otherstuff.ambulando.core.appdata.FreshCoreCanonicalIds.personalInboxScope(workspaceId, appNpub) }
-            .getOrNull() ?: return scopes to channels
-        return scopes.filter { scopeId(it) != inbox } to channels.filter { channelScopeId(it) != inbox }
+            .getOrNull()
+        val typedChannels = channels.filter(isTypedInboxChannel)
+        val visibleChannels = channels.filter { it !in typedChannels && (inbox == null || channelScopeId(it) != inbox) }
+        // A scope named Inbox disappears only when nothing but Inbox channels is in it: a real scope with real channels stays.
+        val hiddenScopes = scopes.filter { s ->
+            scopeId(s) == inbox || isTypedInboxScopeName(s) && channels.none { c -> channelScopeId(c) == scopeId(s) && c !in typedChannels }
+        }.map(scopeId).toSet()
+        return scopes.filter { scopeId(it) !in hiddenScopes } to visibleChannels.filter { channelScopeId(it) !in hiddenScopes }
     }
 
     /**
@@ -258,6 +266,20 @@ object PersonalInboxProtocol {
                 agent.raw.string("producer_resource_id") != null &&
                 agent.raw.bool("fresh_runtime_verified") == true
         }
+    }
+
+    /**
+     * A typed workspace has no per-channel agent enrollment: the Chief of Staff is a workspace agent and the Inbox channel carries
+     * its exact grant. It counts as connected when the binding names Autopilot for the assigned agent and that agent is a live
+     * workspace agent. This cannot see whether Autopilot's typed intake is deployed; it is the same roster-level claim core makes.
+     */
+    fun isTypedRuntimeConnected(
+        binding: PersonalInboxBinding?,
+        agents: List<studio.otherstuff.ambulando.core.surfaces.WorkspaceAgentRecord>,
+    ): Boolean {
+        val cos = binding?.assignedCosNpub ?: return false
+        if (binding.runtimeKind != "autopilot") return false
+        return agents.any { !it.archived && it.workspaceId == binding.workspaceId && (it.raw.string("runtime_actor_npub") ?: it.agentNpub) == cos }
     }
 
     private val uuidRegex = Regex("^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$")

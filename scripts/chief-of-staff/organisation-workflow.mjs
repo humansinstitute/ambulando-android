@@ -99,7 +99,7 @@ export async function publishOrganisation(client,store,context,{reviewDigest,now
   const finalCheck=await Sync.assertActiveAssignment(client,context);
   const corrections=await Sync.readCohortState(client,{...context,assignmentEpoch:c.assignment_epoch});
   if (!finalCheck.ok || finalCheck.assignment.assignment_revision !== c.assignment_epoch || corrections.corrections.versionId !== c.corrections_version_id || corrections.ontology.versionId !== c.base_version_id) throw new Error('Concurrent assignment/correction/ontology change before publication');
-  const saved=await Sync.writeVerifiedVersion(client,live.cohort.files.ontology.id,c.base_version_id,M.encodeEnvelope(snapshot),M.MIME_ONTOLOGY,M.FILE_NAME_ONTOLOGY);
+  const saved=await Sync.publishOntologySnapshot(client,live,snapshot);
   store.replaceIndex(snapshot.topics,snapshot.evidence);
   store.setMeta('organisation_last_published',{...c,published_version_id:saved.versionId,published_at:now.toISOString()});
   store.setMeta('organisation_candidate',null);

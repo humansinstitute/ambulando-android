@@ -110,12 +110,12 @@ class GenericNappletFlowTest {
             page(web!!,"parent.postMessage({type:'wingman-napplet-data',version:2,session:nappletSession,requestId:'clean',operation:'dirty',dirty:false},'*')")
             val old=runBlocking { api.fileVersions(w.id,w.appNpub,a.file.id).currentVersionId!! }
             runBlocking { val objectId=api.store(w.id,w.appNpub,a.html.replace("Original","Updated").toByteArray(),"text/html","updated.html",null) { }; assertTrue(api.addFileVersion(w.id,w.appNpub,a.file.id,old,objectId,UUID.randomUUID().toString()) is VersionOutcome.Saved) }
-            compose.onNodeWithTag("generic.update").performClick(); compose.waitUntil(20000) { compose.onAllNodes(hasTestTag("generic.trust")).fetchSemanticsNodes().isNotEmpty() }; compose.onNodeWithTag("generic.trust").performClick(); loaded("{\"answered\":false,\"zero\":0}")
+            compose.menuItem("generic", "update").performClick(); compose.waitUntil(20000) { compose.onAllNodes(hasTestTag("generic.trust")).fetchSemanticsNodes().isNotEmpty() }; compose.onNodeWithTag("generic.trust").performClick(); loaded("{\"answered\":false,\"zero\":0}")
             assertEquals("Updated",page(web!!,"document.getElementById('ui').textContent")); assertEquals(saved,runBlocking { api.fileVersions(w.id,w.appNpub,a.data.id) })
             compose.onNodeWithTag("generic.close").performClick(); reopen(a); loaded("{\"answered\":false,\"zero\":0}"); compose.onAllNodesWithTag("generic.trust").assertCountEquals(0)
             compose.onNodeWithTag("generic.close").performClick(); open(b); compose.waitUntil(20000) { compose.onAllNodes(hasTestTag("generic.trust")).fetchSemanticsNodes().isNotEmpty() }; compose.onNodeWithTag("generic.trust").performClick(); loaded("{}")
             page(web!!,"document.getElementById('save').click()"); loaded("{\"answered\":false,\"zero\":0}")
-            compose.onNodeWithTag("generic.forget").performClick(); compose.onNodeWithTag("generic.trust").assertIsDisplayed()
+            compose.menuItem("generic", "forget").performClick(); compose.onNodeWithTag("generic.trust").assertIsDisplayed()
             compose.onNodeWithTag("generic.trust").performClick(); loaded("{\"answered\":false,\"zero\":0}")
             val proof=buildJsonObject { put("firstApp",a.id); put("secondApp",b.id); put("firstFile",a.file.id); put("secondFile",b.file.id); put("firstData",a.data.id); put("secondData",b.data.id); put("versionCode",BuildConfig.VERSION_CODE); put("evidence","synthetic native flow"); put("twoAppsSaveReopenUpdateHistory",true) }
             val evidenceFile=context.getExternalFilesDir(null)!!.resolve("generic-unknown-apps.json")

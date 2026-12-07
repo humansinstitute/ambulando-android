@@ -70,6 +70,26 @@ class SidebarLayoutTest {
         compose.onNodeWithTag("sidebar.chiefOfStaff.topics").performClick()
         assertEquals(listOf("chief", "self", "topics"), events)
     }
+    @Test fun soloUnreadDotAndAccessibilityFollowLocalStateAndBoundary() {
+        show(height = 620, fontScale = 1.3f)
+        compose.onNodeWithTag("sidebar.chiefOfStaff.dm.unread", useUnmergedTree = true).assertDoesNotExist()
+        compose.runOnIdle { state.value = state.value.copy(chiefOfStaffUnread = true) }
+        compose.onNodeWithContentDescription("Open Rick’s Deck, unread").assertIsDisplayed()
+        val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+        compose.onNodeWithText("Rick", useUnmergedTree = true).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        assertEquals(androidx.compose.ui.text.font.FontWeight.Bold, layouts.single().layoutInput.style.fontWeight)
+        compose.onNodeWithTag("sidebar.chiefOfStaff.dm.unread", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithTag("sidebar.chiefOfStaff.dm").performClick()
+        assertEquals(listOf("chief"), events)
+        compose.runOnIdle { state.value = state.value.copy(chiefOfStaffUnread = false) }
+        layouts.clear()
+        compose.onNodeWithText("Rick", useUnmergedTree = true).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        assertEquals(androidx.compose.ui.text.font.FontWeight.Normal, layouts.single().layoutInput.style.fontWeight)
+        compose.onNodeWithTag("sidebar.chiefOfStaff.dm.unread", useUnmergedTree = true).assertDoesNotExist()
+        compose.runOnIdle { state.value = state.value.copy(boundaryId = "other-account:workspace1", chiefOfStaffLabel = "Other agent") }
+        compose.onNodeWithContentDescription("Open Other agent’s Deck").assertIsDisplayed()
+        compose.onNodeWithTag("sidebar.chiefOfStaff.dm.unread", useUnmergedTree = true).assertDoesNotExist()
+    }
     @Test fun appsFollowsRoutinesAndPrecedesSoloWithoutChangingAgentActions() {
         show()
         val loops = compose.onNodeWithTag("sidebar.loops").fetchSemanticsNode().boundsInRoot

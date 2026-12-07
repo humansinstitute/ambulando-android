@@ -234,20 +234,15 @@ internal fun nappletManifest(html: String): JsonObject? = runCatching {
     }
     LaunchedEffect(visible) { if(!visible) { checking = true; withContext(Dispatchers.Main.immediate) { page?.view?.onPause() } } }
     Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            TextButton(enabled = !busy && !updating, onClick = { close() }, modifier = Modifier.testTag("napplet.close")) { Text("Close") }
-            RecordPin(model, PinRecord.ResourceType.FILE, file.id)
-            Text(file.displayName, Modifier.weight(1f).padding(12.dp))
-            Text(if (updating) "Updating…" else if (busy) "Saving…" else if (dirty) "Unsaved" else "NStack", Modifier.padding(12.dp))
-        }
-        if (trusted) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            if (updateAvailable) TextButton(enabled = !busy && !remembering && !updating && !checking && failure == null,
-                onClick = { updateConfirmation = true }, modifier = Modifier.testTag("napplet.update")) { Text("Update app") }
-            TextButton(enabled = !busy && !remembering && !updating, onClick = { if (dirty) forgetting = true else forget() }, modifier = Modifier.testTag("napplet.forget")) { Text("Forget approval") }
-        }
-        if(newerData) TextButton(enabled=!busy && !dirty,onClick={
-            operationJob?.cancel();transport.clear();deferredResult=null;page?.destroy();page=null;newerData=false;frameEpoch++
-        },modifier=Modifier.testTag("napplet.reloadSaved")) {Text("New saved data available · Reload")}
+        HostTopBar(file.displayName, onBack = { close() }, backTag = "napplet.close", menuTag = "napplet.menu", backEnabled = !busy && !updating,
+            status = if (updating) "Updating…" else if (busy) "Saving…" else if (dirty) "Unsaved" else if (newerData) "Newer data" else "NStack",
+            actions = listOfNotNull(
+                if (newerData) HostMenuAction("New saved data available · Reload", "napplet.reloadSaved", !busy && !dirty) {
+                    operationJob?.cancel();transport.clear();deferredResult=null;page?.destroy();page=null;newerData=false;frameEpoch++
+                } else null,
+                if (trusted && updateAvailable) HostMenuAction("Update app", "napplet.update", !busy && !remembering && !updating && !checking && failure == null) { updateConfirmation = true } else null,
+                if (trusted) HostMenuAction("Forget approval", "napplet.forget", !busy && !remembering && !updating) { if (dirty) forgetting = true else forget() } else null),
+            extraMenu = { dismiss -> RecordPin(model, PinRecord.ResourceType.FILE, file.id, inMenu = true, onInvoked = dismiss) })
         approvalNotice?.let { Text(it, Modifier.padding(12.dp).testTag("napplet.approvalNotice")) }
         if (failure != null) Text(failure!!, Modifier.padding(16.dp))
         else if (!consentReady) LinearProgressIndicator(Modifier.fillMaxWidth())

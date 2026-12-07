@@ -101,6 +101,7 @@ data class SidebarState(
     val boundaryId: String? = selectedWorkspaceId,
     val conversationActivity: Map<String, Long> = emptyMap(),
     val now: () -> Long = System::currentTimeMillis,
+    val chiefOfStaffUnread: Boolean = false,
 
 )
 
@@ -173,7 +174,7 @@ fun SidebarContent(state: SidebarState, actions: SidebarActions, modifier: Modif
                 SidebarHeading("Solo")
                 SoloRow(state.chiefOfStaffLabel ?: "Chief of Staff", "sidebar.chiefOfStaff.dm",
                     state.chiefOfStaffLabel?.let { "Open $it’s Deck" } ?: "Chief of Staff is not assigned",
-                    Icons.Outlined.People, state.chiefOfStaffLabel != null, actions::openChiefOfStaffDm, compact)
+                    Icons.Outlined.People, state.chiefOfStaffLabel != null, actions::openChiefOfStaffDm, compact, unread = state.chiefOfStaffUnread)
                 SoloRow("Note to self", "sidebar.noteToSelf", "Open your private Note to self", Icons.Outlined.EditNote,
                     state.selectedWorkspaceId != null, actions::openNoteToSelf, compact)
                 SoloRow("Topics", "sidebar.chiefOfStaff.topics", "Open Chief of Staff topics", Icons.Outlined.Topic,
@@ -262,13 +263,15 @@ fun SidebarContent(state: SidebarState, actions: SidebarActions, modifier: Modif
 }
 
 @Composable
-private fun SoloRow(label: String, tag: String, description: String, icon: androidx.compose.ui.graphics.vector.ImageVector, enabled: Boolean, action: () -> Unit, compact: Boolean = false) {
+private fun SoloRow(label: String, tag: String, description: String, icon: androidx.compose.ui.graphics.vector.ImageVector, enabled: Boolean, action: () -> Unit, compact: Boolean = false, unread: Boolean = false) {
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(enabled = enabled, onClick = action)
-        .semantics { contentDescription = description }.testTag(tag).padding(horizontal = 10.dp, vertical = if (compact) 0.dp else 8.dp),
+        .semantics { contentDescription = description + if (unread) ", unread" else "" }.testTag(tag).padding(horizontal = 10.dp, vertical = if (compact) 0.dp else 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Icon(icon, null, Modifier.size(20.dp), tint = Amb.colors.mutedForeground)
         Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium,
+            fontWeight = if (unread) FontWeight.Bold else FontWeight.Normal, modifier = Modifier.weight(1f),
             color = if (enabled) Amb.colors.foreground else Amb.colors.mutedForeground)
+        if (unread) Box(Modifier.size(7.dp).background(Amb.colors.primary, CircleShape).testTag("$tag.unread"))
     }
 }
 

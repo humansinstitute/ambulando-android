@@ -174,8 +174,10 @@ object DeckInbox {
             val docRows = docs.await()
             val fileRows = files.await()
             val stateRows = states.await()
+            // The private Inbox channel's captures belong to the Inbox, not to Deck activity.
+            val inboxChannelIds = channelRows.filter { studio.otherstuff.ambulando.core.inbox.TypedInboxSpace.isAnyInboxChannel(it) }.mapTo(HashSet()) { it.id }
             val sources = DeckActivity.Sources(
-                threads = threads.await(),
+                threads = threads.await().filter { it.channelId !in inboxChannelIds },
                 tasks = taskRows.map { DeckActivity.TaskRow(it.id, it.scopeId, it.channelId, it.title, it.description, it.state, it.createdAt, it.updatedAt) },
                 docs = docRows.map { DeckActivity.DocRow(it.id, it.scopeId, it.channelId, it.title, it.summary, it.archived, it.createdAt, it.updatedAt) },
                 files = fileRows.map {
@@ -225,7 +227,8 @@ object DeckRecent {
         val channels = store.reader.channels(workspaceId)
         val scopes = channels.associate { it.id to it.scopeId }
         val ids = scopeId?.let { s -> channels.filter { it.scopeId == s }.map { it.id } }
-        return DeckActivity.recentChannels(store.reader.deckThreads(workspaceId, ids), scopeId, scopes)
+        val inbox = channels.filter { studio.otherstuff.ambulando.core.inbox.TypedInboxSpace.isAnyInboxChannel(it) }.mapTo(HashSet()) { it.id }
+        return DeckActivity.recentChannels(store.reader.deckThreads(workspaceId, ids).filter { it.channelId !in inbox }, scopeId, scopes)
     }
 }
 

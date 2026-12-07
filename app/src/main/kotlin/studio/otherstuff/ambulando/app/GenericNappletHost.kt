@@ -218,17 +218,13 @@ import studio.otherstuff.ambulando.core.transport.*
     }
     LaunchedEffect(visible) { if (!visible) { checking = true; withContext(Dispatchers.Main.immediate) { page?.view?.onPause() } } }
     Column(Modifier.fillMaxSize().imePadding()) {
-        Row(Modifier.fillMaxWidth()) {
-            TextButton(enabled=!busy,onClick={ requestAction("close") },modifier=Modifier.testTag("generic.close")) { Text("Close") }
-            Text(binding.icon+" "+binding.title,Modifier.weight(1f).padding(12.dp))
-            RecordPin(model,PinRecord.ResourceType.FILE,file.id)
-        }
-        Row {
-            TextButton(enabled=!busy,onClick={ requestAction("update") },modifier=Modifier.testTag("generic.update")) { Text("Check for update") }
-            if(trusted) TextButton(enabled=!busy,onClick={ requestAction("forget") },modifier=Modifier.testTag("generic.forget")) { Text("Forget approval") }
-            if(dirty) Text("Unsaved",Modifier.padding(12.dp))
-        }
-        if(newerData) TextButton(enabled=!busy,onClick={ requestAction("reload") },modifier=Modifier.testTag("generic.reloadSaved")) { Text("New saved data available · Reload") }
+        HostTopBar(binding.icon+" "+binding.title,onBack={ requestAction("close") },backTag="generic.close",menuTag="generic.menu",backEnabled=!busy,
+            status=if(dirty) "Unsaved" else if(newerData) "Newer data" else null,
+            actions=listOfNotNull(
+                if(newerData) HostMenuAction("New saved data available · Reload","generic.reloadSaved",!busy) { requestAction("reload") } else null,
+                HostMenuAction("Check for update","generic.update",!busy) { requestAction("update") },
+                if(trusted) HostMenuAction("Forget approval","generic.forget",!busy) { requestAction("forget") } else null),
+            extraMenu={ dismiss -> RecordPin(model,PinRecord.ResourceType.FILE,file.id,inMenu=true,onInvoked=dismiss) })
         notice?.let { Text(it,Modifier.padding(12.dp)) }
         when {
             failure!=null -> Text(failure!!,Modifier.padding(16.dp))

@@ -86,7 +86,7 @@ class WorkspaceRuntimes(
         if (applicationListing != null) {
             catalog.writer.replaceWorkspaces(connection.id, applicationListing)
             applyListing(connection, applicationListing)
-        } else catalogSync.discoverListing(connection, priority, force) { listing -> applyListing(connection, listing) }
+        } else catalogSync.discoverListing(connection, priority, force, augment = { typed -> env.combinedDiscovery?.invoke(connection, typed) ?: typed }) { listing -> applyListing(connection, listing) }
     }
 
     /** Explicit connection verification may recover consent, but only a fresh listing can resolve its old failure. */

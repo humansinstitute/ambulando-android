@@ -53,7 +53,9 @@ internal suspend fun AppModel.beginCoreConnection(origin:TowerOrigin,descriptor:
 internal suspend fun AppModel.coreApplicationRuntime(connection:ConnectionRecord,workspace:WorkspaceRecord,store:LocalStore):studio.otherstuff.ambulando.core.workspaces.WorkspaceApplicationRuntime? {
     val boundary=WorkspaceBoundary.of(connection,workspace)
     val mode=verifiedCoreMode(catalog,boundary) ?: run {
-        check(catalog.reader.state("ambulando.core.backend:"+boundary.connectionNamespace)==null) { "Fresh core requires a verified app installation for this workspace" }
+        // A typed workspace of a combined backend has no core marker in its record and keeps its original transport. A record that
+        // claims core without local installation evidence still fails closed.
+        check(catalog.reader.state("ambulando.core.backend:"+boundary.connectionNamespace)==null || workspace.raw["ambulando_core"]==null) { "Fresh core requires a verified app installation for this workspace" }
         return null
     }
     // The bundled profile matching this workspace's verified evidence; any other evidence is an app update.
@@ -127,6 +129,8 @@ internal suspend fun AppModel.coreApplicationRuntime(connection:ConnectionRecord
 internal suspend fun AppModel.coreApplicationDiscovery(connection:ConnectionRecord):List<WorkspaceRecord>? {
     val namespace=WorkspaceBoundary.connectionNamespace(connection)
     val service=catalog.reader.state("ambulando.core.backend:"+namespace) ?: return null
+    // A combined backend keeps its typed listing and adds verified core workspaces to it (see combinedHostListing).
+    if(catalog.reader.state(COMBINED_HOST_MARKER+namespace)!=null) return null
     check(service==connection.towerNpub) { "Core backend identity changed" }
     val app=AmbulandoCorePackage.bundled()
     val boundary=CoreBackendBoundary(TowerOrigin(connection.origin).url,connection.signerNpub)
@@ -152,6 +156,66 @@ internal suspend fun AppModel.coreApplicationDiscovery(connection:ConnectionReco
         val status=if(ready) "ready" else if(resolved is CoreAppResolution.Unsupported) "app_update_required"
             else if(workspace.ownerNpub==boundary.signerNpub) "owner_review_required" else "workspace_owner_update_required"
         WorkspaceRecord.parse(JsonObject(record.raw + ("ambulando_update_status" to JsonPrimitive(status))))
+    }
+}
+
+private const val COMBINED_HOST_MARKER = "ambulando.core.combined:"
+/** Connections whose backend answered "no core routes", so discovery does not probe them again for a while. */
+private val combinedHostUnsupportedUntil = java.util.concurrent.ConcurrentHashMap<String, Long>()
+private const val COMBINED_HOST_RETRY_MILLIS = 10 * 60 * 1000L
+
+/**
+ * Adds verified core workspaces of a backend that also serves typed workspaces to that connection's typed [typed] listing.
+ * Core is decided per workspace from its own capabilities and exact installation, never from the descriptor or the list.
+ * Typed workspaces, their records and partitions are returned unchanged. A failure, an unverified answer or a moved boundary
+ * returns the typed listing plus whatever core workspaces were already verified here, so cached work is never hidden.
+ */
+internal suspend fun AppModel.combinedHostListing(connection: ConnectionRecord, typed: List<WorkspaceRecord>): List<WorkspaceRecord> {
+    val namespace = WorkspaceBoundary.connectionNamespace(connection)
+    val previous = catalog.reader.workspaces(connection.id).filter { it.raw["ambulando_core"] != null && catalog.reader.state(COMBINED_HOST_MARKER + namespace) != null }
+    fun merged(core: List<WorkspaceRecord>) = typed.filterNot { t -> core.any { it.id == t.id && it.appNpub == t.appNpub } } + core
+    // Any unexpected failure must leave the typed listing and the already-verified core workspaces exactly as they were.
+    return try { combinedHostListingChecked(connection, typed, namespace, previous, ::merged) }
+    catch (e: kotlinx.coroutines.CancellationException) { throw e }
+    catch (e: Exception) { merged(previous) }
+}
+
+private suspend fun AppModel.combinedHostListingChecked(
+    connection: ConnectionRecord, typed: List<WorkspaceRecord>, namespace: String, previous: List<WorkspaceRecord>,
+    merged: (List<WorkspaceRecord>) -> List<WorkspaceRecord>,
+): List<WorkspaceRecord> {
+    val service = connection.towerNpub ?: return merged(previous)
+    if (catalog.reader.state("ambulando.core.backend:$namespace") != null && catalog.reader.state(COMBINED_HOST_MARKER + namespace) == null) return typed // core-only connection
+    if ((combinedHostUnsupportedUntil[connection.id] ?: 0L) > System.currentTimeMillis()) return merged(previous)
+    val signer = (identity.state() as? IdentityState.Unlocked)?.npub ?: return merged(previous)
+    if (signer != connection.signerNpub) return merged(previous)
+    val boundary = CoreBackendBoundary(TowerOrigin(connection.origin).url, signer)
+    suspend fun stillCurrent() = (identity.state() as? IdentityState.Unlocked)?.npub == signer && catalog.reader.connections().any { it == connection }
+    val api = CoreBackendApi(TowerClient(TowerOrigin(connection.origin), coreSetupTransport(), identity), boundary, service) { if (stillCurrent()) boundary else null }
+    val app = withContext(Dispatchers.Default) { AmbulandoCorePackage.bundled() }
+    val result = CombinedHostDiscovery(api, app, ::stillCurrent).discover()
+    when (result) {
+        is CombinedHostResult.Unchanged -> {
+            if (result.reason == CombinedHostResult.Reason.BACKEND_WITHOUT_CORE) combinedHostUnsupportedUntil[connection.id] = System.currentTimeMillis() + COMBINED_HOST_RETRY_MILLIS
+            return merged(previous)
+        }
+        is CombinedHostResult.Found -> {
+            combinedHostUnsupportedUntil.remove(connection.id)
+            val verified = result.verified.map { v ->
+                val full = WorkspaceBoundary(boundary.origin, signer, v.profile.appNpub, v.workspace.workspaceId)
+                val record = coreWorkspaceRecord(v.workspace, v.profile, boundary.origin, signer)
+                // Evidence is written only from this exact live installation and capability check.
+                catalog.writer.setState("ambulando.core.mode:" + full.id, record.raw.getValue("ambulando_core").toString())
+                WorkspaceRecord.parse(JsonObject(record.raw + ("ambulando_update_status" to JsonPrimitive("ready"))))
+            }
+            if (verified.isNotEmpty() || previous.isNotEmpty()) {
+                catalog.writer.setState("ambulando.core.backend:$namespace", service)
+                catalog.writer.setState(COMBINED_HOST_MARKER + namespace, "1")
+            }
+            // Workspaces not proven either way keep their cached core record (and so their work) until a later answer decides.
+            val keep = previous.filter { p -> verified.none { it.id == p.id } && (p.id in result.uncertain || result.pendingCore.any { it.workspaceId == p.id }) }
+            return merged(verified + keep)
+        }
     }
 }
 
@@ -182,6 +246,65 @@ internal suspend fun AppModel.freshPersonalInboxEngineFor(
     return FreshCorePersonalInboxEngine(messaging, targetStore)
 }
 
+private val typedInboxPackage by lazy { TypedInboxPackage.bundled() }
+private val typedChiefOfStaffPackage by lazy { TypedChiefOfStaffPackage.bundled() }
+private const val TYPED_INBOX_EVIDENCE = "ambulando.typed-inbox:"
+
+/** True for a workspace on the typed API: no core evidence and a record that does not claim core. */
+internal suspend fun AppModel.isTypedWorkspace(workspace: WorkspaceRecord, boundary: WorkspaceBoundary) =
+    verifiedCoreMode(catalog, boundary) == null && workspace.raw["ambulando_core"] == null
+
+/**
+ * Remembers that this typed workspace's installed App Data is the approved Inbox profile, from the installation itself
+ * (`capabilities`, read-only). Only a verified Ready state writes evidence; a failure or a not-yet-approved update changes
+ * nothing, and the state is returned for the notice.
+ */
+internal suspend fun AppModel.refreshTypedInboxEvidence(connection: ConnectionRecord, workspace: WorkspaceRecord, boundary: WorkspaceBoundary): TypedInboxState? {
+    if (!isTypedWorkspace(workspace, boundary) || WorkspaceBoundary.of(connection, workspace) != boundary) return null
+    if ((identity.state() as? IdentityState.Unlocked)?.npub != boundary.signerNpub) return null
+    val state = TypedInboxInstaller(TowerClient(TowerOrigin(boundary.origin), coreSetupTransport(), identity), boundary.workspaceId, boundary.appNpub, typedInboxPackage, typedChiefOfStaffPackage.inboxSuccessors).state()
+    if (state is TypedInboxState.Ready && (identity.state() as? IdentityState.Unlocked)?.npub == boundary.signerNpub) catalog.writer.setState(TYPED_INBOX_EVIDENCE + boundary.id, state.profileVersion.toString())
+    return state
+}
+
+/** Drains queued Inbox work of a typed workspace after a foreground or network return, with no screen open. Core drains through its runtime. */
+internal suspend fun AppModel.kickTypedInboxDrain(entry: WorkspaceEntry) {
+    val runtime = entry.runtime ?: return
+    if (!isTypedWorkspace(entry.workspace, entry.boundary) || catalog.reader.state(TYPED_INBOX_EVIDENCE + entry.boundary.id) == null) return
+    if (runtime.store.reader.retryablePersonalInboxOutbox(entry.workspace.id, includeFailed = false).isEmpty()) return
+    syncAndDrainPersonalInboxFor(entry.connection, entry.workspace, entry.boundary, runtime.store, runtime.engine, background = true)
+}
+
+/** The Inbox engine for this workspace: core when it has verified core evidence, typed when its typed App Data is the approved profile. */
+internal suspend fun AppModel.personalInboxEngineFor(
+    connection: ConnectionRecord, workspace: WorkspaceRecord, boundary: WorkspaceBoundary, targetStore: LocalStore,
+): studio.otherstuff.ambulando.core.inbox.PersonalInboxEngine? {
+    freshPersonalInboxEngineFor(connection, workspace, boundary, targetStore)?.let { return studio.otherstuff.ambulando.core.inbox.CorePersonalInboxEngine(it) }
+    if (!isTypedWorkspace(workspace, boundary) || WorkspaceBoundary.of(connection, workspace) != boundary) return null
+    val profile = catalog.reader.state(TYPED_INBOX_EVIDENCE + boundary.id)?.toLongOrNull()?.takeIf { v -> typedInboxPackage.profiles.any { it.version == v } } ?: return null
+    if ((identity.state() as? IdentityState.Unlocked)?.npub != boundary.signerNpub) return null
+    if (catalog.reader.connections().none { it.id == connection.id && it.origin == boundary.origin && it.signerNpub == boundary.signerNpub }) return null
+    val client = TowerClient(TowerOrigin(boundary.origin), coreSetupTransport(), identity)
+    val api = TowerAPI(client)
+    val port = TowerTypedInboxPort(api, boundary.workspaceId, boundary.appNpub)
+    return TypedPersonalInboxEngine(
+        boundary.id, boundary.workspaceId, boundary.appNpub, boundary.signerNpub,
+        studio.otherstuff.ambulando.core.inbox.TypedInboxSpace(port, boundary.signerNpub, typedInboxPackage.ownerPermissions, typedInboxPackage.chiefOfStaffPermissions),
+        TypedInboxTables(client, boundary.workspaceId, boundary.appNpub, profile), TowerTypedInboxMessages(api, boundary.workspaceId, boundary.appNpub, boundary.signerNpub),
+        { port.members() }, identity, targetStore,
+    )
+}
+
+/** What the person is told when a typed workspace cannot sync the Inbox yet, from the live installation state. */
+private fun typedNotice(state: TypedInboxState?): String? = when (state) {
+    null -> null
+    is TypedInboxState.NeedsApproval -> "The Inbox needs a one-time update that the workspace manager approves (Inbox data v${state.profile.version}). Your captures stay saved on this phone."
+    is TypedInboxState.NotInstalled -> "This workspace has no Ambulando app data yet, so the Inbox cannot sync. Your captures stay saved on this phone."
+    is TypedInboxState.Unsupported -> "This workspace's app data (v${state.version}) is not one this app version can extend for the Inbox. Update the app. Your captures stay saved on this phone."
+    is TypedInboxState.Unavailable -> "The Inbox could not check this workspace right now (${state.code}); it will retry. Your captures stay saved on this phone."
+    is TypedInboxState.Ready -> null
+}
+
 /** Why this workspace can or cannot sync the Inbox, from local evidence only (works offline). See [PersonalInboxAvailability]. */
 internal suspend fun AppModel.personalInboxAvailability(
     connection: ConnectionRecord,
@@ -190,12 +313,17 @@ internal suspend fun AppModel.personalInboxAvailability(
 ): studio.otherstuff.ambulando.core.inbox.PersonalInboxAvailability {
     val mode = verifiedCoreMode(catalog, boundary)
     val service = catalog.reader.state("ambulando.core.backend:" + boundary.connectionNamespace)
+    // A typed workspace whose installed App Data is the approved Inbox profile can sync the Inbox through its typed engine.
+    if (mode == null && workspace.raw["ambulando_core"] == null && catalog.reader.state(TYPED_INBOX_EVIDENCE + boundary.id) != null)
+        return studio.otherstuff.ambulando.core.inbox.PersonalInboxAvailability.Available
+    // A typed workspace of a combined backend is typed even though the connection is pinned.
+    val typedOnPinned = mode == null && workspace.raw["ambulando_core"] == null
     val current = WorkspaceBoundary.of(connection, workspace) == boundary && service != null && connection.towerNpub == service &&
         (identity.state() as? IdentityState.Unlocked)?.npub == boundary.signerNpub
     return studio.otherstuff.ambulando.core.inbox.PersonalInboxAvailability.classify(
         evidenceVersion = flexibleLong(mode?.get("manifest_version")),
         evidenceSha256 = mode?.string("manifest_sha256"),
-        backendPinned = service != null,
+        backendPinned = service != null && !typedOnPinned,
         connectionCurrent = current,
         viewerIsOwner = workspace.ownerNpub == boundary.signerNpub,
         bundled = withContext(Dispatchers.Default) { AmbulandoCorePackage.bundled() },
@@ -227,8 +355,12 @@ internal suspend fun AppModel.syncAndDrainPersonalInboxFor(
     provisionIfMissing: Boolean = false,
 ): String? {
     if (workspace.accessRemoved) return null
-    val inboxEngine = freshPersonalInboxEngineFor(connection, workspace, boundary, targetStore) ?: return if (background) null else {
-        personalInboxAvailability(connection, workspace, boundary).notice
+    var typedState: TypedInboxState? = null
+    if (!background && catalog.reader.state(TYPED_INBOX_EVIDENCE + boundary.id) == null) {
+        typedState = try { refreshTypedInboxEvidence(connection, workspace, boundary) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { TypedInboxState.Unavailable(e.javaClass.simpleName) }
+    }
+    val inboxEngine = personalInboxEngineFor(connection, workspace, boundary, targetStore) ?: return if (background) null else {
+        typedNotice(typedState) ?: personalInboxAvailability(connection, workspace, boundary).notice
             ?: "Personal Inbox sync is unavailable right now; your capture remains safely stored locally."
     }
     // Fresh Inbox uses authoritative generic `inbox_bindings` (never old typed `/v4/` CoS files or hardcoded agents).
@@ -258,9 +390,9 @@ internal suspend fun AppModel.syncAndDrainPersonalInboxFor(
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
-            FreshCorePersonalInboxEngine.DrainResult(
-                flushedCount = 0,
-                remainingCount = 1,
+            studio.otherstuff.ambulando.core.inbox.PersonalInboxEngine.Drain(
+                flushed = 0,
+                remaining = 1,
                 lastError = e.message ?: "Could not send queued Inbox update; saved locally for retry.",
             )
         }
@@ -296,8 +428,8 @@ internal suspend fun AppModel.assignPersonalInboxChiefOfStaffFor(
     displayName: String?,
     runtimeKind: String? = null,
 ): studio.otherstuff.ambulando.core.inbox.PersonalInboxBinding {
-    val inboxEngine = freshPersonalInboxEngineFor(connection, workspace, boundary, targetStore)
-        ?: error("Fresh generic workspace required")
+    val inboxEngine = personalInboxEngineFor(connection, workspace, boundary, targetStore)
+        ?: error("This workspace cannot hold the Inbox yet")
     val normalizedRuntime = runtimeKind?.trim()?.lowercase()?.takeIf { it == "autopilot" || it == "cloud" }
     return scheduler.perform("personal-inbox:assign:${boundary.id}", studio.otherstuff.ambulando.core.sync.SyncPriority.VISIBLE) {
         inboxEngine.ensureProvisioned(

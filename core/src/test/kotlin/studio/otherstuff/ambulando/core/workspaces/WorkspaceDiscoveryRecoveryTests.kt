@@ -51,6 +51,25 @@ class WorkspaceDiscoveryRecoveryTests {
             assertNull(WorkspaceCatalog.selected(catalog))
         } finally { engine.close(); catalog.close() }
     }
+    @Test fun augmentedListingStoresTypedWorkspacesAndTheAddedCoreOneTogether() = runBlocking {
+        val identity = makeIdentity(); val catalog = StoreFixtures.store(); val engine = SyncEngine()
+        val http = ListingTransport(); val sync = WorkspaceSync(catalog,engine,identity,http)
+        try {
+            val connection = StoreFixtures.connect(catalog,"https://combined.example")
+            val core = StoreFixtures.workspace("00000000-0000-4000-8000-0000000000c1","Core one")
+            var seen = emptyList<WorkspaceRecord>()
+            sync.discoverListing(connection,SyncPriority.USER,true,augment = { typed -> typed + core }) { seen = it }
+            withTimeout(10_000) { engine.waitUntilIdle() }
+            val stored = catalog.reader.workspaces(connection.id)
+            assertEquals(3,stored.size); assertTrue(stored.any { it.id == core.id }); assertEquals(stored.map { it.id }.toSet(),seen.map { it.id }.toSet())
+            assertTrue(stored.none { it.accessRemoved })
+            // A later listing without the augmentation flags it removed: the host must keep returning a core workspace it still knows.
+            sync.discoverListing(connection,SyncPriority.USER,true) {}
+            withTimeout(10_000) { engine.waitUntilIdle() }
+            val after = catalog.reader.workspaces(connection.id)
+            assertEquals(listOf(core.id),after.filter { it.accessRemoved }.map { it.id }); assertEquals(2,after.count { !it.accessRemoved })
+        } finally { engine.close(); catalog.close() }
+    }
     @Test fun retryCapturesAllOwnedConnectionsWhileAKeepsSelectionAndBWasPending() = runBlocking {
         val identity = makeIdentity(); val catalog = StoreFixtures.store(); val engine = SyncEngine()
         val http = ListingTransport(); val sync = WorkspaceSync(catalog,engine,identity,http)

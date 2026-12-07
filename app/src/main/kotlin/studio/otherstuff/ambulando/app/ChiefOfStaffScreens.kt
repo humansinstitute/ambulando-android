@@ -84,6 +84,7 @@ import studio.otherstuff.ambulando.core.chiefofstaff.ChiefOfStaffReconcileStore
 import studio.otherstuff.ambulando.core.chiefofstaff.ChiefOfStaffStore
 import studio.otherstuff.ambulando.core.chiefofstaff.ChiefOfStaffTopic
 import studio.otherstuff.ambulando.core.chiefofstaff.CohortLoadResult
+import studio.otherstuff.ambulando.core.chiefofstaff.CohortStorage
 import studio.otherstuff.ambulando.core.chiefofstaff.appendChiefOfStaffCorrection
 import studio.otherstuff.ambulando.core.chiefofstaff.setChiefOfStaffAssignment
 import studio.otherstuff.ambulando.core.management.ConfirmedAutopilotOrigin
@@ -717,6 +718,7 @@ internal fun ConnectedChiefOfStaffScreen(model: AppModel) {
                         agentNpub = agentNpub,
                         assignmentEpoch = ready.assignmentEpoch,
                         correction = correction,
+                        tablesPackage = chiefOfStaffTablesPackage,
                     )
                 }
                 if (!current()) return@launch
@@ -1099,13 +1101,34 @@ private fun ChiefOfStaffStatusCard(assignment: ChiefOfStaffAssignment, cohort: C
                 )
             }
         }
+        // Only a viewer who can read the index (the owner or the assigned Chief of Staff) is told it is private to them.
+        if (cohort is CohortLoadResult.Ready) {
+            Text(
+                CHIEF_OF_STAFF_PRIVATE_LABEL,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.testTag("chiefOfStaff.privateLabel"),
+            )
+        }
         Text(
-            "Storage: versioned private NStack Files (plaintext v1 envelope; encryption deferred).",
+            chiefOfStaffStorageLabel(cohort),
             style = MaterialTheme.typography.labelSmall,
             color = amb.mutedForeground,
+            modifier = Modifier.testTag("chiefOfStaff.storageLabel"),
         )
     }
 }
+
+/** Access control, stated plainly: only the owner and the assigned Chief of Staff can read the index, whatever channels it drew from. */
+internal const val CHIEF_OF_STAFF_PRIVATE_LABEL = "Private: you and your Chief of Staff"
+
+/** Where the index lives, never claiming more than is true: access is limited, the content is not end-to-end encrypted. */
+internal fun chiefOfStaffStorageLabel(cohort: CohortLoadResult?): String =
+    if (cohort is CohortLoadResult.Ready && cohort.storage == CohortStorage.TABLES) {
+        "Storage: private NStack tables for this workspace (plaintext, readable by the NStack operator; encryption deferred)."
+    } else {
+        "Storage: versioned private NStack Files (plaintext v1 envelope; encryption deferred)."
+    }
 
 @Composable
 private fun ChiefOfStaffTopicDetail(

@@ -312,18 +312,16 @@ internal class WebDocumentPage(private val host: () -> EditorWebHost?) : Documen
             }) { Text(if (saving) "Saving…" else "Save") }
             if (compactThreadArtefact()) Text(s.title, Modifier.weight(1f), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
             else Spacer(Modifier.weight(1f))
-            if (compactThreadArtefact()) {
-                ThreadArtefactHeaderEntry()
-                Box {
-                    var options by remember { mutableStateOf(false) }
-                    IconButton(onClick = { options = true }, modifier = Modifier.testTag("doc.editor.options")) { Icon(Icons.Outlined.MoreHoriz, "Document options") }
-                    DropdownMenu(options, { options = false }) {
-                        ThreadArtefactMenuItems { options = false }
-                        DropdownMenuItem(text = { Text("Editor versions") }, enabled = ready && !saving && !s.permissionDenied,
-                            onClick = { options = false; showVersions = true }, modifier = Modifier.testTag("doc.editor.versions"))
-                    }
+            if (compactThreadArtefact()) ThreadArtefactHeaderEntry()
+            Box {
+                var options by remember { mutableStateOf(false) }
+                IconButton(onClick = { options = true }, modifier = Modifier.testTag("doc.editor.options")) { Icon(Icons.Outlined.MoreHoriz, "Document options") }
+                DropdownMenu(options, { options = false }) {
+                    if (compactThreadArtefact()) ThreadArtefactMenuItems { options = false }
+                    DropdownMenuItem(text = { Text(if (compactThreadArtefact()) "Editor versions" else "Versions") }, enabled = ready && !saving && !s.permissionDenied,
+                        onClick = { options = false; showVersions = true }, modifier = Modifier.testTag("doc.editor.versions"))
                 }
-            } else TextButton(enabled = ready && !saving && !s.permissionDenied, modifier = Modifier.testTag("doc.editor.versions"), onClick = { showVersions = true }) { Text("Versions") }
+            }
         }
         OutlinedTextField(s.title, { controller.setTitle(it) }, label = { Text("Title") }, enabled = !s.followingRemote && !s.permissionDenied, modifier = Modifier.fillMaxWidth().testTag("doc.editor.title"))
         Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {

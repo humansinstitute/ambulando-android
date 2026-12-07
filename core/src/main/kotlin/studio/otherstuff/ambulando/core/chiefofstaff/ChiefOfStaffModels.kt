@@ -1434,6 +1434,15 @@ object ChiefOfStaffOntologyLogic {
         }
     }
 
+    /** Project the existing local channel unread aggregation onto the assigned agent's Solo shortcut. */
+    fun hasUnreadDeckChannel(workspaceId: String, scopes: List<ScopeRecord>, channels: List<ChannelRecord>,
+        viewerNpub: String, agentNpub: String, unreadChannelIds: Set<String>): Boolean {
+        val visibleScopes = scopes.filter { it.workspaceId == workspaceId && !it.accessRemoved && ChiefOfStaffContract.isActiveRecord(it.raw) }
+        val visibleChannels = channels.filter { it.workspaceId == workspaceId && !it.accessRemoved && ChiefOfStaffContract.isActiveRecord(it.raw) }
+        val channel = runCatching { existingDeckChannel(workspaceId, visibleScopes, visibleChannels, viewerNpub, agentNpub) }.getOrNull()
+        return channel != null && channel.id in unreadChannelIds
+    }
+
     /** An existing Solo Deck must have one unambiguous identity in this workspace. */
     fun existingDeckChannel(workspaceId: String, scopes: List<ScopeRecord>, channels: List<ChannelRecord>,
         viewerNpub: String, agentNpub: String): ChannelRecord? {

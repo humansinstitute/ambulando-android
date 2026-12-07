@@ -1,0 +1,130 @@
+{
+ "app_slug": "ambulando",
+ "legacy_read_version": 1,
+ "tables": {
+  "file_resource_view_states": {
+   "columns": {
+    "channel_id": {
+     "type": "uuid"
+    },
+    "id": {
+     "type": "uuid"
+    },
+    "inbox_dismissed_activity_version": {
+     "nullable": true,
+     "type": "bigint"
+    },
+    "inbox_unread_activity_version": {
+     "nullable": true,
+     "type": "bigint"
+    },
+    "inbox_version": {
+     "default": 0,
+     "type": "int"
+    },
+    "resource_id": {
+     "immutable": true,
+     "type": "uuid"
+    },
+    "resource_type": {
+     "enum": [
+      "file"
+     ],
+     "immutable": true,
+     "max_len": 16,
+     "type": "text"
+    },
+    "scope_id": {
+     "type": "uuid"
+    },
+    "viewed_activity_version": {
+     "default": "0",
+     "monotonic": "increase",
+     "type": "bigint"
+    }
+   },
+   "indexes": [
+    [
+     "resource_type",
+     "resource_id"
+    ]
+   ],
+   "key_scope": "actor",
+   "policy": {
+    "mode": "owner_only"
+   },
+   "profile": "MR",
+   "unique": [
+    [
+     "created_by_actor_id",
+     "resource_type",
+     "resource_id"
+    ]
+   ]
+  },
+  "resource_view_states": {
+   "columns": {
+    "channel_id": {
+     "type": "uuid"
+    },
+    "id": {
+     "type": "uuid"
+    },
+    "inbox_dismissed_activity_version": {
+     "nullable": true,
+     "type": "bigint"
+    },
+    "inbox_unread_activity_version": {
+     "nullable": true,
+     "type": "bigint"
+    },
+    "inbox_version": {
+     "default": 0,
+     "type": "int"
+    },
+    "resource_id": {
+     "immutable": true,
+     "type": "uuid"
+    },
+    "resource_type": {
+     "enum": [
+      "thread",
+      "task",
+      "document"
+     ],
+     "immutable": true,
+     "max_len": 16,
+     "type": "text"
+    },
+    "scope_id": {
+     "type": "uuid"
+    },
+    "viewed_activity_version": {
+     "default": "0",
+     "monotonic": "increase",
+     "type": "bigint"
+    }
+   },
+   "indexes": [
+    [
+     "resource_type",
+     "resource_id"
+    ]
+   ],
+   "key_scope": "actor",
+   "policy": {
+    "mode": "owner_only"
+   },
+   "profile": "MR",
+   "unique": [
+    [
+     "created_by_actor_id",
+     "resource_type",
+     "resource_id"
+    ]
+   ]
+  }
+ },
+ "verbs": {},
+ "version": 2
+}

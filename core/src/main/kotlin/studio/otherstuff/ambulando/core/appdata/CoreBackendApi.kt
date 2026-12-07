@@ -131,22 +131,32 @@ class CoreBackendApi(client: TowerClient, val boundary: CoreBackendBoundary, val
         if (namespace != namespaceIdentity(serviceNpub, owner, id)) coreFailure("workspace_namespace_mismatch")
         return CoreBackendWorkspace(id, serviceNpub, namespace, owner, coreString(value.coreText("name") ?: coreFailure("malformed_workspace"), 1, 200), coreString(value.coreText("description") ?: coreFailure("malformed_workspace"), 0, 4096))
     }
-    suspend fun listPage(limit: Int = 100, after: String? = null): CoreWorkspacePage {
+    /**
+     * @param skipForeign on a backend that also hosts typed workspaces the list contains rows whose namespace identity is not a
+     * core namespace; those are skipped (and never treated as core) instead of failing the whole page.
+     */
+    suspend fun listPage(limit: Int = 100, after: String? = null, skipForeign: Boolean = false): CoreWorkspacePage {
         if (limit !in 1..200) coreFailure("invalid_workspace_limit")
         after?.let(::coreUuid)
         val result = send("GET", "/api/v5/workspaces", query = listOf("limit" to limit.toString()) + (after?.let { listOf("after" to it) } ?: emptyList()))
-        val rows = result.coreObjects("workspaces", limit).map { workspace(it) }
+        val objects = result.coreObjects("workspaces", limit)
+        val ids = objects.map { coreUuid(it.coreText("workspace_id") ?: coreFailure("malformed_workspace")) }
+        val rows = objects.mapNotNull { row ->
+            try { workspace(row) } catch (error: CoreBackendError) {
+                if (skipForeign && error.code in setOf("workspace_namespace_mismatch", "backend_service_mismatch")) null else throw error
+            }
+        }
         var previous = after
-        for (row in rows) { if (previous != null && row.workspaceId <= previous) coreFailure("workspace_page_order"); previous = row.workspaceId }
+        for (id in ids) { if (previous != null && id <= previous) coreFailure("workspace_page_order"); previous = id }
         val more = result.coreFlag("has_more") ?: coreFailure("malformed_workspace_page")
         val next = result.coreText("next_after")
-        if (more && (rows.isEmpty() || next != rows.last().workspaceId) || !more && result["next_after"] != JsonNull) coreFailure("malformed_workspace_page")
+        if (more && (ids.isEmpty() || next != ids.last()) || !more && result["next_after"] != JsonNull) coreFailure("malformed_workspace_page")
         return CoreWorkspacePage(rows, next)
     }
-    suspend fun listAll(pageLimit: Int = 100, maxPages: Int = 10): List<CoreBackendWorkspace> {
+    suspend fun listAll(pageLimit: Int = 100, maxPages: Int = 10, skipForeign: Boolean = false): List<CoreBackendWorkspace> {
         if (maxPages !in 1..100) coreFailure("invalid_workspace_limit")
         val rows = mutableListOf<CoreBackendWorkspace>(); var after: String? = null
-        repeat(maxPages) { val page = listPage(pageLimit, after); rows += page.workspaces; after = page.nextAfter; if (after == null) return rows }
+        repeat(maxPages) { val page = listPage(pageLimit, after, skipForeign); rows += page.workspaces; after = page.nextAfter; if (after == null) return rows }
         coreFailure("workspace_list_limit")
     }
     suspend fun read(workspaceId: String): CoreBackendWorkspace {

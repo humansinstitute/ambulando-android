@@ -1,0 +1,307 @@
+package studio.otherstuff.ambulando.core.chiefofstaff
+
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.put
+import studio.otherstuff.ambulando.core.appdata.TypedChiefOfStaffInstaller
+import studio.otherstuff.ambulando.core.appdata.TypedChiefOfStaffPackage
+import studio.otherstuff.ambulando.core.appdata.TypedChiefOfStaffState
+import studio.otherstuff.ambulando.core.appdata.TypedInboxInstaller
+import studio.otherstuff.ambulando.core.nostr.Sha256Hex
+import studio.otherstuff.ambulando.core.transport.TowerClient
+import studio.otherstuff.ambulando.core.transport.TowerJson
+import studio.otherstuff.ambulando.core.transport.bool
+import studio.otherstuff.ambulando.core.transport.jsonBody
+import studio.otherstuff.ambulando.core.transport.obj
+import studio.otherstuff.ambulando.core.transport.objects
+import studio.otherstuff.ambulando.core.transport.parseJsonObjectOrNull
+import studio.otherstuff.ambulando.core.transport.string
+
+/** Where a cohort's topic index is read from for this load. */
+enum class CohortStorage { FILES, TABLES }
+
+/**
+ * The Chief of Staff topic index as NStack App Data tables, read by keyset query (docs/chief-of-staff-tables.md).
+ *
+ * Tables are used only when the owner approved the exact reviewed manifest AND the cohort's `cos_job_status` row says
+ * `storage_phase = active` (the deliberate cutover). Otherwise the Files are read exactly as before. The rows are assembled into
+ * the same documents the Files hold, so the one parser, correction replay and UI serve both storages.
+ */
+internal object ChiefOfStaffTables {
+    private const val PAGE = 200
+    private const val MAX_PAGES = 400
+
+    sealed interface Read {
+        /** Tables are not (yet) this cohort's storage: read the Files. */
+        data object NotActive : Read
+        /** Whether the tables are in use could not be confirmed (offline, server hiccup, or approval no longer verifiable). */
+        data class Unconfirmed(val code: String) : Read
+        data class Active(
+            val profileVersion: Long,
+            val jobStatus: JsonObject,
+            val jobStatusVersion: String,
+            val ontology: JsonObject,
+            val ontologyVersion: String,
+            val corrections: JsonObject,
+            val correctionsVersion: String,
+        ) : Read
+    }
+
+    /** `<first 10 hex of sha256(cohort id)>.<logical id>`: row ids are global per table, so they carry the cohort. */
+    fun rowId(cohortId: String, logicalId: String): String = Sha256Hex.of(cohortId).take(10) + "." + logicalId
+
+    private fun base(workspaceId: String, appNpub: String) = "/api/v5/workspaces/${workspaceId.lowercase()}/apps/$appNpub"
+
+    private fun headers(profileVersion: Long) = mapOf(TypedInboxInstaller.PROFILE_HEADER to profileVersion.toString())
+
+    suspend fun read(
+        client: TowerClient, workspaceId: String, appNpub: String, ownerNpub: String, agentNpub: String, assignmentEpoch: Int, channelId: String,
+        pkg: TypedChiefOfStaffPackage,
+    ): Read {
+        val state = TypedChiefOfStaffInstaller(client, workspaceId, appNpub, pkg).state()
+        val profileVersion = when (state) {
+            is TypedChiefOfStaffState.Ready -> state.profileVersion
+            is TypedChiefOfStaffState.Unavailable -> return Read.Unconfirmed(state.code)
+            else -> return Read.NotActive
+        }
+        val cohortId = ChiefOfStaffContract.cohortId(ownerNpub, agentNpub, assignmentEpoch)
+        val statusKey = rowId(cohortId, "current")
+        val statusResponse = client.exchange("GET", "${base(workspaceId, appNpub)}/tables/cos_job_status/rows/$statusKey", null, null, extraHeaders = headers(profileVersion))
+        if (statusResponse.status == 404) return Read.NotActive
+        if (statusResponse.status !in 200..299) return Read.Unconfirmed("http_${statusResponse.status}")
+        val status = parseJsonObjectOrNull(statusResponse.body)?.obj("row") ?: return Read.Unconfirmed("malformed_status_row")
+        if (status.string("container_id") != channelId || status.string("deleted_at") != null) return Read.NotActive
+        if (status.string("storage_phase") != "active") return Read.NotActive
+
+        val topics = queryAll(client, workspaceId, appNpub, profileVersion, "cos_topics", channelId, "changed_at")
+        val evidence = queryAll(client, workspaceId, appNpub, profileVersion, "cos_evidence", channelId, "changed_at")
+        val corrections = queryAll(client, workspaceId, appNpub, profileVersion, "cos_corrections", channelId, "authored_at")
+        val coverage = queryAll(client, workspaceId, appNpub, profileVersion, "cos_coverage", channelId, "section")
+        // The status row is read first and again last: a cutover rolled back mid-read must not mix storages.
+        val after = client.exchange("GET", "${base(workspaceId, appNpub)}/tables/cos_job_status/rows/$statusKey", null, null, extraHeaders = headers(profileVersion))
+        val statusAfter = parseJsonObjectOrNull(after.body)?.obj("row")
+        if (after.status !in 200..299 || statusAfter?.string("storage_phase") != "active") return Read.Unconfirmed("storage_changed_during_read")
+
+        val coverageDoc = coverageDocument(coverage)
+        val jobStatus = jobStatusDocument(status, coverageDoc, workspaceId, ownerNpub, appNpub, cohortId)
+        val ontology = ontologyDocument(topics, evidence, status, coverageDoc, workspaceId, ownerNpub, appNpub, agentNpub, cohortId, assignmentEpoch, jobStatus)
+        val correctionDoc = correctionsDocument(corrections, workspaceId, ownerNpub, appNpub, cohortId, assignmentEpoch)
+        return Read.Active(
+            profileVersion, jobStatus, "row:${status.string("row_version")}",
+            ontology, token(topics + evidence), correctionDoc, token(corrections),
+        )
+    }
+
+    private fun token(rows: List<JsonObject>): String =
+        Sha256Hex.of(rows.map { "${it.string("id")}@${it.string("row_version")}" }.sorted().joinToString("\n")).take(32)
+
+    /** Every visible row of [table] in this cohort channel, by keyset pages of 200 (not snapshot sync, which caps at 10,000 rows). */
+    suspend fun queryAll(client: TowerClient, workspaceId: String, appNpub: String, profileVersion: Long, table: String, channelId: String, order: String): List<JsonObject> {
+        val out = ArrayList<JsonObject>()
+        var after: String? = null
+        val seen = HashSet<String>()
+        for (page in 0 until MAX_PAGES) {
+            val body = linkedMapOf<String, JsonElement>(
+                "where" to JsonArray(listOf(JsonObject(linkedMapOf("column" to JsonPrimitive("container_id"), "op" to JsonPrimitive("eq"), "value" to JsonPrimitive(channelId))))),
+                "order" to JsonArray(listOf(JsonObject(linkedMapOf("column" to JsonPrimitive(order), "direction" to JsonPrimitive("asc"))))),
+                "limit" to JsonPrimitive(PAGE),
+            )
+            after?.let { body["after"] = JsonPrimitive(it) }
+            val r = client.exchange("POST", "${base(workspaceId, appNpub)}/tables/$table/query", null, jsonBody(JsonObject(body)), extraHeaders = headers(profileVersion))
+            val o = parseJsonObjectOrNull(r.body)
+            if (r.status !in 200..299 || o == null) throw ChiefOfStaffError.Offline("Topic index table $table could not be read (HTTP ${r.status}).")
+            val rows = o.objects("rows") ?: throw ChiefOfStaffError.Integrity("Topic index table $table returned no rows list.")
+            out += rows.filter { it.string("deleted_at") == null && it.string("container_id") == channelId }
+            if (o.bool("has_more") != true) return out
+            val next = o.string("after") ?: throw ChiefOfStaffError.Integrity("Topic index table $table has an invalid cursor.")
+            if (!seen.add(next) || rows.isEmpty()) throw ChiefOfStaffError.Integrity("Topic index table $table has a repeating cursor.")
+            after = next
+        }
+        throw ChiefOfStaffError.Integrity("Topic index table $table is larger than this build reads.")
+    }
+
+    // --- Rows to documents (the inverse of scripts/chief-of-staff/tables.mjs) ---
+
+    private fun JsonObject.text(key: String): String? = (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
+    private fun JsonObject.flag(key: String): Boolean = (this[key] as? JsonPrimitive)?.booleanOrNull == true
+    private fun parseObject(text: String?): JsonObject = text?.takeIf { it.isNotBlank() }?.let { TowerJson.parseToJsonElement(it) as? JsonObject } ?: JsonObject(emptyMap())
+    private fun parseArray(text: String?): JsonArray = text?.takeIf { it.isNotBlank() }?.let { TowerJson.parseToJsonElement(it) as? JsonArray } ?: JsonArray(emptyList())
+
+    /** A record's columns over its body, minus the fields the record never had (`_absent`), so nothing is added on the way back. */
+    private fun restore(record: Map<String, JsonElement>, body: JsonObject): JsonObject {
+        val absent = (body["_absent"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }?.toSet().orEmpty()
+        val merged = LinkedHashMap<String, JsonElement>()
+        body.forEach { (k, v) -> if (k != "_absent" && k != "_orig") merged[k] = v }
+        record.forEach { (k, v) -> merged[k] = v }
+        // NStack normalises timestamps it stores; the exact text the document had travels in the body.
+        (body["_orig"] as? JsonObject)?.forEach { (k, v) -> merged[k] = v }
+        absent.forEach { merged.remove(it) }
+        return JsonObject(merged)
+    }
+
+    fun topicOf(row: JsonObject): JsonObject = restore(
+        linkedMapOf<String, JsonElement>(
+            "id" to JsonPrimitive(row.text("topic_key").orEmpty()),
+            "name" to JsonPrimitive(row.text("name").orEmpty()),
+            "kind" to JsonPrimitive(row.text("kind").orEmpty()),
+            "aliases" to parseArray(row.text("aliases_json")),
+            "description" to JsonPrimitive(row.text("description").orEmpty()),
+            "archived" to JsonPrimitive(row.flag("archived")),
+            "source_origin" to JsonPrimitive(row.text("source_origin") ?: "discovered"),
+        ).also { m -> row.text("topic_updated_at")?.let { m["updated_at"] = JsonPrimitive(it) } },
+        parseObject(row.text("body_json")),
+    )
+
+    fun evidenceOf(row: JsonObject): JsonObject = restore(
+        linkedMapOf<String, JsonElement>(
+            "id" to JsonPrimitive(row.text("evidence_key").orEmpty()),
+            "topic_id" to JsonPrimitive(row.text("topic_key").orEmpty()),
+            "source_type" to JsonPrimitive(row.text("source_type").orEmpty()),
+            "record_id" to JsonPrimitive(row.text("record_id").orEmpty()),
+            "channel_id" to (row.text("channel_id")?.let(::JsonPrimitive) ?: JsonNull),
+            "thread_id" to (row.text("thread_id")?.let(::JsonPrimitive) ?: JsonNull),
+            "source_title" to JsonPrimitive(row.text("source_title").orEmpty()),
+            "explanation" to JsonPrimitive(row.text("explanation").orEmpty()),
+            "score" to JsonPrimitive((row["score_bp"] as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()?.div(10000.0) ?: 0.0),
+            "status" to JsonPrimitive(row.text("status") ?: "active"),
+            "pinned" to JsonPrimitive(row.flag("pinned")),
+        ).also { m ->
+            row.text("channel_name")?.let { m["channel_name"] = JsonPrimitive(it) }
+            row.text("evidence_updated_at")?.let { m["updated_at"] = JsonPrimitive(it) }
+        },
+        parseObject(row.text("body_json")),
+    )
+
+    private fun coverageDocument(rows: List<JsonObject>): JsonObject {
+        val summary = rows.firstOrNull { it.text("section") == "summary" }?.let { parseObject(it.text("payload_json")) } ?: JsonObject(emptyMap())
+        val unsupported = rows.filter { it.text("section") == "unsupported" }
+            .sortedBy { (it["seq"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull() ?: 0 }
+            .flatMap { parseArray(it.text("payload_json")) }
+        return JsonObject(LinkedHashMap(summary).also { it["unsupported_inputs"] = JsonArray(unsupported) })
+    }
+
+    private fun jobStatusDocument(row: JsonObject, coverage: JsonObject, workspaceId: String, ownerNpub: String, appNpub: String, cohortId: String): JsonObject {
+        val body = parseObject(row.text("body_json"))
+        fun nullable(key: String): JsonElement = row.text(key)?.let(::JsonPrimitive) ?: JsonNull
+        return buildJsonObject {
+            put("schema", ChiefOfStaffContract.SCHEMA_JOB_STATUS)
+            put("schema_version", 1)
+            put("workspace_id", workspaceId.lowercase())
+            put("workspace_owner_npub", ownerNpub)
+            put("app_npub", appNpub)
+            put("cohort_id", cohortId)
+            put("assignment_epoch", (row["epoch"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull() ?: 1)
+            put("bound_agent_npub", row.text("bound_agent_npub").orEmpty())
+            put("assignment_revision_seen", (row["assignment_revision_seen"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull() ?: 0)
+            put("schedule_state", row.text("schedule_state").orEmpty())
+            put("autopilot_job_id", nullable("autopilot_job_id"))
+            put("pipeline_definition_id", nullable("pipeline_definition_id"))
+            put("cron_expression", nullable("cron_expression"))
+            put("timezone", nullable("timezone"))
+            put("last_run_at", nullable("last_run_at"))
+            put("last_success_at", nullable("last_success_at"))
+            put("last_error", nullable("last_error"))
+            put("topic_count", (row["topic_count"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull() ?: 0)
+            put("evidence_count", (row["evidence_count"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull() ?: 0)
+            put("cursor_summary", nullable("cursor_summary"))
+            put("coverage", coverage)
+            put("updated_at", body.text("updated_at") ?: row.text("changed_at").orEmpty())
+        }
+    }
+
+    private fun ontologyDocument(
+        topicRows: List<JsonObject>, evidenceRows: List<JsonObject>, status: JsonObject, coverage: JsonObject,
+        workspaceId: String, ownerNpub: String, appNpub: String, agentNpub: String, cohortId: String, assignmentEpoch: Int, jobStatus: JsonObject,
+    ): JsonObject {
+        val redirects = LinkedHashMap<String, JsonElement>()
+        val topics = ArrayList<JsonObject>()
+        val replayTopics = ArrayList<JsonElement>()
+        for (row in topicRows) {
+            row.text("merged_into")?.let { redirects[row.text("topic_key").orEmpty()] = JsonPrimitive(it) }
+            if (row.flag("visible")) topics += topicOf(row)
+            row.text("raw_json")?.let { replayTopics += parseObject(it) }
+        }
+        val evidence = ArrayList<JsonObject>()
+        val replayEvidence = ArrayList<JsonElement>()
+        for (row in evidenceRows) {
+            if (row.flag("visible")) evidence += evidenceOf(row)
+            row.text("raw_json")?.let { replayEvidence += parseObject(it) }
+        }
+        return buildJsonObject {
+            put("schema", ChiefOfStaffContract.SCHEMA_ONTOLOGY)
+            put("schema_version", 1)
+            put("workspace_id", workspaceId.lowercase())
+            put("workspace_owner_npub", ownerNpub)
+            put("app_npub", appNpub)
+            put("cohort_id", cohortId)
+            put("assignment_epoch", assignmentEpoch)
+            put("cohort_kind", "owner_agent_private")
+            put("agent_npub", agentNpub)
+            put("organisation_rules_version", 3)
+            put("snapshot_revision", (status["snapshot_revision"] as? JsonPrimitive)?.contentOrNull?.toLongOrNull()?.coerceAtMost(Int.MAX_VALUE.toLong())?.toInt() ?: 0)
+            put("assignment_revision_seen", (jobStatus["assignment_revision_seen"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull() ?: 0)
+            put("generated_at", jobStatus.text("last_success_at") ?: jobStatus.text("updated_at").orEmpty())
+            put("coverage", coverage)
+            put("topics", JsonArray(topics))
+            put("evidence", JsonArray(evidence))
+            put("topic_redirects", JsonObject(redirects))
+            put("correction_replay", buildJsonObject {
+                put("schema_version", 1)
+                put("topics", JsonArray(replayTopics))
+                put("evidence", JsonArray(replayEvidence))
+            })
+        }
+    }
+
+    private fun correctionsDocument(rows: List<JsonObject>, workspaceId: String, ownerNpub: String, appNpub: String, cohortId: String, assignmentEpoch: Int): JsonObject {
+        val corrections = rows.map { row ->
+            val full = parseObject(row.text("payload_json"))
+            val payload = JsonObject(full.filterKeys { it != "_orig" })
+            val originalCreatedAt = (full["_orig"] as? JsonObject)?.text("created_at")
+            JsonObject(LinkedHashMap<String, JsonElement>().also { m ->
+                m["id"] = JsonPrimitive(row.text("correction_key").orEmpty())
+                m["kind"] = JsonPrimitive(row.text("kind").orEmpty())
+                row.text("topic_key")?.let { m["topic_id"] = JsonPrimitive(it) }
+                payload.forEach { (k, v) -> m[k] = v }
+                m["created_by_npub"] = JsonPrimitive(row.text("author_npub").orEmpty())
+                m["created_at"] = JsonPrimitive(originalCreatedAt ?: row.text("authored_at").orEmpty())
+            })
+        }
+        return buildJsonObject {
+            put("schema", ChiefOfStaffContract.SCHEMA_CORRECTIONS)
+            put("schema_version", 1)
+            put("workspace_id", workspaceId.lowercase())
+            put("workspace_owner_npub", ownerNpub)
+            put("app_npub", appNpub)
+            put("cohort_id", cohortId)
+            put("assignment_epoch", assignmentEpoch)
+            put("corrections", JsonArray(corrections))
+            put("updated_at", rows.mapNotNull { it.text("authored_at") }.maxOrNull() ?: "1970-01-01T00:00:00Z")
+        }
+    }
+
+    /** The row an owner or the agent appends for one correction (insert-only, idempotent by its id). */
+    fun correctionData(cohortId: String, epoch: Int, correction: ChiefOfStaffCorrection): JsonObject {
+        val whole = correction.toJson()
+        val payload = JsonObject(whole.filterKeys { it !in setOf("id", "kind", "topic_id", "created_by_npub", "created_at") } + ("_orig" to buildJsonObject { put("created_at", correction.createdAt) }))
+        val payloadText = TowerJson.encodeToString(JsonObject.serializer(), payload)
+        if (payloadText.length > 24576) throw ChiefOfStaffError.Invalid("This correction is too large to save.")
+        return buildJsonObject {
+            put("cohort_id", cohortId)
+            put("epoch", epoch)
+            put("correction_key", correction.id)
+            put("kind", correction.kind)
+            correction.topicId?.let { put("topic_key", it) }
+            put("payload_json", payloadText)
+            put("author_npub", correction.createdByNpub)
+            put("authored_at", correction.createdAt)
+        }
+    }
+}

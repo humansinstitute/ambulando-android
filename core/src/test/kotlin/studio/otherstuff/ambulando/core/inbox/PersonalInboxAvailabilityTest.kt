@@ -17,7 +17,7 @@ class PersonalInboxAvailabilityTest {
     @Test fun typedWorkspaceHasNoCoreEvidenceAndNoPinnedBackend() {
         val r = classify(null, null, pinned = false)
         assertSame(PersonalInboxAvailability.TypedWorkspace, r)
-        assertTrue(r.notice!!.contains("standard NStack"))
+        assertTrue(r.notice!!.contains("manager approves"))
     }
 
     @Test fun everyBundledProfileIsAvailable() {

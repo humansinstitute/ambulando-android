@@ -94,6 +94,9 @@ internal suspend fun AppModel.refreshChiefOfStaffAssignment(
     }
 }
 
+/** The reviewed Chief of Staff table profile. Tables are read only after the owner approved it and the cohort was cut over. */
+internal val chiefOfStaffTablesPackage by lazy { studio.otherstuff.ambulando.core.appdata.TypedChiefOfStaffPackage.bundled() }
+
 /**
  * Central SyncEngine-owned read for the private owner+assigned-agent ontology cohort for [assignment].
  * Never caches private ontology prose to shared/unscoped storage.
@@ -119,6 +122,7 @@ internal suspend fun AppModel.loadChiefOfStaffCohort(
                 viewerNpub = c.signerNpub,
                 agentNpub = agentNpub,
                 assignmentEpoch = assignment.assignmentEpoch,
+                tablesPackage = chiefOfStaffTablesPackage,
             )
         }
     }

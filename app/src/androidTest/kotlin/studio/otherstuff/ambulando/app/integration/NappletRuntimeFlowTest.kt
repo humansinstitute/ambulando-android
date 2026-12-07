@@ -107,7 +107,7 @@ class NappletRuntimeFlowTest {
                 val originalNonce=page(web()!!,"nappletSession")
                 page(web()!!,"document.querySelector('textarea').value='Unsaved draft';document.querySelector('textarea').dispatchEvent(new Event('input',{bubbles:true}))")
                 fixture.publish(a.html.replace("1.0.0","1.0.1"),c.signerNpub)
-                compose.onNodeWithText("Check for update").performClick()
+                compose.menuItem("runtime","update").performClick()
                 compose.waitUntil(15000) {compose.onAllNodesWithText("An app update is ready. Save or discard your unsaved changes before loading it.").fetchSemanticsNodes().isNotEmpty()}
                 assertEquals(originalNonce,page(web()!!,"nappletSession"));assertEquals("Unsaved draft",page(web()!!,"document.querySelector('textarea').value"))
                 scenario.moveToState(androidx.lifecycle.Lifecycle.State.CREATED);scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED)
@@ -118,21 +118,21 @@ class NappletRuntimeFlowTest {
                 val after=fixture.history(aid,"note");assertEquals(2,after.size);assertEquals(before.single(),after.first())
                 compose.onNodeWithTag("runtime.close").performClick();install(b);loaded("");save("Second independent note")
                 val bc=collection(b.id);val bid=NappletRuntimeProtocol.text(bc,"id");assertNotEquals(aid,bid);assertEquals(after,fixture.history(aid,"note"))
-                compose.onNodeWithTag("runtime.forget").performClick();compose.onNodeWithTag("runtime.trust").assertIsDisplayed();compose.onNodeWithTag("runtime.trust").performClick();loaded("Second independent note")
+                compose.menuItem("runtime","forget").performClick();compose.onNodeWithTag("runtime.trust").assertIsDisplayed();compose.onNodeWithTag("runtime.trust").performClick();loaded("Second independent note")
                 compose.onNodeWithTag("runtime.close").performClick();reopen(a);loaded("Unsaved draft")
-                compose.onNodeWithTag("runtime.access").performClick();compose.onNodeWithTag("runtime.removeKeep").performScrollTo().performClick();compose.onNodeWithTag("runtime.confirmRemove").performClick()
+                compose.menuItem("runtime","access").performClick();compose.onNodeWithTag("runtime.removeKeep").performScrollTo().performClick();compose.onNodeWithTag("runtime.confirmRemove").performClick()
                 compose.waitUntil(15000) {compose.onAllNodesWithTag("runtime.close").fetchSemanticsNodes().isEmpty()}
                 assertEquals(after,fixture.history(aid,"note"))
                 install(a);loaded("Unsaved draft");assertEquals(after,fixture.history(aid,"note"));assertEquals(aid,NappletRuntimeProtocol.text(collection(a.id),"id"))
                 instrumentation.uiAutomation.takeScreenshot().let {bitmap -> context.getExternalFilesDir(null)!!.resolve("napplet-runtime-v3-retained.png").outputStream().use {bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it)}}
                 compose.onNodeWithTag("runtime.close").performClick();reopen(b);loaded("Second independent note")
-                compose.onNodeWithTag("runtime.access").performClick();compose.onNodeWithTag("runtime.removeDelete").performScrollTo().performClick()
+                compose.menuItem("runtime","access").performClick();compose.onNodeWithTag("runtime.removeDelete").performScrollTo().performClick()
                 compose.onNodeWithTag("runtime.deleteId").performTextInput(b.id);instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
                 compose.onNodeWithTag("runtime.confirmRemove").performClick()
                 compose.waitUntil(15000) {compose.onAllNodesWithTag("runtime.close").fetchSemanticsNodes().isEmpty()};assertTrue(fixture.history(bid,"note").isEmpty())
                 reopen(a);loaded("Unsaved draft")
                 // Revocation destroys already-rendered private state, not just future writes.
-                fixture.deny=true;compose.onNodeWithText("Check for update").performClick()
+                fixture.deny=true;compose.menuItem("runtime","update").performClick()
                 compose.waitUntil(15000) {compose.onAllNodesWithTag("runtime.host").fetchSemanticsNodes().isEmpty()};assertNull(web())
                 fixture.deny=false;compose.onNodeWithTag("runtime.close").performClick();reopen(a);loaded("Unsaved draft")
                 compose.runOnIdle {model.selectWorkspace(model.workspaces.first {it.id==SampleIds.LAB})}

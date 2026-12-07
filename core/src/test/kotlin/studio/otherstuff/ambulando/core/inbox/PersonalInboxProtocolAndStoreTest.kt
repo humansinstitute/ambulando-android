@@ -197,6 +197,20 @@ class PersonalInboxProtocolAndStoreTest {
         }
     }
 
+    @Test fun typedRuntimeCountsAsConnectedForTheAssignedAutopilotAgentOnly() {
+        val ws = "11111111-1111-4111-8111-111111111111"
+        val cos = TestKeys.syntheticNpub(0x44)
+        val binding = PersonalInboxBinding("b1", ws, "66666666-6666-4666-8666-666666666666", "a-owner", TestKeys.NPUB, "s1", "a-cos", cos, "Rick", 1L, "autopilot", PERSONAL_INBOX_SKILL_VERSION, 1, "active", 1L)
+        fun agent(npub: String = cos, archived: Boolean = false) = studio.otherstuff.ambulando.core.surfaces.WorkspaceAgentRecord.parse(jsonObjectOf(
+            "id" to "22222222-2222-4222-8222-222222222222", "workspace_id" to ws, "agent_npub" to npub, "display_name" to "Rick", "archived_at" to if (archived) "2026-12-01T00:00:00Z" else null))
+        assertTrue(PersonalInboxProtocol.isTypedRuntimeConnected(binding, listOf(agent())))
+        assertFalse(PersonalInboxProtocol.isTypedRuntimeConnected(null, listOf(agent())))
+        assertFalse(PersonalInboxProtocol.isTypedRuntimeConnected(binding.copy(runtimeKind = "cloud"), listOf(agent())))
+        assertFalse(PersonalInboxProtocol.isTypedRuntimeConnected(binding.copy(runtimeKind = null), listOf(agent())))
+        assertFalse("another agent", PersonalInboxProtocol.isTypedRuntimeConnected(binding, listOf(agent(TestKeys.syntheticNpub(0x55)))))
+        assertFalse("archived", PersonalInboxProtocol.isTypedRuntimeConnected(binding, listOf(agent(archived = true))))
+    }
+
     @Test fun runtimeCountsAsConnectedOnlyWithAVerifiedEnrollmentOnTheInboxChannel() {
         val ws = "11111111-1111-4111-8111-111111111111"
         val channel = "66666666-6666-4666-8666-666666666666"

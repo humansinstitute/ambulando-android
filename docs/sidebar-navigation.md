@@ -43,3 +43,8 @@ Validation includes local SQLite tests for boundary times, metadata edits, revoc
 Compose tests for fixed/scroll geometry, independent Solo actions, accordion behavior, keyboard activation, and
 320 × 480 dp at 200% text; and the corresponding dedicated-emulator checks. These synthetic checks do not establish
 live member ACL behavior, actual private topic availability or store-mediated installation.
+
+The Solo assigned-agent shortcut projects the existing local unread/attention channel aggregation onto the exact
+viewer–agent DM, using participant identities rather than the channel name. It shows bold text and the standard dot,
+including accessibility unread text. Read changes update through SQLite observation while offline. Removed access,
+a different assignment or workspace, and ambiguous duplicate DMs do not select another conversation's unread state.

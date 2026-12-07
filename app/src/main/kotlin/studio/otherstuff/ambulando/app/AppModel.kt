@@ -175,6 +175,7 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
             fileCacheRoot = File(androidContext.cacheDir, "AmbulandoFiles"),
             applicationRuntime = { connection, workspace, store -> coreApplicationRuntime(connection, workspace, store) },
             applicationDiscovery = { connection -> coreApplicationDiscovery(connection) },
+            combinedDiscovery = { connection, typed -> combinedHostListing(connection, typed) },
             inboxInstallation = (dependencies?.inboxInstallation ?: studio.otherstuff.ambulando.core.appdata.InboxInstallation()).copy(cardNow = { if (environment.isSample) studio.otherstuff.ambulando.core.sample.SampleClock.NOW_MILLIS else System.currentTimeMillis() }),
         )
     }
@@ -1096,7 +1097,7 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
         if (identityState == null) return
         viewModelScope.launch {
             for (entry in enabledEntries) {
-                try { ensureRuntime(entry, force); entry.runtime?.resumeWrites() } catch (e: CancellationException) { throw e } catch (_: Exception) { }
+                try { ensureRuntime(entry, force); entry.runtime?.resumeWrites(); kickTypedInboxDrain(entry) } catch (e: CancellationException) { throw e } catch (_: Exception) { }
             }
         }
     }
@@ -1234,7 +1235,9 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
         val ordered = studio.otherstuff.ambulando.core.context.ScopeOrdering.apply(runtime.store.reader.scopes(w.id), studio.otherstuff.ambulando.core.context.ScopeOrdering.decode(runtime.store.reader.state("scope-order:${w.id}"))) { it.id }
         // Inbox has its own destination; its canonical scope and private channel are not ordinary navigation.
         return studio.otherstuff.ambulando.core.inbox.PersonalInboxProtocol.withoutInboxContainers(
-            w.id, w.appNpub, ordered, runtime.store.reader.channels(w.id), { it.id }, { it.scopeId })
+            w.id, w.appNpub, ordered, runtime.store.reader.channels(w.id), { it.id }, { it.scopeId },
+            isTypedInboxChannel = { c -> c.raw.obj("metadata")?.string("system_key") == studio.otherstuff.ambulando.core.inbox.TypedInboxSpace.CHANNEL_KEY },
+            isTypedInboxScopeName = { sc -> studio.otherstuff.ambulando.core.inbox.TypedInboxSpace.isInboxScope(sc) })
     }
 
     private fun observeActive(runtime: WorkspaceRuntime) {

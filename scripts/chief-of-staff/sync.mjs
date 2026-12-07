@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import * as M from './model.mjs';
 import { buildExtractionBatch, mergeStructuredExtraction } from './extractor.mjs';
+import * as TS from './table-store.mjs';
+import * as T from './tables.mjs';
 
 const TEXT_MIME_PREFIXES = ['text/', 'application/json', 'application/xml', 'application/javascript', 'application/markdown'];
 const EXCLUDED_SYSTEM_KEYS = new Set([
@@ -46,7 +48,7 @@ function workspaceRoot(workspaceId) {
   return `/api/v4/flightdeck-pg/workspaces/${encodeURIComponent(workspaceId)}`;
 }
 
-async function readVerifiedFile(client, workspaceId, fileId, expectedChannelId, validator, expectedContext, adapter = M.PLAINTEXT_ADAPTER) {
+export async function readVerifiedFile(client, workspaceId, fileId, expectedChannelId, validator, expectedContext, adapter = M.PLAINTEXT_ADAPTER) {
   const { file } = await client.getFile(fileId);
   if (!file || file.id !== fileId || file.workspace_id !== workspaceId || file.channel_id !== expectedChannelId) {
     throw new Error('Chief of Staff File boundary mismatch.');
@@ -401,7 +403,8 @@ export async function discoverCohort(client, { workspaceId, ownerNpub, appNpub, 
     ontology: pick('ontology', M.MIME_ONTOLOGY),
     corrections: pick('corrections', M.MIME_CORRECTIONS),
   };
-  const ready = Boolean(files.jobStatus && files.ontology && files.corrections);
+  // A table-backed cohort (deliberately switched, see table-store.mjs) no longer needs its Files; they remain as the read-only backup.
+  const ready = client.cosStorage?.mode === 'tables' || Boolean(files.jobStatus && files.ontology && files.corrections);
   return { state: ready ? 'ready' : 'needs_files', assignmentEpoch: epoch, channel, files };
 }
 
@@ -524,9 +527,68 @@ export async function setupCohortChannel(
   return discoverCohort(client, { workspaceId, ownerNpub, appNpub, agentNpub, assignmentEpoch: epoch });
 }
 
+/**
+ * Chooses where a cohort's index lives for this run and arms `client.cosStorage` when it is the tables. Tables are used only
+ * after the owner approved the reviewed manifest AND the explicit cutover switched this cohort (table-store.mjs resolveStorageMode).
+ * After a cutover a run must never quietly fall back to the frozen Files: when the tables cannot be confirmed it fails, structured.
+ */
+export async function selectCohortStorage(client, ctx, { request = null, profile = null, adapter = M.PLAINTEXT_ADAPTER } = {}) {
+  client.cosStorage = undefined;
+  if (!request) return { mode: 'files', reason: 'no_transport' };
+  const cohort = await discoverCohort(client, ctx);
+  if (!cohort.channel) return { mode: 'files', reason: 'no_cohort' };
+  const resolvedProfile = profile ?? T.loadProfile();
+  const tables = new T.CosTables({ request, workspaceId: ctx.workspaceId, appNpub: ctx.appNpub, profile: resolvedProfile, cohort: TS.cohortOf({ ...ctx, channelId: cohort.channel.id }) });
+  let decision;
+  try {
+    decision = await TS.resolveStorageMode(tables);
+  } catch (e) {
+    throw new T.TableError('storage_unavailable', `Could not confirm where the topic index is stored: ${e.message}`, { retryable: true });
+  }
+  if (decision.capability?.transient) throw new T.TableError('storage_unavailable', `Could not confirm where the topic index is stored: ${decision.reason}`, { retryable: true });
+  if (decision.mode === 'tables') {
+    client.cosStorage = { mode: 'tables', request, profile: resolvedProfile, workspaceId: ctx.workspaceId, appNpub: ctx.appNpub };
+    return decision;
+  }
+  // Files path: refuse when the durable cutover marker in the job-status File says the index moved to tables.
+  if (cohort.files.jobStatus) {
+    const marker = await readVerifiedFile(client, ctx.workspaceId, cohort.files.jobStatus.id, cohort.channel.id, M.validateJobStatus, { workspaceId: ctx.workspaceId, ownerNpub: ctx.ownerNpub, appNpub: ctx.appNpub }, adapter);
+    if (marker.document.storage?.mode === 'tables') {
+      throw new T.TableError('storage_cut_over_tables_unavailable', `The topic index moved to tables but they cannot be confirmed (${decision.reason}); refusing to write the frozen Files.`, { retryable: true });
+    }
+  }
+  return decision;
+}
+
+/** Decides the storage once per client and cohort (a run), and only for clients wired with an App Data transport. */
+async function ensureStorage(client, ctx) {
+  if (!client.appDataRequest || client.cosStorageForced === 'files') return;
+  const key = `${ctx.workspaceId}:${ctx.assignmentEpoch}`;
+  if (client.cosStorageDecided === key) return;
+  const decision = await selectCohortStorage(client, ctx, { request: client.appDataRequest });
+  client.cosStorageDecided = key;
+  client.cosStorageDecision = decision;
+}
+
+/** Runs [fn] reading and writing only the Files (the importer and cutover read the source of truth, never the tables). */
+export async function withFilesOnly(client, fn) {
+  const saved = { forced: client.cosStorageForced, storage: client.cosStorage };
+  client.cosStorageForced = 'files';
+  client.cosStorage = undefined;
+  try {
+    return await fn();
+  } finally {
+    client.cosStorageForced = saved.forced;
+    client.cosStorage = saved.storage;
+  }
+}
+
 export async function readCohortState(client, { workspaceId, ownerNpub, appNpub, agentNpub, assignmentEpoch, adapter = M.PLAINTEXT_ADAPTER }) {
+  await ensureStorage(client, { workspaceId, ownerNpub, appNpub, agentNpub, assignmentEpoch });
   const cohort = await discoverCohort(client, { workspaceId, ownerNpub, appNpub, agentNpub, assignmentEpoch });
   if (cohort.state !== 'ready') return { state: cohort.state, cohort, jobStatus: null, ontology: null, corrections: null };
+  const tables = TS.tablesFor(client, { workspaceId, ownerNpub, appNpub, agentNpub, assignmentEpoch: cohort.assignmentEpoch, channelId: cohort.channel.id });
+  if (tables) return { ...(await TS.readTableCohortState(tables, { workspaceId, ownerNpub, appNpub, agentNpub })), cohort, tables };
   const expected = { workspaceId, ownerNpub, appNpub };
   const [jobStatus, ontology, corrections] = await Promise.all([
     readVerifiedFile(client, workspaceId, cohort.files.jobStatus.id, cohort.channel.id, M.validateJobStatus, expected, adapter),
@@ -552,6 +614,11 @@ export async function appendCorrection(
     };
     const already = cur.corrections.find((c) => c.id === entry.id);
     if (already) return { versionId: state.corrections.versionId, document: cur, changed: false };
+    if (state.tables) {
+      M.validateCorrections({ ...cur, corrections: [entry] }, expected);
+      const written = await TS.appendCorrectionRow(state.tables, entry);
+      return { versionId: 'rows', document: { ...cur, corrections: [...cur.corrections, entry] }, changed: written.changed };
+    }
     const next = M.validateCorrections(
       {
         ...cur,
@@ -581,11 +648,12 @@ export async function appendCorrection(
 
 export async function publishJobStatus(
   client,
-  { workspaceId, ownerNpub, appNpub, agentNpub, assignmentEpoch, statusPatch, adapter = M.PLAINTEXT_ADAPTER, now = new Date(), maxAttempts = 4 },
+  { workspaceId, ownerNpub, appNpub, agentNpub, assignmentEpoch, statusPatch, snapshotRevision, knownState = null, adapter = M.PLAINTEXT_ADAPTER, now = new Date(), maxAttempts = 4 },
 ) {
   const expected = { workspaceId, ownerNpub, appNpub };
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
-    const state = await readCohortState(client, { workspaceId, ownerNpub, appNpub, agentNpub, assignmentEpoch, adapter });
+    // A table-backed caller that just read the cohort passes it, so a run does not re-read every table for one status row.
+    const state = (attempt === 0 && knownState?.tables && knownState) || (await readCohortState(client, { workspaceId, ownerNpub, appNpub, agentNpub, assignmentEpoch, adapter }));
     if (state.state !== 'ready') throw new Error('Chief of Staff cohort is not ready.');
     const next = M.validateJobStatus(
       {
@@ -599,6 +667,10 @@ export async function publishJobStatus(
       },
       expected,
     );
+    if (state.tables) {
+      const saved = await TS.publishJobStatusRows(state.tables, state, next, { snapshotRevision });
+      return { versionId: saved.versionId, sha256: null, document: next };
+    }
     const bytes = M.encodeEnvelope(next, adapter);
     try {
       const saved = await writeVerifiedVersion(
@@ -1133,6 +1205,15 @@ export async function syncSourcesAndPrepareBatch(
   };
 }
 
+/**
+ * Publishes a new ontology snapshot for a cohort: one CAS File version, or (for a cohort deliberately switched to tables) only the
+ * rows whose content changed. `state` is the readCohortState result the snapshot was derived from.
+ */
+export async function publishOntologySnapshot(client, state, snapshot, adapter = M.PLAINTEXT_ADAPTER) {
+  if (state.tables) return TS.publishOntologyRows(state.tables, state, snapshot);
+  return writeVerifiedVersion(client, state.cohort.files.ontology.id, state.ontology.versionId, M.encodeEnvelope(snapshot, adapter), M.MIME_ONTOLOGY, M.FILE_NAME_ONTOLOGY);
+}
+
 export async function applyExtractionAndPublish(
   client,
   store,
@@ -1230,17 +1311,10 @@ export async function applyExtractionAndPublish(
   );
 
   // Corrections live in their own CAS File: a concurrent correction must abort rather than be lost.
-  const publicationCohort=await readCohortState(client,{workspaceId,ownerNpub,appNpub,agentNpub,assignmentEpoch,adapter});
-  if(publicationCohort.corrections.versionId!==latestCohort.corrections.versionId)throw new Error('Concurrent correction before publication');
-  const ontologyBytes = M.encodeEnvelope(nextSnapshot, adapter);
-  const savedOntology = await writeVerifiedVersion(
-    client,
-    latestCohort.cohort.files.ontology.id,
-    latestCohort.ontology.versionId,
-    ontologyBytes,
-    M.MIME_ONTOLOGY,
-    M.FILE_NAME_ONTOLOGY,
-  );
+  // Tables: re-read only the small append-only corrections table; Files: re-read the cohort.
+  const publicationCorrections=latestCohort.tables ? await TS.readCorrections(latestCohort.tables,{workspaceId,ownerNpub,appNpub,agentNpub}) : (await readCohortState(client,{workspaceId,ownerNpub,appNpub,agentNpub,assignmentEpoch,adapter})).corrections;
+  if(publicationCorrections.versionId!==latestCohort.corrections.versionId)throw new Error('Concurrent correction before publication');
+  const savedOntology = await publishOntologySnapshot(client, latestCohort, nextSnapshot, adapter);
 
   store.replaceIndex(applied.topics, applied.evidence);
   const savedStatus = await publishJobStatus(client, {
@@ -1251,6 +1325,8 @@ export async function applyExtractionAndPublish(
     assignmentEpoch,
     adapter,
     now,
+    snapshotRevision: nextSnapshot.snapshot_revision,
+    knownState: latestCohort,
     statusPatch: {
       assignment_revision_seen: postCheck.assignment.assignment_revision,
       schedule_state: latestCohort.jobStatus.document.autopilot_job_id ? 'healthy' : 'pending',

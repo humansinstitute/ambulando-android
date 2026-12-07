@@ -13,10 +13,9 @@ sealed interface PersonalInboxAvailability {
 
     data object Available : PersonalInboxAvailability { override val notice: String? = null }
 
-    /** A standard (typed) NStack workspace: it holds no Ambulando app-data installation, so there is nothing to upgrade in place. */
+    /** An existing (typed) workspace whose App Data is not yet the approved Inbox profile; its manager approves a one-time update. */
     data object TypedWorkspace : PersonalInboxAvailability {
-        override val notice = "This workspace is on a standard NStack, which cannot hold the Inbox. " +
-            "Add a workspace on an NStack with Ambulando app data to sync it; your captures stay saved on this phone."
+        override val notice = "The Inbox needs a one-time update that this workspace's manager approves. Your captures stay saved on this phone."
     }
 
     /** A generic workspace whose connection evidence is missing or no longer matches this identity. */
