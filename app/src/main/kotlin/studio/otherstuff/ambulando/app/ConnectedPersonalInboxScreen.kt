@@ -126,6 +126,11 @@ fun ConnectedPersonalInboxScreen(
         if (err != null && model.activeBoundaryId == ctx.boundary.id) statusNotice = err
     }
 
+    // Local evidence only, so it is known offline; null until read. Decides whether "Connect" can help at all.
+    val availability by produceState<PersonalInboxAvailability?>(null, captured?.boundary?.id) {
+        value = captured?.let { model.personalInboxAvailability(it.connection, it.workspace, it.boundary) }
+    }
+
     val actions = remember(screen, captured, binding, cos) {
         object : PersonalInboxActions {
             override fun capture(text: String, onLocalSave: (error: String?) -> Unit) {
@@ -445,6 +450,7 @@ fun ConnectedPersonalInboxScreen(
             statusNotice = statusNotice,
             canCapture = captured != null && !captured.workspace.accessRemoved,
             runtimeConnected = binding != null && snapshot.runtimeConnected,
+            syncAvailable = availability == null || availability == PersonalInboxAvailability.Available,
         ),
         actions = actions,
         openCaptureInitial = openCapture,

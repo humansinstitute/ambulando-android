@@ -1,3 +1,9 @@
+## 0.9.120 (148)
+
+- The Inbox now says why it cannot sync (the workspace is not on an Ambulando-capable NStack, the connection needs verifying, or the owner must approve a data-model update) instead of one generic message, and no longer offers "Connect" when connecting an agent cannot help.
+- A workspace whose owner already approved the newer data model no longer keeps waiting for that approval on this device.
+- Captures and your Chief of Staff assignment are unchanged.
+
 ## 0.9.119 (147)
 
 - Goals no longer appear on Deck or Home; your goals and their data are kept.

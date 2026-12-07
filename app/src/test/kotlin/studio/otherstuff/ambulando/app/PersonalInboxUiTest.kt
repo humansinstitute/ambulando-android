@@ -191,6 +191,26 @@ class PersonalInboxUiTest {
         assertEquals(listOf("ch-strategy" to "thr-1"), openedDest)
     }
 
+    @Test fun unavailableWorkspaceNamesTheRealProblemInsteadOfOfferingToConnectAnAgent() {
+        val actions = object : PersonalInboxActions {
+            override fun capture(text: String, onLocalSave: (String?) -> Unit) { onLocalSave(null) }
+            override fun selectOption(card: PersonalInboxCard, option: PersonalInboxOption) {}
+            override fun handoffToCosChat(card: PersonalInboxCard) {}
+            override fun archiveCapture(card: PersonalInboxCard) {}
+            override fun retryCard(card: PersonalInboxCard) {}
+            override fun openDestination(channelId: String, threadId: String?) {}
+            override fun refresh() {}
+        }
+        val cos = PersonalInboxChiefOfStaff("npub1enxvenxvenxvenxvenxvenxvenxvenxvenxvenxvenxvenxvenxqn2pktz", "Rick", "autopilot", reconcile = true, fromWorkspaceAssignment = true)
+        val state = PersonalInboxUiState(
+            cos = cos, syncAvailable = false,
+            statusNotice = studio.otherstuff.ambulando.core.inbox.PersonalInboxAvailability.TypedWorkspace.notice,
+        )
+        rule.setContent { AmbulandoTheme { PersonalInboxScreen(state, actions) } }
+        rule.onNodeWithTag("inbox.cosSummary").assertTextContains("Inbox sync unavailable on this workspace", substring = true)
+        rule.onAllNodesWithTag("inbox.connectRuntime").assertCountEquals(0)
+    }
+
     @Test fun captureModalClosesOnlyAfterLocalSaveAndKeepsTextWhenSavingFails() {
         val calls = mutableListOf<String>()
         var pending: ((String?) -> Unit)? = null

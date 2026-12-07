@@ -142,7 +142,13 @@ internal suspend fun AppModel.coreApplicationDiscovery(connection:ConnectionReco
         val resolved=installed?.let { app.resolve(AppSchemaInstallationStatus(true,it.version,it.sha256)) }
         val profile=(resolved as? CoreAppResolution.Current)?.app
         val record=coreWorkspaceRecord(workspace,profile ?: app,boundary.origin,boundary.signerNpub)
-        val ready=profile!=null && mode.string("manifest_sha256")==profile.sha256 && flexibleLong(mode["manifest_version"])==profile.version
+        // The local evidence is written when the connection is verified and is otherwise frozen. When the owner has since approved a
+        // newer bundled profile (here or on another device), the live installation is exact and the backend still advertises what that
+        // profile requires, advance the evidence; otherwise the workspace stays "owner review required" for an update already approved.
+        val evidence=CoreEvidenceRefresh.advance(mode,profile,record.raw.getValue("ambulando_core").jsonObject,
+            requireCapabilities={ api.capabilities(workspace.workspaceId).requireSupported(it.required) },
+            persist={ catalog.writer.setState("ambulando.core.mode:"+full.id,it.toString()) })
+        val ready=profile!=null && evidence.string("manifest_sha256")==profile.sha256 && flexibleLong(evidence["manifest_version"])==profile.version
         val status=if(ready) "ready" else if(resolved is CoreAppResolution.Unsupported) "app_update_required"
             else if(workspace.ownerNpub==boundary.signerNpub) "owner_review_required" else "workspace_owner_update_required"
         WorkspaceRecord.parse(JsonObject(record.raw + ("ambulando_update_status" to JsonPrimitive(status))))
@@ -176,6 +182,26 @@ internal suspend fun AppModel.freshPersonalInboxEngineFor(
     return FreshCorePersonalInboxEngine(messaging, targetStore)
 }
 
+/** Why this workspace can or cannot sync the Inbox, from local evidence only (works offline). See [PersonalInboxAvailability]. */
+internal suspend fun AppModel.personalInboxAvailability(
+    connection: ConnectionRecord,
+    workspace: WorkspaceRecord,
+    boundary: WorkspaceBoundary,
+): studio.otherstuff.ambulando.core.inbox.PersonalInboxAvailability {
+    val mode = verifiedCoreMode(catalog, boundary)
+    val service = catalog.reader.state("ambulando.core.backend:" + boundary.connectionNamespace)
+    val current = WorkspaceBoundary.of(connection, workspace) == boundary && service != null && connection.towerNpub == service &&
+        (identity.state() as? IdentityState.Unlocked)?.npub == boundary.signerNpub
+    return studio.otherstuff.ambulando.core.inbox.PersonalInboxAvailability.classify(
+        evidenceVersion = flexibleLong(mode?.get("manifest_version")),
+        evidenceSha256 = mode?.string("manifest_sha256"),
+        backendPinned = service != null,
+        connectionCurrent = current,
+        viewerIsOwner = workspace.ownerNpub == boundary.signerNpub,
+        bundled = withContext(Dispatchers.Default) { AmbulandoCorePackage.bundled() },
+    )
+}
+
 /** The Inbox's Chief of Staff from the cached workspace assignment (offline-safe); see [PersonalInboxChiefOfStaff.derive]. */
 internal suspend fun derivedPersonalInboxChiefOfStaff(
     store: LocalStore,
@@ -202,7 +228,8 @@ internal suspend fun AppModel.syncAndDrainPersonalInboxFor(
 ): String? {
     if (workspace.accessRemoved) return null
     val inboxEngine = freshPersonalInboxEngineFor(connection, workspace, boundary, targetStore) ?: return if (background) null else {
-        "Personal Inbox sync requires an upgraded generic NStack workspace; your capture remains safely stored locally."
+        personalInboxAvailability(connection, workspace, boundary).notice
+            ?: "Personal Inbox sync is unavailable right now; your capture remains safely stored locally."
     }
     // Fresh Inbox uses authoritative generic `inbox_bindings` (never old typed `/v4/` CoS files or hardcoded agents).
     val existingBinding = targetStore.reader.personalInboxBinding(studio.otherstuff.ambulando.core.inbox.PersonalInboxKeys.of(boundary.workspaceId, boundary.appNpub, boundary.signerNpub))

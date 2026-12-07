@@ -50,6 +50,8 @@ data class PersonalInboxUiState(
     val canCapture: Boolean = true,
     /** See [PersonalInboxProtocol.isRuntimeConnected]; false means the assigned agent is not connected to this Inbox. */
     val runtimeConnected: Boolean = false,
+    /** False when the workspace cannot hold the Inbox at all (see PersonalInboxAvailability): connecting an agent cannot help. */
+    val syncAvailable: Boolean = true,
 )
 
 interface PersonalInboxActions {
@@ -168,7 +170,7 @@ fun PersonalInboxScreen(
                 }
             } else {
                 // Assigned is settled by Settings. What can still be missing is the connection, never another assignment.
-                val connectable = !state.runtimeConnected && state.cos.runtimeKind != "cloud"
+                val connectable = state.syncAvailable && !state.runtimeConnected && state.cos.runtimeKind != "cloud"
                 Row(
                     Modifier
                         .fillMaxWidth()
@@ -180,6 +182,7 @@ fun PersonalInboxScreen(
                         "Chief of Staff: ${state.cos.displayName ?: "Assigned"} · " + when {
                             state.runtimeConnected -> "${runtimeLabel(state.cos.runtimeKind ?: "autopilot")} connected"
                             state.cos.runtimeKind == "cloud" -> "Cloud activation is operator-managed"
+                            !state.syncAvailable -> "Inbox sync unavailable on this workspace"
                             else -> "not connected to this Inbox"
                         },
                         style = MaterialTheme.typography.labelSmall,
