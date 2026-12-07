@@ -1,3 +1,7 @@
+## 0.9.111 (139)
+
+- A failed FIPS connection now shows Export FIPS diagnostics and the installed build directly under the error, before any workspace and without opening Advanced connection settings.
+
 ## 0.9.109 (137)
 
 - Discover the selected NStack peer through authenticated Nostr rendezvous before waiting for the mesh, allowing time for direct NAT traversal when the static bootstrap is unavailable.

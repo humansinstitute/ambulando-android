@@ -220,6 +220,8 @@ fun ConnectScreen(
             checkError?.let { Notice(NoticeTone.ERROR, it) }
             descriptor?.let { if (family) Text("Connection found") else DescriptorSummary(it) }
             notice?.let { Notice(NoticeTone.ERROR, it) }
+            // A failed FIPS attempt keeps its evidence one tap away, without advanced settings or a workspace.
+            if (fipsOrigin != null && (checkError != null || notice != null)) studio.otherstuff.ambulando.app.fips.FipsDiagnosticsExport(fipsOrigin)
             val current = descriptor
             if (qr != null || instance != null) {
                 val q = qr

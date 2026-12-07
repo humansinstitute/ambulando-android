@@ -190,5 +190,5 @@ internal suspend fun awaitFipsMesh(
         true
     }
     FipsDiagnostics.record(if (ready == true) FipsDiagnostics.Stage.MESH_AUTHENTICATED else FipsDiagnostics.Stage.MESH_TIMEOUT)
-    if (ready != true) throw java.io.IOException("FIPS has no authenticated mesh peers. Peer discovery timed out; check Advanced connection settings and retry. Normal internet remains available.")
+    if (ready != true) throw java.io.IOException("FIPS has no authenticated mesh peers. Peer discovery timed out; export FIPS diagnostics below, then retry. Normal internet remains available.")
 }

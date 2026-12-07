@@ -17,6 +17,16 @@ class FipsDiagnosticsTest {
         compose.setContent { MaterialTheme { BundledFipsControls() } }
         compose.onNodeWithText("Export FIPS diagnostics").assertExists().assertHasClickAction()
     }
+    @Test fun failedFipsConnectionOffersExportAndInstalledBuildBeforeAnyWorkspace() {
+        val peer = studio.otherstuff.ambulando.core.nostr.NostrKeys.npub("79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798")!!
+        compose.setContent { studio.otherstuff.ambulando.app.ui.theme.AmbulandoTheme {
+            studio.otherstuff.ambulando.app.ui.onboarding.ConnectScreen(null, "FIPS has no authenticated mesh peers.", { error("offline") }) { error("offline") }
+        } }
+        compose.onNodeWithTag("fips.export").assertDoesNotExist()
+        compose.onNodeWithTag("connect.origin").performTextInput("http://$peer.fips:43100")
+        compose.onNodeWithTag("fips.export").performScrollTo().assertHasClickAction()
+        compose.onNodeWithTag("fips.build").assertTextContains("Installed build ", substring = true)
+    }
     @Test fun categoricalHistoryIsBoundedAndContainsNoCallerText() {
         repeat(150) { FipsDiagnostics.record(FipsDiagnostics.Stage.TRAVERSAL_SOCKET_REFUSED) }
         val report = FipsDiagnostics.local()
