@@ -1,13 +1,20 @@
 package studio.otherstuff.ambulando.core.appdata
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.serialization.json.*
 import studio.otherstuff.ambulando.core.transport.TowerJson
 import studio.otherstuff.ambulando.core.workspaces.WorkspaceBoundary
@@ -38,6 +45,13 @@ interface CoreConnectionDraftStore {
     suspend fun load(): String?
     suspend fun compareAndSet(expected: String?, replacement: String?): Boolean
 }
+/** Which operation a failure belongs to; the same HTTP status means different things for different operations. */
+enum class CoreOperation { LIST, SELECT, CREATE, PREVIEW, APPROVE, OPEN, RECONCILE }
+enum class CoreIssueKind { GENERIC, NOT_OWNER, NOT_AVAILABLE, CREATE_REFUSED, SERVER_UNSUPPORTED, UPDATE_NEEDED, INTERRUPTED, SAVED_STATE, OPEN_FAILED, APPROVAL_UNCERTAIN }
+/** What the workspace list shows beside each workspace. Derived only from verified installation status, ownership and whether
+ * this build can run the installed data model. */
+enum class CoreWorkspaceReadiness { READY, NEEDS_SETUP, OWNER_MUST_SET_UP, UPDATE_NEEDED }
+
 data class CoreConnectionUiState(
     val boundary: CoreBackendBoundary,
     val serviceNpub: String,
@@ -49,10 +63,25 @@ data class CoreConnectionUiState(
     val busy: Boolean = false,
     val pendingCreate: Boolean = false,
     val issue: String? = null,
+    val issueKind: CoreIssueKind? = null,
+    /** Machine code of the last failure, for Technical details only. */
+    val issueCode: String? = null,
+    val readiness: Map<String, CoreWorkspaceReadiness> = emptyMap(),
+    /** True from the first successful listing, so an empty list means "no workspaces" rather than "not loaded yet". */
+    val listed: Boolean = false,
+    /** Changes with every listing; status chips loaded for an older listing are discarded. */
+    val listing: Int = 0,
+    /** The step that is running now, for progress text such as "Opening Acme…". */
+    val working: CoreOperation? = null,
+    /** True once the chosen workspace was verified and handed to the app. */
+    val opened: Boolean = false,
 )
 
-/** Owns online setup commands. Views observe state and explicitly request a command;
- * restore/selection never signs an installation approval or starts a workspace runtime. */
+private class CoreUpdateRequired(message: String) : IllegalStateException(message)
+
+/** Owns online setup commands. Views observe state and request a command. Choosing a workspace verifies it, prepares the
+ * side-effect-free review for an owner and opens an already-installed workspace; only an explicit setup command signs an
+ * installation approval. Restoring a saved draft never signs, approves or starts a workspace runtime. */
 class CoreConnectionFlow(
     private val backend: CoreBackendApi,
     val app: CoreAppPackage,
@@ -66,16 +95,23 @@ class CoreConnectionFlow(
     private val mutex = Mutex()
     private var stored: String? = null
     private var loaded = false
+    private var operation = CoreOperation.LIST
     private var pendingCreate: CoreWorkspaceCreateIntent? = null
     private var controller: AppSchemaInstallationController? = null
+    /** Status lookups in flight; any command other than listing cancels them so the chosen workspace never queues behind them. */
+    @Volatile private var statusJob: Job? = null
+    /** Workspace id -> listing whose chip came from that workspace's own selection, which is fresher than a list lookup. */
+    private val verified = ConcurrentHashMap<String, Int>()
+    private val looked = ConcurrentHashMap<String, Int>()
     private fun boundary(workspace: CoreBackendWorkspace) = WorkspaceBoundary(backend.boundary.origin, backend.boundary.signerNpub, app.appNpub, workspace.workspaceId)
+    private fun isOwner(workspace: CoreBackendWorkspace) = workspace.ownerNpub == backend.boundary.signerNpub
     private suspend fun persist(selected: String?, creation: CoreWorkspaceCreateIntent?) {
         val encoded = buildJsonObject {
             put("version",1); put("origin",backend.boundary.origin); put("signer",backend.boundary.signerNpub); put("service",backend.serviceNpub)
             put("selected",selected?.let(::JsonPrimitive) ?: JsonNull)
             put("creation", creation?.let { buildJsonObject { put("id",it.workspaceId);put("name",it.name);put("description",it.description) } } ?: JsonNull)
         }.toString()
-        check(drafts.compareAndSet(stored,encoded)) { "Setup changed on another screen. Close and reopen this connection." }
+        check(drafts.compareAndSet(stored,encoded)) { SAVED_STATE_CHANGED }
         stored=encoded; pendingCreate=creation
     }
     private suspend fun load() {
@@ -90,91 +126,235 @@ class CoreConnectionFlow(
             (root["creation"] as? JsonObject)?.let { pendingCreate=backend.createIntent(it.getValue("name").jsonPrimitive.content,it.getValue("description").jsonPrimitive.content,it.getValue("id").jsonPrimitive.content) }
         }
         stored=value;loaded=true
-        val listing=backend.listAll()
-        mutable.value=mutable.value.copy(workspaces=listing,pendingCreate=pendingCreate!=null)
+        list()
+        mutable.update { s -> s.copy(pendingCreate=pendingCreate!=null) }
         if(selected!=null)selectLocked(backend.read(selected))
     }
-    private suspend fun command(action:suspend ()->Unit) = mutex.withLock {
-        mutable.value=mutable.value.copy(busy=true,issue=null)
-        try {action()}
-        catch(e:CancellationException){throw e}
-        catch(e:Exception){mutable.value=mutable.value.copy(issue=message(e))}
-        finally {
-            withContext(NonCancellable) {
-                try { controller?.restore()?.let { mutable.value=mutable.value.copy(review=it.review,phase=it.phase) } }
-                catch (_: Exception) { /* The original failure remains visible; durable state is never overwritten. */ }
+    /** The list is usable as soon as it arrives. Status chips are loaded separately by [loadStatuses] and never block it. */
+    private suspend fun list() {
+        val listing=backend.listAll()
+        val ids=listing.mapTo(HashSet()) { it.workspaceId }
+        mutable.update { s -> s.copy(workspaces=listing,listed=true,listing=s.listing+1,readiness=s.readiness.filterKeys { it in ids }) }
+    }
+    /** Best-effort status chips for the current listing, outside the command lock, so a slow or failing workspace never delays
+     * listing, choosing or opening another one. Run by the visible list and cancelled with it; any other command cancels it
+     * too. Lookups that have not started are skipped once a workspace is being chosen, and a result is discarded when the
+     * listing changed or that workspace was already verified by its own selection. Every lookup goes through the same
+     * boundary-checked installation API, so a changed identity or a closed connection yields no chip. */
+    suspend fun loadStatuses() {
+        val snapshot=mutable.value
+        if(!snapshot.listed)return
+        val generation=snapshot.listing
+        fun choosing()=mutable.value.let { it.listing!=generation || it.selected!=null || (it.working!=null && it.working!=CoreOperation.LIST) }
+        if(choosing())return
+        val gate=Semaphore(STATUS_CONCURRENCY)
+        coroutineScope {
+            statusJob=coroutineContext[Job]
+            snapshot.workspaces.take(MAX_STATUS_LOOKUPS).filter { looked[it.workspaceId]!=generation }.forEach { workspace ->
+                launch {
+                    gate.withPermit {
+                        if(choosing())return@withPermit
+                        val value=try { readiness(isOwner(workspace),installationApi(boundary(workspace)).status(),app) }
+                            catch(e:CancellationException) { throw e }
+                            catch(_:Exception) { null } ?: return@withPermit
+                        looked[workspace.workspaceId]=generation
+                        mutable.update { s ->
+                            if(s.listing!=generation || verified[workspace.workspaceId]==generation || s.workspaces.none { it.workspaceId==workspace.workspaceId }) s
+                            else s.copy(readiness=s.readiness+(workspace.workspaceId to value))
+                        }
+                    }
+                }
             }
-            mutable.value=mutable.value.copy(busy=false,pendingCreate=pendingCreate!=null)
         }
     }
-    suspend fun restore()=command{load()}
-    suspend fun refresh()=command{load();mutable.value=mutable.value.copy(workspaces=backend.listAll())}
-    suspend fun create(name:String,description:String="")=command{
+    private suspend fun command(op:CoreOperation=CoreOperation.SELECT,action:suspend ()->Unit):Unit {
+        // The chosen step has priority over list decoration: stop status lookups before waiting for the lock.
+        if(op!=CoreOperation.LIST) statusJob?.cancel()
+        mutex.withLock { runCommand(op,action) }
+    }
+    private suspend fun runCommand(op:CoreOperation,action:suspend ()->Unit) {
+        operation=op
+        mutable.update { s -> s.copy(busy=true,issue=null,issueKind=null,issueCode=null,working=op) }
+        try {action()}
+        catch(e:CancellationException){throw e}
+        catch(e:Exception){failure(e)}
+        finally {
+            withContext(NonCancellable) {
+                try { controller?.restore()?.let { mutable.update { s -> s.copy(review=it.review,phase=it.phase) } } }
+                catch (_: Exception) { /* The original failure remains visible; durable state is never overwritten. */ }
+            }
+            mutable.update { s -> s.copy(busy=false,working=null,pendingCreate=pendingCreate!=null) }
+        }
+    }
+    suspend fun restore()=command(CoreOperation.LIST){load()}
+    suspend fun refresh()=command(CoreOperation.LIST){load();list()}
+    suspend fun create(name:String,description:String="")=command(CoreOperation.CREATE){
         load()
         check(mutable.value.phase != AppSchemaInstallationPhase.SUBMITTED) { "Reconcile or retry the pending approval before creating another workspace" }
         val intent=pendingCreate ?: backend.createIntent(name,description).also{persist(mutable.value.selected?.workspaceId,it)}
         check(intent.name==name.trim() && intent.description==description) { "A workspace creation may already have been submitted. Retry the saved request." }
+        createLocked(intent)
+    }
+    suspend fun retryCreate()=command(CoreOperation.CREATE){load();createLocked(pendingCreate?:error("No workspace creation is pending"))}
+    private suspend fun createLocked(intent:CoreWorkspaceCreateIntent) {
         val workspace=backend.create(intent).workspace
         persist(workspace.workspaceId,null)
-        mutable.value=mutable.value.copy(workspaces=(mutable.value.workspaces.filterNot{it.workspaceId==workspace.workspaceId}+workspace).sortedBy{it.workspaceId})
+        mutable.update { s -> s.copy(workspaces=(s.workspaces.filterNot{it.workspaceId==workspace.workspaceId}+workspace).sortedBy{it.workspaceId}) }
         selectLocked(workspace)
+        afterChoice()
     }
-    suspend fun retryCreate()=command{
-        load();val intent=pendingCreate?:error("No workspace creation is pending")
-        val workspace=backend.create(intent).workspace;persist(workspace.workspaceId,null)
-        mutable.value=mutable.value.copy(workspaces=(mutable.value.workspaces.filterNot{it.workspaceId==workspace.workspaceId}+workspace).sortedBy{it.workspaceId});selectLocked(workspace)
-    }
-    suspend fun select(id:String)=command{
+    /** Selection alone: verifies and shows the workspace. [choose] additionally continues the setup journey. */
+    suspend fun select(id:String)=command(CoreOperation.SELECT){selectChecked(id)}
+    private suspend fun selectChecked(id:String) {
         load();check(pendingCreate==null){"Resolve the pending workspace creation first"}
         // Never silently discard a signed request for another workspace.
-        check(mutable.value.phase!=AppSchemaInstallationPhase.SUBMITTED){"Reconcile or retry the pending approval before changing workspace"}
+        check(mutable.value.phase!=AppSchemaInstallationPhase.SUBMITTED || mutable.value.selected?.workspaceId==id){"Reconcile or retry the pending approval before changing workspace"}
         val workspace=backend.read(id);persist(id,null);selectLocked(workspace)
+    }
+    /** The person's explicit choice of one workspace: verify it, then open it, or (for an owner) prepare its review. */
+    suspend fun choose(id:String)=command(CoreOperation.SELECT){selectChecked(id);afterChoice()}
+    /** Leaves the selected workspace without approving anything. A submitted approval whose outcome is unknown stays pinned. */
+    suspend fun leaveWorkspace()=command(CoreOperation.SELECT){
+        load()
+        if(mutable.value.phase==AppSchemaInstallationPhase.SUBMITTED) error("Check the pending approval before leaving this workspace")
+        if(mutable.value.phase==AppSchemaInstallationPhase.REVIEW) controller?.cancel()
+        persist(null,pendingCreate);controller=null
+        mutable.update { s -> s.copy(selected=null,review=null,phase=null,installed=false) }
     }
     private suspend fun selectLocked(workspace:CoreBackendWorkspace) {
         backend.capabilities(workspace.workspaceId).requireSupported(app.required)
         val api=installationApi(boundary(workspace))
         controller=AppSchemaInstallationController(api,installationStore)
-        val saved=controller!!.restore()
-        val status=api.status()
+        var saved=controller!!.restore()
+        var status=api.status()
+        // An unknown submitted approval is reconciled by a read as soon as it is shown; this never signs.
+        if(saved?.phase==AppSchemaInstallationPhase.SUBMITTED) { controller!!.reconcile(); saved=controller!!.restore(); status=api.status() }
         val installed=status.installed && status.version==app.version && status.sha256==app.sha256
-        if(status.installed && !installed && status.version>=app.version)error("This workspace uses another Ambulando schema. Update Ambulando before opening it.")
-        mutable.value=mutable.value.copy(selected=workspace,review=saved?.review,phase=saved?.phase,installed=installed)
+        if(status.installed && !installed && status.version>=app.version)throw CoreUpdateRequired("This workspace uses another Ambulando data model. Update Ambulando before opening it.")
+        val verifiedReadiness=readiness(isOwner(workspace),status,app)
+        mutable.update { s -> verified[workspace.workspaceId]=s.listing
+            s.copy(selected=workspace,review=saved?.review,phase=saved?.phase,installed=installed,readiness=s.readiness+(workspace.workspaceId to verifiedReadiness)) }
     }
-    suspend fun preview()=command{
-        load();val selected=mutable.value.selected?:error("Choose a workspace")
+    private suspend fun afterChoice() {
+        val s=mutable.value;val workspace=s.selected?:return
+        if(s.installed){openLocked();return}
+        if(s.phase==AppSchemaInstallationPhase.SUBMITTED || s.phase==AppSchemaInstallationPhase.HELD) return
+        val stale=s.review!=null && (s.review.manifestSha256!=app.sha256 || s.review.manifestVersion!=app.version)
+        if(stale) { operation=CoreOperation.PREVIEW;controller?.cancel();mutable.update { s -> s.copy(review=null,phase=null) } }
+        // Review is a read-only owner preview; a non-owner gets an explanation instead of a doomed request. A build that cannot
+        // run the core data model explains that an update is needed instead of preparing a setup it could not open.
+        if(app.runtimeEnabled && isOwner(workspace) && mutable.value.review==null) previewLocked()
+    }
+    suspend fun preview()=command(CoreOperation.PREVIEW){load();previewLocked()}
+    private suspend fun previewLocked() {
+        operation=CoreOperation.PREVIEW
+        val selected=mutable.value.selected?:error("Choose a workspace")
         backend.capabilities(selected.workspaceId).requireSupported(app.required)
         val review=controller!!.prepare(app.manifest,app.sha256)
-        mutable.value=mutable.value.copy(review=review,phase=AppSchemaInstallationPhase.REVIEW,installed=false)
+        mutable.update { s -> s.copy(review=review,phase=AppSchemaInstallationPhase.REVIEW,installed=false) }
     }
-    suspend fun approve(reviewedApprovalSha256:String)=command{
+    suspend fun approve(reviewedApprovalSha256:String)=command(CoreOperation.APPROVE){approveLocked(reviewedApprovalSha256)}
+    private suspend fun approveLocked(reviewedApprovalSha256:String) {
+        operation=CoreOperation.APPROVE
         check(mutable.value.review?.manifestSha256==app.sha256 && mutable.value.review?.manifestVersion==app.version){"Cancel the older review before reviewing this app version"}
         controller?.approve(reviewedApprovalSha256)?:error("Review the installation first")
-        mutable.value=mutable.value.copy(phase=AppSchemaInstallationPhase.INSTALLED,installed=true)
+        mutable.update { s -> s.copy(phase=AppSchemaInstallationPhase.INSTALLED,installed=true) }
     }
-    suspend fun retry(reviewedApprovalSha256:String)=command{
+    /** The reviewed approval, then the verified opening of this one workspace. An uncertain earlier submission is reconciled first. */
+    suspend fun setUpAndOpen(reviewedApprovalSha256:String)=command(CoreOperation.APPROVE){
+        when(mutable.value.phase) {
+            AppSchemaInstallationPhase.REVIEW -> approveLocked(reviewedApprovalSha256)
+            AppSchemaInstallationPhase.SUBMITTED -> { reconcileLocked(); if(!mutable.value.installed) retryLocked(reviewedApprovalSha256) }
+            AppSchemaInstallationPhase.INSTALLED -> Unit
+            else -> error("Review the installation first")
+        }
+        openLocked()
+    }
+    suspend fun retry(reviewedApprovalSha256:String)=command(CoreOperation.APPROVE){retryLocked(reviewedApprovalSha256)}
+    private suspend fun retryLocked(reviewedApprovalSha256:String) {
+        operation=CoreOperation.APPROVE
         val receipt=controller?.retry(reviewedApprovalSha256)?:error("No approval is pending")
-        mutable.value=mutable.value.copy(phase=AppSchemaInstallationPhase.INSTALLED,installed=receipt.version==app.version && receipt.sha256==app.sha256)
+        mutable.update { s -> s.copy(phase=AppSchemaInstallationPhase.INSTALLED,installed=receipt.version==app.version && receipt.sha256==app.sha256) }
     }
-    suspend fun reconcile()=command{
+    suspend fun reconcile()=command(CoreOperation.RECONCILE){reconcileLocked()}
+    private suspend fun reconcileLocked() {
+        operation=CoreOperation.RECONCILE
         val status=controller?.reconcile()?:error("No approval is pending")
         val saved=controller!!.restore()
-        mutable.value=mutable.value.copy(phase=saved?.phase,review=saved?.review,installed=status.installed && status.version==app.version && status.sha256==app.sha256)
+        mutable.update { s -> s.copy(phase=saved?.phase,review=saved?.review,installed=status.installed && status.version==app.version && status.sha256==app.sha256) }
     }
-    suspend fun cancelReview()=command{
-        controller?.cancel();mutable.value=mutable.value.copy(review=null,phase=null)
+    suspend fun cancelReview()=command(CoreOperation.PREVIEW){
+        controller?.cancel();mutable.update { s -> s.copy(review=null,phase=null) }
     }
-    suspend fun open()=command{
-        check(app.runtimeEnabled) { "This Ambulando build cannot yet open the installed core schema. Its verified installation is preserved; update Ambulando when runtime support is available." }
+    /** One recovery action for every failed step: check what really happened on the server first, then continue the safe next step. */
+    suspend fun tryAgain()=command(CoreOperation.RECONCILE){
+        load()
+        val s=mutable.value
+        val workspace=s.selected
+        when {
+            pendingCreate!=null -> { operation=CoreOperation.CREATE; createLocked(pendingCreate!!) }
+            workspace==null -> { operation=CoreOperation.LIST; list() }
+            s.phase==AppSchemaInstallationPhase.SUBMITTED -> {
+                reconcileLocked()
+                if(!mutable.value.installed && mutable.value.phase==AppSchemaInstallationPhase.SUBMITTED) retryLocked(mutable.value.review!!.approvalSha256)
+                if(mutable.value.installed) openLocked()
+            }
+            else -> { operation=CoreOperation.SELECT; selectLocked(backend.read(workspace.workspaceId)); afterChoice() }
+        }
+    }
+    suspend fun open()=command(CoreOperation.OPEN){openLocked()}
+    private suspend fun openLocked() {
+        operation=CoreOperation.OPEN
+        mutable.update { s -> s.copy(working=CoreOperation.OPEN) }
+        if(!app.runtimeEnabled) throw CoreUpdateRequired("This Ambulando build cannot yet open the installed core schema. Its verified installation is preserved; update Ambulando when runtime support is available.")
         val selected=mutable.value.selected?:error("Choose a workspace")
         backend.capabilities(selected.workspaceId).requireSupported(app.required)
         val current=backend.read(selected.workspaceId)
         val status=installationApi(boundary(current)).status()
         check(status.installed && status.version==app.version && status.sha256==app.sha256){"The reviewed Ambulando version is no longer installed. Review the current state."}
         attach(current,app)
+        mutable.update { s -> s.copy(opened=true) }
     }
-    private fun message(e:Exception):String = when(e) {
-        is CoreBackendError -> when(e.status){403->"Only this NStack's administrator can create a workspace.";503->"This NStack cannot currently provide the required app capabilities. Retry or contact its administrator.";else->"NStack refused this setup operation (${e.code})."}
-        is AppSchemaInstallationError -> when(e.status){404->"Only the current workspace owner can approve this installation.";409->"The installed schema changed. Reconcile the pending approval and review again.";503->"App installation is temporarily unavailable on this NStack.";else->"Installation could not be confirmed (${e.code}). Its saved request is preserved for retry."}
-        else -> e.message?.take(240) ?: "The connection could not be confirmed. Saved setup is preserved."
+    private fun failure(e:Exception) {
+        val name=mutable.value.selected?.name
+        val account="…"+backend.boundary.signerNpub.takeLast(4)
+        val code=(e as? CoreBackendError)?.code ?: (e as? AppSchemaInstallationError)?.code
+        val status=(e as? CoreBackendError)?.status ?: (e as? AppSchemaInstallationError)?.status
+        val op=operation
+        val (kind,text)=when {
+            e is CoreUpdateRequired -> CoreIssueKind.UPDATE_NEEDED to (e.message ?: "Update Ambulando to open this workspace.")
+            code in INTERRUPTED_CODES -> CoreIssueKind.INTERRUPTED to "Connection was interrupted because your account was locked or the connection changed. Start again."
+            e is CoreBackendError && code=="required_core_capability_unavailable" || e is CoreBackendError && status==503 ->
+                CoreIssueKind.SERVER_UNSUPPORTED to "This NStack doesn't support everything Ambulando needs yet. Ask its admin to update it."
+            e is CoreBackendError && status==403 && op==CoreOperation.CREATE -> CoreIssueKind.CREATE_REFUSED to "Only this NStack's admin can create workspaces. Choose an existing workspace instead."
+            e is CoreBackendError && (status==403 || status==404) -> CoreIssueKind.NOT_AVAILABLE to
+                (if(op==CoreOperation.LIST) "This NStack didn't let your account ($account) list workspaces. Ask its admin to check your access." else "Your account ($account) can't open ${name?:"this workspace"}. Ask its owner to add you.")
+            e is AppSchemaInstallationError && status==404 && (op==CoreOperation.PREVIEW || op==CoreOperation.APPROVE) ->
+                CoreIssueKind.NOT_OWNER to "Ambulando isn't set up in ${name?:"this workspace"} yet. Only its owner can do that."
+            e is AppSchemaInstallationError && status==404 -> CoreIssueKind.NOT_AVAILABLE to "Your account ($account) can't open ${name?:"this workspace"}. Ask its owner to add you."
+            e is AppSchemaInstallationError && status==409 -> CoreIssueKind.SAVED_STATE to "The workspace's data model changed while setting up. Try again to review the current state."
+            e is AppSchemaInstallationError && status==503 -> CoreIssueKind.SERVER_UNSUPPORTED to "Setup is temporarily unavailable on this NStack. Try again shortly."
+            e is IllegalStateException && e.message==SAVED_STATE_CHANGED -> CoreIssueKind.SAVED_STATE to "Setup changed on another screen. Close and reopen this connection."
+            op==CoreOperation.OPEN -> CoreIssueKind.OPEN_FAILED to "${name?:"This workspace"} is set up but couldn't open yet. Nothing was lost."
+            op==CoreOperation.APPROVE || mutable.value.phase==AppSchemaInstallationPhase.SUBMITTED -> CoreIssueKind.APPROVAL_UNCERTAIN to "Setup didn't finish. Nothing was lost. Try again to check what happened."
+            e is CoreBackendError || e is AppSchemaInstallationError -> CoreIssueKind.GENERIC to "NStack couldn't complete this step. Nothing was lost."
+            else -> CoreIssueKind.GENERIC to (e.message?.take(240) ?: "The connection could not be confirmed. Saved setup is preserved.")
+        }
+        mutable.update { s -> s.copy(issue=text,issueKind=kind,issueCode=code?.let { c -> status?.let { "$c ($it)" } ?: c }) }
+    }
+    companion object {
+        private const val SAVED_STATE_CHANGED = "Setup changed on another screen. Close and reopen this connection."
+        private const val MAX_STATUS_LOOKUPS = 25
+        private const val STATUS_CONCURRENCY = 4
+        private val INTERRUPTED_CODES = setOf("backend_boundary_changed","boundary_changed","identity_changed","identity_locked","stored_boundary_mismatch")
+        /** Pure so every combination of ownership and installed state is verified without a server. */
+        fun readiness(owner:Boolean,status:AppSchemaInstallationStatus,app:CoreAppPackage):CoreWorkspaceReadiness = when {
+            // Ready means this build can open it now, not just that the data model matches.
+            !app.runtimeEnabled -> CoreWorkspaceReadiness.UPDATE_NEEDED
+            status.installed && status.version==app.version && status.sha256==app.sha256 -> CoreWorkspaceReadiness.READY
+            status.installed && status.version>=app.version -> CoreWorkspaceReadiness.UPDATE_NEEDED
+            owner -> CoreWorkspaceReadiness.NEEDS_SETUP
+            else -> CoreWorkspaceReadiness.OWNER_MUST_SET_UP
+        }
     }
 }

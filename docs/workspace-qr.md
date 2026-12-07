@@ -2,8 +2,9 @@
 
 Manual connection accepts copied `nstack:workspace:v3:…` text and QR images from
 the Android document picker. It uses ZXing locally, with no upload. Camera capture
-is not implemented. Check service previews the signed name, workspace UUID,
-Tower/authority keys and advertised transports before explicit confirmation.
+is not implemented. The pasted code is verified locally and previewed as one card
+(signed name, server and route, with keys under Technical details) before the explicit
+**Continue**.
 
 The consumer verifies strict canonical base64url/JSON, the exact allowed shape,
 8192-byte copy limit and kind-30383 signature. Confirmation uses the existing

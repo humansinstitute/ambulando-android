@@ -14,6 +14,7 @@ import kotlinx.coroutines.withContext
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -46,52 +47,66 @@ import studio.otherstuff.ambulando.app.ui.theme.EditorialStyle
 import studio.otherstuff.ambulando.app.ui.theme.Notice
 import studio.otherstuff.ambulando.app.ui.theme.NoticeTone
 import studio.otherstuff.ambulando.app.ui.theme.PrimaryButton
+import studio.otherstuff.ambulando.app.ui.theme.SecondaryButton
 import studio.otherstuff.ambulando.app.ui.theme.ambCard
 
 /** What the public nStack descriptor says, as shown before connecting. */
 data class DescriptorSummaryModel(val towerStatus: String, val protocols: List<String>, val services: List<String>, val advertisesFips: Boolean)
 
 /**
- * Connect to the user's nStack/Tower over HTTPS: read the public descriptor, then bind the origin to the unlocked
- * identity and start discovery. FIPS endpoints are refused, never silently swapped for HTTPS.
+ * Add a workspace: one field takes a connection code or an address. A code is parsed the moment it arrives and shown as one
+ * confirmation card (server, route, short identity) with a single Continue; an address goes straight to Continue. Continue
+ * verifies the server over the route the code prefers, then hands over to workspace choice. A different route is only ever an
+ * explicit tap, and a failed route never switches by itself. QR, image, discovery and invitations stay secondary.
+ *
+ * The code stays in saveable state, so the card survives the Activity being recreated during a system permission hand-off.
  */
 @Composable
 fun ConnectScreen(
     npub: String?,
     notice: String?,
-    checkDescriptor: suspend (origin: String) -> Result<DescriptorSummaryModel>,
+    checkDescriptor: (suspend (origin: String) -> Result<DescriptorSummaryModel>)? = null,
     connectWorkspaceQr: (suspend (String, String) -> Unit)? = null,
     connectInstanceQr: (suspend (String, String) -> Unit)? = null,
+    onCancel: (() -> Unit)? = null,
+    resumeDrafts: List<studio.otherstuff.ambulando.core.store.CoreConnectionDraftSummary> = emptyList(),
+    foundForAccount: @Composable ColumnScope.() -> Unit = {},
+    otherWays: @Composable ColumnScope.() -> Unit = {},
     connect: suspend (origin: String) -> Unit,
 ) {
     val family = studio.otherstuff.ambulando.app.BuildConfig.GRANDPARENT_CHAT
     val amb = Amb.colors
     var origin by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
+    // null = the route the code prefers. Only an explicit tap sets another one.
+    var chosenMode by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
+    val intake = remember(origin) { classifyConnectionInput(origin) }
+    val mode = intake.preferred?.let { preferred -> chosenMode?.takeIf { it in intake.modes } ?: preferred }
     var descriptor by remember { mutableStateOf<DescriptorSummaryModel?>(null) }
-    var checkError by remember { mutableStateOf<String?>(null) }
-    var qr by remember { mutableStateOf<studio.otherstuff.ambulando.core.transport.WorkspaceConnection?>(null) }
-    var instance by remember { mutableStateOf<studio.otherstuff.ambulando.core.transport.InstanceConnection?>(null) }
-    var qrMode by remember { mutableStateOf("https") }
+    var checkError by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
+    // Kept until a connection succeeds, so FIPS diagnostics survive editing the field or cancelling the review.
+    var fipsFailedOrigin by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
+    var options by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    var details by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     var working by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
-    var capturedCode by remember { mutableStateOf(false) }
+    fun accept(value: String) { origin = value; chosenMode = null; descriptor = null; checkError = null }
     val camera = rememberLauncherForActivityResult(com.journeyapps.barcodescanner.ScanContract()) { result ->
         if (result.contents == null && result.originalIntent?.getBooleanExtra("MISSING_CAMERA_PERMISSION", false) == true) {
-            checkError = "Camera permission denied. Import a QR image or paste the connection text."
+            checkError = "Camera permission denied. Choose a QR image or paste the connection code."
         }
         result.contents?.let { value ->
-            if (value.toByteArray().size <= 8192) {
-                origin = value; qr = null; instance = null; descriptor = null; checkError = null; capturedCode = true
-            } else checkError = "Connection QR is too large."
+            if (value.toByteArray().size <= 8192) accept(value) else checkError = "Connection QR is too large."
         }
     }
     val latestIdentity by androidx.compose.runtime.rememberUpdatedState(npub)
     var vpnReturn by remember { mutableStateOf<kotlinx.coroutines.CompletableDeferred<Boolean>?>(null) }
     var endpointReturn by remember { mutableStateOf<kotlinx.coroutines.CompletableDeferred<Unit>?>(null) }
     var attempt by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
-    var progress by remember { mutableStateOf<String?>(null) }
+    // A checklist rather than a button chain: finished steps are ticked, the last one is running.
+    var steps by remember { mutableStateOf<List<String>>(emptyList()) }
+    fun step(text: String) { steps = steps + text }
     val vpnConsent = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         vpnReturn?.complete(result.resultCode == android.app.Activity.RESULT_OK)
     }
@@ -101,9 +116,9 @@ fun ConnectScreen(
     }
     suspend fun runConnection(target: String, action: suspend () -> Unit) {
         val input = origin
-        val mode = qrMode
+        val selected = mode
         val signer = latestIdentity
-        fun current() = origin == input && qrMode == mode && latestIdentity == signer
+        fun current() = origin == input && mode == selected && latestIdentity == signer
         suspend fun foreground() {
             lifecycle.withStateAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) { }
             check(current()) { "Connection selection changed. Review again." }
@@ -113,7 +128,7 @@ fun ConnectScreen(
             !studio.otherstuff.ambulando.app.fips.FipsRouteSelection.shared(context, target)) {
             check(android.os.Build.VERSION.SDK_INT >= 30) { "FIPS requires Android 11 or newer." }
             android.net.VpnService.prepare(context)?.let { permission ->
-                progress = "Allow Android’s FIPS VPN permission to continue"
+                step("Android will ask to allow a VPN. Ambulando uses it only to reach FIPS addresses.")
                 val returned = kotlinx.coroutines.CompletableDeferred<Boolean>()
                 vpnReturn = returned
                 try { vpnConsent.launch(permission); check(returned.await()) { "VPN permission declined." } }
@@ -121,7 +136,7 @@ fun ConnectScreen(
                 foreground()
                 check(android.net.VpnService.prepare(context) == null) { "VPN permission was not granted." }
             }
-            progress = "Starting FIPS…"
+            step("Starting FIPS…")
             if (withContext(Dispatchers.IO) { studio.otherstuff.ambulando.app.fips.bundled.FipsSharedRuntime.refresh() } == null) {
                 context.startForegroundService(android.content.Intent(context, studio.otherstuff.ambulando.app.fips.bundled.BundledFipsService::class.java))
                 val ready = kotlinx.coroutines.withTimeoutOrNull(20_000) {
@@ -131,17 +146,17 @@ fun ConnectScreen(
                     }
                     true
                 }
-                if (ready != true) throw java.io.IOException("FIPS could not start. Check advanced connection settings and retry.")
+                if (ready != true) throw java.io.IOException("FIPS could not start. Check the connection options and try again.")
             }
         }
         studio.otherstuff.ambulando.app.fips.verifyWithEndpointApproval(
             current = ::current, foreground = ::foreground,
-            verify = { progress = "Verifying NStack…"; action() },
+            verify = { step("Verifying the server's identity…"); action() },
             approve = { required ->
                 val returned = kotlinx.coroutines.CompletableDeferred<Unit>()
                 endpointReturn = returned
                 try {
-                    progress = "Approve this exact NStack endpoint to continue"
+                    step("Next, approve this NStack address so Ambulando can reach it.")
                     check(launchConsentIfResumed(lifecycle, required) { intent ->
                         fipsConsent.launch(IntentSenderRequest.Builder(intent.intentSender).build())
                     }) { "Return to this screen to continue approval." }
@@ -167,20 +182,48 @@ fun ConnectScreen(
                         decodeConnectionQr(bitmap)
                     } finally { bitmap.recycle() }
                 }
-                origin = value; qr = null; instance = null; descriptor = null; checkError = null; capturedCode = true
+                accept(value)
             } catch (e: CancellationException) { throw e }
-            catch (e: Exception) { checkError = "Could not scan connection QR image. Paste the connection text or choose a clearer image." }
+            catch (e: Exception) { checkError = "Could not read a connection QR from that image. Paste the connection code or choose a clearer image." }
             finally { working = false }
         }
     }
-    androidx.compose.runtime.LaunchedEffect(origin, capturedCode) {
-        if (capturedCode && origin.startsWith("nstack:instance:") && instance == null && connectInstanceQr != null) {
+    val twoStep = family && checkDescriptor != null
+    var autoContinue by remember { mutableStateOf(false) }
+    fun continueConnecting() {
+        if (working) return
+        val confirmedOrigin = origin
+        val confirmed = intake
+        val confirmedMode = mode
+        val target = confirmed.origin(confirmedMode ?: "https")?.toString() ?: return
+        working = true; checkError = null
+        steps = listOf(if (confirmed.isCode) "Connection code is valid" else "Address is valid", "Connecting to ${serverLabel(confirmed.origin(confirmedMode ?: "https")!!)} over ${if (target.contains(".fips")) "FIPS" else "HTTPS"}…")
+        attempt = scope.launch {
             try {
-                instance = withContext(Dispatchers.Default) { studio.otherstuff.ambulando.core.transport.InstanceConnection.parse(origin) }
-                qrMode = instance!!.preferred
+                runConnection(target) {
+                    when (confirmed) {
+                        is ConnectionIntake.Instance -> (connectInstanceQr ?: error("Connection codes are unavailable in this app.")).invoke(confirmedOrigin, confirmedMode!!)
+                        is ConnectionIntake.Workspace -> (connectWorkspaceQr ?: error("Workspace codes are unavailable in this app.")).invoke(confirmedOrigin, confirmedMode!!)
+                        is ConnectionIntake.Address -> if (twoStep) descriptor = checkDescriptor!!(confirmedOrigin).getOrThrow() else connect(confirmedOrigin)
+                        else -> error("Nothing to connect")
+                    }
+                }
+                fipsFailedOrigin = null
             } catch (e: CancellationException) { throw e }
-            catch (_: Exception) { checkError = "Invalid or unsupported instance QR. Check the source and try again." }
+            catch (e: Exception) {
+                checkError = connectionFailureText(e)
+                if (target.contains(".fips")) fipsFailedOrigin = target
+            }
+            finally { working = false; steps = emptyList() }
         }
+    }
+    androidx.compose.runtime.LaunchedEffect(autoContinue, origin) {
+        // A tap on an unfinished setup is the explicit choice to continue it; the same checks run as for a pasted address.
+        if (autoContinue && intake is ConnectionIntake.Address) { autoContinue = false; continueConnecting() }
+    }
+    fun cancelReview() { attempt?.cancel(); origin = ""; chosenMode = null; descriptor = null; checkError = null; working = false; steps = emptyList(); options = false; details = false }
+    androidx.activity.compose.BackHandler(enabled = intake.isCode || working) {
+        if (working) { attempt?.cancel(); working = false; steps = emptyList() } else cancelReview()
     }
     Column(
         Modifier.fillMaxSize().background(amb.background).verticalScroll(rememberScrollState()).imePadding().padding(20.dp),
@@ -189,101 +232,109 @@ fun ConnectScreen(
         Spacer(Modifier.height(32.dp))
         BrandHeader(npub?.let { "Signed in as ${shortNpub(it)}" })
         Column(Modifier.ambCard(amb), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(if (family) "Connect to your family" else "Connect your NStack", style = EditorialStyle, color = amb.foreground)
-            Text(
-                if (family) "Enter the connection address your family gave you. We will check which family chats you can join." else "Scan or paste your NStack connection code, or enter its address. Verify the connection, then choose a workspace and review app setup.",
-                style = MaterialTheme.typography.bodySmall, color = amb.mutedForeground,
-            )
-            if (qr == null && instance == null) OutlinedTextField(
-                value = origin, enabled = !working, singleLine = true, label = { Text("https://your-nstack.example") },
-                onValueChange = { capturedCode = false; origin = it; descriptor = null; qr = null; instance = null; checkError = null },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
-                modifier = Modifier.fillMaxWidth().testTag("connect.origin"),
-            )
-            val fipsOrigin = runCatching {
-                if (origin.startsWith("nstack:instance:")) instance?.origin(qrMode)?.takeIf { it.isFips }?.toString()
-                else if (origin.startsWith("nstack:workspace:")) qr?.origin(qrMode)?.takeIf { it.isFips }?.toString()
-                else studio.otherstuff.ambulando.core.transport.TowerOrigin(origin).takeIf { it.isFips }?.toString()
-            }.getOrNull()
-            if (fipsOrigin != null) {
-                Text("FIPS connects only mesh addresses for Ambulando. Android permits one VPN at a time.")
-                var advanced by remember { mutableStateOf(false) }
-                androidx.compose.material3.TextButton(onClick = { advanced = !advanced }) { Text("Advanced connection settings") }
-                if (advanced) studio.otherstuff.ambulando.app.fips.BundledFipsControls(fipsOrigin)
+            Text(if (family) "Connect to your family" else "Add a workspace", style = EditorialStyle, color = amb.foreground)
+            if (!intake.isCode) {
+                Text(
+                    if (family) "Enter the connection address your family gave you. We will check which family chats you can join." else "Paste a connection code or address. Ambulando shows the server it points to before anything connects.",
+                    style = MaterialTheme.typography.bodySmall, color = amb.mutedForeground,
+                )
+                OutlinedTextField(
+                    value = origin, enabled = !working, singleLine = true, label = { Text("Paste a connection code") },
+                    onValueChange = { accept(it) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false, imeAction = androidx.compose.ui.text.input.ImeAction.Go),
+                    keyboardActions = androidx.compose.foundation.text.KeyboardActions(onGo = { if (intake is ConnectionIntake.Address) continueConnecting() }),
+                    modifier = Modifier.fillMaxWidth().testTag("connect.origin"),
+                )
             }
-            progress?.let { Text(it, modifier = Modifier.testTag("connect.progress")) }
-            if (working) PrimaryButton("Cancel connection", onClick = { attempt?.cancel(); working = false; progress = null })
-            if (qr == null && instance == null) PrimaryButton("Scan connection QR", enabled = !working, modifier = Modifier.testTag("connect.camera"), onClick = {
-                if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) camera.launch(connectionScanOptions())
-            })
-            if (qr == null && instance == null) PrimaryButton("Import QR image", enabled = !working, modifier = Modifier.testTag("connect.image"), onClick = { qrImage.launch("image/*") })
-            checkError?.let { Notice(NoticeTone.ERROR, it) }
-            descriptor?.let { if (family) Text("Connection found") else DescriptorSummary(it) }
-            notice?.let { Notice(NoticeTone.ERROR, it) }
-            // A failed FIPS attempt keeps its evidence one tap away, without advanced settings or a workspace.
-            if (fipsOrigin != null && (checkError != null || notice != null)) studio.otherstuff.ambulando.app.fips.FipsDiagnosticsExport(fipsOrigin)
-            val current = descriptor
-            if (qr != null || instance != null) {
-                val q = qr
-                val i = instance
-                Text(if (i != null) "NStack ${shortNpub(i.serviceNpub)}" else "${q!!.name}\n${q.workspaceId}\n${q.serviceNpub}\n${q.authority}")
-                Text(if (i != null) "Review this NStack and choose a transport. Workspace selection and app setup approval follow verification." else "Trust the QR source before confirming. Your current identity must already have access.")
-                if ((i?.modes ?: q!!.modes).size > 1) (i?.modes ?: q!!.modes).forEach { mode ->
-                    PrimaryButton((if (qrMode == mode) "✓ " else "") + mode.uppercase(), enabled = !working, onClick = { qrMode = mode })
+            (intake as? ConnectionIntake.Invalid)?.let { Notice(NoticeTone.ERROR, it.message, Modifier.testTag("connect.invalid")) }
+            if (intake.isCode && mode != null) {
+                val target = intake.origin(mode)!!
+                val title = (intake as? ConnectionIntake.Workspace)?.let { it.code.name } ?: serverLabel(target)
+                Column(Modifier.fillMaxWidth().testTag("connect.review"), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = amb.foreground)
+                    (intake as? ConnectionIntake.Workspace)?.let { Text("on ${serverLabel(target)}", color = amb.mutedForeground) }
+                    Text(routeSummary(mode, intake.preferred, intake.modes), modifier = Modifier.testTag("connect.route"))
+                    val serverIdentity = (intake as? ConnectionIntake.Instance)?.code?.serviceNpub ?: (intake as? ConnectionIntake.Workspace)?.code?.serviceNpub
+                    serverIdentity?.let { Text("Server identity …${it.takeLast(4)}", style = MaterialTheme.typography.bodySmall, color = amb.mutedForeground) }
+                    Text(
+                        if (intake is ConnectionIntake.Instance) "This code connects Ambulando to this NStack. It doesn't give access to a workspace."
+                        else "Trust where this code came from before continuing. Your account must already have access to this workspace.",
+                        style = MaterialTheme.typography.bodySmall, color = amb.mutedForeground,
+                    )
                 }
-                Text("${qrMode.uppercase()}: " + (i?.origin(qrMode) ?: q!!.origin(qrMode)))
-                PrimaryButton(if (i != null) "Verify NStack and choose workspace" else "Confirm and verify workspace", enabled = !working, onClick = {
-                    working = true
-                    val confirmedOrigin = origin
-                    val confirmedMode = qrMode
-                    checkError = null
-                    attempt = scope.launch {
-                        try {
-                            val target = (i?.origin(confirmedMode) ?: q!!.origin(confirmedMode)).toString()
-                            runConnection(target) { if (i != null) connectInstanceQr!!(confirmedOrigin, confirmedMode) else connectWorkspaceQr!!(confirmedOrigin, confirmedMode) }
-                        } catch (e: CancellationException) { throw e }
-                        catch (e: Exception) { checkError = e.message ?: "Connection rejected" }
-                        finally { working = false; progress = null }
-                    }
-                })
-                PrimaryButton("Cancel review", onClick = { attempt?.cancel(); qr = null; instance = null; checkError = null; working = false; progress = null })
             }
-            if (current == null && qr == null && instance == null) {
-                PrimaryButton(if (working) "…" else if (family) "Check connection" else "Check service", enabled = origin.isNotEmpty() && !working, modifier = Modifier.testTag("connect.check"), onClick = {
-                    working = true
-                    attempt = scope.launch {
-                        if (origin.startsWith("nstack:instance:")) {
-                            try {
-                                check(connectInstanceQr != null) { "Instance QR connection is unavailable in this app." }
-                                instance = withContext(Dispatchers.Default) { studio.otherstuff.ambulando.core.transport.InstanceConnection.parse(origin) }
-                                qrMode = instance!!.preferred
-                            } catch (e: CancellationException) { throw e }
-                            catch (_: Exception) { checkError = "Invalid or unsupported instance QR. Check the source and try again." }
-                        } else if (origin.startsWith("nstack:workspace:")) {
-                            try {
-                                check(connectWorkspaceQr != null) { "Workspace QR connection is unavailable in this app." }
-                                qr = withContext(Dispatchers.Default) { studio.otherstuff.ambulando.core.transport.WorkspaceConnection.parse(origin) }
-                                qrMode = qr!!.preferred
-                            } catch (e: Exception) { checkError = e.message ?: "Invalid workspace QR" }
-                        } else {
-                            try { runConnection(origin) { descriptor = checkDescriptor(origin).getOrThrow() } }
+            val fipsRoute = (if (mode != null) intake.origin(mode) else (intake as? ConnectionIntake.Address)?.origin)?.takeIf { it.isFips }?.toString()
+            if (steps.isNotEmpty()) Column(Modifier.testTag("connect.progress"), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                steps.forEachIndexed { index, text -> Text((if (index == steps.lastIndex) "• " else "✓ ") + text, style = MaterialTheme.typography.bodySmall) }
+            }
+            checkError?.let { Notice(NoticeTone.ERROR, it, Modifier.testTag("connect.error")) }
+            notice?.let { Notice(NoticeTone.ERROR, it) }
+            descriptor?.let { if (family) Text("Connection found") else DescriptorSummary(it) }
+            if (checkError != null && mode == "fips" && "https" in intake.modes) {
+                Text("Ambulando didn't switch to another route.", style = MaterialTheme.typography.bodySmall, color = amb.mutedForeground)
+                SecondaryButton("Use HTTPS instead", enabled = !working, modifier = Modifier.testTag("connect.useHttps"), onClick = { chosenMode = "https"; checkError = null })
+            }
+            // A failed FIPS attempt keeps its evidence one tap away at every stage, until a connection succeeds.
+            val exportOrigin = fipsFailedOrigin ?: fipsRoute?.takeIf { notice != null }
+            if (exportOrigin != null) studio.otherstuff.ambulando.app.fips.FipsDiagnosticsExport(exportOrigin)
+            // The installed build is part of every failure report; the FIPS report above already shows it.
+            else if (checkError != null || notice != null) Text(studio.otherstuff.ambulando.app.fips.installedBuildLabel(), style = MaterialTheme.typography.bodySmall, color = amb.mutedForeground, modifier = Modifier.testTag("connect.build"))
+            if (working) PrimaryButton("Cancel connecting", onClick = { attempt?.cancel(); working = false; steps = emptyList() }, modifier = Modifier.testTag("connect.cancelAttempt"))
+            else if (intake.isCode || intake is ConnectionIntake.Address) {
+                val label = if (checkError != null) "Try again" else if (twoStep && descriptor == null) "Check connection" else "Continue"
+                PrimaryButton(label, modifier = Modifier.testTag("connect.continue"), onClick = {
+                    if (twoStep && descriptor != null) {
+                        working = true
+                        scope.launch {
+                            try { connect(origin) }
                             catch (e: CancellationException) { throw e }
-                            catch (failure: Exception) { checkError = failure.message ?: "The service could not be checked." }
-                            finally { progress = null }
+                            catch (e: Exception) { checkError = connectionFailureText(e) }
+                            finally { working = false }
                         }
-                        working = false
-                    }
+                    } else continueConnecting()
                 })
-            } else if (current != null) {
-                PrimaryButton(if (working) "…" else if (family) "Connect" else "Connect and discover workspaces", enabled = !working, modifier = Modifier.testTag("connect.go"), onClick = {
-                    working = true
-                    scope.launch {
-                        try { connect(origin) }
-                        catch (e: CancellationException) { throw e }
-                        catch (e: Exception) { checkError = e.message ?: "The NStack could not be connected. Retry or choose another address." }
-                        finally { working = false }
+            }
+            if (intake.isCode) {
+                androidx.compose.material3.TextButton(onClick = { options = !options }, modifier = Modifier.testTag("connect.options")) { Text(if (options) "Hide connection options" else "Connection options") }
+                if (options) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (intake.modes.size > 1) {
+                        Text("Route", style = MaterialTheme.typography.labelLarge)
+                        intake.modes.forEach { m ->
+                            SecondaryButton((if (mode == m) "✓ " else "") + routeLabel(m) + if (m == intake.preferred) " (preferred)" else "", enabled = !working,
+                                modifier = Modifier.testTag("connect.route.$m"), onClick = { chosenMode = m; checkError = null })
+                        }
                     }
+                    Text("Ambulando never switches route on its own. If this one fails you can choose another.", style = MaterialTheme.typography.bodySmall, color = amb.mutedForeground)
+                    if (fipsRoute != null) {
+                        Text("FIPS connects only mesh addresses for Ambulando. Android permits one VPN at a time.", style = MaterialTheme.typography.bodySmall, color = amb.mutedForeground)
+                        studio.otherstuff.ambulando.app.fips.BundledFipsControls(fipsRoute)
+                    }
+                }
+                androidx.compose.material3.TextButton(onClick = { details = !details }, modifier = Modifier.testTag("connect.details")) { Text(if (details) "Hide technical details" else "Technical details") }
+                if (details && mode != null) Text(buildString {
+                    append("Address: ${intake.origin(mode)}")
+                    (intake as? ConnectionIntake.Instance)?.let { append("\nServer identity: ${it.code.serviceNpub}") }
+                    (intake as? ConnectionIntake.Workspace)?.let { append("\nServer identity: ${it.code.serviceNpub}\nWorkspace: ${it.code.workspaceId}\nWorkspace identity: ${it.code.authority}") }
+                }, style = MaterialTheme.typography.bodySmall)
+                SecondaryButton("Cancel", enabled = true, modifier = Modifier.testTag("connect.cancelReview"), onClick = ::cancelReview)
+            } else {
+                if (fipsRoute != null) {
+                    Text("FIPS connects only mesh addresses for Ambulando. Android permits one VPN at a time.", style = MaterialTheme.typography.bodySmall, color = amb.mutedForeground)
+                    var advanced by remember { mutableStateOf(false) }
+                    androidx.compose.material3.TextButton(onClick = { advanced = !advanced }) { Text("Connection options") }
+                    if (advanced) studio.otherstuff.ambulando.app.fips.BundledFipsControls(fipsRoute)
+                }
+                SecondaryButton("Scan QR code", enabled = !working, modifier = Modifier.testTag("connect.camera"), onClick = {
+                    if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) camera.launch(connectionScanOptions())
                 })
+                SecondaryButton("Choose QR image…", enabled = !working, modifier = Modifier.testTag("connect.image"), onClick = { qrImage.launch("image/*") })
+                resumeDrafts.forEach { draft ->
+                    val label = runCatching { serverLabel(studio.otherstuff.ambulando.core.transport.TowerOrigin(draft.origin)) }.getOrDefault(draft.origin)
+                    SecondaryButton("Continue setting up $label", enabled = !working, modifier = Modifier.testTag("connect.resume.${draft.origin}"), onClick = { accept(draft.origin); autoContinue = true })
+                }
+                foundForAccount()
+                otherWays()
+                onCancel?.let { SecondaryButton("Cancel", modifier = Modifier.testTag("connect.cancel"), onClick = it) }
             }
         }
     }
@@ -305,6 +356,15 @@ fun DescriptorSummary(d: DescriptorSummaryModel) {
             style = MaterialTheme.typography.labelSmall, color = if (d.advertisesFips) amb.warning else amb.success,
         )
     }
+}
+
+/** What a failed connection attempt says. Network failures arrive without a usable description (raw transport text is never
+ * shown), so they get a plain next step; safe connection issues keep their own guidance, and nothing is ever blank. */
+internal fun connectionFailureText(e: Throwable): String = when {
+    e is studio.otherstuff.ambulando.core.transport.SafeConnectionIssue -> e.connectionIssue.userMessage
+    studio.otherstuff.ambulando.core.transport.ConnectionFailure.isTransient(e) -> "Couldn't reach this NStack. Check the address and your connection, then try again."
+    e is javax.net.ssl.SSLException -> "Secure connection failed. Check the NStack's certificate."
+    else -> e.message?.takeIf { it.isNotBlank() }?.take(240) ?: "The connection could not be confirmed. Try again."
 }
 
 /** Explicit tap only: neither a delayed reply nor resuming the activity may launch approval in the background. */

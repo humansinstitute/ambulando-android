@@ -821,7 +821,14 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
     /** Connects a Tower for the unlocked identity (the first one, or another: each is its own connection and boundary set). */
     var coreConnectionFlow by mutableStateOf<studio.otherstuff.ambulando.core.appdata.CoreConnectionFlow?>(null); internal set
     internal fun coreSetupTransport(): HttpTransport = transport
+    /** Counts workspaces opened by a finished connection setup, so the Add workspace screen can leave even after its panel is gone. */
+    var coreConnectionOpenCount by mutableStateOf(0); private set
     fun closeCoreConnection() { coreConnectionFlow = null }
+    /** Unfinished setups of the unlocked account, read from local state only. */
+    suspend fun coreConnectionDrafts(): List<studio.otherstuff.ambulando.core.store.CoreConnectionDraftSummary> {
+        val signer = (identityState as? IdentityState.Unlocked)?.npub ?: return emptyList()
+        return catalog.reader.coreConnectionDrafts(signer)
+    }
     internal suspend fun completeCoreConnection(origin: TowerOrigin, signer: String, service: String, workspace: WorkspaceRecord, app: studio.otherstuff.ambulando.core.appdata.CoreAppPackage) {
         check((identityState as? IdentityState.Unlocked)?.npub == signer) { "Identity changed" }
         check(app.runtimeEnabled) { "Fresh-core runtime has not passed its data journey checks" }
@@ -840,9 +847,14 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
         val entry = entries.single { it.connection.id == c.id && it.workspace.id == workspace.id && it.workspace.appNpub == workspace.appNpub }
         if (!entry.enabled) { entry.enabled = true; preferences = preferences.withEnabled(entry.id, true); WorkspaceCatalog.save(catalog, preferences) }
         activate(entry)
+        // An activation that silently did nothing must not count as opened; the setup screen then offers Try again.
+        check(activeBoundaryId == entry.id) { "Workspace could not be started" }
+        coreConnectionOpenCount++
         coreConnectionFlow = null
     }
     suspend fun connect(origin: String) = connectTower(origin, null)
+    /** Continues an unfinished setup. The NStack must still present the server identity saved with it; nothing is approved. */
+    suspend fun resumeCoreConnection(draft: studio.otherstuff.ambulando.core.store.CoreConnectionDraftSummary) = connectTower(draft.origin, draft.service)
     private suspend fun connectTower(origin: String, expectedTowerNpub: String?) {
         val selectedOrigin = TowerOrigin(origin)
         val descriptor = catalogSync.checkDescriptor(selectedOrigin)

@@ -67,16 +67,17 @@ class FipsConnectionUiDeviceTest {
                 }) { error("Wrong origin route") }
             } }
             compose.onNodeWithTag("connect.origin").performTextInput(code)
-            compose.onNodeWithTag("connect.check").performScrollTo().performClick()
-            compose.waitUntil(5000) { compose.onAllNodesWithText("Verify NStack and choose workspace").fetchSemanticsNodes().isNotEmpty() }
+            // The code is parsed on paste into one confirmation card; the code's preferred FIPS route is shown, not asked.
+            compose.waitUntil(5000) { compose.onAllNodesWithTag("connect.review").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithTag("connect.route").assertTextContains("Connecting over FIPS", substring = true)
             compose.onNodeWithText("Start bundled FIPS").assertDoesNotExist()
             compose.onNodeWithText("Check FIPS status").assertDoesNotExist()
-            compose.onNodeWithText("Verify NStack and choose workspace").performScrollTo()
+            compose.onNodeWithTag("connect.continue").performScrollTo()
             instrumentation.uiAutomation.takeScreenshot().also { bitmap ->
                 java.io.FileOutputStream(java.io.File(context.getExternalFilesDir(null), "fips-review.png")).use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
                 bitmap.recycle()
             }
-            compose.onNodeWithText("Verify NStack and choose workspace").performClick()
+            compose.onNodeWithTag("connect.continue").performClick()
             val deadline = System.currentTimeMillis()+25000
             var allowed = false
             while (!allowed && System.currentTimeMillis()<deadline) {

@@ -37,6 +37,12 @@ class InstanceConnectionDeviceTest {
         override fun read() = bytes?.copyOf()
         override fun write(bytes: ByteArray) { this.bytes = bytes.copyOf() }
     }
+    /** HTTPS is an explicit choice under Connection options, offered only when the code also carries FIPS. */
+    private fun chooseHttpsRouteIfOffered() {
+        compose.onNodeWithTag("connect.options").performScrollTo().performClick()
+        if (compose.onAllNodesWithTag("connect.route.https").fetchSemanticsNodes().isNotEmpty()) compose.onNodeWithTag("connect.route.https").performScrollTo().performClick()
+        compose.onNodeWithTag("connect.route").assertTextContains("Connecting over HTTPS", substring = true)
+    }
     @Test fun actualQrReviewProofWorkspaceCreateAndSeparateSchemaApproval() {
         val args = InstrumentationRegistry.getArguments()
         val port = args.getString("instanceFixturePort")?.toIntOrNull()
@@ -84,18 +90,18 @@ class InstanceConnectionDeviceTest {
             } }
             compose.onNodeWithTag("connect.origin").performTextInput(code)
             val reviewStart = android.os.SystemClock.elapsedRealtime()
-            compose.onNodeWithTag("connect.check").performScrollTo().performClick()
-            compose.waitUntil(10_000) { compose.onAllNodesWithText("Verify NStack and choose workspace").fetchSemanticsNodes().isNotEmpty() }
+            // Parsed on paste: the confirmation card appears with no network request and no separate check.
+            compose.waitUntil(10_000) { compose.onAllNodesWithTag("connect.review").fetchSemanticsNodes().isNotEmpty() }
             val reviewMs = android.os.SystemClock.elapsedRealtime() - reviewStart
             println("INSTANCE_QR_LOCAL_REVIEW_MS=$reviewMs requests=${requests.size}")
             assertTrue("Local review must be offline", requests.isEmpty())
             assertTrue(runBlocking { model.catalog.reader.connections() }.isEmpty())
-            compose.onNodeWithText("Cancel review").performScrollTo().performClick()
-            compose.onNodeWithTag("connect.check").performScrollTo().performClick()
-            compose.waitUntil(10_000) { compose.onAllNodesWithText("Verify NStack and choose workspace").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithTag("connect.cancelReview").performScrollTo().performClick()
+            compose.onNodeWithTag("connect.origin").performTextInput(code)
+            compose.waitUntil(10_000) { compose.onAllNodesWithTag("connect.review").fetchSemanticsNodes().isNotEmpty() }
             assertTrue(requests.isEmpty())
-            if (!origin.isFips) compose.onNodeWithText("HTTPS").performScrollTo().performClick()
-            compose.onNodeWithText("Verify NStack and choose workspace").performScrollTo().performClick()
+            if (!origin.isFips) chooseHttpsRouteIfOffered()
+            compose.onNodeWithTag("connect.continue").performScrollTo().performClick()
             compose.waitUntil(30_000) { model.coreConnectionFlow != null && !model.coreConnectionFlow!!.state.value.busy }
             val flow = model.coreConnectionFlow!!
             assertNull(flow.state.value.selected)
@@ -103,29 +109,24 @@ class InstanceConnectionDeviceTest {
             val proof = requests.first()
             assertTrue(proof.url.startsWith(origin.url + "/api/v4/installation/identity-proof?nonce="))
             assertNull(proof.header("Authorization"))
+            compose.onNodeWithTag("core.createToggle").performScrollTo().performClick()
             compose.onNodeWithTag("core.workspace.name").performScrollTo().performTextInput("Instance QR device workspace")
-            compose.onNodeWithText("Create workspace").performScrollTo().performClick()
-            compose.waitUntil(30_000) { flow.state.value.selected != null && !flow.state.value.busy }
+            compose.onNodeWithTag("core.create").performScrollTo().performClick()
+            // The owner's side-effect-free review is prepared automatically; nothing is approved yet.
+            compose.waitUntil(30_000) { flow.state.value.selected != null && flow.state.value.review != null && !flow.state.value.busy }
             assertNull(flow.state.value.issue)
             assertFalse(flow.state.value.installed)
             assertTrue(runBlocking { model.catalog.reader.connections() }.isEmpty())
-            compose.onNodeWithTag("core.preview").performScrollTo().performClick()
-            compose.waitUntil(30_000) { flow.state.value.review != null && !flow.state.value.busy }
-            assertFalse(flow.state.value.installed)
+            // One explicit tap approves exactly the reviewed setup, then the verified workspace opens by itself.
             compose.onNodeWithTag("core.approve").performScrollTo().performClick()
-            compose.waitUntil(30_000) { flow.state.value.installed && !flow.state.value.busy }
-            assertNull(flow.state.value.issue)
-            compose.onNodeWithTag("core.open").performScrollTo().assertIsEnabled()
-            // Opening is deliberately a separate tap after verified approval.
-            compose.onNodeWithTag("core.open").performClick()
-            compose.waitUntil(30_000) { model.coreConnectionFlow == null && model.workspace != null }
+            compose.waitUntil(60_000) { model.coreConnectionFlow == null && model.workspace != null }
             assertEquals(flow.state.value.selected!!.workspaceId, model.workspace!!.id)
             val saved = runBlocking { model.catalog.reader.connections() }.single()
             assertEquals(origin.url, saved.origin)
             assertEquals(InstanceConnection.parse(code).serviceNpub, saved.towerNpub)
             assertTrue(requests.all { it.url.startsWith(origin.url + "/") })
             val evidence = File(base.filesDir, "instance-qr-evidence").also { it.mkdirs() }
-            File(evidence, "actual-flow.txt").writeText("actualProductionModel=true\nlocalReviewMs=$reviewMs\ntransportSocketBridge=true\norigin=${origin.url}\nworkspace=${model.workspace!!.id}\nproofUnsigned=true\nexplicitCreateReviewApproveOpen=true\n")
+            File(evidence, "actual-flow.txt").writeText("actualProductionModel=true\nlocalReviewMs=$reviewMs\ntransportSocketBridge=true\norigin=${origin.url}\nworkspace=${model.workspace!!.id}\nproofUnsigned=true\nexplicitCreateAutoReviewSetUpAndOpen=true\n")
         } finally {
             compose.runOnUiThread { (AppModel::class.java.getDeclaredField("viewModelScope").apply { isAccessible = true }.get(model) as CoroutineScope).cancel() }
             runBlocking { model.runtimes.close() }; model.sharedEngine.close(); model.catalog.close()
@@ -184,10 +185,9 @@ class InstanceConnectionDeviceTest {
                 else androidx.compose.material3.Text("Review closed")
             } }
             compose.onNodeWithTag("connect.origin").performTextInput(code)
-            compose.onNodeWithTag("connect.check").performScrollTo().performClick()
-            compose.waitUntil(10_000) { compose.onAllNodesWithText("Verify NStack and choose workspace").fetchSemanticsNodes().isNotEmpty() }
-            if (!origin.isFips) compose.onNodeWithText("HTTPS").performScrollTo().performClick()
-            compose.onNodeWithText("Verify NStack and choose workspace").performScrollTo().performClick()
+            compose.waitUntil(10_000) { compose.onAllNodesWithTag("connect.review").fetchSemanticsNodes().isNotEmpty() }
+            if (!origin.isFips) chooseHttpsRouteIfOffered()
+            compose.onNodeWithTag("connect.continue").performScrollTo().performClick()
             compose.waitUntil(10_000) { proofArrived.isCompleted }
             compose.runOnIdle { visible.value = false }
             compose.onNodeWithText("Review closed").assertExists()

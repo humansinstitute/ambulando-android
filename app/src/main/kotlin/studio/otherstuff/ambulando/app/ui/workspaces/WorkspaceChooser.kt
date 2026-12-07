@@ -134,9 +134,9 @@ private fun EntryRow(model: AppModel, entry: WorkspaceEntry, done: () -> Unit) {
 
 @Composable
 private fun AddTower(model: AppModel, done: () -> Unit) {
+    // One Cancel, owned by the Add workspace screen; it leaves to the workspace list.
     Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
-        studio.otherstuff.ambulando.app.ui.onboarding.DiscoveryConnectScreen(model, done)
-        TextButton(onClick = done, modifier = Modifier.align(Alignment.TopEnd).padding(8.dp).testTag("workspace.addTower.cancel")) { Text("Cancel") }
+        studio.otherstuff.ambulando.app.ui.onboarding.DiscoveryConnectScreen(model, done, onCancel = done)
     }
 }
 

@@ -243,9 +243,8 @@ class MultiWorkspaceFlowTest {
         compose.waitUntil(10_000) { compose.onAllNodesWithTag("workspace.selection").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithTag("workspace.addTower").performClick()
         compose.onNodeWithTag("connect.origin").performTextReplacement("https://second.sample.invalid")
-        compose.onNodeWithTag("connect.check").performClick()
-        compose.waitUntil(20_000) { compose.onAllNodesWithTag("connect.go").fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithTag("connect.go").performClick()
+        // An address needs one Continue; there is no separate check step.
+        compose.onNodeWithTag("connect.continue").performScrollTo().performClick()
         compose.waitUntil(30_000) { model.connections.size == 2 && model.entries.size == 4 }
         shot("chooser-two-towers")
         // Same workspace id on both Towers: distinct boundaries, distinct partitions, both enabled.

@@ -1,107 +1,203 @@
 package studio.otherstuff.ambulando.app.ui.onboarding
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import studio.otherstuff.ambulando.app.ui.theme.PrimaryButton
+import studio.otherstuff.ambulando.app.ui.theme.SecondaryButton
 import studio.otherstuff.ambulando.core.appdata.*
 
-/** Installation is an explicit online operation. Merely rendering or restoring this panel never approves it. */
+/** Choosing a workspace verifies it and then opens it, or (for its owner) shows what Ambulando will set up. Rendering or
+ * restoring this panel never approves anything: only the explicit Set up and open tap signs the reviewed installation.
+ * It never navigates on success: the app reports each completed opening once ([OpenedNavigation]), and the hosting screen
+ * leaves on that signal, so a success cannot dismiss two screens. */
 @Composable
-fun CoreConnectionPanel(flow: CoreConnectionFlow, close: () -> Unit, onOpened: () -> Unit = {}) {
+fun CoreConnectionPanel(flow: CoreConnectionFlow, close: () -> Unit) {
     val state by flow.state.collectAsState()
     val scope = rememberCoroutineScope()
-    BackHandler { if (!state.busy) close() }
+    BackHandler { if (!state.busy) { if (state.selected != null) scope.launch { flow.leaveWorkspace() } else close() } }
+    // Status chips load only while the list is on screen and idle; leaving it or starting any step cancels them.
+    LaunchedEffect(state.listing, state.selected == null, state.busy) { if (!state.busy && state.selected == null) flow.loadStatuses() }
     CoreConnectionPanelContent(state, flow.app, close) { action, value ->
         scope.launch {
             when (action) {
                 "refresh" -> flow.refresh()
-                "select" -> flow.select(value)
+                "choose" -> flow.choose(value)
                 "create" -> flow.create(value)
                 "retryCreate" -> flow.retryCreate()
-                "preview" -> flow.preview()
-                "approve" -> flow.approve(value)
-                "retry" -> flow.retry(value)
-                "reconcile" -> flow.reconcile()
-                "cancel" -> flow.cancelReview()
-                "open" -> { flow.open(); if (flow.state.value.issue == null) onOpened() }
+                "setupAndOpen" -> flow.setUpAndOpen(value)
+                "tryAgain" -> flow.tryAgain()
+                "leave" -> flow.leaveWorkspace()
+                "open" -> flow.open()
             }
         }
     }
 }
 
+/** Leaves the hosting screen exactly once for each workspace opening completed after it appeared. [opens] is the app's count of
+ * completed openings, raised once per opening; an opening that happened before this screen appeared, recomposition and
+ * Activity recreation never call [done]. */
+@Composable
+internal fun OpenedNavigation(opens: Int, done: () -> Unit) {
+    // Not saveable: the count lives in the app model, which outlives Activity recreation but restarts after process death.
+    var seen by remember { mutableIntStateOf(opens) }
+    val latestDone by rememberUpdatedState(done)
+    LaunchedEffect(opens) { if (opens != seen) { seen = opens; latestDone() } }
+}
+
+/** The chip beside a workspace: what choosing it will do. */
+internal fun readinessLabel(readiness: CoreWorkspaceReadiness?): String? = when (readiness) {
+    CoreWorkspaceReadiness.READY -> "Ready"
+    CoreWorkspaceReadiness.NEEDS_SETUP -> "Needs setup"
+    CoreWorkspaceReadiness.OWNER_MUST_SET_UP -> "Owner must set up"
+    CoreWorkspaceReadiness.UPDATE_NEEDED -> "Update needed"
+    null -> null
+}
+
+private fun workingText(state: CoreConnectionUiState): String {
+    val name = state.selected?.name ?: "your workspace"
+    return when (state.working) {
+        CoreOperation.OPEN -> "Opening $name…"
+        CoreOperation.APPROVE -> "Setting up Ambulando in $name…"
+        CoreOperation.PREVIEW -> "Preparing the setup review for $name…"
+        CoreOperation.CREATE -> "Creating your workspace…"
+        CoreOperation.LIST -> "Finding your workspaces…"
+        else -> "Checking $name…"
+    }
+}
+
+private fun copyText(context: android.content.Context, label: String, text: String) {
+    (context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager)
+        ?.setPrimaryClip(android.content.ClipData.newPlainText(label, text))
+}
+
 @Composable
 internal fun CoreConnectionPanelContent(state: CoreConnectionUiState, app: CoreAppPackage, close: () -> Unit, command: (String, String) -> Unit) {
-    var name by remember { mutableStateOf("") }
+    var name by rememberSaveable { mutableStateOf("") }
+    var creating by rememberSaveable { mutableStateOf(false) }
     val enabled = !state.busy
-    var details by remember { mutableStateOf(false) }
+    var details by rememberSaveable { mutableStateOf(false) }
+    var changesOpen by rememberSaveable { mutableStateOf(false) }
+    val context = LocalContext.current
+    val host = state.boundary.origin.removePrefix("https://").removePrefix("http://")
+    val fips = runCatching { studio.otherstuff.ambulando.core.transport.TowerOrigin(state.boundary.origin).isFips }.getOrDefault(false)
+    val account = "…" + state.boundary.signerNpub.takeLast(4)
+    // The report stays offered after any FIPS failure until a later step succeeds.
+    var fipsFailed by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(state.issue, state.busy) {
+        if (state.issue != null) fipsFailed = true else if (!state.busy && state.selected != null) fipsFailed = false
+    }
+    val selected = state.selected
     Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).verticalScroll(rememberScrollState()).padding(20.dp).testTag("core.setup"), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("Connect Ambulando", style = MaterialTheme.typography.headlineSmall)
-        Text("Backend: ${state.boundary.origin}")
-        Text("Signed in with your identity (…${state.boundary.signerNpub.takeLast(6)})")
-        if (!app.runtimeEnabled) Text("An Ambulando update is needed before you can use this workspace. Installation review is available here, but installing does not enable this build to open it.")
-        if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-        state.issue?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("core.issue")) }
-        if (state.pendingCreate) {
-            Text("A workspace creation has an unresolved answer. Retry the saved request; no second workspace will be created.")
-            Button(enabled = enabled, onClick = { command("retryCreate", "") }) { Text("Retry workspace creation") }
-        } else {
-            Button(enabled = enabled, onClick = { command("refresh", "") }) { Text("Refresh workspaces") }
-            state.workspaces.forEach { workspace ->
-                OutlinedButton(enabled = enabled && state.phase != AppSchemaInstallationPhase.SUBMITTED, onClick = { command("select", workspace.workspaceId) }, modifier = Modifier.testTag("core.workspace.${workspace.workspaceId}")) {
-                    Text((if (state.selected?.workspaceId == workspace.workspaceId) "Selected: " else "") + workspace.name)
+        if (selected != null) TextButton(enabled = enabled, onClick = { command("leave", "") }, modifier = Modifier.testTag("core.back")) { Text("Back to workspaces") }
+        else TextButton(enabled = enabled, onClick = close, modifier = Modifier.testTag("core.cancel")) { Text("Cancel") }
+        Text(selected?.name ?: "Choose a workspace", style = MaterialTheme.typography.headlineSmall)
+        Text("$host · signed in as $account", style = MaterialTheme.typography.bodySmall)
+        if (!app.runtimeEnabled) Text("An Ambulando update is needed before you can use this workspace.")
+        if (state.busy) {
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+            Text(workingText(state), modifier = Modifier.testTag("core.progress"))
+        }
+        state.issue?.let { issue ->
+            Column(Modifier.testTag("core.issue.card"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(issue, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("core.issue"))
+                if (fips && state.issueKind != CoreIssueKind.INTERRUPTED) Text("Ambulando didn't switch to another route.", style = MaterialTheme.typography.bodySmall)
+                when (state.issueKind) {
+                    CoreIssueKind.INTERRUPTED, CoreIssueKind.SAVED_STATE -> PrimaryButton("Start again", onClick = close, modifier = Modifier.testTag("core.startAgain"))
+                    CoreIssueKind.NOT_OWNER, CoreIssueKind.NOT_AVAILABLE, CoreIssueKind.CREATE_REFUSED ->
+                        if (selected != null && state.issueKind != CoreIssueKind.CREATE_REFUSED) SecondaryButton("Choose another workspace", enabled = enabled, onClick = { command("leave", "") }, modifier = Modifier.testTag("core.chooseAnother"))
+                        else SecondaryButton("Try again", enabled = enabled, onClick = { command("tryAgain", "") }, modifier = Modifier.testTag("core.retry"))
+                    else -> PrimaryButton("Try again", enabled = enabled, onClick = { command("tryAgain", "") }, modifier = Modifier.testTag("core.retry"))
                 }
             }
-            OutlinedTextField(name, { name = it }, enabled = enabled, label = { Text("New workspace name") }, modifier = Modifier.testTag("core.workspace.name"))
-            Button(enabled = enabled && name.isNotBlank() && state.phase != AppSchemaInstallationPhase.SUBMITTED, onClick = { command("create", name) }) { Text("Create workspace") }
         }
-        state.selected?.let { workspace ->
-            val owner = workspace.ownerNpub == state.boundary.signerNpub
-            Text("Workspace: ${workspace.name}")
-            Text("Application: Ambulando")
-            if (state.installed) {
-                Text("Ambulando is installed for this workspace.", modifier = Modifier.testTag("core.installed"))
-                Button(enabled = enabled && app.runtimeEnabled, onClick = { command("open", "") }, modifier = Modifier.testTag("core.open")) { Text("Open workspace") }
+        if (fips && (state.issue != null || fipsFailed)) studio.otherstuff.ambulando.app.fips.FipsDiagnosticsExport(state.boundary.origin)
+        // The installed build is part of every failure report; the FIPS report above already shows it.
+        else if (state.issue != null) Text(studio.otherstuff.ambulando.app.fips.installedBuildLabel(), style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("core.build"))
+        if (selected == null) {
+            if (state.pendingCreate) {
+                Text("A workspace creation has an unresolved answer. Retry the saved request; no second workspace will be created.")
+                PrimaryButton("Retry workspace creation", enabled = enabled, onClick = { command("retryCreate", "") })
+            } else {
+                state.workspaces.forEach { workspace ->
+                    val chip = readinessLabel(state.readiness[workspace.workspaceId])
+                    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable(enabled = enabled && state.phase != AppSchemaInstallationPhase.SUBMITTED) { command("choose", workspace.workspaceId) }.testTag("core.workspace.${workspace.workspaceId}"),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text(workspace.name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        chip?.let { Surface(shape = androidx.compose.foundation.shape.RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.surfaceVariant) { Text(it, Modifier.padding(horizontal = 8.dp, vertical = 4.dp).testTag("core.status.${workspace.workspaceId}"), style = MaterialTheme.typography.labelMedium) } }
+                    }
+                }
+                if (state.listed && state.workspaces.isEmpty() && state.issue == null) Column(Modifier.testTag("core.empty"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("You're connected to $host, but your account ($account) isn't in any workspace yet. Ask the NStack admin to add you.")
+                    SecondaryButton("Copy my account ID", onClick = { copyText(context, "Account", state.boundary.signerNpub) }, modifier = Modifier.testTag("core.copyAccount"))
+                    PrimaryButton("Check again", enabled = enabled, onClick = { command("refresh", "") }, modifier = Modifier.testTag("core.refresh"))
+                }
+                TextButton(enabled = enabled, onClick = { creating = !creating }, modifier = Modifier.testTag("core.createToggle")) { Text(if (creating) "Hide new workspace" else "Create a new workspace") }
+                if (creating) {
+                    OutlinedTextField(name, { name = it }, enabled = enabled, label = { Text("New workspace name") }, modifier = Modifier.testTag("core.workspace.name"))
+                    PrimaryButton("Create workspace", enabled = enabled && name.isNotBlank() && state.phase != AppSchemaInstallationPhase.SUBMITTED, onClick = { command("create", name) }, modifier = Modifier.testTag("core.create"))
+                }
             }
+        } else {
+            val owner = selected.ownerNpub == state.boundary.signerNpub
             val review = state.review
-            if (review != null) {
-                Text("Review Ambulando installation", style = MaterialTheme.typography.titleMedium)
-                Text(if (review.expectedVersion == 0L) "Set up Ambulando’s workspace data and permissions." else "Update Ambulando’s workspace data from version ${review.expectedVersion} to ${review.manifestVersion}.")
-                Text("Your existing workspace data stays in place. Review the requested changes before approving.")
+            val chip = readinessLabel(state.readiness[selected.workspaceId])
+            chip?.let { Text(it, style = MaterialTheme.typography.labelLarge, modifier = Modifier.testTag("core.status")) }
+            if (state.installed) {
+                Text("Ambulando is set up in this workspace.", modifier = Modifier.testTag("core.installed"))
+                // The workspace opens by itself after a choice. This is the recovery, and the entry after resuming a draft.
+                if (!state.busy) PrimaryButton(if (state.issue != null) "Try opening again" else "Open ${selected.name}", enabled = enabled && app.runtimeEnabled, onClick = { command("open", "") }, modifier = Modifier.testTag("core.open"))
+            } else if (review != null) {
+                Text("Set up Ambulando in ${selected.name}", style = MaterialTheme.typography.titleMedium)
                 Text(friendlyInstallationChanges(review.changesJson), modifier = Modifier.testTag("core.changes"))
-                Text("Permissions: ${friendlyInstallationPermissions(review.addedVerbsJson)}")
+                Text(if (review.expectedVersion == 0L) "Your existing workspace data stays in place." else "Updates Ambulando's workspace data from version ${review.expectedVersion} to ${review.manifestVersion}. Your existing data stays in place.")
+                Text("Ambulando will be able to: ${friendlyInstallationPermissions(review.addedVerbsJson)}")
+                TextButton(onClick = { changesOpen = !changesOpen }, modifier = Modifier.testTag("core.changes.toggle")) { Text(if (changesOpen) "Hide what will change" else "What will change") }
+                if (changesOpen) Text("Changes: ${review.changesJson}\nAdded operations: ${review.addedVerbsJson}", style = MaterialTheme.typography.bodySmall)
                 when (state.phase) {
-                    AppSchemaInstallationPhase.REVIEW -> {
-                        Text("Only the workspace owner can approve this installation or update. Your signature authorizes the changes shown for this workspace.")
-                        Button(enabled = enabled && owner, onClick = { command("approve", review.approvalSha256) }, modifier = Modifier.testTag("core.approve")) { Text("Approve installation") }
+                    AppSchemaInstallationPhase.REVIEW, AppSchemaInstallationPhase.SUBMITTED -> {
+                        if (state.phase == AppSchemaInstallationPhase.SUBMITTED && state.issue == null) Text("The approval was sent but its outcome is not confirmed yet. Try again checks what happened first.")
+                        if (owner) PrimaryButton(if (state.phase == AppSchemaInstallationPhase.SUBMITTED) "Try again" else if (review.expectedVersion == 0L) "Set up and open" else "Update and open", enabled = enabled && app.runtimeEnabled,
+                            onClick = { command("setupAndOpen", review.approvalSha256) }, modifier = Modifier.testTag("core.approve"))
+                        if (state.phase == AppSchemaInstallationPhase.REVIEW) SecondaryButton("Not now", enabled = enabled, onClick = { command("leave", "") }, modifier = Modifier.testTag("core.notNow"))
                     }
-                    AppSchemaInstallationPhase.SUBMITTED -> {
-                        Text("The approval was submitted; its outcome may be unknown. Check the installed state or retry the identical saved approval.")
-                        Button(enabled = enabled, onClick = { command("retry", review.approvalSha256) }) { Text("Retry approval") }
+                    AppSchemaInstallationPhase.HELD -> {
+                        Text("This setup is on hold because the workspace changed. Check again to review its current state.")
+                        PrimaryButton("Check again", enabled = enabled, onClick = { command("tryAgain", "") })
                     }
-                    AppSchemaInstallationPhase.HELD -> Text("The approval is held. Check the installed state, then cancel and preview a new review if the schema changed.")
                     else -> Unit
                 }
-                Button(enabled = enabled, onClick = { command("reconcile", "") }) { Text("Check installation status") }
-                if (state.phase != AppSchemaInstallationPhase.SUBMITTED) OutlinedButton(enabled = enabled, onClick = { command("cancel", "") }) { Text("Cancel review") }
-            } else if (!state.installed) {
-                if(owner) Button(enabled = enabled, onClick = { command("preview", "") }, modifier = Modifier.testTag("core.preview")) { Text("Review app installation") }
-                else Text("The workspace owner needs to install or update Ambulando before you can open this workspace.")
+            } else if (state.readiness[selected.workspaceId] == CoreWorkspaceReadiness.UPDATE_NEEDED) {
+                Text("${selected.name} needs a newer version of Ambulando. Update Ambulando, then choose it again.", modifier = Modifier.testTag("core.updateNeeded"))
+            } else if (!owner) {
+                Column(Modifier.testTag("core.ownerNeeded"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Ambulando isn't set up in ${selected.name} yet. Only its owner can do that.")
+                    SecondaryButton("Copy request for owner", onClick = { copyText(context, "Setup request", "Please set up Ambulando in the workspace \"${selected.name}\" on $host. My account: ${state.boundary.signerNpub}") }, modifier = Modifier.testTag("core.copyRequest"))
+                    SecondaryButton("Choose another workspace", enabled = enabled, onClick = { command("leave", "") }, modifier = Modifier.testTag("core.chooseAnother"))
+                }
+            } else if (!state.busy && state.issue == null) {
+                PrimaryButton("Check again", enabled = enabled, onClick = { command("tryAgain", "") })
             }
         }
-        TextButton(onClick = { details = !details }) { Text(if(details) "Hide technical details" else "Technical details") }
-        if(details) {
-            Text("Signed-in identity: ${state.boundary.signerNpub}\nBackend identity: ${state.serviceNpub}\nApplication identity: ${app.appNpub}\nApp data version: ${app.version}\nDigest: ${app.sha256}")
-            state.selected?.let { Text("Workspace identity: ${it.workspaceId}\nWorkspace owner: ${it.ownerNpub}") }
-            state.review?.let { Text("Approval digest: ${it.approvalSha256}\nChanges: ${it.changesJson}\nAdded operations: ${it.addedVerbsJson}") }
+        TextButton(onClick = { details = !details }, modifier = Modifier.testTag("core.details")) { Text(if (details) "Hide technical details" else "Technical details") }
+        if (details) {
+            Text("Signed-in identity: ${state.boundary.signerNpub}\nServer identity: ${state.serviceNpub}\nApplication identity: ${app.appNpub}\nApp data version: ${app.version}\nDigest: ${app.sha256}")
+            selected?.let { Text("Workspace identity: ${it.workspaceId}\nWorkspace owner: ${it.ownerNpub}") }
+            state.review?.let { Text("Approval digest: ${it.approvalSha256}") }
+            state.issueCode?.let { Text("Last error code: $it") }
         }
-        OutlinedButton(enabled = enabled, onClick = close) { Text("Close setup") }
     }
 }
 

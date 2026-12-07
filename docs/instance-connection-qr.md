@@ -2,28 +2,36 @@
 
 The Android connection screen accepts `nstack:instance:v1:` public metadata before
 any workspace exists. Scan a QR with the phone camera, import an image, or paste
-the copied code. These actions fill the input; **Check service** performs local
-verification and shows the backend identity and available transport addresses.
+the copied code. These actions fill the input, and the code is verified locally as
+soon as it arrives. One confirmation card shows the server, the route the code
+prefers and a short server identity, with a single **Continue**.
 
 The signed locator grants no membership or credentials. Its strict limit is 2200
 UTF-8 bytes, including the prefix. Event/content field order, unpadded base64url,
 canonical JSON, signature, service npub, FIPS peer/host and canonical HTTPS origin
-are checked off the UI thread. At least one route must be present. FIPS is initially
-preferred when available; the person can explicitly select HTTPS when advertised.
+are checked off the UI thread. At least one route must be present. The card uses the
+code's preferred route; when HTTPS is also advertised the person can explicitly select
+it under **Connection options**, or with **Use HTTPS instead** after a FIPS failure.
 No error, cancellation or denial switches routes automatically. Default HTTP port
 80 is omitted in canonical wire URLs. Internal FIPS boundary and provider grant
 keys retain explicit `:80` to preserve installed connection/partition identities.
 
-**Verify NStack and choose workspace** requests a fresh random nonce proof from
+**Continue** requests a fresh random nonce proof from
 the selected origin's existing public installation identity-proof endpoint. It
 sends no identity/app authentication. The signed proof must bind the exact original
 URL, nonce, service and a short validity window. Existing saved service pins and
 current identity/context are checked before entering Core setup. The descriptor
 must match that same service and advertise Core workspace setup.
 
-The existing Core flow then lists authorized workspaces or allows creation. A
-workspace choice, app schema review, approval and opening remain separate actions.
-Parsing, reviewing, cancelling or failing a proof never attaches a workspace.
+The Core flow then lists authorized workspaces, with status chips (Ready, Needs setup,
+Owner must set up, Update needed) loaded in the background so a slow workspace never
+delays the list or another choice. Choosing an installed workspace verifies and opens
+it. For an owner, choosing a workspace that needs setup prepares the read-only review;
+only the explicit **Set up and open** tap signs that exact approval, after which the
+verified workspace opens. Only the chosen workspace is enabled. A non-owner is told
+that the owner must set it up. Parsing, reviewing, cancelling or failing a proof never
+attaches a workspace. An unfinished setup is offered as **Continue setting up** and
+resumes pinned to its saved server identity, without approving anything.
 Existing workspace-v3 locators retain their workspace-specific proof/access rules;
 raw HTTPS and peer-bound FIPS addresses retain descriptor discovery.
 

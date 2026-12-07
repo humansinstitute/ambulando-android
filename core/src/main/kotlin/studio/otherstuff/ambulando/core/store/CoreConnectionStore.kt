@@ -24,6 +24,23 @@ class CatalogCoreConnectionDraft(private val store:LocalStore,origin:String,sign
     override suspend fun compareAndSet(expected:String?,replacement:String?)=store.writer.compareAndSetCoreState(key,expected,replacement)
 }
 
+/** An unfinished connection setup: the NStack, its pinned service identity and whether a workspace was chosen or a creation is pending. */
+data class CoreConnectionDraftSummary(val origin: String, val service: String, val selectedWorkspaceId: String?, val creating: Boolean)
+
+/** Drafts of this signer only, so a resume entry never exposes another identity's setup. Reading never contacts the network. */
+suspend fun StoreReader.coreConnectionDrafts(signer: String): List<CoreConnectionDraftSummary> = read {
+    query("SELECT value FROM app_state WHERE key LIKE ?", "ambulando.core.connection:%") { it.text(0) ?: "" }.mapNotNull { value ->
+        runCatching {
+            val root = studio.otherstuff.ambulando.core.transport.TowerJson.parseToJsonElement(value) as kotlinx.serialization.json.JsonObject
+            fun text(name: String) = (root[name] as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { it.isString }?.content
+            if (text("signer") != signer) return@runCatching null
+            val selected = text("selected")
+            val creating = root["creation"] is kotlinx.serialization.json.JsonObject
+            if (selected == null && !creating) null else CoreConnectionDraftSummary(text("origin")!!, text("service")!!, selected, creating)
+        }.getOrNull()
+    }
+}
+
 /** Exact-boundary metadata journal cache; bodies remain targeted reads. */
 suspend fun StoreWriter.upsertCoreMetadata(boundary: WorkspaceBoundary, table: String, row: kotlinx.serialization.json.JsonObject) = write {
     require(Regex("[a-z][a-z0-9_]*").matches(table))

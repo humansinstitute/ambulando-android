@@ -60,17 +60,16 @@ class FreshCoreDeviceAcceptanceTest {
                 {boundary->AppSchemaInstallationApi(raw,boundary){boundary}},{workspace,_->opened=workspace})
             runBlocking {flow.restore()}
             compose.setContent {AmbulandoTheme {CoreConnectionPanel(flow,{})}}
+            compose.onNodeWithTag("core.createToggle").performScrollTo().performClick()
             compose.onNodeWithTag("core.workspace.name").performScrollTo().performTextInput("Device fresh workspace")
-            compose.onNodeWithText("Create workspace").performScrollTo().performClick()
-            compose.waitUntil(30_000){flow.state.value.selected!=null && !flow.state.value.busy}
-            assertNull(flow.state.value.issue);assertNull(opened)
-            compose.onNodeWithTag("core.preview").performScrollTo().performClick()
-            compose.waitUntil(30_000){flow.state.value.review!=null && !flow.state.value.busy}
-            assertFalse(flow.state.value.installed);assertNull(opened)
+            compose.onNodeWithTag("core.create").performScrollTo().performClick()
+            // Creating selects the workspace and prepares the owner's read-only review; nothing is approved or opened.
+            compose.waitUntil(30_000){flow.state.value.selected!=null && flow.state.value.review!=null && !flow.state.value.busy}
+            assertNull(flow.state.value.issue);assertNull(opened);assertFalse(flow.state.value.installed)
+            // Set up and open: the reviewed approval, then the verified opening of this workspace only.
             compose.onNodeWithTag("core.approve").performScrollTo().performClick()
-            compose.waitUntil(30_000){flow.state.value.installed && !flow.state.value.busy}
-            compose.onNodeWithTag("core.open").performScrollTo().assertIsEnabled().performClick()
-            compose.waitUntil(30_000){opened!=null}
+            compose.waitUntil(60_000){opened!=null}
+            assertTrue(flow.state.value.installed)
             runBlocking(Dispatchers.IO) {
                 val workspace=opened!!;val boundary=WorkspaceBoundary(origin.url,owner,app.appNpub,workspace.workspaceId)
                 val schema=javaClass.classLoader!!.getResourceAsStream("app-schema/ambulando-core-v1.json")!!.bufferedReader().use {it.readText()}

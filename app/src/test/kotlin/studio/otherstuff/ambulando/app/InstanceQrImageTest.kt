@@ -56,9 +56,10 @@ class InstanceQrImageTest {
         var calls = 0
         compose.setContent { AmbulandoTheme { ConnectScreen(null, null, { calls++; error("No network before valid review") }, connectInstanceQr = { _, _ -> calls++ }) { calls++ } } }
         compose.onNodeWithTag("connect.origin").performTextInput("nstack:instance:v2:abc")
-        compose.onNodeWithTag("connect.check").performScrollTo().performClick()
-        compose.waitUntil(5000) { compose.onAllNodesWithText("Invalid or unsupported instance QR. Check the source and try again.").fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithText("Import QR image").assertExists()
+        // No Check step: the code is judged the moment it is pasted.
+        compose.onNodeWithText(INSTANCE_CODE_INVALID).assertExists()
+        compose.onNodeWithTag("connect.continue").assertDoesNotExist()
+        compose.onNodeWithText("Choose QR image…").assertExists()
         compose.onNodeWithTag("connect.camera").assertExists()
         compose.runOnIdle { assertEquals(0, calls) }
     }
@@ -73,33 +74,37 @@ class InstanceQrImageTest {
         }.toString()
         return InstanceConnection.PREFIX + java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(raw.toByteArray())
     }
-    @Test fun dualTransportNeedsReviewAndPassesExactExplicitHttpsChoice() {
+    @Test fun dualTransportShowsPreferredRouteAndPassesExactExplicitHttpsChoice() {
         val code = currentCode()
         val confirmations = mutableListOf<Pair<String, String>>()
         compose.setContent { AmbulandoTheme { ConnectScreen(null, null, { error("Review must be offline") }, connectInstanceQr = { text, mode -> confirmations += text to mode; error("Synthetic proof denial") }) { error("Wrong route") } } }
         compose.onNodeWithTag("connect.origin").performTextInput(code)
-        compose.onNodeWithTag("connect.check").performScrollTo().performClick()
-        compose.waitUntil(5000) { compose.onAllNodesWithText("Verify NStack and choose workspace").fetchSemanticsNodes().isNotEmpty() }
+        // Pasting alone produces the confirmation card with the code's own preferred route; nothing has connected.
+        compose.onNodeWithTag("connect.review").assertExists()
+        compose.onNodeWithTag("connect.route").assertTextContains("Connecting over FIPS (preferred by this code)")
         compose.runOnIdle { assertTrue(confirmations.isEmpty()) }
-        compose.onNodeWithText("HTTPS", useUnmergedTree = true).performScrollTo().performClick()
-        compose.onNodeWithText("Verify NStack and choose workspace").performScrollTo().performClick()
+        compose.onNodeWithTag("connect.options").performScrollTo().performClick()
+        compose.onNodeWithTag("connect.route.https").performScrollTo().performClick()
+        compose.onNodeWithTag("connect.route").assertTextContains("Connecting over HTTPS", substring = true)
+        compose.onNodeWithTag("connect.continue").performScrollTo().performClick()
         compose.waitUntil(5000) { confirmations.isNotEmpty() }
         compose.runOnIdle { assertEquals(listOf(code to "https"), confirmations) }
         compose.onNodeWithText("Synthetic proof denial").assertExists()
-        compose.onNodeWithText("✓ HTTPS").assertExists()
-        compose.onNodeWithText("Cancel review").performScrollTo().performClick()
-        compose.onNodeWithTag("connect.origin").assertTextContains(code)
+        compose.onNodeWithTag("connect.continue").assertTextContains("Try again")
+        // One Cancel leaves the review; the code is not kept and nothing else was sent.
+        compose.onNodeWithTag("connect.cancelReview").performScrollTo().performClick()
+        compose.onNodeWithTag("connect.origin").assertTextContains("")
+        compose.onNodeWithTag("connect.review").assertDoesNotExist()
         compose.runOnIdle { assertEquals(1, confirmations.size) }
     }
-    @Test fun rawOriginStillUsesDescriptorThenExplicitConnect() {
+    @Test fun rawOriginConnectsWithOneContinueAndNoSeparateCheck() {
         val calls = mutableListOf<String>()
         compose.setContent { AmbulandoTheme { ConnectScreen(null, null, { address -> calls += "check:" + address; Result.success(DescriptorSummaryModel("Available", emptyList(), emptyList(), false)) }) { address -> calls += "connect:" + address } } }
         compose.onNodeWithTag("connect.origin").performTextInput("https://raw.example")
-        compose.onNodeWithTag("connect.check").performScrollTo().performClick()
-        compose.waitUntil(5000) { compose.onAllNodesWithTag("connect.go").fetchSemanticsNodes().isNotEmpty() }
-        compose.runOnIdle { assertEquals(listOf("check:https://raw.example"), calls) }
-        compose.onNodeWithTag("connect.go").performScrollTo().performClick()
-        compose.runOnIdle { assertEquals(listOf("check:https://raw.example", "connect:https://raw.example"), calls) }
+        compose.runOnIdle { assertTrue(calls.isEmpty()) }
+        compose.onNodeWithTag("connect.continue").performScrollTo().performClick()
+        compose.waitUntil(5000) { calls.isNotEmpty() }
+        compose.runOnIdle { assertEquals(listOf("connect:https://raw.example"), calls) }
     }
 
 }

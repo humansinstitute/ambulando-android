@@ -1,3 +1,12 @@
+## 0.9.116 (144)
+
+- Add a workspace from one field: connection codes are checked as soon as they are pasted, scanned or imported and shown as one card with the server, the route the code prefers and a short server identity, followed by a single Continue. Addresses also need only Continue.
+- HTTPS is an explicit choice under Connection options, or "Use HTTPS instead" after a FIPS failure; a failed route never switches by itself. Connection progress is one checklist that explains the VPN and endpoint approval prompts before they appear.
+- Workspaces show Ready, Needs setup, Owner must set up or Update needed. Status loads in the background, so a slow workspace no longer delays the list or the one you choose.
+- Choosing a ready workspace opens it. For its owner, a workspace that needs setup shows what Ambulando will add, and one "Set up and open" tap approves exactly that and opens it. Only the chosen workspace is enabled. Non-owners and accounts with no workspaces get a specific explanation with a way to copy their account.
+- The FIPS report and the installed build stay visible after any failure, including after cancelling. An unfinished setup is offered as "Continue setting up" and checks the saved server identity again; nothing is approved automatically.
+- Agent progress updates and task comments list the newest first.
+
 ## 0.9.115 (143)
 
 - Switch directly between enabled workspaces from the workspace button, with a current-workspace indicator and host labels for duplicate names.
