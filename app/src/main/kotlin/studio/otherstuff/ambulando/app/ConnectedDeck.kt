@@ -12,6 +12,8 @@ import studio.otherstuff.ambulando.core.surfaces.*
 import studio.otherstuff.ambulando.core.sync.*
 import studio.otherstuff.ambulando.core.transport.ViewStateRecord
 import studio.otherstuff.ambulando.core.chat.catchUpChannel
+import studio.otherstuff.ambulando.core.workspaces.WorkspaceFeatureFlags
+import studio.otherstuff.ambulando.core.workspaces.featureEnabled
 
 @Composable internal fun ConnectedDeck(model: AppModel, onChannelOptions: (String) -> Unit) {
     val w = model.workspace ?: return; val c = model.connection ?: return
@@ -85,6 +87,7 @@ import studio.otherstuff.ambulando.core.chat.catchUpChannel
         it.id == model.context.channelId && it.scopeId == model.context.scopeId && !it.accessRemoved
     }?.takeIf { channel -> !w.accessRemoved && model.scopes.any { it.id == channel.scopeId && !it.accessRemoved } }
     DeckScreen(model.store, screen, navigation, pins.value, intents, active = model.section == AppSection.DECK,
+        canvasEnabled = w.featureEnabled(WorkspaceFeatureFlags.CANVAS),
         onChannelOptions = inboxChannel?.let { channel -> { onChannelOptions(channel.id) } },
         newThread = { opened, current, close ->
             DeckNewThread(model.store, opened, current, navigation, close, onRetry = { id -> model.act { model.outbox.retry(id, c) } }, onCreated = { channelId, threadId -> intents.openInChat(channelId, threadId) },

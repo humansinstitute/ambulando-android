@@ -94,10 +94,11 @@ internal suspend fun AppModel.coreApplicationRuntime(connection:ConnectionRecord
         pendingWrites={ store.reader.retryablePersonalInboxOutbox(boundary.workspaceId, includeFailed = false).isNotEmpty() },
         drainWrites={
             val binding = store.reader.personalInboxBinding(studio.otherstuff.ambulando.core.inbox.PersonalInboxKeys.of(boundary.workspaceId, boundary.appNpub, boundary.signerNpub))
+            val cos = derivedPersonalInboxChiefOfStaff(store, connection.id, workspace, binding)
             personalInboxEngine.drainOutbox(
-                assignedCosNpub = binding?.assignedCosNpub,
-                assignedCosDisplayName = binding?.assignedCosDisplayName,
-                runtimeKind = binding?.runtimeKind,
+                assignedCosNpub = cos.npub,
+                assignedCosDisplayName = cos.displayName,
+                runtimeKind = cos.runtimeKind,
                 includeFailed = false,
             )
         },
@@ -175,6 +176,19 @@ internal suspend fun AppModel.freshPersonalInboxEngineFor(
     return FreshCorePersonalInboxEngine(messaging, targetStore)
 }
 
+/** The Inbox's Chief of Staff from the cached workspace assignment (offline-safe); see [PersonalInboxChiefOfStaff.derive]. */
+internal suspend fun derivedPersonalInboxChiefOfStaff(
+    store: LocalStore,
+    connectionId: String,
+    workspace: WorkspaceRecord,
+    binding: studio.otherstuff.ambulando.core.inbox.PersonalInboxBinding?,
+): studio.otherstuff.ambulando.core.inbox.PersonalInboxChiefOfStaff {
+    val assignment = studio.otherstuff.ambulando.core.chiefofstaff.ChiefOfStaffStore.loadAssignment(
+        store, connectionId, workspace.id, workspace.ownerNpub, workspace.appNpub,
+    )
+    return studio.otherstuff.ambulando.core.inbox.PersonalInboxChiefOfStaff.derive(workspace.id, assignment, binding)
+}
+
 internal suspend fun AppModel.syncAndDrainPersonalInboxFor(
     connection: ConnectionRecord,
     workspace: WorkspaceRecord,
@@ -192,6 +206,8 @@ internal suspend fun AppModel.syncAndDrainPersonalInboxFor(
     }
     // Fresh Inbox uses authoritative generic `inbox_bindings` (never old typed `/v4/` CoS files or hardcoded agents).
     val existingBinding = targetStore.reader.personalInboxBinding(studio.otherstuff.ambulando.core.inbox.PersonalInboxKeys.of(boundary.workspaceId, boundary.appNpub, boundary.signerNpub))
+    // The Settings assignment is the only Chief of Staff; the binding is brought in line with it, never the reverse.
+    val cos = derivedPersonalInboxChiefOfStaff(targetStore, connection.id, workspace, existingBinding)
     if (background) {
         val hasPending = targetStore.reader.retryablePersonalInboxOutbox(
             workspace.id,
@@ -206,9 +222,9 @@ internal suspend fun AppModel.syncAndDrainPersonalInboxFor(
     return scheduler.perform("personal-inbox:sync:${boundary.id}", priority) {
         val drain = try {
             inboxEngine.drainOutbox(
-                assignedCosNpub = existingBinding?.assignedCosNpub,
-                assignedCosDisplayName = existingBinding?.assignedCosDisplayName,
-                runtimeKind = existingBinding?.runtimeKind,
+                assignedCosNpub = cos.npub,
+                assignedCosDisplayName = cos.displayName,
+                runtimeKind = cos.runtimeKind,
                 includeFailed = includeFailed,
                 onlyCaptureItemId = onlyCaptureItemId,
             )
@@ -223,11 +239,11 @@ internal suspend fun AppModel.syncAndDrainPersonalInboxFor(
         }
         val syncError = try {
             inboxEngine.syncInbox(
-                assignedCosNpub = existingBinding?.assignedCosNpub,
-                assignedCosDisplayName = existingBinding?.assignedCosDisplayName,
-                runtimeKind = existingBinding?.runtimeKind,
+                assignedCosNpub = cos.npub,
+                assignedCosDisplayName = cos.displayName,
+                runtimeKind = cos.runtimeKind,
                 provisionIfMissing = provisionIfMissing,
-                reconcileUnassigned = false,
+                reconcileUnassigned = cos.reconcile && !cos.isAssigned,
             )
             null
         } catch (e: kotlinx.coroutines.CancellationException) {

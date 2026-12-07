@@ -95,10 +95,15 @@ fun ConnectedPersonalInboxScreen(
 
     // collectAsState keeps the previous flow's value until the re-keyed query emits; never act on another workspace's rows.
     val binding = snapshot.binding?.takeIf { it.workspaceId == screen.workspaceId }
-    val cosName = binding?.assignedCosDisplayName
+    // The one Chief of Staff is assigned in Settings (cached locally, so it is present offline and after relaunch). The binding
+    // only mirrors it; a stale value from another workspace or a conflicting legacy binding never wins over it.
+    val workspaceAssignment = model.chiefOfStaffAssignment
+    val derivedCos = PersonalInboxChiefOfStaff.derive(screen.workspaceId, workspaceAssignment, binding)
+    val cos = derivedCos.copy(displayName = derivedCos.displayName ?: snapshot.agents.firstOrNull { it.npub == derivedCos.npub }?.displayName)
+    val cosName = cos.displayName
 
     // Targeted Inbox sync + outbox drain on screen open. Preserves CancellationException and surfaces sync errors.
-    LaunchedEffect(captured?.boundary?.id) {
+    LaunchedEffect(captured?.boundary?.id, cos.npub, cos.reconcile) {
         val ctx = captured ?: return@LaunchedEffect
         if (ctx.workspace.accessRemoved) return@LaunchedEffect
         val err = try {
@@ -110,7 +115,8 @@ fun ConnectedPersonalInboxScreen(
                 scheduler = ctx.scheduler,
                 background = false,
                 includeFailed = false,
-                provisionIfMissing = false,
+                // An assigned Chief of Staff with no Inbox binding yet is provisioned from that assignment, not asked for again.
+                provisionIfMissing = cos.reconcile && cos.isAssigned,
             )
         } catch (e: CancellationException) {
             throw e
@@ -120,7 +126,7 @@ fun ConnectedPersonalInboxScreen(
         if (err != null && model.activeBoundaryId == ctx.boundary.id) statusNotice = err
     }
 
-    val actions = remember(screen, captured, binding, cosName) {
+    val actions = remember(screen, captured, binding, cos) {
         object : PersonalInboxActions {
             override fun capture(text: String, onLocalSave: (error: String?) -> Unit) {
                 val trimmed = text.trim()
@@ -249,7 +255,7 @@ fun ConnectedPersonalInboxScreen(
             }
 
             override fun handoffToCosChat(card: PersonalInboxCard) {
-                val cosNpub = binding?.assignedCosNpub ?: return
+                val cosNpub = cos.npub ?: return
                 val existingChatOption = card.proposal?.options?.firstOrNull { it.isChatHandoff && it.actionKind == "send_cos_dm_thread" }
                 val chatOption = existingChatOption ?: run {
                     val (body, mentions) = PersonalInboxProtocol.buildChatHandoffPayload(card.sourceBody, cosNpub, cosName)
@@ -352,29 +358,9 @@ fun ConnectedPersonalInboxScreen(
                 else services.open(WorkRoute.Channel(ctx.workspace.id, channelId))
             }
 
-            override fun assignChiefOfStaff(agentNpub: String?, displayName: String?, runtimeKind: String) {
+            override fun openChiefOfStaffSettings() {
                 val ctx = captured ?: return
-                statusNotice = null
-                model.act {
-                    try {
-                        model.assignPersonalInboxChiefOfStaffFor(
-                            connection = ctx.connection,
-                            workspace = ctx.workspace,
-                            boundary = ctx.boundary,
-                            targetStore = ctx.store,
-                            scheduler = ctx.scheduler,
-                            agentNpub = agentNpub,
-                            displayName = displayName,
-                            runtimeKind = runtimeKind,
-                        )
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        if (model.activeBoundaryId == ctx.boundary.id) {
-                            statusNotice = e.message ?: "Could not update Personal Inbox Chief of Staff."
-                        }
-                    }
-                }
+                services.open(WorkRoute.ChiefOfStaff(ctx.workspace.id))
             }
 
             override fun connectAutopilot(preferredAgentNpub: String?) {
@@ -430,8 +416,23 @@ fun ConnectedPersonalInboxScreen(
         val ctx = captured
         if (ctx == null) { enrollment = null; return@let }
         InboxAgentEnrollment(model, inboxChannelId, preferred, onConnected = { review, _ ->
-            // Bind only what the host confirmed: the enrolled agent, pinned to Autopilot.
-            actions.assignChiefOfStaff(review.botNpub, review.profileLabel, "autopilot")
+            // Enrollment is the connection, not an assignment: only the workspace's own Chief of Staff may be bound, pinned to Autopilot.
+            if (review.botNpub == cos.npub) {
+                model.act {
+                    try {
+                        model.assignPersonalInboxChiefOfStaffFor(
+                            ctx.connection, ctx.workspace, ctx.boundary, ctx.store, ctx.scheduler,
+                            agentNpub = cos.npub, displayName = cos.displayName ?: review.profileLabel, runtimeKind = "autopilot",
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        if (model.activeBoundaryId == ctx.boundary.id) statusNotice = e.message ?: "Could not finish connecting your Chief of Staff to this Inbox."
+                    }
+                }
+            } else if (model.activeBoundaryId == ctx.boundary.id) {
+                statusNotice = "That agent is not your workspace Chief of Staff. Connect ${cosName ?: "your Chief of Staff"}, or change the assignment once in Settings."
+            }
         }) { enrollment = null }
     }
 
@@ -440,8 +441,7 @@ fun ConnectedPersonalInboxScreen(
             activeCards = snapshot.active.filter { it.capture.workspaceId == screen.workspaceId },
             processedCards = snapshot.processed.filter { it.capture.workspaceId == screen.workspaceId },
             binding = binding,
-            cosDisplayName = cosName,
-            availableAgents = snapshot.agents,
+            cos = cos,
             statusNotice = statusNotice,
             canCapture = captured != null && !captured.workspace.accessRemoved,
             runtimeConnected = binding != null && snapshot.runtimeConnected,

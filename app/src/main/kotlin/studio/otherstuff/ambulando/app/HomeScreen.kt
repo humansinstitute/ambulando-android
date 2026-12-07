@@ -49,6 +49,7 @@ import kotlinx.coroutines.launch
 import studio.otherstuff.ambulando.app.ui.chat.ChatTime
 import studio.otherstuff.ambulando.app.ui.deck.AppLauncherCard
 import studio.otherstuff.ambulando.app.ui.deck.DeckHello
+import studio.otherstuff.ambulando.app.ui.deck.GoalsOnDeckAndHome
 import studio.otherstuff.ambulando.app.ui.deck.DeckInbox
 import studio.otherstuff.ambulando.app.ui.deck.DeckInboxRow
 import studio.otherstuff.ambulando.app.ui.deck.DeckInboxSnapshot
@@ -90,7 +91,7 @@ internal const val HomeLatestCount = 10
     val services = LocalAppServices.current
     val goals = rememberGoals(model) ?: return
     val state by goals.state.collectAsState()
-    GoalsRefresh(model, goals)
+    if (GoalsOnDeckAndHome) GoalsRefresh(model, goals)
     val hello by remember(model.store, c.id, w.id) {
         model.store.liveQuery(DeckHello.matches(w.id)) { DeckHello.load(model.store, c.id, w.id, c.signerNpub) }
     }.collectAsState(DeckLaunchers())
@@ -209,12 +210,12 @@ internal const val HomeLatestCount = 10
         if (wide) Row(Modifier.fillMaxSize()) {
             LazyColumn(Modifier.weight(1f).fillMaxHeight().testTag("home.goals"), contentPadding = padding, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 item("hello") { HomeHello(hello) }
-                goalsSection()
+                if (GoalsOnDeckAndHome) goalsSection()
             }
             LazyColumn(Modifier.width(380.dp).fillMaxHeight().testTag("home.side"), contentPadding = padding, verticalArrangement = Arrangement.spacedBy(8.dp)) { sideSection() }
         } else LazyColumn(Modifier.fillMaxSize().testTag("home.goals"), contentPadding = padding, verticalArrangement = Arrangement.spacedBy(10.dp)) {
             item("hello") { HomeHello(hello) }
-            goalsSection()
+            if (GoalsOnDeckAndHome) goalsSection()
             item("side.gap") { Spacer(Modifier.height(8.dp)) }
             sideSection()
         }

@@ -33,6 +33,9 @@ import studio.otherstuff.ambulando.core.transport.ScopeRecord
 import studio.otherstuff.ambulando.core.transport.WorkspaceRecord
 import studio.otherstuff.ambulando.core.transport.obj
 import studio.otherstuff.ambulando.core.transport.string
+import studio.otherstuff.ambulando.core.workspaces.WorkspaceFeatureFlags
+import studio.otherstuff.ambulando.core.workspaces.featureEnabled
+import studio.otherstuff.ambulando.core.workspaces.metadata
 
 internal enum class AdminSection(val title: String) {
     WORKSPACE("Workspace"), CHIEF_OF_STAFF("Chief of Staff"), SCOPES("Scopes & Channels"), MEMBERS("Members"), GROUPS("Groups"), PERMISSIONS("Permissions"), APPS("Apps & Integrations");
@@ -186,6 +189,7 @@ private fun ProfilePage(session: AdministrationSession, workspace: WorkspaceReco
     val initial = mapOf(
         "name" to workspace.label, "slug" to (workspace.slug ?: ""), "description" to (workspace.raw.string("description") ?: ""),
         "avatar" to (workspace.raw.string("avatar_url") ?: ""),
+        FEATURE_CANVAS to workspace.featureEnabled(WorkspaceFeatureFlags.CANVAS).toString(),
     )
     val form = remember(session, workspace.id) { FormState(session, "profile", initial) }
     AdminPage("Edit workspace", session, back, "admin.profilePage") {
@@ -193,10 +197,27 @@ private fun ProfilePage(session: AdministrationSession, workspace: WorkspaceReco
         Text("Changing the address changes workspace links. Confirm the new address before saving.", style = MaterialTheme.typography.bodySmall)
         AdminField(form, "description", "Description", singleLine = false); AdminField(form, "avatar", "Avatar HTTPS or storage URL")
         AvatarUpload(session, form)
+        FeatureToggle(form, FEATURE_CANVAS, "Show Canvas on Deck", "Off by default. Everyone in the workspace sees the Canvas card on Deck while this is on; existing canvases are not changed.", enabled = session.canAdminister, tag = "admin.feature.canvas")
         SaveBar(form, session, allowed = session.canAdminister, confirmTitle = "Apply this workspace change?",
             confirmText = "This changes ${workspace.label} for everyone immediately. A changed address changes workspace links. It is not a personal device preference.") {
-            send(session, form, AdministrationCommand.Profile(form["name"], form["description"], form["avatar"].trim(), form["slug"].trim().ifEmpty { null }))
+            send(session, form, AdministrationCommand.Profile(form["name"], form["description"], form["avatar"].trim(), form["slug"].trim().ifEmpty { null },
+                metadata = WorkspaceFeatureFlags.with(workspace.metadata, WorkspaceFeatureFlags.CANVAS, form[FEATURE_CANVAS] == "true")))
         }
+    }
+}
+
+/** The workspace-setup form key of the `canvas` feature flag; its value is "true" or "false". */
+private const val FEATURE_CANVAS = "feature.canvas"
+
+/** A workspace feature flag as a switch in the setup form; it is saved with the rest of the workspace profile. */
+@Composable
+private fun FeatureToggle(form: FormState, key: String, title: String, detail: String, enabled: Boolean, tag: String) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Text(detail, style = MaterialTheme.typography.bodySmall)
+        }
+        androidx.compose.material3.Switch(checked = form[key] == "true", onCheckedChange = { form[key] = it.toString() }, enabled = enabled && form.loaded, modifier = Modifier.testTag(tag))
     }
 }
 

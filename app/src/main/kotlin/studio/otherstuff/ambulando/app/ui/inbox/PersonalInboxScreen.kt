@@ -44,11 +44,11 @@ data class PersonalInboxUiState(
     val activeCards: List<PersonalInboxCard> = emptyList(),
     val processedCards: List<PersonalInboxCard> = emptyList(),
     val binding: PersonalInboxBinding? = null,
-    val cosDisplayName: String? = null,
-    val availableAgents: List<PersonalInboxAgentOption> = emptyList(),
+    /** The workspace's single Chief of Staff as derived from Settings (see [PersonalInboxChiefOfStaff.derive]). */
+    val cos: PersonalInboxChiefOfStaff = PersonalInboxChiefOfStaff(null, null, null, reconcile = false, fromWorkspaceAssignment = false),
     val statusNotice: String? = null,
     val canCapture: Boolean = true,
-    /** See [PersonalInboxProtocol.isRuntimeConnected]; false keeps the CoS line at "setup required". */
+    /** See [PersonalInboxProtocol.isRuntimeConnected]; false means the assigned agent is not connected to this Inbox. */
     val runtimeConnected: Boolean = false,
 )
 
@@ -60,8 +60,9 @@ interface PersonalInboxActions {
     fun archiveCapture(card: PersonalInboxCard)
     fun retryCard(card: PersonalInboxCard)
     fun openDestination(channelId: String, threadId: String?)
-    fun assignChiefOfStaff(agentNpub: String?, displayName: String?, runtimeKind: String) {}
-    /** Connects an Autopilot agent to this Inbox channel through the existing agent enrollment, then assigns it. */
+    /** The Chief of Staff is assigned once per workspace in Settings; the Inbox only links there. */
+    fun openChiefOfStaffSettings() {}
+    /** Connects the assigned agent to this Inbox channel through the existing agent enrollment; it never assigns. */
     fun connectAutopilot(preferredAgentNpub: String?) {}
     fun refresh()
 }
@@ -86,7 +87,6 @@ fun PersonalInboxScreen(
     var tab by rememberSaveable { mutableStateOf("active") }
     var search by rememberSaveable { mutableStateOf("") }
     var captureOpen by rememberSaveable { mutableStateOf(openCaptureInitial) }
-    var assignOpen by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(openCaptureInitial) {
         if (openCaptureInitial) {
@@ -144,7 +144,7 @@ fun PersonalInboxScreen(
                 )
             }
 
-            if (state.binding == null || state.binding.assignedCosNpub == null) {
+            if (!state.cos.isAssigned) {
                 Row(
                     Modifier
                         .fillMaxWidth()
@@ -156,19 +156,19 @@ fun PersonalInboxScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        "No Chief of Staff assigned yet. Captures stay safely preserved here; assign an approved workspace agent to prepare proposals.",
+                        "No Chief of Staff is assigned in this workspace. Captures stay safely preserved here; the assignment is made once in Settings.",
                         style = MaterialTheme.typography.bodySmall,
                         color = amb.mutedForeground,
                         modifier = Modifier.weight(1f),
                     )
-                    run {
-                        TextButton(
-                            onClick = { assignOpen = true },
-                            modifier = Modifier.testTag("inbox.assignCos"),
-                        ) { Text("Assign", style = MaterialTheme.typography.labelSmall) }
-                    }
+                    TextButton(
+                        onClick = { actions.openChiefOfStaffSettings() },
+                        modifier = Modifier.testTag("inbox.openCosSettings"),
+                    ) { Text("Settings", style = MaterialTheme.typography.labelSmall) }
                 }
             } else {
+                // Assigned is settled by Settings. What can still be missing is the connection, never another assignment.
+                val connectable = !state.runtimeConnected && state.cos.runtimeKind != "cloud"
                 Row(
                     Modifier
                         .fillMaxWidth()
@@ -177,22 +177,20 @@ fun PersonalInboxScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
-                        "Chief of Staff: ${state.cosDisplayName ?: state.binding.assignedCosDisplayName ?: "Assigned"} · " + when {
-                            state.binding.runtimeKind == null -> "runtime setup required"
-                            state.runtimeConnected -> "${runtimeLabel(state.binding.runtimeKind)} connected"
-                            else -> "${runtimeLabel(state.binding.runtimeKind)} setup required"
+                        "Chief of Staff: ${state.cos.displayName ?: "Assigned"} · " + when {
+                            state.runtimeConnected -> "${runtimeLabel(state.cos.runtimeKind ?: "autopilot")} connected"
+                            state.cos.runtimeKind == "cloud" -> "Cloud activation is operator-managed"
+                            else -> "not connected to this Inbox"
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = amb.mutedForeground,
-                        modifier = Modifier.testTag("inbox.cosSummary"),
+                        modifier = Modifier.weight(1f).testTag("inbox.cosSummary"),
                     )
-                    run {
-                        TextButton(
-                            onClick = { assignOpen = true },
-                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                            modifier = Modifier.testTag("inbox.changeCos"),
-                        ) { Text("Change", style = MaterialTheme.typography.labelSmall) }
-                    }
+                    if (connectable) TextButton(
+                        onClick = { actions.connectAutopilot(state.cos.npub) },
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                        modifier = Modifier.testTag("inbox.connectRuntime"),
+                    ) { Text("Connect", style = MaterialTheme.typography.labelSmall) }
                 }
             }
 
@@ -234,8 +232,8 @@ fun PersonalInboxScreen(
                         items(state.activeCards, key = { it.capture.id }) { card ->
                             ActiveCaptureCard(
                                 card = card,
-                                cosName = state.cosDisplayName ?: state.binding?.assignedCosDisplayName ?: "Chief of Staff",
-                                canChatHandoff = state.binding?.assignedCosNpub != null,
+                                cosName = state.cos.displayName ?: "Chief of Staff",
+                                canChatHandoff = state.cos.isAssigned,
                                 actions = actions,
                             )
                         }
@@ -301,93 +299,6 @@ fun PersonalInboxScreen(
             )
         }
 
-        if (assignOpen) {
-            AssignChiefOfStaffDialog(
-                agents = state.availableAgents,
-                currentCosNpub = state.binding?.assignedCosNpub,
-                currentRuntimeKind = state.binding?.runtimeKind,
-                onDismiss = { assignOpen = false },
-                onConfirm = { npub, name, runtime ->
-                    assignOpen = false
-                    actions.assignChiefOfStaff(npub, name, runtime)
-                },
-                onConnectAutopilot = { npub ->
-                    assignOpen = false
-                    actions.connectAutopilot(npub)
-                },
-            )
-        }
-    }
-}
-
-@Composable
-private fun AssignChiefOfStaffDialog(
-    agents: List<PersonalInboxAgentOption>,
-    currentCosNpub: String?,
-    currentRuntimeKind: String?,
-    onDismiss: () -> Unit,
-    onConfirm: (agentNpub: String?, displayName: String?, runtimeKind: String) -> Unit,
-    onConnectAutopilot: (preferredAgentNpub: String?) -> Unit,
-) {
-    val amb = Amb.colors
-    var selectedNpub by remember { mutableStateOf(currentCosNpub ?: agents.firstOrNull()?.npub) }
-    var runtimeKind by remember { mutableStateOf(currentRuntimeKind?.takeIf { it == "autopilot" || it == "cloud" }) }
-    Dialog(onDismissRequest = onDismiss) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .background(amb.card, RoundedCornerShape(Amb.radiusControl))
-                .border(1.dp, amb.border, RoundedCornerShape(Amb.radiusControl))
-                .padding(16.dp)
-                .testTag("inbox.assignCos.dialog"),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Text("Personal Inbox Chief of Staff", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = amb.foreground)
-            Text("Choose the execution runtime (Autopilot or Cloud). Only one runtime prepares proposals at a time. Autopilot connects your agent to this Inbox through agent setup.", style = MaterialTheme.typography.bodySmall, color = amb.mutedForeground)
-            for (agent in agents) {
-                val chosen = selectedNpub == agent.npub
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(Amb.radiusControl))
-                        .background(if (chosen) amb.selectedFill else amb.muted)
-                        .clickable { selectedNpub = agent.npub }
-                        .padding(10.dp)
-                        .testTag("inbox.assignCos.agent.${agent.actorId}"),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        agent.displayName,
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = if (chosen) FontWeight.Bold else FontWeight.Normal,
-                        color = if (chosen) amb.selectedForeground else amb.foreground,
-                    )
-                }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TabPill("Autopilot", runtimeKind == "autopilot", "inbox.assignCos.runtime.autopilot") { runtimeKind = "autopilot" }
-                TabPill("Cloud", runtimeKind == "cloud", "inbox.assignCos.runtime.cloud") { runtimeKind = "cloud" }
-            }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                if (currentCosNpub != null) {
-                    TextButton(onClick = { onConfirm(null, null, "") }) { Text("Unassign") }
-                }
-                TextButton(onClick = onDismiss) { Text("Cancel") }
-                if (runtimeKind == "autopilot") Button(
-                    onClick = { onConnectAutopilot(selectedNpub) },
-                    modifier = Modifier.testTag("inbox.assignCos.connectAutopilot"),
-                ) { Text("Connect via Autopilot") }
-                else Button(
-                    onClick = {
-                        val picked = agents.firstOrNull { it.npub == selectedNpub }
-                        val rt = runtimeKind
-                        if (picked != null && rt != null) onConfirm(picked.npub, picked.displayName, rt)
-                    },
-                    enabled = selectedNpub != null && runtimeKind != null,
-                    modifier = Modifier.testTag("inbox.assignCos.confirm"),
-                ) { Text("Save") }
-            }
-        }
     }
 }
 

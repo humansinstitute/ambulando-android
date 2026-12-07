@@ -143,7 +143,7 @@ class PersonalInboxUiTest {
             ),
             processedCards = listOf(processedCard),
             binding = binding,
-            cosDisplayName = "Rick",
+            cos = PersonalInboxChiefOfStaff(binding.assignedCosNpub, "Rick", "autopilot", reconcile = true, fromWorkspaceAssignment = true),
         )
         val actions = object : PersonalInboxActions {
             override fun capture(text: String, onLocalSave: (String?) -> Unit) { captured += text; onLocalSave(null) }
@@ -227,43 +227,47 @@ class PersonalInboxUiTest {
         rule.onAllNodesWithTag("inbox.capture.modal").assertCountEquals(0)
     }
 
-    @Test fun chiefOfStaffRuntimeReadsSetupRequiredUntilConnectedAndAutopilotRoutesToAgentSetup() {
-        val binding = PersonalInboxBinding(
-            "b1", "w1", "c1", "a1", "npub1hwamhwamhwamhwamhwamhwamhwamhwamhwamhwamhwamhwamhwasxw04hu",
-            "s1", "a-rick", "npub1enxvenxvenxvenxvenxvenxvenxvenxvenxvenxvenxvenxvenxqn2pktz",
-            "Rick", 1L, "autopilot", "processing-inbox.v1", 1, "active", 1L,
-        )
+    private fun cosActions(connects: MutableList<String?>, settings: MutableList<Unit> = mutableListOf()) = object : PersonalInboxActions {
+        override fun capture(text: String, onLocalSave: (String?) -> Unit) = onLocalSave(null)
+        override fun selectOption(card: PersonalInboxCard, option: PersonalInboxOption) {}
+        override fun handoffToCosChat(card: PersonalInboxCard) {}
+        override fun archiveCapture(card: PersonalInboxCard) {}
+        override fun retryCard(card: PersonalInboxCard) {}
+        override fun openDestination(channelId: String, threadId: String?) {}
+        override fun refresh() {}
+        override fun openChiefOfStaffSettings() { settings += Unit }
+        override fun connectAutopilot(preferredAgentNpub: String?) { connects += preferredAgentNpub }
+    }
+
+    private val rickNpub = "npub1enxvenxvenxvenxvenxvenxvenxvenxvenxvenxvenxvenxvenxvenxvenxqn2pktz"
+
+    @Test fun assignedChiefOfStaffNeverAsksAgainAndMissingConnectionOffersConnectNotAssign() {
         val connects = mutableListOf<String?>()
-        val assigns = mutableListOf<Triple<String?, String?, String>>()
-        val actions = object : PersonalInboxActions {
-            override fun capture(text: String, onLocalSave: (String?) -> Unit) = onLocalSave(null)
-            override fun selectOption(card: PersonalInboxCard, option: PersonalInboxOption) {}
-            override fun handoffToCosChat(card: PersonalInboxCard) {}
-            override fun archiveCapture(card: PersonalInboxCard) {}
-            override fun retryCard(card: PersonalInboxCard) {}
-            override fun openDestination(channelId: String, threadId: String?) {}
-            override fun refresh() {}
-            override fun assignChiefOfStaff(agentNpub: String?, displayName: String?, runtimeKind: String) { assigns += Triple(agentNpub, displayName, runtimeKind) }
-            override fun connectAutopilot(preferredAgentNpub: String?) { connects += preferredAgentNpub }
-        }
-        val state = androidx.compose.runtime.mutableStateOf(PersonalInboxUiState(binding = binding, cosDisplayName = "Rick",
-            availableAgents = listOf(PersonalInboxAgentOption("a-rick", binding.assignedCosNpub!!, "Rick"))))
+        val actions = cosActions(connects)
+        // Assigned in Settings, no Inbox binding yet and no runtime: a connection state, never an assignment request.
+        val cos = PersonalInboxChiefOfStaff(rickNpub, "Rick", "autopilot", reconcile = true, fromWorkspaceAssignment = true)
+        val state = androidx.compose.runtime.mutableStateOf(PersonalInboxUiState(binding = null, cos = cos))
         rule.setContent { AmbulandoTheme { PersonalInboxScreen(state.value, actions) } }
-        rule.onNodeWithTag("inbox.cosSummary").assertTextEquals("Chief of Staff: Rick · Autopilot setup required")
+        rule.onAllNodesWithTag("inbox.unassignedBanner").assertCountEquals(0)
+        rule.onAllNodesWithTag("inbox.assignCos").assertCountEquals(0)
+        rule.onAllNodesWithTag("inbox.changeCos").assertCountEquals(0)
+        rule.onNodeWithTag("inbox.cosSummary").assertTextEquals("Chief of Staff: Rick · not connected to this Inbox")
+        rule.onNodeWithTag("inbox.connectRuntime").performClick()
+        assertEquals(listOf<String?>(rickNpub), connects)
+
         rule.runOnIdle { state.value = state.value.copy(runtimeConnected = true) }
         rule.onNodeWithTag("inbox.cosSummary").assertTextEquals("Chief of Staff: Rick · Autopilot connected")
+        rule.onAllNodesWithTag("inbox.connectRuntime").assertCountEquals(0)
+    }
 
-        // Autopilot goes through agent setup for this Inbox; nothing is assigned until setup confirms.
-        rule.onNodeWithTag("inbox.changeCos").performClick()
-        rule.onNodeWithTag("inbox.assignCos.runtime.autopilot").performClick()
-        rule.onNodeWithTag("inbox.assignCos.connectAutopilot").performClick()
-        assertEquals(listOf<String?>(binding.assignedCosNpub), connects)
-        assertTrue(assigns.isEmpty())
-
-        // Cloud keeps the direct choice.
-        rule.onNodeWithTag("inbox.changeCos").performClick()
-        rule.onNodeWithTag("inbox.assignCos.runtime.cloud").performClick()
-        rule.onNodeWithTag("inbox.assignCos.confirm").performClick()
-        assertEquals(listOf(Triple<String?, String?, String>(binding.assignedCosNpub, "Rick", "cloud")), assigns)
+    @Test fun noWorkspaceAssignmentPointsToSettingsWithoutAnAgentPicker() {
+        val settings = mutableListOf<Unit>()
+        val actions = cosActions(mutableListOf(), settings)
+        rule.setContent { AmbulandoTheme { PersonalInboxScreen(PersonalInboxUiState(), actions) } }
+        rule.onNodeWithTag("inbox.unassignedBanner").assertIsDisplayed()
+        rule.onAllNodesWithTag("inbox.assignCos.dialog").assertCountEquals(0)
+        rule.onNodeWithTag("inbox.openCosSettings").performClick()
+        assertEquals(1, settings.size)
+        rule.onAllNodesWithTag("inbox.assignCos.dialog").assertCountEquals(0)
     }
 }

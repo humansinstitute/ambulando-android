@@ -61,6 +61,9 @@ import studio.otherstuff.ambulando.core.store.LocalStore
     }
 }
 
+/** Goals are hidden from Deck and Home while the product experiments without them; the Goals screens, routes and data are untouched. */
+internal const val GoalsOnDeckAndHome = false
+
 @Composable internal fun DeckHelloCard(store: LocalStore, screen: ScreenScope, navigation: WorkNavigation, intents: DeckIntents, status: SurfaceStatusLookup, visible: Boolean) {
     val query by rememberPausableQuery(DeckLaunchers(), store, visible, "hello:${screen.workspaceId}", DeckHello.matches(screen.workspaceId), {}) {
         DeckLaunchers(name = store.reader.members(screen.workspaceId).firstOrNull { it.npub == screen.signerNpub }?.label)
@@ -76,7 +79,7 @@ import studio.otherstuff.ambulando.core.store.LocalStore
                 Text(navigation.contextLabel(), fontSize = type.subheadline, color = amb.mutedForeground)
             }
         }
-        item {
+        if (GoalsOnDeckAndHome) item {
             AppLauncherCard("Goals", "Personal · your aims, checkpoints and linked work", { androidx.compose.foundation.layout.Box(Modifier.size(44.dp), contentAlignment = androidx.compose.ui.Alignment.Center) { androidx.compose.material3.Icon(Icons.Outlined.Flag, null, Modifier.size(26.dp), tint = amb.primary) } }, intents::openGoals)
         }
     }
@@ -123,7 +126,7 @@ import studio.otherstuff.ambulando.core.store.LocalStore
     val cardName = if (history) "All activity" else if (channel != null) "Channel activity" else "Activity"
     DeckCardFrame(channel?.let { "$cardName: #${navigation.label(it)}" } ?: cardName, if (history) "activity" else "inbox", actions = {
         channel?.let { PinButton(studio.otherstuff.ambulando.core.surfaces.PinRecord.ResourceType.CHANNEL, it.id, "#" + navigation.label(it), pins, onSetPinned = { on -> intents.setPinned(on, studio.otherstuff.ambulando.core.surfaces.PinRecord.ResourceType.CHANNEL, it.id) }) }
-        studio.otherstuff.ambulando.app.ui.theme.IconButton(onClick = intents::openGoals, modifier = Modifier.testTag(deckTag("goals"))) {
+        if (GoalsOnDeckAndHome) studio.otherstuff.ambulando.app.ui.theme.IconButton(onClick = intents::openGoals, modifier = Modifier.testTag(deckTag("goals"))) {
             androidx.compose.material3.Icon(Icons.Outlined.Flag, "Goals")
         }
         onNewThread?.let { open ->

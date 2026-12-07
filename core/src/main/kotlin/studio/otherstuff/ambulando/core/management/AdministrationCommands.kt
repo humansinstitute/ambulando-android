@@ -22,7 +22,7 @@ import java.time.format.DateTimeParseException
  * blind replay could create a second record.
  */
 sealed interface AdministrationCommand {
-    data class Profile(val name: String, val description: String, val avatarUrl: String, val slug: String? = null) : AdministrationCommand
+    data class Profile(val name: String, val description: String, val avatarUrl: String, val slug: String? = null, val metadata: JsonObject? = null) : AdministrationCommand
     data class AddMember(val npub: String, val kind: String) : AdministrationCommand
     data class MemberProfile(val actor: String, val name: String) : AdministrationCommand
     data class DeleteWorkspace(val confirmation: String) : AdministrationCommand
@@ -85,6 +85,7 @@ sealed interface AdministrationCommand {
                     }
                     fields += "slug" to slug
                 }
+                if (metadata != null) fields += "metadata" to metadata
                 req("PATCH", "", jsonObjectOf(*fields.toTypedArray()))
             }
             is AddMember -> req("POST", "/members", jsonObjectOf("member_npub" to npub(this.npub), "role" to "member", "kind" to kind(this.kind)))

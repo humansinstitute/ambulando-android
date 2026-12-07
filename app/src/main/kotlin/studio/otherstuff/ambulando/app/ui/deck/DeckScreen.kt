@@ -56,8 +56,8 @@ import studio.otherstuff.ambulando.app.ui.chat.readingWidth
 import studio.otherstuff.ambulando.core.store.LocalStore
 
 /**
- * Deck's cards in the web's order (sol `DECK_MOBILE_CARDS`). Pinned items is present only while the member has pins;
- * Inbox is the default.
+ * Deck's cards in the web's order (sol `DECK_MOBILE_CARDS`). Pinned items is present only while the member has pins, Canvas
+ * only while the workspace's `canvas` feature flag is on; Inbox is the default.
  */
 enum class DeckCard(val key: String, val title: String) {
     HELLO("hello", "Hello and Links"),
@@ -69,7 +69,7 @@ enum class DeckCard(val key: String, val title: String) {
     RECENT("recent", "Recent channels");
 
     companion object {
-        fun visible(hasPins: Boolean): List<DeckCard> = entries.filter { it != PINNED || hasPins }
+        fun visible(hasPins: Boolean, canvasEnabled: Boolean = false): List<DeckCard> = entries.filter { (it != PINNED || hasPins) && (it != CANVAS || canvasEnabled) }
         fun fromKey(key: String?): DeckCard? = entries.firstOrNull { it.key == key }
     }
 }
@@ -94,6 +94,8 @@ fun DeckScreen(
     status: SurfaceStatusLookup = SurfaceStatusLookup.NONE,
     active: Boolean = true,
     inboxRequests: Int = 0,
+    /** The workspace's `canvas` feature flag; the Canvas card exists only while it is on. */
+    canvasEnabled: Boolean = false,
     /** Opens the active Inbox channel's existing management page when available. */
     onChannelOptions: (() -> Unit)? = null,
     /** Draws the New thread composer over Deck (null: the host cannot start threads, so no button is shown). */
@@ -101,7 +103,7 @@ fun DeckScreen(
 ) {
     var composing by rememberSaveable { mutableStateOf(false) }
     val keyboardUp = androidx.compose.foundation.layout.WindowInsets.isImeVisible
-    val cards = DeckCard.visible(pins.visibleItems.isNotEmpty())
+    val cards = DeckCard.visible(pins.visibleItems.isNotEmpty(), canvasEnabled)
     var stored by rememberSaveable { mutableStateOf(DeckCard.INBOX.key) }
     val initial = cards.indexOf(DeckCard.fromKey(stored) ?: DeckCard.INBOX).takeIf { it >= 0 } ?: cards.indexOf(DeckCard.INBOX)
     val pager = rememberPagerState(initialPage = initial) { cards.size }
@@ -112,7 +114,7 @@ fun DeckScreen(
     LaunchedEffect(pager) {
         snapshotFlow { pager.settledPage }.collect { page -> currentCards.getOrNull(page)?.let { stored = it.key } }
     }
-    // Pins appearing or the last pin going: keep the chosen card, or show Inbox in place of a card that went away.
+    // Pins appearing, the last pin going or the Canvas flag changing: keep the chosen card, or show Inbox in place of a card that went away.
     LaunchedEffect(cards) {
         val target = cards.indexOf(DeckCard.fromKey(stored)).takeIf { it >= 0 } ?: cards.indexOf(DeckCard.INBOX)
         if (pager.currentPage != target) pager.scrollToPage(target)

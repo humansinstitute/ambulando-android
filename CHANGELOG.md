@@ -1,3 +1,9 @@
+## 0.9.119 (147)
+
+- Goals no longer appear on Deck or Home; your goals and their data are kept.
+- Canvas is off on Deck by default. A workspace admin can turn on "Show Canvas on Deck" under Manage workspace, Edit workspace; existing canvases are not changed.
+- Your Inbox Chief of Staff follows the workspace's assigned agent.
+
 ## 0.9.118 (146)
 
 - Inbox, between Home and Goals: capture a thought from the + button into your own private Inbox in the workspace. It is saved on the device first and sent when connected; the capture box closes only once the thought is stored.
