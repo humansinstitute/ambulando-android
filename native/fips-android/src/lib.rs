@@ -1,3 +1,4 @@
+mod diagnostics;
 mod dns_proxy;
 mod identity_store;
 mod tun_adapter;
@@ -115,6 +116,7 @@ fn engine_slot() -> &'static Mutex<Option<Engine>> {
 }
 
 fn prepare(identity_path: &Path, control_path: &Path, initialize: fips::nostr::UdpSocketInitializer) -> Result<Value, NativeError> {
+    diagnostics::install();
     stop().ok();
     let identity = identity_store::load_or_create(identity_path)?;
     let npub = identity.npub();
@@ -622,4 +624,13 @@ mod tests {
         // Check the original socket peer, not a numeric fd that another parallel test may reuse.
         assert!(peer.send(&[1]).is_err());
     }
+}
+
+// Returns only the allowlisted projection, never raw control replies.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_studio_otherstuff_ambulando_app_fips_bundled_FipsNative_nativeDiagnostics(
+    mut env: JNIEnv, _: JClass,
+) -> jstring {
+    let value = diagnostics::snapshot(inspect(), |command| send_control(json!({"command":command})));
+    java_string(&mut env, value.to_string())
 }

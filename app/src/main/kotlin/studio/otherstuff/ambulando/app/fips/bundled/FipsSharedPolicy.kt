@@ -180,12 +180,15 @@ internal suspend fun awaitFipsMesh(
     timeoutMillis: Long = if (peerNpub == null) 5_000L else 30_000L,
 ) {
     if (peerNpub != null) {
+        FipsDiagnostics.record(FipsDiagnostics.Stage.DISCOVERY_REQUEST)
         val scheduled = org.json.JSONObject(connect(peerNpub))
+        FipsDiagnostics.record(if (scheduled.optString("status") == "ok") FipsDiagnostics.Stage.DISCOVERY_SCHEDULED else FipsDiagnostics.Stage.DISCOVERY_REJECTED)
         if (scheduled.optString("status") != "ok") throw java.io.IOException("FIPS peer discovery could not start. Retry the selected NStack.")
     }
     val ready = kotlinx.coroutines.withTimeoutOrNull(timeoutMillis) {
         while (!FipsMeshReadiness.connected(status())) kotlinx.coroutines.delay(200)
         true
     }
+    FipsDiagnostics.record(if (ready == true) FipsDiagnostics.Stage.MESH_AUTHENTICATED else FipsDiagnostics.Stage.MESH_TIMEOUT)
     if (ready != true) throw java.io.IOException("FIPS has no authenticated mesh peers. Peer discovery timed out; check Advanced connection settings and retry. Normal internet remains available.")
 }

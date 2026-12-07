@@ -16,6 +16,7 @@ internal object FipsNative {
     external fun nativePrepare(identityPath: String, controlPath: String, service: BundledFipsService, networkHandle: Long): String
     external fun nativeStartNode(): String
     external fun nativeRunNode(tunFd: Int, publicNetworkHandle: Long): String
+    external fun nativeDiagnostics(): String
     external fun nativeInspect(): String
     external fun nativeStop(): String
     external fun nativeResolvePeer(npub: String): String

@@ -62,6 +62,16 @@ import studio.otherstuff.ambulando.app.ui.theme.PrimaryButton
             })
             Text(if (shared) "Selected: shared Nostr Browser (requires its running trusted provider)." else "Selected: bundled FIPS (Browser is not required).")
         }
+        PrimaryButton("Export FIPS diagnostics", onClick = {
+            scope.launch {
+                val report = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    studio.otherstuff.ambulando.app.fips.bundled.FipsDiagnostics.report(context, shared)
+                }
+                runCatching { studio.otherstuff.ambulando.app.fips.bundled.FipsDiagnostics.share(context, report) }
+                    .onFailure { status = "No sharing app available for FIPS diagnostics." }
+            }
+        })
+        Text("After Verify fails, export before stopping FIPS. The report contains bounded connection stages and counters, without keys, tokens, content or peer addresses.")
         if (!shared) {
             PrimaryButton("Start bundled FIPS", onClick = {
                 try {

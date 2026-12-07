@@ -23,14 +23,16 @@ class BundledFipsService : VpnService() {
     @Volatile private var stopped = false
     override fun onCreate() {
         super.onCreate()
+        FipsDiagnostics.record(FipsDiagnostics.Stage.SERVICE_CREATE)
         status = "Starting FIPS…"
         startForeground(7931, notification("Starting FIPS…"))
     }
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        FipsDiagnostics.record(FipsDiagnostics.Stage.START_REQUEST)
         if (intent?.action == "stop") fence.invalidate { FipsSharedRuntime.stop() }
         worker.execute {
             if (intent?.action == "stop") shutdown() else try { start() }
-            catch (_: Throwable) { status = "FIPS could not start. Check your internet connection and retry."; shutdown() }
+            catch (_: Throwable) { FipsDiagnostics.record(FipsDiagnostics.Stage.START_FAILED); status = "FIPS could not start. Check your internet connection and retry."; shutdown() }
         }
         return START_NOT_STICKY
     }
@@ -49,7 +51,13 @@ class BundledFipsService : VpnService() {
         val underlay = cm.activeNetwork?.takeIf(::usable)
             ?: cm.allNetworks.filter(::usable).sortedByDescending {
                 cm.getNetworkCapabilities(it)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
-            }.firstOrNull() ?: error("No internet underlay")
+            }.firstOrNull() ?: run { FipsDiagnostics.record(FipsDiagnostics.Stage.UNDERLAY_MISSING); error("No internet underlay") }
+        val capabilities = cm.getNetworkCapabilities(underlay)
+        FipsDiagnostics.record(when {
+            capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true -> FipsDiagnostics.Stage.UNDERLAY_WIFI
+            capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true -> FipsDiagnostics.Stage.UNDERLAY_CELLULAR
+            else -> FipsDiagnostics.Stage.UNDERLAY_OTHER
+        })
         val directory = File(noBackupFilesDir, "fips").apply { mkdirs() }
         val meta = JSONObject(FipsNative.nativePrepare(File(directory, "fips.machine.key").path, File(directory, "control.sock").path, this, underlay.networkHandle))
         check(fence.active())
@@ -60,10 +68,13 @@ class BundledFipsService : VpnService() {
         check(sockets.length() > 0)
         for (i in 0 until sockets.length()) {
             val socketFd = sockets.getJSONObject(i).getInt("fd")
-            check(protect(socketFd))
+            val protected = protect(socketFd)
+            FipsDiagnostics.record(if (protected) FipsDiagnostics.Stage.LISTENER_PROTECT_OK else FipsDiagnostics.Stage.LISTENER_PROTECT_FAILED)
+            check(protected)
             // Bind the actual kernel socket to the selected physical network;
             // duplicating the descriptor does not transfer native ownership.
             ParcelFileDescriptor.fromFd(socketFd).use { underlay.bindSocket(it.fileDescriptor) }
+            FipsDiagnostics.record(FipsDiagnostics.Stage.LISTENER_BIND_OK)
         }
         val descriptor = Builder().setSession("Ambulando FIPS").addAllowedApplication(packageName)
             .addAddress(ipv6, 128).addRoute("fd00::", 8)
@@ -72,11 +83,13 @@ class BundledFipsService : VpnService() {
             .allowFamily(android.system.OsConstants.AF_INET)
             .setUnderlyingNetworks(arrayOf(underlay)).setMtu(1280).setBlocking(true).establish()
             ?: error("VPN permission unavailable")
+        FipsDiagnostics.record(FipsDiagnostics.Stage.TUN_ESTABLISHED)
         tun = descriptor
         check(fence.active())
         val fd = ParcelFileDescriptor.dup(descriptor.fileDescriptor).detachFd()
         check(JSONObject(FipsNative.nativeRunNode(fd, underlay.networkHandle)).optString("state") == "running")
         check(fence.publish {
+            FipsDiagnostics.record(FipsDiagnostics.Stage.NODE_RUNNING)
             FipsSharedRuntime.start(this, ipv6, underlay)
             status = "FIPS transport started. NStack access still requires endpoint approval and service verification."
             getSystemService(NotificationManager::class.java).notify(7931, notification("FIPS active for Ambulando"))
@@ -85,18 +98,30 @@ class BundledFipsService : VpnService() {
     /** Called synchronously before each native STUN/punch socket sends a packet. */
     @androidx.annotation.Keep
     fun prepareTransportSocket(fd: Int, networkHandle: Long): Boolean = runCatching {
+        FipsDiagnostics.record(FipsDiagnostics.Stage.TRAVERSAL_SOCKET_REQUEST)
         check(!stopped && fence.active() && networkHandle != 0L)
-        check(protect(fd))
-        ParcelFileDescriptor.fromFd(fd).use {
-            android.net.Network.fromNetworkHandle(networkHandle).bindSocket(it.fileDescriptor)
+        val protected = protect(fd)
+        FipsDiagnostics.record(if (protected) FipsDiagnostics.Stage.TRAVERSAL_PROTECT_OK else FipsDiagnostics.Stage.TRAVERSAL_PROTECT_FAILED)
+        check(protected)
+        try {
+            ParcelFileDescriptor.fromFd(fd).use {
+                android.net.Network.fromNetworkHandle(networkHandle).bindSocket(it.fileDescriptor)
+            }
+            FipsDiagnostics.record(FipsDiagnostics.Stage.TRAVERSAL_BIND_OK)
+        } catch (error: Exception) {
+            FipsDiagnostics.record(FipsDiagnostics.Stage.TRAVERSAL_BIND_FAILED)
+            throw error
         }
-        !stopped && fence.active()
-    }.getOrDefault(false)
+        (!stopped && fence.active()).also {
+            FipsDiagnostics.record(if (it) FipsDiagnostics.Stage.TRAVERSAL_SOCKET_OK else FipsDiagnostics.Stage.TRAVERSAL_SOCKET_REFUSED)
+        }
+    }.getOrElse { FipsDiagnostics.record(FipsDiagnostics.Stage.TRAVERSAL_SOCKET_REFUSED); false }
 
     private fun shutdown() {
         fence.invalidate { FipsSharedRuntime.stop() }
         if (stopped) return
         stopped = true
+        FipsDiagnostics.record(FipsDiagnostics.Stage.STOPPED)
         if (!status.contains("revoked") && !status.contains("could not start")) status = "Bundled FIPS is stopped."
         runCatching { FipsNative.nativeStop() }
         runCatching { tun?.close() }; tun = null
@@ -104,6 +129,7 @@ class BundledFipsService : VpnService() {
         stopSelf()
     }
     override fun onRevoke() {
+        FipsDiagnostics.record(FipsDiagnostics.Stage.VPN_REVOKED)
         fence.invalidate { FipsSharedRuntime.stop() }
         status = "FIPS VPN permission was revoked. Start again to reconnect."
         worker.execute { shutdown() }

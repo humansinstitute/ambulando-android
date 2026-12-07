@@ -136,3 +136,21 @@ and NAT traversal sockets. The VPN service protects and binds each socket to
 the selected physical Android network before its first packet; failure rejects
 the socket. The startup UDP listener still uses the existing protected-fd
 handoff. Ordinary DNS and IPv4 traffic retain Android's normal routing.
+
+### Pre-workspace connection diagnostics
+
+Connection review → Advanced connection settings → **Export FIPS diagnostics** is available before a workspace
+is connected. After a failed Verify, export before stopping bundled FIPS. The share sheet carries a bounded,
+process-local JSON report: installed version/certificate and Android API, selected transport, lifecycle and
+physical-network categories, protected/bound socket counts, discovery admission and timeout stages, pinned
+native relay/STUN/signalling/punch observations, authenticated-peer count, handshake state/resends and UDP
+packet/error counters. No export automatically transmits anything.
+
+The report projects a fixed vocabulary from the pinned runtime and numeric control fields; raw logs, keys,
+tokens, payloads, network addresses, peer identities and workspace identifiers are excluded. Each stage history
+is capped at 96 entries and control lists at 16 entries. Unknown errors/states are categorical and redacted.
+Counters span engine restarts within the process; a new app process resets them. Missing stages mean unobserved,
+not success; a relay notification is not proof of successful subscription or delivery, and a STUN observation
+is not by itself proof of a usable public candidate. Export does not start or retry peer discovery. Shared Nostr
+Browser failures remain separate: the report labels that selection but observes only Ambulando's bundled runtime.
+Actual phone connectivity still requires a fresh guarded NStack verification on that phone.
