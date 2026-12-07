@@ -141,7 +141,12 @@ public final class FipsReleaseRunner extends Instrumentation {
         String expectedService = arguments.getString("liveServiceNpub");
         require(expectedService != null, "Explicit expected service required");
         internet("before");
+        // The separate-UID probe returns to Home; restore the foreground
+        // connection screen before exercising its native consent flow.
+        target.startActivity(target.getPackageManager().getLaunchIntentForPackage(target.getPackageName()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        Thread.sleep(300);
         startVpn();
+        record("native=" + FipsNative.INSTANCE.nativeInspect());
         Bundle lease = call("request", null, peer, endpoint);
         String requestId = lease.getString("requestId");
         if ("consent_required".equals(lease.getString("status"))) {
@@ -157,9 +162,16 @@ public final class FipsReleaseRunner extends Instrumentation {
         require("ready".equals(lease.getString("status")), "Exact endpoint consent missing");
         long started = System.currentTimeMillis();
         require("ok".equals(new org.json.JSONObject(FipsNative.INSTANCE.nativeConnectPeer(peer)).optString("status")), "Discovery refused");
-        long deadline = System.currentTimeMillis() + 30000;
+        long budget = Math.min(60000, Math.max(30000, Long.parseLong(arguments.getString("liveObservationMs", "30000"))));
+        long deadline = System.currentTimeMillis() + budget;
+        long snapshotAt = System.currentTimeMillis();
         boolean connected = false;
         while (!connected && System.currentTimeMillis() < deadline) {
+            if (System.currentTimeMillis() >= snapshotAt) {
+                record("peerState=" + FipsNative.INSTANCE.nativePeerStatus());
+                record("transportState=" + localControl("show_transports"));
+                snapshotAt = System.currentTimeMillis() + 5000;
+            }
             org.json.JSONArray peers = new org.json.JSONObject(FipsNative.INSTANCE.nativePeerStatus()).getJSONObject("data").getJSONArray("peers");
             for (int i=0; i<peers.length(); i++) if ("connected".equals(peers.getJSONObject(i).optString("connectivity"))) connected=true;
             if (!connected) Thread.sleep(200);
@@ -185,21 +197,33 @@ public final class FipsReleaseRunner extends Instrumentation {
         target.stopService(new Intent(target, BundledFipsService.class)); Thread.sleep(500);
         internet("stopped");
     }
+    private String localControl(String command) throws Exception {
+        try (android.net.LocalSocket socket = new android.net.LocalSocket()) {
+            socket.connect(new android.net.LocalSocketAddress(new java.io.File(target.getNoBackupFilesDir(), "fips/control.sock").getPath(), android.net.LocalSocketAddress.Namespace.FILESYSTEM));
+            socket.setSoTimeout(5000);
+            socket.getOutputStream().write(("{\"command\":\""+command+"\"}\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            return new java.io.BufferedReader(new java.io.InputStreamReader(socket.getInputStream(), java.nio.charset.StandardCharsets.UTF_8)).readLine();
+        }
+    }
     private String meshGet(String ipv6, String endpoint, String path) throws Exception {
         java.net.URL origin = new java.net.URL(endpoint);
-        java.net.HttpURLConnection connection = (java.net.HttpURLConnection) new java.net.URL("http://["+ipv6+"]:"+origin.getPort()+path).openConnection();
-        connection.setRequestProperty("Host", origin.getAuthority());
-        connection.setInstanceFollowRedirects(false);
-        connection.setConnectTimeout(8000); connection.setReadTimeout(8000);
-        try {
-            require(connection.getResponseCode() == 200, "Live mesh HTTP status");
-            try (java.io.InputStream input = connection.getInputStream()) {
-                java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
-                byte[] buffer = new byte[2048]; int count;
-                while ((count=input.read(buffer)) != -1) { bytes.write(buffer,0,count); require(bytes.size() < 65536, "Oversized proof"); }
-                return bytes.toString("UTF-8");
-            }
-        } finally { connection.disconnect(); }
+        // The exact native-derived peer address routes through the app VPN.
+        // Keep the canonical .fips Host; no public DNS, proxy or redirect path.
+        try (java.net.Socket socket = new java.net.Socket()) {
+            socket.connect(new java.net.InetSocketAddress(java.net.InetAddress.getByName(ipv6), origin.getPort()), 8000);
+            socket.setSoTimeout(8000);
+            String request = "GET " + path + " HTTP/1.1\r\nHost: " + origin.getAuthority() + "\r\nAccept: application/json\r\nConnection: close\r\n\r\n";
+            socket.getOutputStream().write(request.getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+            java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+            byte[] buffer = new byte[2048]; int count;
+            while ((count=socket.getInputStream().read(buffer)) != -1) { bytes.write(buffer,0,count); require(bytes.size() < 65536, "Oversized proof"); }
+            String reply = bytes.toString("UTF-8");
+            int split = reply.indexOf("\r\n\r\n");
+            require(split > 0 && reply.startsWith("HTTP/1.1 200 "), "Live mesh HTTP status");
+            String headers = reply.substring(0,split).toLowerCase(java.util.Locale.ROOT);
+            require(!headers.contains("transfer-encoding:"), "Unexpected streaming proof response");
+            return reply.substring(split+4);
+        }
     }
     private Bundle call(String method, String id, String identity, String endpoint) {
         Bundle values = new Bundle(); values.putInt("version", 1); values.putString("identityNpub", identity);
