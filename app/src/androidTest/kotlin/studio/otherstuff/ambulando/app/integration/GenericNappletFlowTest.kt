@@ -16,6 +16,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import studio.otherstuff.ambulando.app.*
 import studio.otherstuff.ambulando.app.ui.shell.AppSection
+import studio.otherstuff.ambulando.core.store.pin
 import studio.otherstuff.ambulando.core.sample.SampleIds
 import studio.otherstuff.ambulando.core.surfaces.*
 import studio.otherstuff.ambulando.core.transport.*
@@ -65,7 +66,8 @@ class GenericNappletFlowTest {
             val a=newBundle(); val b=newBundle()
             fun open(bundle: Bundle) {
                 compose.runOnIdle { model.section=AppSection.TOOLBOX }
-                compose.onNodeWithTag("apps.addNapplet").performClick()
+                if (compose.onAllNodesWithText("Manage apps").fetchSemanticsNodes().isNotEmpty()) compose.onNodeWithTag("apps.manage").performScrollTo().performClick()
+                compose.onNodeWithTag("apps.addNapplet").performScrollTo().performClick()
                 compose.onNodeWithTag("apps.nappletLink").performTextReplacement(bundle.file.id)
                 i.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
                 compose.onNodeWithText("Add and open").assertIsDisplayed().performClick()
@@ -73,7 +75,7 @@ class GenericNappletFlowTest {
             }
             fun reopen(bundle: Bundle) {
                 compose.runOnIdle { model.section=AppSection.TOOLBOX }
-                val row=hasTestTag("apps.generic") and hasText("🌱 "+bundle.id)
+                val row=hasTestTag("apps.generic") and hasText(bundle.id)
                 compose.waitUntil(15000) { compose.onAllNodes(row).fetchSemanticsNodes().isNotEmpty() }
                 compose.onNode(row).performClick()
             }
@@ -122,6 +124,11 @@ class GenericNappletFlowTest {
             val priorNonce=page(web!!,"nappletSession"); scenario.moveToState(androidx.lifecycle.Lifecycle.State.CREATED); scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED); loaded("{\"answered\":false,\"zero\":0}"); assertEquals(priorNonce,page(web!!,"nappletSession"))
             evidenceFile.writeText(JsonObject(proof+("backgroundResume" to JsonPrimitive("passed"))).toString())
             i.uiAutomation.takeScreenshot().let { bitmap -> context.getExternalFilesDir(null)!!.resolve("generic-loaded.png").outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it) } }
+            compose.onNodeWithTag("generic.close").performClick()
+            compose.onNode(hasTestTag("apps.uninstall") and hasAnyAncestor(hasTestTag("apps.generic") and hasText(b.id))).performScrollTo().performClick()
+            compose.waitUntil(20_000) { runBlocking { model.store.reader.pin(c.id,w.id,PinRecord.ResourceType.FILE,b.file.id)?.pinned == false } }
+            assertEquals(b.file.id,runBlocking { api.artefactFile(w.id,w.appNpub,b.file.id) }.id)
+
             }
         }
     }

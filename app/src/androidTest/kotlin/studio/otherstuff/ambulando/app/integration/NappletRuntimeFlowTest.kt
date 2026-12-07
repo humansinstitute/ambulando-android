@@ -63,7 +63,8 @@ class NappletRuntimeFlowTest {
                 val a=cartridge();val b=cartridge()
                 fun install(app: Cartridge) {
                     compose.runOnIdle {model.section=AppSection.TOOLBOX}
-                    compose.onNodeWithTag("runtime.add").performClick();compose.onNodeWithTag("runtime.file").performTextReplacement(app.file.id)
+                    if (compose.onAllNodesWithText("Manage apps").fetchSemanticsNodes().isNotEmpty()) compose.onNodeWithTag("apps.manage").performScrollTo().performClick()
+                    compose.onNodeWithTag("runtime.add").performScrollTo().performClick();compose.onNodeWithTag("runtime.file").performTextReplacement(app.file.id)
                     instrumentation.runOnMainSync {
                         android.view.inspector.WindowInspector.getGlobalWindowViews().forEach { view ->
                             androidx.core.view.ViewCompat.getWindowInsetsController(view)?.hide(androidx.core.view.WindowInsetsCompat.Type.ime())

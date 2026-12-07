@@ -378,3 +378,7 @@ Android accepts signed instance-v1 public connection metadata by live camera, im
 ## Solo Note to Self Deck navigation
 
 Android Solo → Note to self opens the existing singleton-viewer channel in Deck using participant identity and cached metadata first. Missing metadata uses read-only scoped discovery; no replacement is created. Cached offline, uncached discovery, absent and ambiguous targets have actual-sidebar regression coverage. Mac source delivery is tracked separately. Web and iPhone retain their prior behavior pending nightly parity; Android source/tests do not establish live member or released behavior.
+
+## Unified Apps destination
+
+Android source combines the existing personal web/agent launchers and native Napplets in adaptive cards under Apps after Routines, before Solo. Deck welcome launcher stacks are removed without deleting records. Setup remains under Manage apps; existing native/browser policy and saved toolbox routes are preserved. See [Apps](apps-hub.md). Device, release and other-platform status are recorded on the feature task; source alone is not delivery proof.

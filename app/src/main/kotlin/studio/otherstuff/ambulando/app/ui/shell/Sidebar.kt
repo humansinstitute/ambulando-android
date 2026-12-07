@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.Topic
+import androidx.compose.material.icons.outlined.Widgets
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.outlined.Notifications
@@ -171,11 +172,11 @@ fun SidebarContent(state: SidebarState, actions: SidebarActions, modifier: Modif
                 SidebarHeading("Solo")
                 SoloRow(state.chiefOfStaffLabel ?: "Chief of Staff", "sidebar.chiefOfStaff.dm",
                     state.chiefOfStaffLabel?.let { "Open $it’s Deck" } ?: "Chief of Staff is not assigned",
-                    Icons.Outlined.People, state.chiefOfStaffLabel != null, actions::openChiefOfStaffDm)
+                    Icons.Outlined.People, state.chiefOfStaffLabel != null, actions::openChiefOfStaffDm, compact)
                 SoloRow("Note to self", "sidebar.noteToSelf", "Open your private Note to self", Icons.Outlined.EditNote,
-                    state.selectedWorkspaceId != null, actions::openNoteToSelf)
+                    state.selectedWorkspaceId != null, actions::openNoteToSelf, compact)
                 SoloRow("Topics", "sidebar.chiefOfStaff.topics", "Open Chief of Staff topics", Icons.Outlined.Topic,
-                    state.selectedWorkspaceId != null, actions::openChiefOfStaffTopics)
+                    state.selectedWorkspaceId != null, actions::openChiefOfStaffTopics, compact)
                 HorizontalDivider(color = amb.border)
             }
             key(state.boundaryId) {
@@ -254,15 +255,15 @@ fun SidebarContent(state: SidebarState, actions: SidebarActions, modifier: Modif
                     }
                 }
             }
-            WorkspaceFooter(state, actions)
+            WorkspaceFooter(state, actions, compact)
         }
     }
 }
 
 @Composable
-private fun SoloRow(label: String, tag: String, description: String, icon: androidx.compose.ui.graphics.vector.ImageVector, enabled: Boolean, action: () -> Unit) {
+private fun SoloRow(label: String, tag: String, description: String, icon: androidx.compose.ui.graphics.vector.ImageVector, enabled: Boolean, action: () -> Unit, compact: Boolean = false) {
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(enabled = enabled, onClick = action)
-        .semantics { contentDescription = description }.testTag(tag).padding(horizontal = 10.dp, vertical = 8.dp),
+        .semantics { contentDescription = description }.testTag(tag).padding(horizontal = 10.dp, vertical = if (compact) 0.dp else 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Icon(icon, null, Modifier.size(20.dp), tint = Amb.colors.mutedForeground)
         Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium,
@@ -312,7 +313,7 @@ private fun ChannelRow(
 
 /** The workspace chooser entry at the bottom of the sidebar (sol `.sidebar-workspace-footer`). */
 @Composable
-private fun WorkspaceFooter(state: SidebarState, actions: SidebarActions) {
+private fun WorkspaceFooter(state: SidebarState, actions: SidebarActions, compact: Boolean = false) {
     val amb = Amb.colors
     Column {
         HorizontalDivider(thickness = 0.5.dp, color = amb.border)
@@ -325,7 +326,7 @@ private fun WorkspaceFooter(state: SidebarState, actions: SidebarActions) {
             ) {
                 WorkspaceAvatar(state.workspaceLabel, 32.dp)
                 Column(Modifier.weight(1f)) {
-                    Text(if (state.stacked.size > 1) "Workspace · ${state.stacked.size} enabled" else "Workspace", style = MaterialTheme.typography.labelSmall, color = amb.secondaryForeground)
+                    if (!compact) Text(if (state.stacked.size > 1) "Workspace · ${state.stacked.size} enabled" else "Workspace", style = MaterialTheme.typography.labelSmall, color = amb.secondaryForeground)
                     Text(state.workspaceLabel, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = amb.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 Icon(Icons.Outlined.UnfoldMore, null, tint = amb.secondaryForeground, modifier = Modifier.size(18.dp))
@@ -379,7 +380,7 @@ private fun StatusMessage(fg: Color, bg: Color, text: String, tag: String, retry
 }
 
 @Composable private fun WorkspaceDestinations(state: SidebarState, id: String?, label: String, active: Boolean, actions: SidebarActions, compact: Boolean = false) {
-    val names = listOf("home", "goals", "reminders", "loops")
+    val names = listOf("home", "goals", "reminders", "loops", "apps")
     Column {
         for (chunk in names.chunked(if (compact) 2 else 1)) Row {
             for (name in chunk) {
@@ -389,9 +390,9 @@ private fun StatusMessage(fg: Color, bg: Color, text: String, tag: String, retry
                     .background(if (chosen) Amb.colors.selectedFill else Color.Transparent, RoundedCornerShape(Amb.radiusControl))
                     .clickable { actions.destination(id, name) }
                     .semantics { contentDescription = "$title in $label"; selected = chosen }
-                    .testTag("sidebar.$name").padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
+                    .testTag("sidebar.$name").padding(horizontal = if (compact) 4.dp else 10.dp, vertical = if (compact) 0.dp else 8.dp), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(when (name) { "home" -> Icons.Outlined.Home; "goals" -> Icons.Outlined.Flag; "reminders" -> Icons.Outlined.Notifications; else -> Icons.Outlined.Refresh }, null, Modifier.size(20.dp))
+                    if (!compact) Icon(when (name) { "home" -> Icons.Outlined.Home; "goals" -> Icons.Outlined.Flag; "reminders" -> Icons.Outlined.Notifications; "apps" -> Icons.Outlined.Widgets; else -> Icons.Outlined.Refresh }, null, Modifier.size(20.dp))
                     Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = if (chosen) FontWeight.Bold else FontWeight.SemiBold,
                         style = MaterialTheme.typography.bodyMedium)
                 }

@@ -1,8 +1,8 @@
 # Sidebar navigation
 
-The sidebar belongs to the selected account, Tower and workspace. Home, Goals, Reminders and Routines stay fixed
+The sidebar belongs to the selected account, Tower and workspace. Home, Goals, Reminders, Routines and Apps stay fixed
 above Solo. Routines retains the existing `loops` route and remains a preview; this label change schedules no work.
-On short screens or at large text sizes, the four shortcuts use two columns. Their full labels remain available to
+Apps follows Routines and precedes Solo. On short screens or at large text sizes, the five shortcuts use a compact two-column layout with text-first shortcuts and reduced Solo padding. Their full labels remain available to
 accessibility services. Navigation rows have at least 48 dp touch targets.
 
 Solo has three independent rows:

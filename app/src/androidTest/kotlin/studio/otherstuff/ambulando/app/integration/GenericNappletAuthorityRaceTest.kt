@@ -63,7 +63,8 @@ class GenericNappletAuthorityRaceTest {
                 val code=create("Authority race.html",html,"text/html",meta)
                 runBlocking { model.store.writer.upsertFiles(w.id,listOf(code)) }
                 compose.runOnIdle { model.section=AppSection.TOOLBOX }
-                compose.onNodeWithTag("apps.addNapplet").performClick()
+                if (compose.onAllNodesWithText("Manage apps").fetchSemanticsNodes().isNotEmpty()) compose.onNodeWithTag("apps.manage").performScrollTo().performClick()
+                compose.onNodeWithTag("apps.addNapplet").performScrollTo().performClick()
                 compose.onNodeWithText("Authority race.html").performClick()
                 compose.onNodeWithText("Add and open").assertIsDisplayed().performClick()
                 compose.waitUntil(20000) { compose.onAllNodes(hasTestTag("generic.trust")).fetchSemanticsNodes().isNotEmpty() }

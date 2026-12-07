@@ -1,3 +1,9 @@
+## 0.9.114 (142)
+
+- Open Apps after Routines in the workspace sidebar for adaptive cards combining web apps, personal agent links and native Napplets.
+- Use Manage apps for existing Napplet setup and removal. Remove the Deck welcome launcher stacks while keeping app records and Solo agents.
+- Include the IPv4 STUN target selection and redacted failure categories from 0.9.113.
+
 ## 0.9.113 (141)
 
 - Use an IPv4 STUN server address for the IPv4 traversal socket. On IPv6-only or DNS64 mobile networks the first resolved address could be IPv6, which failed every STUN server instantly and left the peer without a public candidate. Source-analysis fix; not yet confirmed on a physical phone.

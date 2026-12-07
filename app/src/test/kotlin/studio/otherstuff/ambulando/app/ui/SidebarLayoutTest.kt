@@ -31,6 +31,7 @@ class SidebarLayoutTest {
         chiefOfStaffLabel = "Rick", boundaryId = "account:workspace1", conversationActivity = mapOf("dm0" to 1_000L), now = { 2_000L }))
     private val actions = object : SidebarActions {
         override fun chooseHome() {}
+        override fun destination(workspaceId: String?, name: String) { events += "destination:$workspaceId:$name" }
         override fun chooseScope(scopeId: String) { events += "scope:$scopeId" }
         override fun chooseChannel(scopeId: String, channelId: String) { events += "channel:$channelId" }
         override fun toggleCollapsed(scopeId: String) {
@@ -63,11 +64,21 @@ class SidebarLayoutTest {
         compose.onNodeWithTag("sidebar.dmDirectory").performClick()
         scrollTo("sidebar.dm.Person 29")
         assertEquals(before, compose.onNodeWithTag("sidebar.fixed").fetchSemanticsNode().boundsInRoot)
-        for (tag in listOf("home", "goals", "reminders", "loops", "chiefOfStaff.dm", "noteToSelf", "chiefOfStaff.topics")) compose.onNodeWithTag("sidebar.$tag").assertIsDisplayed()
+        for (tag in listOf("home", "goals", "reminders", "loops", "apps", "chiefOfStaff.dm", "noteToSelf", "chiefOfStaff.topics")) compose.onNodeWithTag("sidebar.$tag").assertIsDisplayed()
         compose.onNodeWithTag("sidebar.chiefOfStaff.dm").performClick()
         compose.onNodeWithTag("sidebar.noteToSelf").performClick()
         compose.onNodeWithTag("sidebar.chiefOfStaff.topics").performClick()
         assertEquals(listOf("chief", "self", "topics"), events)
+    }
+    @Test fun appsFollowsRoutinesAndPrecedesSoloWithoutChangingAgentActions() {
+        show()
+        val loops = compose.onNodeWithTag("sidebar.loops").fetchSemanticsNode().boundsInRoot
+        val apps = compose.onNodeWithTag("sidebar.apps").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val solo = compose.onNodeWithTag("sidebar.chiefOfStaff.dm").fetchSemanticsNode().boundsInRoot
+        assertTrue(apps.top >= loops.bottom)
+        assertTrue(solo.top >= apps.bottom)
+        compose.onNodeWithContentDescription("Apps in Studio").performClick()
+        assertEquals(listOf("destination:account:workspace1:apps"), events)
     }
     @Test fun accordionCanCloseAndNeverClosesDmDirectoryAndBoundaryResetsIt() {
         show()
@@ -89,7 +100,7 @@ class SidebarLayoutTest {
     }
     @Test fun shortNarrowLargeTextRetainsFixedControlsAndScrollableDirectoryWith48dpTargets() {
         show(height = 480, fontScale = 2f)
-        for (tag in listOf("home", "goals", "reminders", "loops", "chiefOfStaff.dm", "noteToSelf", "chiefOfStaff.topics")) {
+        for (tag in listOf("home", "goals", "reminders", "loops", "apps", "chiefOfStaff.dm", "noteToSelf", "chiefOfStaff.topics")) {
             val node = compose.onNodeWithTag("sidebar.$tag").assertIsDisplayed().fetchSemanticsNode()
             assertTrue(node.boundsInRoot.height / compose.density.density >= 48f)
         }

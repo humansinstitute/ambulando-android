@@ -3,6 +3,7 @@ package studio.otherstuff.ambulando.app.ui.deck
 import studio.otherstuff.ambulando.core.sync.attentionPreference
 import studio.otherstuff.ambulando.core.store.StoreTable
 import studio.otherstuff.ambulando.core.store.liveQuery
+import studio.otherstuff.ambulando.core.store.members
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.size
@@ -61,14 +62,14 @@ import studio.otherstuff.ambulando.core.store.LocalStore
 }
 
 @Composable internal fun DeckHelloCard(store: LocalStore, screen: ScreenScope, navigation: WorkNavigation, intents: DeckIntents, status: SurfaceStatusLookup, visible: Boolean) {
-    val query by rememberPausableQuery(DeckLaunchers(), store, visible, "hello:${screen.workspaceId}", DeckHello.matches(screen.workspaceId), { intents.refreshLaunchers() }) {
-        DeckHello.load(store, screen.connectionId, screen.workspaceId, screen.signerNpub)
+    val query by rememberPausableQuery(DeckLaunchers(), store, visible, "hello:${screen.workspaceId}", DeckHello.matches(screen.workspaceId), {}) {
+        DeckLaunchers(name = store.reader.members(screen.workspaceId).firstOrNull { it.npub == screen.signerNpub }?.label)
     }
     val amb = studio.otherstuff.ambulando.app.ui.theme.Amb.colors
     val type = studio.otherstuff.ambulando.app.ui.theme.AmbType
     val hour = remember { java.time.LocalTime.now().hour }
     val greeting = (if (hour < 12) "Good morning" else if (hour < 18) "Good afternoon" else "Good evening") + (query.value.name?.let { ", $it" } ?: "")
-    DeckCardFrame("Hello and Links", "hello") {
+    DeckCardFrame("Welcome", "hello") {
         item {
             Column(Modifier.padding(horizontal = 4.dp).padding(bottom = 6.dp), verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(4.dp)) {
                 Text(greeting, fontSize = 20.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold, color = amb.foreground)
@@ -78,16 +79,6 @@ import studio.otherstuff.ambulando.core.store.LocalStore
         item {
             AppLauncherCard("Goals", "Personal · your aims, checkpoints and linked work", { androidx.compose.foundation.layout.Box(Modifier.size(44.dp), contentAlignment = androidx.compose.ui.Alignment.Center) { androidx.compose.material3.Icon(Icons.Outlined.Flag, null, Modifier.size(26.dp), tint = amb.primary) } }, intents::openGoals)
         }
-        item { Text("Apps", Modifier.padding(horizontal = 4.dp), fontSize = type.footnote, fontWeight = androidx.compose.ui.text.font.FontWeight.ExtraBold, color = amb.mutedForeground) }
-        query.error?.let { item { DeckNote(it) } }
-        items(query.value.apps, key = { it.id }) { app ->
-            AppLauncherCard(app.title, app.description ?: "WApp", { LauncherLogo(app.logoCandidates, app.title, 44.dp) }) { app.safeLaunchURL?.let { intents.launchApp(it.toString()) } }
-        }
-        items(query.value.agents, key = { "agent:${it.npub}" }) { agent ->
-            val name = query.value.people?.name(agent.npub) ?: agent.npub.take(18)
-            AppLauncherCard(name, "Personal agent", { LauncherLogo(emptyList(), name, 44.dp) }) { agent.safeURL?.let { intents.launchApp(it.toString()) } }
-        }
-        item { TextButton(onClick = intents::showToolbox) { Text("Manage apps") } }
     }
 }
 

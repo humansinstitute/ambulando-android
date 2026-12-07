@@ -1,5 +1,6 @@
 package studio.otherstuff.ambulando.app
 
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 
@@ -27,6 +28,7 @@ import studio.otherstuff.ambulando.app.ui.nav.WorkRoute
 import studio.otherstuff.ambulando.app.ui.theme.Amb
 import studio.otherstuff.ambulando.app.ui.theme.AmbType
 import studio.otherstuff.ambulando.app.ui.work.*
+import studio.otherstuff.ambulando.core.deck.refreshPersonalAgentLaunchers
 import studio.otherstuff.ambulando.core.sync.refreshFiles
 import studio.otherstuff.ambulando.core.store.*
 import studio.otherstuff.ambulando.core.surfaces.*
@@ -154,63 +156,54 @@ import studio.otherstuff.ambulando.core.transport.obj
     }
 }
 
-/** Toolbox: one grouped section of WApps (icon, title, description, origin), with the explanation as its footer (iOS `ToolboxView`). */
+/** One workspace-scoped launcher surface; all navigation uses the existing browser or native host. */
 @Composable internal fun ConnectedToolbox(model: AppModel) {
     val w = model.workspace ?: return; val c = model.connection ?: return
     val services = LocalAppServices.current
-    val rows by remember(w.id) { model.store.liveQuery({ it.workspaceId == w.id }) { model.store.reader.personalWapps(c.id, w.id) } }.collectAsState(null)
-    LaunchedEffect(w.id) { model.sync.refreshToolbox(c, w) }
-    val footer = "WApps are web apps their publishers own. They open as tabs in the Ambulando browser, where a WApp must ask before it can see your Nostr key and you approve each signature. " +
-        "Adding, editing and placing WApps is done in the web app."
+    val rows = rememberShownQuery(model.store, emptyList<PersonalWappRecord>(), c.id, w.id,
+        matches = { it.table == StoreTable.ACCESS || it.table == StoreTable.APP_STATE || (it.workspaceId == w.id && it.table == StoreTable.TOOLBOX) }) {
+        model.store.reader.personalWapps(c.id, w.id).distinctBy { it.id }
+    }
+    val active = studio.otherstuff.ambulando.app.ui.shell.LocalEditorActive.current
+    AppDiscoveryEffect(active && services.unlocked && !w.accessRemoved, c.id, w.id) { model.sync.refreshToolbox(c, w) }
+    val agents = rememberShownQuery(model.store, emptyList<studio.otherstuff.ambulando.core.deck.PersonalAgentLauncher>(), c.id, w.id,
+        matches = { it.table == StoreTable.ACCESS || it.table == StoreTable.APP_STATE }) {
+        studio.otherstuff.ambulando.core.deck.PersonalAgentLauncher.decodeList(model.store.reader.state(studio.otherstuff.ambulando.core.deck.PersonalAgentLauncher.stateKey(c.id, w.id)))
+    }
+    val people = rememberShownQuery(model.store, studio.otherstuff.ambulando.core.profiles.PeopleDirectory(), c.id, w.id, matches = ScreenInvalidation.people(w.id)) { model.store.reader.people(c.id, w.id) }
+    AppDiscoveryEffect(active && services.unlocked && !w.accessRemoved, c.id, w.id, "agent-launchers") { model.sync.refreshPersonalAgentLaunchers(c, w) }
+    var managing by remember(c.id, w.id) { mutableStateOf(false) }
+    val enabled = services.unlocked && !w.accessRemoved
     GroupedSurface(Modifier.fillMaxSize()) {
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = 12.dp, bottom = 24.dp)) {
-            item(key = "goals") {
-                GroupedRow(true, true, onClick = { services.open(WorkRoute.Goals(w.id)) }, enabled = services.unlocked && !w.accessRemoved, tag = "apps.goals") {
-                    Icon(Icons.Outlined.Flag, null, Modifier.size(22.dp), tint = Amb.colors.mutedForeground)
-                    Column {
-                        Text("Goals", fontSize = AmbType.subheadline, fontWeight = FontWeight.SemiBold, color = Amb.colors.foreground)
-                        Text("Personal · Your aims, checkpoints and linked work", fontSize = AmbType.caption, color = Amb.colors.mutedForeground)
-                    }
-                }
-                Spacer(Modifier.height(12.dp))
-            }
-            item(key = "napplet:generic") { GenericApps(model) }
-            item(key = "napplet:workspace-report") {
-                GroupedRow(true, true, onClick = { services.open(WorkRoute.WorkspaceReport(w.id)) }, enabled = services.unlocked && !w.accessRemoved, tag = "apps.workspaceReport") {
-                    Icon(Icons.Outlined.Widgets, null, Modifier.size(22.dp), tint = Amb.colors.mutedForeground)
-                    Column {
-                        Text("Workspace Report", fontSize = AmbType.subheadline, fontWeight = FontWeight.SemiBold, color = Amb.colors.foreground)
-                        Text("Napplet · Your accessible workspace activity", fontSize = AmbType.caption, color = Amb.colors.mutedForeground)
-                    }
-                }
-                Spacer(Modifier.height(12.dp))
-            }
-            item(key = "napplet:daily-tracker") {
-                GroupedRow(true, true, onClick = { services.open(WorkRoute.DailyMetrics(w.id)) }, enabled = services.unlocked && !w.accessRemoved, tag = "apps.dailyMetrics") {
-                    Icon(Icons.Outlined.Widgets, null, Modifier.size(22.dp), tint = Amb.colors.mutedForeground)
-                    Column {
-                        Text("Daily Metrics", fontSize = AmbType.subheadline, fontWeight = FontWeight.SemiBold, color = Amb.colors.foreground)
-                        Text("Napplet · Your private daily tracker", fontSize = AmbType.caption, color = Amb.colors.mutedForeground)
-                    }
-                }
-                Spacer(Modifier.height(12.dp))
-            }
-            groupedSection(null, rows ?: emptyList(), key = { it.id }, footer = footer) { app, first, last ->
-                val url = app.safeLaunchURL
-                GroupedRow(first, last, onClick = url?.let { u -> { services.openUrl(u.toString()) } }, enabled = url != null, alpha = if (url != null) 1f else 0.6f, tag = "toolbox.app") {
-                    Box(Modifier.width(28.dp), contentAlignment = Alignment.Center) { Icon(Icons.Outlined.Widgets, null, Modifier.size(22.dp), tint = Amb.colors.mutedForeground) }
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(app.title, fontSize = AmbType.subheadline, fontWeight = FontWeight.SemiBold, color = Amb.colors.foreground)
-                        app.description?.takeIf { it.isNotBlank() }?.let { Text(it, fontSize = AmbType.caption, color = Amb.colors.mutedForeground, maxLines = 2, overflow = TextOverflow.Ellipsis) }
-                        Text(if (url != null) "Web content · ${studio.otherstuff.ambulando.core.browser.WebContentPolicy.origin(url)}" else "Not opened: its address is not HTTPS",
-                            fontSize = AmbType.caption2, color = Amb.colors.mutedForeground)
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Text("Apps", style = androidx.compose.material3.MaterialTheme.typography.headlineMedium, color = Amb.colors.foreground)
+            Text("Your web apps and native Napplets", color = Amb.colors.mutedForeground)
+            studio.otherstuff.ambulando.app.ui.theme.TextButton(onClick = { managing = !managing }, modifier = Modifier.testTag("apps.manage")) { Text(if (managing) "Done managing apps" else "Manage apps") }
+            CompositionLocalProvider(LocalAppsManaging provides managing) {
+                GenericApps(model) { fileCards, fileManagement ->
+                    NappletRuntimeApps(model) { runtimeCards, runtimeManagement ->
+                        AppsGrid {
+                            AppsCard("Goals", "Your aims, checkpoints and linked work", "Personal", "apps.goals", enabled, icon = "⚑", onOpen = { services.open(WorkRoute.Goals(w.id)) })
+                            AppsCard("Workspace Report", "Your accessible workspace activity", "Napplet", "apps.workspaceReport", enabled, icon = "▤", onOpen = { services.open(WorkRoute.WorkspaceReport(w.id)) })
+                            AppsCard("Daily Metrics", "Your private daily tracker", "Napplet", "apps.dailyMetrics", enabled, icon = "◷", onOpen = { services.open(WorkRoute.DailyMetrics(w.id)) })
+                            rows.forEach { app -> key("wapp:${app.id}") {
+                                val url = app.safeLaunchURL
+                                AppsCard(app.title, app.description, if (url == null) "Unavailable: address must be HTTPS" else "Web app", "toolbox.app", enabled && url != null,
+                                    logos = app.logoCandidates, onOpen = { url?.let { services.openUrl(it.toString()) } })
+                            } }
+                            agents.distinctBy { it.npub }.forEach { agent -> key("agent:${agent.npub}") {
+                                val name = people.name(agent.npub)
+                                AppsCard(name, "Open your personal agent in the browser", if (agent.safeURL == null) "Unavailable: address must be HTTPS" else "Personal agent", "apps.agent", enabled && agent.safeURL != null,
+                                    onOpen = { agent.safeURL?.let { services.openUrl(it.toString()) } })
+                            } }
+                            runtimeCards()
+                            fileCards()
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { fileManagement(); runtimeManagement() }
                     }
                 }
             }
-            if (rows != null && rows!!.isEmpty()) item(key = "empty") {
-                EmptyNote("No WApps", Icons.Outlined.Handyman, if (services.unlocked) "WApps you add in the web app appear here." else "Unlock to load your Toolbox.")
-                GroupedFooter(footer)
-            }
+            Text("Web apps open in the browser; Napplets open here. Manage apps to add or remove Napplets. Add or edit web apps in the web app.", color = Amb.colors.mutedForeground, style = androidx.compose.material3.MaterialTheme.typography.bodySmall)
         }
     }
 }

@@ -42,3 +42,17 @@ workspace switch clear it and start a new epoch, so a read in flight cannot repo
   device by alternating them; emulator timings with software rendering are relative only.
 - `ConversationReturnStateTest` (device): a returned-to conversation has rows on its first frame and keeps position,
   draft and list search; lock clears kept rows.
+
+## Apps launchers
+
+Apps reads personal WApps and personal agent settings from the active SQLite partition through `rememberShownQuery`.
+Connection/workspace keys and the store instance bound retained rows; access changes invalidate them. Opening Apps
+refreshes through existing sync methods without waiting for a network response before displaying cached cards.
+File bookmarks and workspace installations keep their existing discovery, native-host caching and authority checks.
+Card and management slots share one discovery owner per source; presenting setup controls must not mount a second
+copy or continuously publish composable state back to the parent.
+
+`AppsCardsTest` checks narrow/wide wrapping and enabled launch callbacks. `AppsHubFlowTest` exercises the real native
+shell against the synthetic Tower, records offline navigation time and captures cards/sidebar through Compose.
+`GenericNappletFlowTest` and `NappletRuntimeFlowTest` exercise installed File/workspace apps, cached opening and
+updates with post-build identities. These checks do not establish real member access or public-release delivery.

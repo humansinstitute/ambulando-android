@@ -92,7 +92,9 @@ class NavigationStripTest {
             compose.onNodeWithTag("section.home").assertIsDisplayed().assertIsNotSelected()
             assertEquals(0f, offset(), 1f)
             compose.onNodeWithTag("section.scroll").performTouchInput { swipeLeft() }
-            compose.onNodeWithTag("section.toolbox").performTouchInput { click() }
+            compose.onNodeWithTag("section.toolbox").assertDoesNotExist()
+            compose.onNodeWithTag("sidebar.open").performClick()
+            compose.onNodeWithTag("sidebar.apps").performClick()
             compose.waitUntil(30_000) { model.section == AppSection.TOOLBOX }
             assertEquals(0f, offset(), 1f)
             compose.onNodeWithTag("section.home").assertIsDisplayed().performTouchInput { click() }

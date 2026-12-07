@@ -35,11 +35,11 @@ class ShellChromeTest {
             SectionBar(AppSection.visible(false, false, showChat.value), selected, {}, {})
         } }
         compose.onNodeWithTag("section.chat").assertDoesNotExist()
-        assertEquals(listOf(AppSection.DECK, AppSection.TASKS, AppSection.DOCS, AppSection.FILES, AppSection.TOOLBOX),
+        assertEquals(listOf(AppSection.DECK, AppSection.TASKS, AppSection.DOCS, AppSection.FILES ),
             AppSection.visible(false, false, showChat = false))
         compose.runOnIdle { showChat.value = true }
         compose.onNodeWithTag("section.chat").assertIsSelected()
-        assertEquals(AppSection.entries.filter { it != AppSection.HOME }, AppSection.visible(true, true, true))
+        assertEquals(AppSection.entries.filter { it != AppSection.HOME && it != AppSection.TOOLBOX }, AppSection.visible(true, true, true))
         compose.runOnIdle { showChat.value = false }
         compose.onNodeWithTag("section.chat").assertDoesNotExist()
         assertEquals(AppSection.CHAT, AppSection.fromKey("chat"))
@@ -67,7 +67,7 @@ class ShellChromeTest {
         assertEquals(96f, width / compose.density.density, 1f)
         org.junit.Assert.assertTrue(strip > width * 7)
         compose.onNodeWithTag("section.home").assertIsSelected()
-        compose.onNodeWithTag("section.toolbox").assertIsDisplayed()
+        compose.onNodeWithTag("section.toolbox").assertDoesNotExist()
     }
 
     @Test fun routeIdentityResetsButLivePresentationKeepsOffset() {

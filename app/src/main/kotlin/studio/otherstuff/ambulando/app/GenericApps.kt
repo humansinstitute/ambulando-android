@@ -18,7 +18,7 @@ import studio.otherstuff.ambulando.app.ui.deck.*
 import studio.otherstuff.ambulando.app.ui.nav.*
 
 /** Personal File pins are bookmarks, never permission grants or a replacement app catalogue. */
-@Composable internal fun GenericApps(model: AppModel) {
+@Composable internal fun GenericApps(model: AppModel, content: @Composable (@Composable () -> Unit, @Composable () -> Unit) -> Unit) {
     val runtime=model.active ?: return
     val c=runtime.connection; val w=runtime.workspace
     val services=LocalAppServices.current
@@ -40,7 +40,7 @@ import studio.otherstuff.ambulando.app.ui.nav.*
     var adding by remember(boundary) { mutableStateOf(false) }; var link by remember(boundary) { mutableStateOf("") }
     var error by remember(boundary) { mutableStateOf<String?>(null) }; var busy by remember(boundary) { mutableStateOf(false) }
     var installed by remember(boundary) { mutableStateOf<List<Pair<FileRecord,GenericNapplet.Binding>>>(emptyList()) }
-    val files by remember(boundary) { runtime.store.liveQuery({ it.workspaceId==w.id }) { runtime.store.reader.files(w.id) } }.collectAsState(emptyList())
+    val files = rememberShownQuery(runtime.store, emptyList<FileRecord>(), boundary, matches = ScreenInvalidation.files(w.id)) { runtime.store.reader.files(w.id) }
     suspend fun verify(id: String): Pair<FileRecord,GenericNapplet.Binding> = runtime.sync.genericNappletRead(id) {
         val api=model.fileNappletAPI(c,runtime.directTransport).fencedArtefactAPI(runtime.store.reader,runtime.workspace,id) { model.active === runtime && services.unlocked }; val file=api.artefactFile(w.id,w.appNpub,id)
         require(!file.accessRemoved && !file.archived && file.raw.string("record_state")!="deleted")
@@ -80,15 +80,17 @@ import studio.otherstuff.ambulando.app.ui.nav.*
         }
         if(model.activeBoundaryId==boundary) installed=result
     }
-    Column(Modifier.fillMaxWidth().padding(horizontal=16.dp)) {
-        NappletRuntimeApps(model)
-        TextButton(enabled=services.unlocked && !w.accessRemoved,onClick={adding=true},modifier=Modifier.testTag("apps.addNapplet")) { Text("Add napplet") }
-        installed.forEach { (file,b) -> Row(Modifier.fillMaxWidth()) {
-            TextButton(onClick={services.open(WorkRoute.File(w.id,file.id))},modifier=Modifier.weight(1f).testTag("apps.generic")) { Text(b.icon+" "+b.title) }
-            TextButton(onClick={scope.launch { try { setPinned(false,file.id) } catch(e: CancellationException) { throw e } catch(_: Exception) { error="The bookmark could not be removed. Saved Files are unchanged." } }},modifier=Modifier.testTag("apps.uninstall")) { Text("Uninstall") }
+    content({
+        installed.distinctBy { it.first.id }.forEach { (file,b) -> key("file:${file.id}") {
+            AppsCard(b.title, null, "File Napplet", "apps.generic", services.unlocked && !w.accessRemoved && !file.accessRemoved,
+                icon=b.icon, onOpen={services.open(WorkRoute.File(w.id,file.id))}, actions={
+                    if (LocalAppsManaging.current) TextButton(onClick={scope.launch { try { setPinned(false,file.id) } catch(e: CancellationException) { throw e } catch(_: Exception) { error="The bookmark could not be removed. Saved Files are unchanged." } }},modifier=Modifier.testTag("apps.uninstall")) { Text("Uninstall") }
+                })
         } }
-        error?.let { Text(it) }
-    }
+    }, {
+            if (LocalAppsManaging.current) TextButton(enabled=services.unlocked && !w.accessRemoved,onClick={adding=true},modifier=Modifier.testTag("apps.addNapplet")) { Text("Add napplet") }
+            error?.let { Text(it) }
+    })
     if(adding) AlertDialog(onDismissRequest={if(!busy) adding=false},title={Text("Add napplet")},text={Column(Modifier.heightIn(max=400.dp).verticalScroll(rememberScrollState())) {
         Text("Choose an existing HTML File, or paste its File link. The File and its data stay in NStack. This list contains locally available Files and may be incomplete.")
         files.filter { ArtefactType.of(it)==ArtefactType.HTML }.take(30).forEach { f -> TextButton(onClick={link=f.id}) { Text(f.displayName) } }
