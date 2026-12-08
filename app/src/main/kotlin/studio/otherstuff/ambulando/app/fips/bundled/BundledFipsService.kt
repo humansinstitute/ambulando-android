@@ -150,5 +150,8 @@ class BundledFipsService : VpnService() {
             .setContentText(detail).setSmallIcon(R.drawable.ic_notification).setContentIntent(open)
             .addAction(Notification.Action.Builder(null, "Stop FIPS", stop).build()).setOngoing(true).build()
     }
-    companion object { @Volatile var status: String = "Bundled FIPS is stopped."; private set }
+    companion object {
+        @Volatile var status: String = "Bundled FIPS is stopped."; private set
+        internal fun isStarting(): Boolean = status == "Starting FIPS…"
+    }
 }

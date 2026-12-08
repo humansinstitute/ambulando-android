@@ -4,12 +4,14 @@ import kotlinx.coroutines.ensureActive
 
 import studio.otherstuff.ambulando.core.docs.DocumentBody
 import studio.otherstuff.ambulando.core.nostr.Sha256Hex
+import studio.otherstuff.ambulando.core.store.AccessTarget
 import studio.otherstuff.ambulando.core.store.ChangeKey
 import studio.otherstuff.ambulando.core.store.ConnectionRecord
 import studio.otherstuff.ambulando.core.store.StoreTable
 import studio.otherstuff.ambulando.core.store.isChannelAccessRemoved
 import studio.otherstuff.ambulando.core.store.file
 import studio.otherstuff.ambulando.core.store.doc
+import studio.otherstuff.ambulando.core.store.markAccessRemoved
 import studio.otherstuff.ambulando.core.store.replaceReactions
 import studio.otherstuff.ambulando.core.store.saveDocBody
 import studio.otherstuff.ambulando.core.store.saveListSync
@@ -35,6 +37,8 @@ import studio.otherstuff.ambulando.core.transport.ReactionRecord
 import studio.otherstuff.ambulando.core.transport.TowerError
 import studio.otherstuff.ambulando.core.transport.ViewStateRecord
 import studio.otherstuff.ambulando.core.transport.WorkspaceRecord
+import studio.otherstuff.ambulando.core.transport.obj
+import studio.otherstuff.ambulando.core.transport.string
 import studio.otherstuff.ambulando.core.transport.channelDocs
 import studio.otherstuff.ambulando.core.transport.channelFiles
 import studio.otherstuff.ambulando.core.transport.channelFolders
@@ -58,26 +62,40 @@ import java.io.File
 // Per-channel list jobs run only for channels sync may read (`syncableChannels`): a channel flagged as no longer
 // visible, or in a flagged scope, is never requested again until Tower lists it again.
 
-internal suspend fun WorkspaceSync.channelIds(workspace: WorkspaceRecord, scopeId: String?): List<String> =
-    store.reader.syncableChannels(workspace.id).filter { scopeId == null || it.scopeId == scopeId }.map { it.id }
+internal suspend fun WorkspaceSync.channelIds(workspace: WorkspaceRecord, scopeId: String?, excludeInbox: Boolean = false): List<String> =
+    store.reader.syncableChannels(workspace.id)
+        .filter { (scopeId == null || it.scopeId == scopeId) && (!excludeInbox || it.raw.obj("metadata")?.string("system_key") != "ambulando.inbox") }
+        .map { it.id }
 
 // MARK: Tasks
 
 /** One job per channel (the task list route is per channel). */
 suspend fun WorkspaceSync.refreshTasks(
     connection: ConnectionRecord, workspace: WorkspaceRecord, scopeId: String? = null, priority: SyncPriority = SyncPriority.VISIBLE, force: Boolean = false,
-    failedJobKeys: Set<String>? = null,
+    failedJobKeys: Set<String>? = null, recoveryReadOnly: Boolean = false,
 ) {
-    val channels = runCatching { channelIds(workspace, scopeId) }.getOrNull() ?: return
+    val channels = runCatching { channelIds(workspace, scopeId, excludeInbox = failedJobKeys == null) }.getOrNull() ?: return
     for (channel in channels) {
+        val key = WorkspaceSync.tasksKey(workspace.id, channel)
         // Opt-in proof recovery selects only exact keys built from this workspace’s stored channels.
-        if (failedJobKeys != null && WorkspaceSync.tasksKey(workspace.id, channel) !in failedJobKeys) continue
-        engine.enqueueRead(WorkspaceSync.tasksKey(workspace.id, channel), priority, force) {
+        if (failedJobKeys != null && key !in failedJobKeys) continue
+        if (!force && !recoveryReadOnly && key in inaccessibleChannelLists && key !in engine.status.value.errors) continue
+        engine.enqueueRead(key, priority, force) {
             identity.requireReader(connection.signerNpub)
-            val tasks = api(connection).channelTasks(workspace.id, workspace.appNpub, channel)
-            checkCancelled()
-            store.writer.upsertTasks(workspace.id, tasks, completeChannel = channel)
-            store.writer.saveListSync(workspace.id, WorkspaceSync.tasksKey(workspace.id, channel), complete = true)
+            try {
+                val tasks = api(connection).channelTasks(workspace.id, workspace.appNpub, channel)
+                checkCancelled()
+                inaccessibleChannelLists.remove(key)
+                store.writer.upsertTasks(workspace.id, tasks, completeChannel = channel)
+                store.writer.saveListSync(workspace.id, key, complete = true)
+            } catch (e: TowerError.Http) {
+                if (!WorkspaceSync.lost(e)) throw e
+                // Only this channel's tasks are unreadable (e.g. a narrow-grant channel without task.read);
+                // keep the channel itself usable and never raise a global blocking banner.
+                store.writer.markAccessRemoved(workspace.id, AccessTarget.ChannelTasks(channel))
+                if (recoveryReadOnly) throw e
+                inaccessibleChannelLists.add(key)
+            }
         }
     }
 }
@@ -91,11 +109,16 @@ suspend fun WorkspaceSync.refreshTask(
         if (workspace.accessRemoved || cached?.accessRemoved == true || cached?.channelId?.let { store.reader.isChannelAccessRemoved(workspace.id, it) } == true) return@enqueueRead
         identity.requireReader(connection.signerNpub)
         val api = api(connection)
-        val task = api.task(workspace.id, workspace.appNpub, taskId)
-        store.writer.upsertTasks(workspace.id, listOf(task))
-        val comments = api.taskComments(workspace.id, workspace.appNpub, taskId)
-        checkCancelled()
-        store.writer.upsertComments(workspace.id, comments, complete = CommentRecord.Parent.TASK to task.id)
+        try {
+            val task = api.task(workspace.id, workspace.appNpub, taskId)
+            store.writer.upsertTasks(workspace.id, listOf(task))
+            val comments = api.taskComments(workspace.id, workspace.appNpub, taskId)
+            checkCancelled()
+            store.writer.upsertComments(workspace.id, comments, complete = CommentRecord.Parent.TASK to task.id)
+        } catch (e: TowerError.Http) {
+            if (!WorkspaceSync.lost(e)) throw e
+            store.writer.markAccessRemoved(workspace.id, AccessTarget.Task(taskId))
+        }
     }
 }
 
@@ -118,19 +141,29 @@ suspend fun WorkspaceSync.refreshTaskRelationships(
 
 suspend fun WorkspaceSync.refreshDocs(
     connection: ConnectionRecord, workspace: WorkspaceRecord, scopeId: String? = null, priority: SyncPriority = SyncPriority.VISIBLE, force: Boolean = false,
-    failedJobKeys: Set<String>? = null,
+    failedJobKeys: Set<String>? = null, recoveryReadOnly: Boolean = false,
 ) {
-    val channels = runCatching { channelIds(workspace, scopeId) }.getOrNull() ?: return
+    val channels = runCatching { channelIds(workspace, scopeId, excludeInbox = failedJobKeys == null) }.getOrNull() ?: return
     for (channel in channels) {
+        val key = WorkspaceSync.docsKey(workspace.id, channel)
         // Opt-in proof recovery selects only exact keys built from this workspace’s stored channels.
-        if (failedJobKeys != null && WorkspaceSync.docsKey(workspace.id, channel) !in failedJobKeys) continue
-        engine.enqueueRead(WorkspaceSync.docsKey(workspace.id, channel), priority, force) {
+        if (failedJobKeys != null && key !in failedJobKeys) continue
+        if (!force && !recoveryReadOnly && key in inaccessibleChannelLists && key !in engine.status.value.errors) continue
+        engine.enqueueRead(key, priority, force) {
             identity.requireReader(connection.signerNpub)
-            val page = api(connection).channelDocs(workspace.id, workspace.appNpub, channel)
-            checkCancelled()
-            // A possibly truncated page is never used to flag local documents.
-            store.writer.upsertDocs(workspace.id, page.items, completeChannel = if (page.complete) channel else null)
-            store.writer.saveListSync(workspace.id, WorkspaceSync.docsKey(workspace.id, channel), complete = page.complete)
+            try {
+                val page = api(connection).channelDocs(workspace.id, workspace.appNpub, channel)
+                checkCancelled()
+                inaccessibleChannelLists.remove(key)
+                // A possibly truncated page is never used to flag local documents.
+                store.writer.upsertDocs(workspace.id, page.items, completeChannel = if (page.complete) channel else null)
+                store.writer.saveListSync(workspace.id, key, complete = page.complete)
+            } catch (e: TowerError.Http) {
+                if (!WorkspaceSync.lost(e)) throw e
+                store.writer.markAccessRemoved(workspace.id, AccessTarget.ChannelDocs(channel))
+                if (recoveryReadOnly) throw e
+                inaccessibleChannelLists.add(key)
+            }
         }
     }
 }
@@ -144,12 +177,17 @@ suspend fun WorkspaceSync.refreshDoc(
         if (workspace.accessRemoved || cached?.accessRemoved == true || cached?.channelId?.let { store.reader.isChannelAccessRemoved(workspace.id, it) } == true) return@enqueueRead
         identity.requireReader(connection.signerNpub)
         val api = api(connection)
-        val (doc, body) = api.docBody(workspace.id, workspace.appNpub, docId)
-        checkCancelled()
-        store.writer.saveDocBody(body, doc, searchText = DocumentBody(body.bytes, body.contentType).markdown)
-        val comments = api.docComments(workspace.id, workspace.appNpub, docId)
-        checkCancelled()
-        store.writer.upsertComments(workspace.id, comments, complete = CommentRecord.Parent.DOC to doc.id)
+        try {
+            val (doc, body) = api.docBody(workspace.id, workspace.appNpub, docId)
+            checkCancelled()
+            store.writer.saveDocBody(body, doc, searchText = DocumentBody(body.bytes, body.contentType).markdown)
+            val comments = api.docComments(workspace.id, workspace.appNpub, docId)
+            checkCancelled()
+            store.writer.upsertComments(workspace.id, comments, complete = CommentRecord.Parent.DOC to doc.id)
+        } catch (e: TowerError.Http) {
+            if (!WorkspaceSync.lost(e)) throw e
+            store.writer.markAccessRemoved(workspace.id, AccessTarget.Doc(docId))
+        }
     }
 }
 
@@ -157,22 +195,32 @@ suspend fun WorkspaceSync.refreshDoc(
 
 suspend fun WorkspaceSync.refreshFiles(
     connection: ConnectionRecord, workspace: WorkspaceRecord, scopeId: String? = null, priority: SyncPriority = SyncPriority.VISIBLE, force: Boolean = false,
-    failedJobKeys: Set<String>? = null,
+    failedJobKeys: Set<String>? = null, recoveryReadOnly: Boolean = false,
 ) {
-    val channels = runCatching { channelIds(workspace, scopeId) }.getOrNull() ?: return
+    val channels = runCatching { channelIds(workspace, scopeId, excludeInbox = failedJobKeys == null) }.getOrNull() ?: return
     for (channel in channels) {
+        val key = WorkspaceSync.filesKey(workspace.id, channel)
         // Opt-in proof recovery selects only exact keys built from this workspace’s stored channels.
-        if (failedJobKeys != null && WorkspaceSync.filesKey(workspace.id, channel) !in failedJobKeys) continue
-        engine.enqueueRead(WorkspaceSync.filesKey(workspace.id, channel), priority, force) {
+        if (failedJobKeys != null && key !in failedJobKeys) continue
+        if (!force && !recoveryReadOnly && key in inaccessibleChannelLists && key !in engine.status.value.errors) continue
+        engine.enqueueRead(key, priority, force) {
             identity.requireReader(connection.signerNpub)
             val api = api(connection)
-            val files = api.channelFiles(workspace.id, workspace.appNpub, channel)
-            checkCancelled()
-            store.writer.upsertFiles(workspace.id, files.items, completeChannel = if (files.complete) channel else null)
-            val folders = api.channelFolders(workspace.id, workspace.appNpub, channel)
-            checkCancelled()
-            store.writer.upsertFolders(workspace.id, channel, folders.items, complete = folders.complete)
-            store.writer.saveListSync(workspace.id, WorkspaceSync.filesKey(workspace.id, channel), complete = files.complete)
+            try {
+                val files = api.channelFiles(workspace.id, workspace.appNpub, channel)
+                checkCancelled()
+                store.writer.upsertFiles(workspace.id, files.items, completeChannel = if (files.complete) channel else null)
+                val folders = api.channelFolders(workspace.id, workspace.appNpub, channel)
+                checkCancelled()
+                inaccessibleChannelLists.remove(key)
+                store.writer.upsertFolders(workspace.id, channel, folders.items, complete = folders.complete)
+                store.writer.saveListSync(workspace.id, key, complete = files.complete)
+            } catch (e: TowerError.Http) {
+                if (!WorkspaceSync.lost(e)) throw e
+                store.writer.markAccessRemoved(workspace.id, AccessTarget.ChannelFiles(channel))
+                if (recoveryReadOnly) throw e
+                inaccessibleChannelLists.add(key)
+            }
         }
     }
 }

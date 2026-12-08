@@ -48,7 +48,12 @@ suspend fun WorkspaceSync.catchUpChannel(
     engine.enqueueRead(WorkspaceSync.messagesKey(workspace.id, channelId), priority, force) {
         identity.requireReader(connection.signerNpub)
         if (store.reader.isChannelAccessRemoved(workspace.id, channelId)) return@enqueueRead
-        runChannelCatchUp(connection, workspace, channelId, fromStart = force)
+        try {
+            runChannelCatchUp(connection, workspace, channelId, fromStart = force)
+        } catch (e: TowerError.Http) {
+            if (!WorkspaceSync.lost(e)) throw e
+            store.writer.markAccessRemoved(workspace.id, AccessTarget.Channel(channelId))
+        }
     }
 }
 
@@ -119,18 +124,23 @@ suspend fun WorkspaceSync.refreshThread(
         var last: MessageKey? = null
         val seen = HashSet<String>()
         val started = TowerTime.now()
-        do {
-            val page = api.messagesPage(workspace.id, workspace.appNpub, channelId, threadId = threadId, cursor = cursor, effectiveTranscript = true)
-            checkCancelled()
-            store.writer.upsertEffectiveThreadPage(workspace.id, channelId, threadId, page.messages)
-            for (m in page.messages) keep.add(m.id)
-            page.messages.lastOrNull()?.let { last = MessageKey(it.createdAt, it.id) }
-            cursor = page.nextCursor
-            cursor?.let { if (!seen.add(it)) throw TowerError.Malformed("messages cursor") }
-        } while (cursor != null)
-        store.writer.finishEffectiveThread(workspace.id, channelId, threadId, keep)
-        val thread = api.thread(workspace.id, workspace.appNpub, threadId)
-        if (thread.workspaceId == workspace.id && thread.channelId == channelId) store.writer.upsertThreads(workspace.id, listOf(thread))
+        try {
+            do {
+                val page = api.messagesPage(workspace.id, workspace.appNpub, channelId, threadId = threadId, cursor = cursor, effectiveTranscript = true)
+                checkCancelled()
+                store.writer.upsertEffectiveThreadPage(workspace.id, channelId, threadId, page.messages)
+                for (m in page.messages) keep.add(m.id)
+                page.messages.lastOrNull()?.let { last = MessageKey(it.createdAt, it.id) }
+                cursor = page.nextCursor
+                cursor?.let { if (!seen.add(it)) throw TowerError.Malformed("messages cursor") }
+            } while (cursor != null)
+            store.writer.finishEffectiveThread(workspace.id, channelId, threadId, keep)
+            val thread = api.thread(workspace.id, workspace.appNpub, threadId)
+            if (thread.workspaceId == workspace.id && thread.channelId == channelId) store.writer.upsertThreads(workspace.id, listOf(thread))
+        } catch (e: TowerError.Http) {
+            if (!WorkspaceSync.lost(e)) throw e
+            store.writer.markAccessRemoved(workspace.id, AccessTarget.Thread(threadId))
+        }
     }
 }
 

@@ -34,6 +34,12 @@ sealed class AccessTarget {
     data class Canvas(val id: String) : AccessTarget()
     /** Tower's materialised agent activity of one channel (its activity route answered 403/404). */
     data class AgentActivity(val channelId: String) : AccessTarget()
+    /** Tasks of one channel when `task.read` is denied (the channel itself stays usable for chat/other surfaces). */
+    data class ChannelTasks(val channelId: String) : AccessTarget()
+    /** Documents of one channel when `doc.read` is denied (the channel itself stays usable for chat/other surfaces). */
+    data class ChannelDocs(val channelId: String) : AccessTarget()
+    /** Files and folders of one channel when `file.read` is denied (the channel itself stays usable for chat/other surfaces). */
+    data class ChannelFiles(val channelId: String) : AccessTarget()
 }
 
 /** Tables with an `access_removed` flag, for [accessRemovedIds]. */
@@ -123,6 +129,27 @@ internal fun WriteTx.flag(w: String, target: AccessTarget): Int {
         is AccessTarget.AgentActivity -> {
             n = db.setFlag("agent_activities", "workspace_id = ? AND channel_id = ?", w, target.channelId)
             keys.add(StoreTable.AGENTS)
+        }
+        is AccessTarget.ChannelTasks -> {
+            n = db.setFlag(
+                "comments",
+                "workspace_id = ? AND parent = 'task' AND parent_id IN (SELECT id FROM tasks WHERE workspace_id = ? AND channel_id = ?)",
+                w, w, target.channelId,
+            ) + db.setFlag("tasks", "workspace_id = ? AND channel_id = ?", w, target.channelId)
+            keys += listOf(StoreTable.TASKS, StoreTable.COMMENTS)
+        }
+        is AccessTarget.ChannelDocs -> {
+            n = db.setFlag(
+                "comments",
+                "workspace_id = ? AND parent = 'doc' AND parent_id IN (SELECT id FROM docs WHERE workspace_id = ? AND channel_id = ?)",
+                w, w, target.channelId,
+            ) + db.setFlag("docs", "workspace_id = ? AND channel_id = ?", w, target.channelId)
+            keys += listOf(StoreTable.DOCS, StoreTable.COMMENTS)
+        }
+        is AccessTarget.ChannelFiles -> {
+            n = db.setFlag("files", "workspace_id = ? AND channel_id = ?", w, target.channelId) +
+                db.setFlag("folders", "workspace_id = ? AND channel_id = ?", w, target.channelId)
+            keys += listOf(StoreTable.FILES, StoreTable.FOLDERS)
         }
     }
     if (n > 0) {

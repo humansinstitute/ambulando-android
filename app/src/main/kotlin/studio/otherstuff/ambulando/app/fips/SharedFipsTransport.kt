@@ -33,7 +33,16 @@ class FipsConsentRequired internal constructor(
 }
 
 /** Consumes NBrowser's enrolled shared-VPN grants. Never creates a VPN, node, key or global binding. */
-class SharedFipsTransport(private val context: Context, ordinaryBase: OkHttpClient = OkHttpClient(), private val bundled: Boolean = false, private val identityNpub: () -> String? = { null }) : HttpTransport, EventStreamTransport, AutoCloseable {
+class SharedFipsTransport(
+    private val context: Context,
+    ordinaryBase: OkHttpClient = OkHttpClient(),
+    private val bundled: Boolean = false,
+    private val identityNpub: () -> String? = { null },
+    private val bundledStarting: () -> Boolean = {
+        studio.otherstuff.ambulando.app.fips.bundled.BundledFipsService.isStarting() ||
+            studio.otherstuff.ambulando.app.fips.bundled.FipsSharedRuntime.isAwaitingBinding()
+    },
+) : HttpTransport, EventStreamTransport, AutoCloseable {
     private val manager = context.getSystemService(ConnectivityManager::class.java)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val handler = Handler(Looper.getMainLooper())
@@ -195,13 +204,30 @@ class SharedFipsTransport(private val context: Context, ordinaryBase: OkHttpClie
     private suspend fun lease(e: FipsPeerEndpoint): Lease = LocalStages.trace(Stage.LEASE_ADMISSION) { leaseLock.withLock { LocalStages.trace(Stage.LEASE_LOCK) { withContext(Dispatchers.IO) {
         if (closing) unavailable("client closed")
         if (Build.VERSION.SDK_INT < 30) unavailable("scoped FIPS requires Android 11 or newer")
-        leases[e.origin]?.let { existing -> existing.renew(); return@withContext existing }
-        val epoch = fence(e.origin)
+        leases[e.origin]?.let { existing ->
+            try {
+                existing.renew()
+                return@withContext existing
+            } catch (err: SharedConnectionException) {
+                if (closing || err.connectionIssue != ConnectionIssue.GRANT) throw err
+                // Expired or revoked lease was closed by renew(); fall through to request a fresh grant.
+            }
+        }
+        var epoch = fence(e.origin)
         val prior = pending[e.origin]
         val uri = prior?.uri ?: provider()
-        val reply = if (prior != null) call(uri, "check", prior.id) else call(uri, "request", extras = Bundle().apply {
+        fun requestGrant(): Bundle = call(uri, "request", extras = Bundle().apply {
             putString("endpoint", e.origin); putString("peerNpub", e.peerNpub); putString("purpose", "nstack"); putParcelable("callback", callback)
         })
+        var reply = if (prior != null) call(uri, "check", prior.id) else requestGrant()
+        if (bundled && prior == null && reply.getString("status") == "unavailable") {
+            var remaining = 15
+            while (!closing && remaining-- > 0 && bundledStarting() && reply.getString("status") == "unavailable") {
+                delay(200)
+                epoch = fence(e.origin)
+                reply = requestGrant()
+            }
+        }
         val status = reply.getString("status")
         val id = reply.getString("requestId") ?: prior?.id ?: unavailable("missing request ID")
         if (id.isBlank() || (prior != null && id != prior.id) ||
@@ -384,13 +410,16 @@ class SharedFipsTransport(private val context: Context, ordinaryBase: OkHttpClie
             try { endpoint.requirePeerAddresses(addresses) } catch (e: IllegalArgumentException) { close(); throw SharedConnectionException(ConnectionIssue.PEER, "FIPS peer address mismatch") }
         }
         private fun accept(b: Bundle) {
+            if (b.getInt("version") != 1) unavailable("unsupported provider version")
+            val status = b.getString("status")
+            if (status != "ready") unavailable("grant ${status ?: "unavailable"}")
             val peerAddress = runCatching { InetAddresses.parseNumericAddress(b.getString("peerIpv6") ?: "").address }.getOrNull()
             if (peerAddress?.contentEquals(endpoint.addressBytes) != true) unavailable("provider peer address mismatch")
             val candidate = FipsGrantBinding(b.getString("requestId") ?: "", b.getString("grant") ?: "", b.getString("endpoint") ?: "",
                 b.getString("peerNpub") ?: "", b.getString("purpose") ?: "", b.getLong("networkHandle"), b.getString("generation") ?: "",
                 b.getByteArray("peerIpv6Bytes") ?: byteArrayOf(), b.getLong("expiresAt"), b.getLong("expiresElapsedRealtime"))
             candidate.validate(endpoint, id, binding, System.currentTimeMillis() / 1000, SystemClock.elapsedRealtime())
-            if (b.getInt("version") != 1 || b.getString("status") != "ready" || b.getBinder("lifecycle") != binder || candidate.networkHandle != network.networkHandle || candidate.generation != generation) unavailable("grant lifecycle mismatch")
+            if (b.getBinder("lifecycle") != binder || candidate.networkHandle != network.networkHandle || candidate.generation != generation) unavailable("grant lifecycle mismatch")
             binding = candidate
             deadline = candidate.expiresElapsedRealtime
         }

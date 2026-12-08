@@ -70,6 +70,14 @@ class WorkspaceSync(
     val appData: studio.otherstuff.ambulando.core.appdata.AppDataCapabilities? = null,
     val inboxInstallation: studio.otherstuff.ambulando.core.appdata.InboxInstallation = studio.otherstuff.ambulando.core.appdata.InboxInstallation(),
 ) {
+    /** Per-channel list job keys (`tasks:$w:$c`, `docs:$w:$c`, `files:$w:$c`) that Tower denied with 403/404; skipped on routine refreshes until forced or structure/access changes. */
+    internal val inaccessibleChannelLists: MutableSet<String> = java.util.Collections.synchronizedSet(HashSet())
+
+    internal fun clearInaccessibleChannelLists(workspaceId: String) {
+        synchronized(inaccessibleChannelLists) {
+            inaccessibleChannelLists.removeAll { it.contains(":$workspaceId:") }
+        }
+    }
     /** A Tower API over [origin], signed by the identity (or unsigned for the public descriptor). */
     fun api(origin: TowerOrigin, signed: Boolean = true): TowerAPI =
         TowerAPI(TowerClient(origin, transport, if (signed) identity else null), transfers).also { it.appData = appData; it.inboxInstallation = inboxInstallation }
@@ -133,6 +141,7 @@ class WorkspaceSync(
             store.writer.upsertScopes(workspace.id, scopes, complete = true)
             // Proof recovery may retry the actual failed scope read without touching healthy descendants.
             if (!refreshChildren) return@enqueueRead
+            clearInaccessibleChannelLists(workspace.id)
             refreshDirectory(connection, workspace, SyncPriority.BACKGROUND)
             for (scope in scopes) {
                 engine.enqueueRead(channelsKey(workspace.id, scope.id), priority) {

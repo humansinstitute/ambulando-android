@@ -471,7 +471,9 @@ private suspend fun WorkspaceSync.materialize(
             val thread = api.thread(w, app, refresh.threadId)
             if (thread.workspaceId == w && thread.channelId == refresh.channelId) store.writer.upsertThreads(w, listOf(thread))
         }
-        is EventPlan.Refresh.ChannelMessages -> runChannelCatchUp(connection, workspace, refresh.channelId, fromStart = false)
+        is EventPlan.Refresh.ChannelMessages -> onAccessLoss({ store.writer.markAccessRemoved(w, AccessTarget.Channel(refresh.channelId)) }) {
+            runChannelCatchUp(connection, workspace, refresh.channelId, fromStart = false)
+        }
         is EventPlan.Refresh.Task -> {
             if (version != null) store.reader.task(w, refresh.id)?.let { if (it.rowVersion >= version) return }
             onAccessLoss({ store.writer.markAccessRemoved(w, AccessTarget.Task(refresh.id)) }) {
@@ -486,9 +488,16 @@ private suspend fun WorkspaceSync.materialize(
             }
         }
         is EventPlan.Refresh.ChannelTasks -> {
-            val tasks = api.channelTasks(w, app, refresh.channelId)
-            store.writer.upsertTasks(w, tasks, completeChannel = refresh.channelId)
-            store.writer.saveListSync(w, WorkspaceSync.tasksKey(w, refresh.channelId), complete = true)
+            val key = WorkspaceSync.tasksKey(w, refresh.channelId)
+            onAccessLoss({
+                store.writer.markAccessRemoved(w, AccessTarget.ChannelTasks(refresh.channelId))
+                inaccessibleChannelLists.add(key)
+            }) {
+                val tasks = api.channelTasks(w, app, refresh.channelId)
+                inaccessibleChannelLists.remove(key)
+                store.writer.upsertTasks(w, tasks, completeChannel = refresh.channelId)
+                store.writer.saveListSync(w, key, complete = true)
+            }
         }
         is EventPlan.Refresh.Doc -> {
             if (version != null) store.reader.doc(w, refresh.id)?.let { if (it.rowVersion >= version) return }
@@ -506,18 +515,32 @@ private suspend fun WorkspaceSync.materialize(
             }
         }
         is EventPlan.Refresh.ChannelDocs -> {
-            val page = api.channelDocs(w, app, refresh.channelId)
-            store.writer.upsertDocs(w, page.items, completeChannel = if (page.complete) refresh.channelId else null)
-            store.writer.saveListSync(w, WorkspaceSync.docsKey(w, refresh.channelId), complete = page.complete)
+            val key = WorkspaceSync.docsKey(w, refresh.channelId)
+            onAccessLoss({
+                store.writer.markAccessRemoved(w, AccessTarget.ChannelDocs(refresh.channelId))
+                inaccessibleChannelLists.add(key)
+            }) {
+                val page = api.channelDocs(w, app, refresh.channelId)
+                inaccessibleChannelLists.remove(key)
+                store.writer.upsertDocs(w, page.items, completeChannel = if (page.complete) refresh.channelId else null)
+                store.writer.saveListSync(w, key, complete = page.complete)
+            }
         }
         is EventPlan.Refresh.ChannelFiles -> {
-            val files = api.channelFiles(w, app, refresh.channelId)
-            store.writer.upsertFiles(w, files.items, completeChannel = if (files.complete) refresh.channelId else null)
-            val folders = api.channelFolders(w, app, refresh.channelId)
-            store.writer.upsertFolders(w, refresh.channelId, folders.items, complete = folders.complete)
-            store.writer.saveListSync(w, WorkspaceSync.filesKey(w, refresh.channelId), complete = files.complete)
+            val key = WorkspaceSync.filesKey(w, refresh.channelId)
+            onAccessLoss({
+                store.writer.markAccessRemoved(w, AccessTarget.ChannelFiles(refresh.channelId))
+                inaccessibleChannelLists.add(key)
+            }) {
+                val files = api.channelFiles(w, app, refresh.channelId)
+                store.writer.upsertFiles(w, files.items, completeChannel = if (files.complete) refresh.channelId else null)
+                val folders = api.channelFolders(w, app, refresh.channelId)
+                inaccessibleChannelLists.remove(key)
+                store.writer.upsertFolders(w, refresh.channelId, folders.items, complete = folders.complete)
+                store.writer.saveListSync(w, key, complete = files.complete)
+            }
         }
-        is EventPlan.Refresh.Reactions -> {
+        is EventPlan.Refresh.Reactions -> onAccessLoss({}) {
             val list = api.reactions(w, app, "message", refresh.messageId)
             store.writer.replaceReactions(w, listOf(refresh.messageId), list)
         }
@@ -527,9 +550,9 @@ private suspend fun WorkspaceSync.materialize(
         }
         EventPlan.Refresh.Notifications -> refreshNotifications(connection, workspace, SyncPriority.VISIBLE)
         // Scopes/channels are re-listed as their own coalescing job (also run on every foreground resume).
-        EventPlan.Refresh.Structure -> refreshWorkspace(connection, workspace, SyncPriority.BACKGROUND)
+        EventPlan.Refresh.Structure -> { clearInaccessibleChannelLists(w); refreshWorkspace(connection, workspace, SyncPriority.BACKGROUND) }
         EventPlan.Refresh.Directory -> refreshDirectory(connection, workspace, SyncPriority.BACKGROUND)
-        EventPlan.Refresh.Access -> discover(connection, SyncPriority.BACKGROUND, force = true)
+        EventPlan.Refresh.Access -> { clearInaccessibleChannelLists(w); discover(connection, SyncPriority.BACKGROUND, force = true) }
         EventPlan.Refresh.Canvases -> store.writer.replaceCanvases(w, api.canvases(w, app))
         is EventPlan.Refresh.Canvas -> {
             // Only canvases this phone has opened are kept current; others are read when opened.

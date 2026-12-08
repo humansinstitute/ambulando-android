@@ -75,6 +75,8 @@ internal object FipsSharedRuntime {
         } catch (_: Exception) { stop() }
     }
 
+    @Synchronized fun isAwaitingBinding(): Boolean = generation != null && captured == null
+
     @Synchronized fun refresh(): FipsSharedBinding? {
         val cm = connectivity ?: return null
         val epoch = generation ?: return null

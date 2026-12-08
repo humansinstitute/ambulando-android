@@ -1,5 +1,7 @@
 package studio.otherstuff.ambulando.core.workspaces
 
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -13,6 +15,7 @@ import studio.otherstuff.ambulando.core.store.removeConnection
 import studio.otherstuff.ambulando.core.sync.DiscoveryHook
 import studio.otherstuff.ambulando.core.sync.SyncPriority
 import studio.otherstuff.ambulando.core.sync.WorkspaceSync
+import studio.otherstuff.ambulando.core.transport.TowerOrigin
 import studio.otherstuff.ambulando.core.transport.WorkspaceRecord
 
 /**
@@ -82,11 +85,30 @@ class WorkspaceRuntimes(
 
     /** The catalog's discovery job (see [WorkspaceSync.discoverListing]); runtimes of this connection receive their record. */
     override suspend fun discover(connection: ConnectionRecord, priority: SyncPriority, force: Boolean) {
-        val applicationListing = env.applicationDiscovery?.invoke(connection)
-        if (applicationListing != null) {
-            catalog.writer.replaceWorkspaces(connection.id, applicationListing)
-            applyListing(connection, applicationListing)
-        } else catalogSync.discoverListing(connection, priority, force, augment = { typed -> env.combinedDiscovery?.invoke(connection, typed) ?: typed }) { listing -> applyListing(connection, listing) }
+        val appDiscovery = env.applicationDiscovery
+        if (appDiscovery == null) {
+            catalogSync.discoverListing(connection, priority, force, augment = { typed -> env.combinedDiscovery?.invoke(connection, typed) ?: typed }) { listing -> applyListing(connection, listing) }
+            return
+        }
+        // Keep application discovery inside the scheduled discovery job so cold-start transport/FIPS failures
+        // never abort restore(), block other connections, or surface as a modal startup dialog.
+        catalogSync.engine.enqueueRead(WorkspaceSync.discoverKey(connection.id), priority, force) {
+            env.identity.requireReader(connection.signerNpub)
+            val applicationListing = appDiscovery(connection)
+            currentCoroutineContext().ensureActive()
+            if (applicationListing != null) {
+                catalog.writer.replaceWorkspaces(connection.id, applicationListing)
+                applyListing(connection, applicationListing)
+            } else {
+                val origin = TowerOrigin(connection.origin)
+                val typed = catalogSync.api(origin).workspaces()
+                val workspaces = env.combinedDiscovery?.invoke(connection, typed) ?: typed
+                currentCoroutineContext().ensureActive()
+                catalog.writer.replaceWorkspaces(connection.id, workspaces)
+                runCatching { env.identity.updateBackgroundWorkspaces(origin, workspaces.map { it.id }) }
+                applyListing(connection, workspaces)
+            }
+        }
     }
 
     /** Explicit connection verification may recover consent, but only a fresh listing can resolve its old failure. */

@@ -391,9 +391,9 @@ class WorkspaceRuntime(
         // Do not interpret failed key suffixes as channel or scope IDs. Existing readers enumerate
         // syncable stored channels, then filter exact keys before enqueueing (third argument is scope).
         if (WorkspaceSync.scopesKey(workspace.id) in failed) reads.refreshWorkspace(connection, workspace, SyncPriority.USER, force = true, refreshChildren = false)
-        reads.refreshTasks(connection, workspace, priority = SyncPriority.USER, force = true, failedJobKeys = failed)
-        reads.refreshDocs(connection, workspace, priority = SyncPriority.USER, force = true, failedJobKeys = failed)
-        reads.refreshFiles(connection, workspace, priority = SyncPriority.USER, force = true, failedJobKeys = failed)
+        reads.refreshTasks(connection, workspace, priority = SyncPriority.USER, force = true, failedJobKeys = failed, recoveryReadOnly = true)
+        reads.refreshDocs(connection, workspace, priority = SyncPriority.USER, force = true, failedJobKeys = failed, recoveryReadOnly = true)
+        reads.refreshFiles(connection, workspace, priority = SyncPriority.USER, force = true, failedJobKeys = failed, recoveryReadOnly = true)
         if (WorkspaceSync.inboxKey(workspace.id) in failed) reads.refreshInbox(connection, workspace, SyncPriority.USER, force = true)
         if (WorkspaceSync.pinsKey(workspace.id) in failed) reads.refreshPins(connection, workspace, SyncPriority.USER, force = true)
         if ("attention-types:${workspace.id}" in failed) reads.refreshAttentionPreference(connection, workspace, SyncPriority.USER, force = true, readOnly = true)

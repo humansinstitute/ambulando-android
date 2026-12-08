@@ -28,7 +28,13 @@ internal suspend fun AppModel.refreshPersonalTasks(runtime: WorkspaceRuntime, ch
             store.reader.scopes(workspace.id), store.reader.channels(workspace.id))?.id == channelId
         if (!permitted()) return@enqueueRead
         val readRevision = store.changes.revisions.value(TaskListReadGuard.tables)
-        val tasks = runtime.sync.api(runtime.connection).channelTasks(workspace.id, workspace.appNpub, channelId)
+        val tasks = try {
+            runtime.sync.api(runtime.connection).channelTasks(workspace.id, workspace.appNpub, channelId)
+        } catch (e: TowerError.Http) {
+            if (!WorkspaceSync.lost(e)) throw e
+            store.writer.markAccessRemoved(workspace.id, AccessTarget.ChannelTasks(channelId))
+            return@enqueueRead
+        }
         currentCoroutineContext().ensureActive()
         runtime.sync.identity.requireReader(runtime.connection.signerNpub)
         if (!permitted()) return@enqueueRead
