@@ -23,7 +23,8 @@ sealed interface TypedChiefOfStaffState {
 
 /**
  * Reads a typed workspace's App Data installation (read-only `capabilities`). It never stages, registers or approves a manifest;
- * approval of the exact reviewed manifest is an explicit workspace-manager operation outside the app (docs/chief-of-staff-tables.md).
+ * approval of the exact reviewed manifest is the workspace owner's explicit in-app confirmation through [TypedChiefOfStaffApproval]
+ * (docs/chief-of-staff-tables.md). Other members only see that the owner must review.
  * Until the profile is Ready the Chief of Staff screens keep reading the Files, so nothing changes for a workspace that has not approved.
  */
 class TypedChiefOfStaffInstaller(

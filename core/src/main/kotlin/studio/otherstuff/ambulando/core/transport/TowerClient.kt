@@ -98,7 +98,7 @@ class TowerOrigin(value: String) {
     /**
      * @param typedManifestBase the exact App Data base of ONE workspace and application (`/api/v5/workspaces/{id}/apps/{npub}`);
      * with it, exactly `{base}/manifest` and `{base}/manifest/approve` are admitted. Null for every general client. Only the
-     * explicit manager review of the reviewed Inbox manifest (TypedInboxApproval) builds a client with it; registration, any other
+     * explicit owner review of a reviewed manifest (TypedInboxApproval, TypedChiefOfStaffApproval) builds a client with it; registration, any other
      * app, any other workspace and any other path stay refused.
      */
     fun url(path: String, query: List<Pair<String, String>> = emptyList(), typedManifestBase: String? = null): String {

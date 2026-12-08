@@ -41,7 +41,7 @@ Two devices' identical approvals of the same profile replay rather than install 
 
 ## Limits
 
-- Only the workspace owner can approve. Members see that the owner must review the update; cached work and queued writes are preserved.
+- Only the workspace owner can approve, in the app (Inbox v3 from the Inbox screen, Chief of Staff v4 from the Chief of Staff screen; both verify the exact base and bundled digest and fail closed otherwise). Members see that the owner must review the update; cached work and queued writes are preserved.
 - Released exact-pin clients (60-table v1) show an update requirement after their owner upgrades to v2. NStack still serves their read profile, but their own checks stop writes. No rows, history, grants, private objects or queued requests are reset.
 - The proposal action contract is unaffected; `contract_version` in Inbox records is independent of the installed manifest version.
 - Hosts that pin a manifest version (cloud runtime configuration, Autopilot bindings) must accept the workspace's selected profile, currently `(1, 27e26450…)` or `(2, fedf80bf…)`.

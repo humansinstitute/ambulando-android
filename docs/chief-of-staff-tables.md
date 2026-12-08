@@ -2,7 +2,7 @@
 
 The topic index (topics, evidence, corrections, job status, coverage) outgrew one JSON File: `Chief of Staff.ontology.json` is capped at 4 MiB and a run failed with "Chief of Staff document exceeds 4 MiB limit." The index now has a table home that scales by row, written by the hourly job as per-row changes. Ambulando owns the schema; NStack supplies generic App Data v5. No NStack endpoint, table or type was added.
 
-**Status:** source only until the owner approves the manifests and an operator switches a cohort. Until then every client and the pipeline behave exactly as before.
+**Status:** the owner approves the manifest in the Android app (Chief of Staff screen); an operator then imports and switches a cohort. Source until a release carries it and the owner approves. Until then every client and the pipeline behave exactly as before.
 
 ## Access
 
@@ -42,9 +42,16 @@ Chief of Staff is **v4 over Inbox v3**, never a combined v3: Inbox v3 may alread
 
 The package is validated with Tower's own `validateManifest`/`additive`/`digest` (`NSTACK_MANIFEST_VALIDATOR=<tower>/src/app-data/manifest.ts bun tools/build-typed-chief-of-staff-schema.mjs`). `--check` fails when the bundled artifact is stale; `--approval-package <dir>` writes the owner package.
 
-## Approval (owner, outside the app)
+## Approval (owner, in the app)
 
-The app never stages or approves a manifest (its transport refuses those routes). The workspace owner or a manager (`workspace.manage`) sends, in order, for Inbox v3 then Chief of Staff v4: `PUT /api/v5/workspaces/{workspace}/apps/{app}/manifest` with the package's `*.put.json` body, then `POST …/manifest/approve` with the `*.post.json` body, each NIP-98 signed. A staged version is immutable, so approval cannot bind to different content; staging is idempotent for identical content. See `tmp/docs/handoffs/cos-owner-approval/` (generated, not committed) for the exact bodies, digests and steps.
+The Chief of Staff screen (topics) shows "The topic index needs a one-time update" when the workspace's installed manifest is exactly the bundled base, Inbox v3 (`45e24eef…`). Only the workspace owner sees "Review the update"; every other member is told the owner must review. The review dialog shows the added tables, the unchanged ones, the owner and Chief of Staff permissions and the exact version 4 digest. One explicit tap runs `TypedChiefOfStaffApproval`, the same staged-then-approve flow as the Inbox v3 approval:
+
+1. read `capabilities` and require the installed manifest to be exactly the bundled base (version 3, pinned digest); any other base fails closed with `base_mismatch` before anything is sent;
+2. `PUT /api/v5/workspaces/{workspace}/apps/{app}/manifest` with `expected_manifest_version: 3` and the bundled manifest, and require Tower's returned checksum to equal the bundled digest;
+3. `POST …/manifest/approve` for that version, again requiring the same checksum;
+4. read the installation back; the screen reports Ready only when every table is active and verified.
+
+The client routes are admitted only for that workspace's and that application's `manifest` and `manifest/approve` paths. Tower still enforces `workspace.manage`; a staged version is immutable, so approval cannot bind to different content. If the workspace is still on Inbox v2, approve the Inbox update first (Inbox screen); this screen offers nothing over an unknown base. The command-line package under `tmp/docs/handoffs/cos-owner-approval/` (`tools/build-typed-chief-of-staff-schema.mjs --approval-package`) remains an equivalent owner path.
 
 ## Gates (nothing changes until every one is passed deliberately)
 
