@@ -1,3 +1,8 @@
+## 0.9.125 (153)
+
+- A channel's task permission error no longer blocks workspace catch-up or leaves chat sending disabled. Other channel lists can still load.
+- FIPS starts discovery during connection setup and retries grant renewal within a bounded window.
+
 ## 0.9.124 (152)
 
 - A failed attachment no longer holds up later text messages. The failed attachment is kept so you can tap Retry.
