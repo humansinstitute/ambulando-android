@@ -1,3 +1,7 @@
+## 0.9.129 (157)
+
+- Daily Briefing shows the narrative paragraphs as plain text, with the existing date navigation and refresh controls.
+
 ## 0.9.128 (156)
 
 - New Manage Workspace > NStack Schema screen: lists the schema versions applied to this workspace and the updates waiting for approval, and applies one with a single reviewed approval (exact checksum shown, verified against the installed version, read back afterwards). Unsupported or unreachable states say why and offer Retry.

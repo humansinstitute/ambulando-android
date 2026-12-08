@@ -21,18 +21,25 @@ import java.time.*
 @RunWith(AndroidJUnit4::class)
 class PersonalBriefingFlowTest {
     @get:Rule val compose=createComposeRule()
-    @Test fun savedMorningHistoryLinksAndUnavailableStates() {
+    @Test fun savedAndRefreshedNarrativeHistoryAndUnavailableStates() {
         val today=LocalDate.parse("2026-11-27");val prior=today.minusDays(1)
         var day by mutableStateOf(today);var loaded by mutableStateOf(false);var failure by mutableStateOf<String?>(null)
-        var content by mutableStateOf<Briefing?>(null);var opened:String?=null
+        var content by mutableStateOf<Briefing?>(null)
         val entry=BriefingEntry(Instant.parse("2026-11-26T21:30:00Z"),listOf("Synthetic progress since yesterday.","Synthetic suggested focus."),listOf(BriefingLink("task","synthetic-task","synthetic-channel","Underlying task")),"Synthetic authorized source coverage.")
-        compose.setContent {AmbulandoTheme {Column(Modifier.verticalScroll(rememberScrollState())) {PersonalDailyBriefing(content,loaded,failure,day,today,false,{day=it},{},{opened=it.recordId})}}}
+        compose.setContent {AmbulandoTheme {Column(Modifier.verticalScroll(rememberScrollState())) {PersonalDailyBriefing(content,loaded,failure,day,today,false,{day=it},{
+            content = content?.let { saved ->
+                saved.copy(entries = saved.entries + (today to entry.copy(paragraphs = listOf("Refreshed progress."))))
+            }
+        })}}}
         compose.onNodeWithTag("home.briefing.loading").assertExists()
         compose.runOnIdle {content=Briefing("w","o","a",mapOf(today to entry,prior to entry.copy(paragraphs=listOf("Synthetic previous day."))),authorName="Synthetic author");loaded=true}
         compose.onNodeWithText("Synthetic progress since yesterday.").assertExists()
         compose.onNodeWithTag("home.briefing.next").assertIsNotEnabled()
-        compose.onNodeWithTag("home.briefing.source").assertTextContains("Synthetic author",substring=true)
-        compose.onNodeWithTag("home.briefing.link").performScrollTo().performClick();assertEquals("synthetic-task",opened)
+        assertNoSupplementaryContent()
+        compose.onNodeWithTag("home.briefing.refresh").performScrollTo().performClick()
+        compose.onNodeWithText("Refreshed progress.").assertExists().assertHasNoClickAction()
+        compose.onNodeWithText("Synthetic progress since yesterday.").assertDoesNotExist()
+        assertNoSupplementaryContent()
         compose.onNodeWithTag("home.briefing.prev").performScrollTo().performClick()
         compose.onNodeWithText("Synthetic previous day.").assertExists()
         compose.onNodeWithTag("home.briefing.day").assertTextEquals("26 Nov 2026")
@@ -45,13 +52,19 @@ class PersonalBriefingFlowTest {
         compose.onNodeWithTag("home.briefing.stale").performClick();assertEquals(prior,day)
     }
 
+    private fun assertNoSupplementaryContent() {
+        compose.onNodeWithText("Underlying task").assertDoesNotExist()
+        compose.onNodeWithText("Synthetic authorized source coverage.").assertDoesNotExist()
+        compose.onNodeWithText("From ", substring = true).assertDoesNotExist()
+    }
+
     @Test fun perthRolloverKeepsSavedDayExplicitAndErrorsHideHistory() {
         val yesterday=LocalDate.parse("2026-11-27")
         var today by mutableStateOf(yesterday);var day by mutableStateOf(yesterday)
         var failure by mutableStateOf<String?>(null)
         val entry=BriefingEntry(Instant.parse("2026-11-26T21:30:00Z"),listOf("Saved before Perth rollover."),emptyList())
         val saved=Briefing("w","o","a",mapOf(yesterday to entry),authorName="Synthetic author")
-        compose.setContent {AmbulandoTheme {Column(Modifier.verticalScroll(rememberScrollState())) {PersonalDailyBriefing(saved,true,failure,day,today,false,{day=it},{},{})}}}
+        compose.setContent {AmbulandoTheme {Column(Modifier.verticalScroll(rememberScrollState())) {PersonalDailyBriefing(saved,true,failure,day,today,false,{day=it},{})}}}
         compose.onNodeWithText("Saved before Perth rollover.").assertExists()
         compose.runOnIdle {today=Briefing.today(Instant.parse("2026-11-27T16:00:00Z"));day=today}
         compose.onNodeWithTag("home.briefing.day").assertTextEquals("Today, 28 Nov 2026")

@@ -1,6 +1,9 @@
 package studio.otherstuff.ambulando.app
 
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import org.junit.Assert.*
@@ -59,31 +62,54 @@ class HomeUiTest {
     private val entry=BriefingEntry(Instant.parse("2026-11-26T21:30:00Z"),listOf("What changed and progress.","Suggested focus."),listOf(BriefingLink("task","task","channel","Underlying task")),"Only authorized sources were available.")
     private fun briefing(day:LocalDate=today)=Briefing("workspace","owner","author",mapOf(day to entry))
 
-    @Test fun briefingShowsSavedProseAndLinksWithoutInferringGoals() {
-        var opened:String?=null
-        compose.setContent {AmbulandoTheme {PersonalDailyBriefing(briefing(),true,null,today,today,false,{}, {}, {opened=it.recordId})}}
-        compose.onAllNodesWithTag("home.briefing.paragraph").assertCountEquals(2)
-        compose.onNodeWithText("What changed and progress.").assertExists()
-        compose.onNodeWithTag("home.briefing.source").assertTextContains("27 Nov 2026, 05:30 Perth",substring=true)
-        compose.onNodeWithTag("home.briefing.coverage").assertExists()
+    @Test fun briefingShowsOnlyNarrativeAndRefreshesIt() {
+        val savedParagraph = "What changed and progress. See https://example.com/briefing for context."
+        val refreshedParagraph = "New progress since the saved briefing."
+        var content by mutableStateOf(
+            briefing().copy(entries = mapOf(today to entry.copy(
+                paragraphs = listOf(savedParagraph, "Suggested focus.")
+            )), authorName = "Synthetic author")
+        )
+        compose.setContent {
+            AmbulandoTheme {
+                PersonalDailyBriefing(content, true, null, today, today, false, {}, {
+                    content = content.copy(entries = mapOf(today to entry.copy(
+                        paragraphs = listOf(refreshedParagraph, "Updated focus.")
+                    )))
+                })
+            }
+        }
+
+        fun assertNarrative(first: String, second: String) {
+            compose.onAllNodesWithTag("home.briefing.paragraph").assertCountEquals(2)
+            compose.onNodeWithText(first).assertExists().assertHasNoClickAction()
+            compose.onNodeWithText(second).assertExists().assertHasNoClickAction()
+            compose.onNodeWithText("Underlying task").assertDoesNotExist()
+            compose.onNodeWithText("Only authorized sources were available.").assertDoesNotExist()
+            compose.onNodeWithText("From ", substring = true).assertDoesNotExist()
+        }
+
+        assertNarrative(savedParagraph, "Suggested focus.")
         compose.onNodeWithTag("home.briefing.next").assertIsNotEnabled()
-        compose.onNodeWithTag("home.briefing.link").performClick();assertEquals("task",opened)
+        compose.onNodeWithTag("home.briefing.refresh").performClick()
+        assertNarrative(refreshedParagraph, "Updated focus.")
+        compose.onNodeWithText(savedParagraph).assertDoesNotExist()
     }
     @Test fun pendingAndMissingDayNeverUsePreviousAsToday() {
         var selected:LocalDate?=null
-        compose.setContent {AmbulandoTheme {PersonalDailyBriefing(briefing(today.minusDays(1)),true,null,today,today,true,{selected=it},{},{})}}
+        compose.setContent {AmbulandoTheme {PersonalDailyBriefing(briefing(today.minusDays(1)),true,null,today,today,true,{selected=it},{})}}
         compose.onNodeWithTag("home.briefing.empty").assertTextEquals("Your morning briefing is due at 05:30 Perth.")
         compose.onAllNodesWithTag("home.briefing.paragraph").assertCountEquals(0)
         compose.onNodeWithTag("home.briefing.stale").performClick();assertEquals(today.minusDays(1),selected)
     }
     @Test fun failedRefreshDoesNotShowCachedAnalysisAsCurrent() {
-        compose.setContent {AmbulandoTheme {PersonalDailyBriefing(briefing(),true,"Your briefing is unavailable.",today,today,false,{},{},{})}}
+        compose.setContent {AmbulandoTheme {PersonalDailyBriefing(briefing(),true,"Your briefing is unavailable.",today,today,false,{},{})}}
         compose.onNodeWithTag("home.briefing.unavailable").assertTextEquals("Your briefing is unavailable.")
         compose.onAllNodesWithTag("home.briefing.paragraph").assertCountEquals(0)
     }
     @Test fun historicalDayShowsItsSavedEntryAndCanReturnToToday() {
         val previous=today.minusDays(1);var selected:LocalDate?=null
-        compose.setContent {AmbulandoTheme {PersonalDailyBriefing(briefing(previous),true,null,previous,today,false,{selected=it},{},{})}}
+        compose.setContent {AmbulandoTheme {PersonalDailyBriefing(briefing(previous),true,null,previous,today,false,{selected=it},{})}}
         compose.onNodeWithTag("home.briefing.day").assertTextEquals("26 Nov 2026")
         compose.onAllNodesWithTag("home.briefing.paragraph").assertCountEquals(2)
         compose.onNodeWithTag("home.briefing.today").performClick();assertEquals(today,selected)

@@ -74,8 +74,8 @@ body owner/author and exact-byte digest. ACL is checked again around publication
 
 ## Home and responsibility
 
-Use the fixed Perth date, independent of device timezone. Show selected saved day, author, generated time and source
-links. The stepper stops at today. Before 05:30 an absent today entry is pending; after 05:30 it is unavailable.
+Use the fixed Perth date, independent of device timezone. Show the selected saved day and its narrative as plain
+paragraphs. Keep author, generated time, source links and coverage notes in the saved record. The stepper stops at today. Before 05:30 an absent today entry is pending; after 05:30 it is unavailable.
 Previous entries remain explicitly dated, never relabelled today. Failed refresh is unavailable, never an empty
 success. Historical paragraphs describe that day's saved analysis; current goal facts are not substituted.
 

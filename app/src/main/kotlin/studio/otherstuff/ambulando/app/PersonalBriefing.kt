@@ -24,7 +24,6 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import studio.otherstuff.ambulando.app.ui.nav.LocalAppServices
-import studio.otherstuff.ambulando.app.ui.nav.WorkRoute
 import studio.otherstuff.ambulando.app.ui.theme.Amb
 import studio.otherstuff.ambulando.app.ui.theme.AmbType
 import studio.otherstuff.ambulando.core.briefing.*
@@ -87,13 +86,10 @@ import java.time.format.DateTimeFormatter
             }
         }
     }
-    PersonalDailyBriefing(if(unlocked)content else null,loaded&&unlocked,if(unlocked)failure else "Unlock this workspace to read your briefing.",day,today,Briefing.pending(now),onDay={selected=if(it==today)null else it.toString()},onRefresh={scope.launch {refresh(rediscover=true)}},onLink={l->
-        val route=when(l.type){"task"->WorkRoute.Task(w.id,l.recordId);"doc"->WorkRoute.Doc(w.id,l.recordId);"file"->WorkRoute.File(w.id,l.recordId);"thread"->WorkRoute.Thread(w.id,l.channelId,l.recordId);else->null}
-        route?.let {services.open(it)}
-    })
+    PersonalDailyBriefing(if(unlocked)content else null,loaded&&unlocked,if(unlocked)failure else "Unlock this workspace to read your briefing.",day,today,Briefing.pending(now),onDay={selected=if(it==today)null else it.toString()},onRefresh={scope.launch {refresh(rediscover=true)}})
 }
 
-@Composable internal fun PersonalDailyBriefing(content: Briefing?,loaded: Boolean,failure: String?,day: LocalDate,today: LocalDate,pending: Boolean,onDay:(LocalDate)->Unit,onRefresh:()->Unit,onLink:(BriefingLink)->Unit) {
+@Composable internal fun PersonalDailyBriefing(content: Briefing?,loaded: Boolean,failure: String?,day: LocalDate,today: LocalDate,pending: Boolean,onDay:(LocalDate)->Unit,onRefresh:()->Unit) {
     val colors=Amb.colors
     val entry=content?.entries?.get(day)
     val latest=content?.entries?.keys?.filter {it<day}?.maxOrNull()
@@ -110,9 +106,6 @@ import java.time.format.DateTimeFormatter
             !loaded -> Text("Loading your briefing…",color=colors.mutedForeground,modifier=Modifier.testTag("home.briefing.loading"))
             entry!=null -> {
                 entry.paragraphs.forEach {Text(it,color=colors.foreground,fontSize=AmbType.footnote,modifier=Modifier.testTag("home.briefing.paragraph"))}
-                entry.coverageNote?.let {Text(it,color=colors.mutedForeground,fontSize=AmbType.caption,modifier=Modifier.testTag("home.briefing.coverage"))}
-                entry.links.forEach {link->TextButton(onClick={onLink(link)},contentPadding=PaddingValues(0.dp),modifier=Modifier.testTag("home.briefing.link")){Text(link.label)}}
-                Text("From "+(content?.authorName ?: content?.author?.let {studio.otherstuff.ambulando.core.transport.shortLabel(it)} ?: "your chief of staff")+" · "+entry.generatedAt.atZone(Briefing.ZONE).format(DateTimeFormatter.ofPattern("d MMM uuuu, HH:mm"))+" Perth",fontSize=AmbType.caption2,color=colors.mutedForeground,modifier=Modifier.testTag("home.briefing.source"))
             }
             else -> {
                 Text(if(day==today&&pending)"Your morning briefing is due at 05:30 Perth." else if(day==today)"Today’s briefing hasn’t arrived yet." else "No briefing was saved for this day.",color=colors.mutedForeground,modifier=Modifier.testTag("home.briefing.empty"))
