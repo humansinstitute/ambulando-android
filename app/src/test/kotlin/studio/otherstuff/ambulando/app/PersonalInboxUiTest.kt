@@ -216,9 +216,7 @@ class PersonalInboxUiTest {
         rule.onNodeWithText("Your Inbox is clear").assertDoesNotExist()
     }
 
-    @Test fun managerSeesTheExactReviewAndApprovalIsOneExplicitTapOnTheReviewedVersion() {
-        val pkg = studio.otherstuff.ambulando.core.appdata.TypedInboxPackage.bundled()
-        val summary = pkg.summary(pkg.profiles.single())
+    @Test fun theInboxUpdateNoticeOnlyLinksToTheNStackSchemaScreen() {
         val calls = mutableListOf<String>()
         val actions = object : PersonalInboxActions {
             override fun capture(text: String, onLocalSave: (String?) -> Unit) { onLocalSave(null) }
@@ -229,22 +227,11 @@ class PersonalInboxUiTest {
             override fun openDestination(channelId: String, threadId: String?) {}
             override fun refresh() {}
             override fun reviewInboxUpdate() { calls += "review" }
-            override fun approveInboxUpdate() { calls += "approve" }
-            override fun dismissInboxUpdate() { calls += "dismiss" }
         }
         val cos = PersonalInboxChiefOfStaff("npub1enxvenxvenxvenxvenxvenxvenxvenxvenxvenxvenxvenxvenxqn2pktz", "Rick", "autopilot", reconcile = true, fromWorkspaceAssignment = true)
-        val holder = androidx.compose.runtime.mutableStateOf(PersonalInboxUiState(cos = cos, syncAvailable = false, statusNotice = "needs approval", canReviewInboxUpdate = true))
-        rule.setContent { AmbulandoTheme { PersonalInboxScreen(holder.value, actions) } }
+        rule.setContent { AmbulandoTheme { PersonalInboxScreen(PersonalInboxUiState(cos = cos, syncAvailable = false, statusNotice = "needs approval", canReviewInboxUpdate = true), actions) } }
         rule.onNodeWithTag("inbox.reviewUpdate").performClick(); assertEquals(listOf("review"), calls)
-        holder.value = holder.value.copy(inboxUpdateReview = InboxUpdateReviewUi(summary)); rule.waitForIdle()
-        rule.onNodeWithTag("inbox.updateReview").assertIsDisplayed()
-        rule.onNodeWithTag("inbox.updateChecksum").assertTextContains(summary.sha256, substring = true)
-        rule.onNodeWithTag("inbox.approveUpdate").assertIsEnabled().performClick(); assertEquals(listOf("review", "approve"), calls)
-        holder.value = holder.value.copy(inboxUpdateReview = InboxUpdateReviewUi(summary, busy = true)); rule.waitForIdle()
-        rule.onNodeWithTag("inbox.approveUpdate").assertIsNotEnabled(); rule.onNodeWithTag("inbox.cancelUpdate").assertIsNotEnabled()
-        holder.value = holder.value.copy(inboxUpdateReview = InboxUpdateReviewUi(summary, error = "Only the workspace manager can approve this update.")); rule.waitForIdle()
-        rule.onNodeWithTag("inbox.updateError").assertTextContains("workspace manager", substring = true)
-        rule.onNodeWithTag("inbox.cancelUpdate").performClick(); assertEquals(listOf("review", "approve", "dismiss"), calls)
+        rule.onAllNodesWithTag("inbox.approveUpdate").assertCountEquals(0)
     }
 
     @Test fun captureModalClosesOnlyAfterLocalSaveAndKeepsTextWhenSavingFails() {

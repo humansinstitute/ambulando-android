@@ -114,32 +114,17 @@ class ChiefOfStaffUiTest {
         }
     }
 
-    @Test fun ownerReviewsTheExactTablesUpdateAndApprovalIsOneExplicitTap() {
-        val pkg = studio.otherstuff.ambulando.core.appdata.TypedChiefOfStaffPackage.bundled()
-        val summary = pkg.summary(pkg.profiles.single())
+    @Test fun ownerIsSentToTheNStackSchemaScreenAndNothingIsApprovedHere() {
         val calls = mutableListOf<String>()
-        val holder = androidx.compose.runtime.mutableStateOf<ChiefOfStaffTablesUpdate?>(null)
-        fun update(open: Boolean, busy: Boolean = false, error: String? = null) = ChiefOfStaffTablesUpdate(summary, canApprove = true, reviewOpen = open, busy = busy, error = error,
-            onReview = { calls += "review" }, onApprove = { calls += "approve" }, onDismiss = { calls += "dismiss" })
-        holder.value = update(false)
-        compose.setContent { AmbulandoTheme { ChiefOfStaffTopicsContent("Studio", true, false, sampleAssignment, CohortLoadResult.Restricted, null, "", false, null, false, null, ownerNpub, {}, {}, {}, {}, {}, {}, {}, tablesUpdate = holder.value) } }
+        tablesUpdateContent(ChiefOfStaffTablesUpdate(4, canApprove = true, onReview = { calls += "review" }))
         compose.onNodeWithTag("chiefOfStaff.reviewTablesUpdate").performClick(); assertEquals(listOf("review"), calls)
-        holder.value = update(true); compose.waitForIdle()
-        compose.onNodeWithTag("chiefOfStaff.tablesUpdateChecksum").assertIsDisplayed()
-        compose.onNodeWithTag("chiefOfStaff.approveTablesUpdate").performClick(); assertEquals(listOf("review", "approve"), calls)
-        holder.value = update(true, busy = true); compose.waitForIdle()
-        compose.onNodeWithTag("chiefOfStaff.approveTablesUpdate").assertIsNotEnabled(); compose.onNodeWithTag("chiefOfStaff.cancelTablesUpdate").assertIsNotEnabled()
-        holder.value = update(true, error = "Tower does not let you approve this update"); compose.waitForIdle()
-        compose.onNodeWithTag("chiefOfStaff.tablesUpdateError").assertIsDisplayed()
-        compose.onNodeWithTag("chiefOfStaff.cancelTablesUpdate").performClick(); assertEquals(listOf("review", "approve", "dismiss"), calls)
+        compose.onNodeWithTag("chiefOfStaff.approveTablesUpdate").assertDoesNotExist()
     }
 
     @Test fun aNonOwnerIsOnlyToldTheOwnerMustReview() {
-        val pkg = studio.otherstuff.ambulando.core.appdata.TypedChiefOfStaffPackage.bundled()
-        tablesUpdateContent(ChiefOfStaffTablesUpdate(pkg.summary(pkg.profiles.single()), canApprove = false, reviewOpen = true))
+        tablesUpdateContent(ChiefOfStaffTablesUpdate(4, canApprove = false))
         compose.onNodeWithTag("chiefOfStaff.ownerMustReview").assertIsDisplayed()
         compose.onNodeWithTag("chiefOfStaff.reviewTablesUpdate").assertDoesNotExist()
-        compose.onNodeWithTag("chiefOfStaff.approveTablesUpdate").assertDoesNotExist()
     }
 
     @Test fun restrictedAndPendingStatesAreDistinctAndNeverLeakPrivateTopics() {

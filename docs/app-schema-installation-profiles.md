@@ -41,7 +41,7 @@ Two devices' identical approvals of the same profile replay rather than install 
 
 ## Limits
 
-- Only the workspace owner can approve, in the app (Inbox v3 from the Inbox screen, Chief of Staff v4 from the Chief of Staff screen; both verify the exact base and bundled digest and fail closed otherwise). Members see that the owner must review the update; cached work and queued writes are preserved.
+- Only the workspace owner or a manager can approve, in the app, on **Manage Workspace > NStack Schema** (Inbox v3 and Chief of Staff v4 share that one screen; the Inbox and Chief of Staff screens only link to it). It verifies the exact base and bundled digest and fails closed otherwise. Members see that the owner must review the update; cached work and queued writes are preserved.
 - Released exact-pin clients (60-table v1) show an update requirement after their owner upgrades to v2. NStack still serves their read profile, but their own checks stop writes. No rows, history, grants, private objects or queued requests are reset.
 - The proposal action contract is unaffected; `contract_version` in Inbox records is independent of the installed manifest version.
 - Hosts that pin a manifest version (cloud runtime configuration, Autopilot bindings) must accept the workspace's selected profile, currently `(1, 27e26450…)` or `(2, fedf80bf…)`.
@@ -61,3 +61,12 @@ A build that bundles the profiled artifact must also contain the client's profil
 ## Changing the schema
 
 Add the released artifact's manifest to `tools/app-schema-baselines/` before changing tables, then regenerate with `node tools/build-core-app-schema.mjs`; validate against NStack with `NSTACK_MANIFEST_VALIDATOR`. The generator rejects a released table whose shape changed and derives each base's next-version profile. Mirror the new artifact to every client and add the new pairs to their tests.
+
+## NStack Schema screen (Android)
+
+Manage Workspace > NStack Schema (`NStackSchemaPage`, core `NStackSchemaReader`/`NStackSchemaApproval`) is the one place to see and apply schema updates on a typed workspace.
+
+- **Applied:** the installed version and checksum come from `capabilities`. NStack has no manifest-history read (`GET .../manifest` returns only the current approved manifest), so earlier versions are listed as approved because NStack installs only `version + 1`; their checksums are this build's record. Reusable backend gap: a history read of approved manifests would let every client show real approval records.
+- **Pending:** a bundled profile whose base equals the installed version and checksum. Later profiles show "Approve the earlier update first". Unknown bases show "Not supported by this build" with `unsupported_base`, or `app_outdated` when the installed version is at or above the highest bundled one. Unreachable or refused checks show their code with Retry. Core (fresh-install) workspaces are shown read-only.
+- **Approve:** re-reads the installation, requires the pending profile to still sit over it, stages over the exact base, compares the returned checksum, approves that version, then reads the installation back. Tower decides who may approve (`workspace.manage`).
+- **Load pop-up:** a few seconds after the owner's workspace is in front, in the background, a pending update shows a pop-up (adds, keeps, permits) linking to the screen. "Remind me tomorrow" and opening the screen both snooze that exact pending checksum (1 and 7 days); a newer pending schema prompts again. It never blocks the app, and a failed check shows nothing (the screen names the reason).

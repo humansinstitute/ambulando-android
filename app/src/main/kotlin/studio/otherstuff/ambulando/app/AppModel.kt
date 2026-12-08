@@ -24,6 +24,9 @@ import java.io.File
 class AppModel(val environment: AppEnvironment, private val androidContext: android.content.Context, private val dependencies: AppSessionDependencies? = null, private val restoreInteractiveIdentity: Boolean = true) : studio.otherstuff.ambulando.app.background.BackgroundEntryPoint {
     internal val androidPush get() = if (BuildConfig.GRANDPARENT_CHAT) null else (androidContext.applicationContext as? AmbulandoApplication)?.push
     internal var pendingPushTap by mutableStateOf<Triple<String, String, Long>?>(null)
+    /** Boundary id whose Manage Workspace > NStack Schema screen was asked for by the load pop-up or an Inbox / Chief of Staff card. */
+    internal var nstackSchemaRequest by mutableStateOf<String?>(null)
+    internal fun requestNStackSchema() { nstackSchemaRequest = activeBoundaryId }
     internal var pushDestination by mutableStateOf<Pair<String, studio.otherstuff.ambulando.core.notifications.NotificationDestination>?>(null)
     internal var pendingQuickCapture by mutableStateOf(false)
     internal fun quickCaptureIntent(intent: android.content.Intent?) {

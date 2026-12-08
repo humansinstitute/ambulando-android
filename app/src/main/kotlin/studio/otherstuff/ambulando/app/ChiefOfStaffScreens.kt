@@ -630,9 +630,6 @@ internal fun ConnectedChiefOfStaffScreen(model: AppModel) {
     var correctionNotice by remember(boundaryId, c.id, c.signerNpub, w.id, unlocked) { mutableStateOf<String?>(null) }
     // The reviewed table update the installation is waiting on (read-only check), with its open/busy/error review state.
     var tablesProfile by remember(boundaryId, c.id, c.signerNpub, w.id, unlocked) { mutableStateOf<TypedChiefOfStaffPackage.Profile?>(null) }
-    var tablesReviewOpen by remember(boundaryId, c.id, c.signerNpub, w.id, unlocked) { mutableStateOf(false) }
-    var tablesBusy by remember(boundaryId, c.id, c.signerNpub, w.id, unlocked) { mutableStateOf(false) }
-    var tablesError by remember(boundaryId, c.id, c.signerNpub, w.id, unlocked) { mutableStateOf<String?>(null) }
     val canApproveTables = w.ownerNpub == c.signerNpub
 
     fun current(): Boolean =
@@ -657,7 +654,7 @@ internal fun ConnectedChiefOfStaffScreen(model: AppModel) {
         try {
             // Cheap read-only check; a failure never blocks the index the person already has.
             val offered = try { model.typedChiefOfStaffTablesOffer(c, w, WorkspaceBoundary.of(c, w)) } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
-            if (current()) { tablesProfile = offered; if (offered == null) tablesReviewOpen = false }
+            if (current()) tablesProfile = offered
             val loadedAssignment = model.refreshChiefOfStaffAssignment(
                 runtime = runtime,
                 workspace = w,
@@ -754,34 +751,6 @@ internal fun ConnectedChiefOfStaffScreen(model: AppModel) {
         }
     }
 
-    fun approveTablesUpdate() {
-        val profile = tablesProfile ?: return
-        if (tablesBusy || !canApproveTables || !current()) return
-        tablesBusy = true; tablesError = null
-        scope.launch {
-            val failure = try {
-                when (val state = model.approveTypedChiefOfStaffTables(c, w, WorkspaceBoundary.of(c, w), profile)) {
-                    is TypedChiefOfStaffState.Ready -> null
-                    else -> "The update was approved but the tables are not verified yet. Refresh in a moment."
-                }
-            } catch (e: CancellationException) { throw e }
-            catch (e: TypedChiefOfStaffApprovalException) {
-                // Whether you may approve is Tower's decision (workspace.manage), never this screen's label of your role.
-                when (e.code) {
-                    "unavailable" -> "Tower does not let you approve this update; only the workspace owner can."
-                    "base_mismatch" -> "This workspace's data is not the version this update was reviewed for, so nothing was approved. Update the app, then review again."
-                    "manifest_conflict", "approval_order_conflict" -> "This workspace's data changed while you were reviewing. Close this and review again."
-                    "approved_readback_mismatch", "staged_manifest_mismatch", "approved_manifest_mismatch" -> "Tower's answer did not match the reviewed update, so nothing was approved."
-                    else -> "Tower refused the update (${e.code})."
-                }
-            }
-            catch (e: Exception) { ConnectionFailure.userMessage(e) ?: "Could not approve the update." }
-            if (!current()) return@launch
-            tablesBusy = false
-            if (failure == null) { tablesReviewOpen = false; tablesProfile = null; refresh() } else tablesError = failure
-        }
-    }
-
     fun openEvidence(ev: ChiefOfStaffEvidence) {
         when (ev.sourceType) {
             "task" -> services.open(WorkRoute.Task(w.id, ev.recordId))
@@ -824,10 +793,7 @@ internal fun ConnectedChiefOfStaffScreen(model: AppModel) {
         onOpenEvidence = ::openEvidence,
         onSubmitCorrection = ::submitCorrection,
         tablesUpdate = tablesProfile?.let { p ->
-            ChiefOfStaffTablesUpdate(
-                summary = chiefOfStaffTablesPackage.summary(p), canApprove = canApproveTables, reviewOpen = tablesReviewOpen, busy = tablesBusy, error = tablesError,
-                onReview = { tablesError = null; tablesReviewOpen = true }, onApprove = ::approveTablesUpdate, onDismiss = { if (!tablesBusy) tablesReviewOpen = false },
-            )
+            ChiefOfStaffTablesUpdate(version = p.version, canApprove = canApproveTables, onReview = model::requestNStackSchema)
         },
     )
 }
@@ -1118,16 +1084,11 @@ internal fun ChiefOfStaffTopicsContent(
     }
 }
 
-/** The one-time update that moves the topic index into private tables. Only the workspace owner may approve; everyone else is told who must. */
+/** The one-time update that moves the topic index into private tables. It is reviewed and approved on Manage Workspace > NStack Schema. */
 internal data class ChiefOfStaffTablesUpdate(
-    val summary: TypedChiefOfStaffReviewSummary,
+    val version: Long,
     val canApprove: Boolean,
-    val reviewOpen: Boolean = false,
-    val busy: Boolean = false,
-    val error: String? = null,
     val onReview: () -> Unit = {},
-    val onApprove: () -> Unit = {},
-    val onDismiss: () -> Unit = {},
 )
 
 @Composable
@@ -1143,33 +1104,11 @@ internal fun ChiefOfStaffTablesUpdateCard(update: ChiefOfStaffTablesUpdate) {
         Text("The topic index needs a one-time update", fontWeight = FontWeight.SemiBold, color = amb.warning)
         if (update.canApprove) {
             Text("Approving moves your Chief of Staff topic index from a single file into private tables. Until then you keep seeing the index you have now.", style = MaterialTheme.typography.bodySmall)
-            TextButton(onClick = update.onReview, modifier = Modifier.testTag("chiefOfStaff.reviewTablesUpdate")) { Text("Review the update") }
+            TextButton(onClick = update.onReview, modifier = Modifier.testTag("chiefOfStaff.reviewTablesUpdate")) { Text("Review in NStack Schema") }
         } else {
             Text("The workspace owner must review and approve this update. Until then the index keeps showing what it does now.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("chiefOfStaff.ownerMustReview"))
         }
     }
-    if (update.canApprove && update.reviewOpen) ChiefOfStaffTablesUpdateDialog(update)
-}
-
-@Composable
-private fun ChiefOfStaffTablesUpdateDialog(update: ChiefOfStaffTablesUpdate) {
-    val summary = update.summary
-    AlertDialog(
-        onDismissRequest = { if (!update.busy) update.onDismiss() },
-        modifier = Modifier.testTag("chiefOfStaff.tablesUpdateReview"),
-        title = { Text("Approve the Chief of Staff update?") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("This adds ${summary.addedTables.size} tables for your private topic index to this workspace's Ambulando data (version ${summary.baseVersion} to ${summary.version}). It cannot be removed afterwards. Existing data, including your Inbox tables (${summary.preservedTables.joinToString(", ")}), is unchanged.", style = MaterialTheme.typography.bodySmall)
-                Text("New tables: ${summary.addedTables.joinToString(", ")}.", style = MaterialTheme.typography.bodySmall)
-                Text("Who can do what, on your private Chief of Staff channel only: you read, write and manage it (${summary.ownerPermissions.sorted().joinToString(", ")}); your Chief of Staff may read and write the index and read who has access (${summary.chiefOfStaffPermissions.sorted().joinToString(", ")}); nobody else, including workspace admins and groups, has any access. Content is stored as plaintext, readable by the NStack operator.", style = MaterialTheme.typography.bodySmall)
-                Text("Exact content: version ${summary.version}, checksum ${summary.sha256}", style = MaterialTheme.typography.labelSmall, modifier = Modifier.testTag("chiefOfStaff.tablesUpdateChecksum"))
-                update.error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("chiefOfStaff.tablesUpdateError")) }
-            }
-        },
-        confirmButton = { TextButton(onClick = update.onApprove, enabled = !update.busy, modifier = Modifier.testTag("chiefOfStaff.approveTablesUpdate")) { Text(if (update.busy) "Approving…" else "Approve version ${summary.version}") } },
-        dismissButton = { TextButton(onClick = update.onDismiss, enabled = !update.busy, modifier = Modifier.testTag("chiefOfStaff.cancelTablesUpdate")) { Text("Not now") } },
-    )
 }
 
 @Composable

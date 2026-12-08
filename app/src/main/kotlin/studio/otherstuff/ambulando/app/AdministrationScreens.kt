@@ -38,7 +38,7 @@ import studio.otherstuff.ambulando.core.workspaces.featureEnabled
 import studio.otherstuff.ambulando.core.workspaces.metadata
 
 internal enum class AdminSection(val title: String) {
-    WORKSPACE("Workspace"), CHIEF_OF_STAFF("Chief of Staff"), SCOPES("Scopes & Channels"), MEMBERS("Members"), GROUPS("Groups"), PERMISSIONS("Permissions"), APPS("Apps & Integrations");
+    WORKSPACE("Workspace"), CHIEF_OF_STAFF("Chief of Staff"), SCOPES("Scopes & Channels"), MEMBERS("Members"), GROUPS("Groups"), PERMISSIONS("Permissions"), NSTACK_SCHEMA("NStack Schema"), APPS("Apps & Integrations");
     val tag: String get() = "admin.section.${name.lowercase()}"
 }
 
@@ -91,6 +91,7 @@ internal fun AdministrationHost(
     channels: List<ChannelRecord>,
     scopeChannelContent: @Composable (back: () -> Unit, openChannelAccess: (String) -> Unit, openScopeAccess: (String) -> Unit) -> Unit,
     chiefOfStaffContent: @Composable (back: () -> Unit) -> Unit = { back -> AdminPage("Chief of Staff", session, back, "admin.chiefOfStaffPage") {} },
+    nstackSchemaContent: @Composable (back: () -> Unit) -> Unit = { back -> AdminPage("NStack Schema", session, back, "admin.nstackSchemaPage") {} },
     done: () -> Unit,
     initial: AdminRoute = AdminRoute.Home,
     pollMillis: Long = 30_000,
@@ -131,6 +132,7 @@ internal fun AdministrationHost(
             AdminSection.MEMBERS -> MembersPage(session, ::push, ::pop)
             AdminSection.GROUPS -> GroupsPage(session, ::push, ::pop)
             AdminSection.PERMISSIONS -> PermissionsPage(session, navigation, ::push, ::pop)
+            AdminSection.NSTACK_SCHEMA -> nstackSchemaContent(::pop)
             AdminSection.APPS -> AppsPage(session, navigation, ::push, ::pop)
         }
         AdminRoute.Profile -> ProfilePage(session, workspace, ::pop)

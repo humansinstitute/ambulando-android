@@ -17,17 +17,3 @@ internal suspend fun AppModel.typedChiefOfStaffTablesOffer(connection: Connectio
     val state = TypedChiefOfStaffInstaller(TowerClient(TowerOrigin(boundary.origin), coreSetupTransport(), identity), boundary.workspaceId, boundary.appNpub, chiefOfStaffTablesPackage).state()
     return (state as? TypedChiefOfStaffState.NeedsApproval)?.profile
 }
-
-/**
- * The owner's explicit approval of exactly [profile]: verify the installed base, stage, require Tower to hold exactly the bundled
- * digest, approve that version and read the installation back. Called only from the review dialog's confirmation. Tower refuses
- * anyone without workspace.manage.
- */
-internal suspend fun AppModel.approveTypedChiefOfStaffTables(connection: ConnectionRecord, workspace: WorkspaceRecord, boundary: WorkspaceBoundary, profile: TypedChiefOfStaffPackage.Profile): TypedChiefOfStaffState {
-    check(WorkspaceBoundary.of(connection, workspace) == boundary && (identity.state() as? IdentityState.Unlocked)?.npub == boundary.signerNpub && isTypedWorkspace(workspace, boundary)) { "Workspace changed" }
-    val approval = TypedChiefOfStaffApproval(TowerOrigin(boundary.origin), coreSetupTransport(), identity, boundary.workspaceId, boundary.appNpub, chiefOfStaffTablesPackage)
-    val state = approval.approve(approval.stage(profile))
-    // The approved manifest contains the Inbox tables, so the Inbox's own evidence stays valid.
-    refreshTypedInboxEvidence(connection, workspace, boundary)
-    return state
-}

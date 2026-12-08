@@ -62,15 +62,6 @@ data class PersonalInboxUiState(
     val canConnectRuntime: Boolean = true,
     /** The workspace owner may open the exact review of the one-time Inbox update (typed workspaces whose manifest is not yet approved). */
     val canReviewInboxUpdate: Boolean = false,
-    /** The open review dialog, or null. */
-    val inboxUpdateReview: InboxUpdateReviewUi? = null,
-)
-
-/** Everything the manager reads before approving; all of it comes from the bundled, digest-checked manifest. */
-data class InboxUpdateReviewUi(
-    val summary: studio.otherstuff.ambulando.core.appdata.TypedInboxReviewSummary,
-    val busy: Boolean = false,
-    val error: String? = null,
 )
 
 interface PersonalInboxActions {
@@ -89,11 +80,8 @@ interface PersonalInboxActions {
     /** Connects the assigned agent to this Inbox channel through the existing agent enrollment; it never assigns. */
     fun connectAutopilot(preferredAgentNpub: String?) {}
     fun refresh()
-    /** Opens the exact review of the one-time Inbox update; changes nothing on the server. */
+    /** Opens Manage Workspace > NStack Schema, where the one-time Inbox update is reviewed and approved; changes nothing itself. */
     fun reviewInboxUpdate() {}
-    /** The manager's explicit approval of exactly the reviewed manifest version. */
-    fun approveInboxUpdate() {}
-    fun dismissInboxUpdate() {}
 }
 
 /**
@@ -174,9 +162,8 @@ fun PersonalInboxScreen(
                 if (state.canReviewInboxUpdate) TextButton(
                     onClick = actions::reviewInboxUpdate,
                     modifier = Modifier.padding(horizontal = 8.dp).testTag("inbox.reviewUpdate"),
-                ) { Text("Review the Inbox update", style = MaterialTheme.typography.labelMedium) }
+                ) { Text("Review in NStack Schema", style = MaterialTheme.typography.labelMedium) }
             }
-            state.inboxUpdateReview?.let { InboxUpdateReviewDialog(it, actions) }
 
             if (!state.cos.isAssigned) {
                 Row(
@@ -744,23 +731,3 @@ fun QuickCaptureModal(
 
 private fun runtimeLabel(kind: String?) = when (kind) { "autopilot" -> "Autopilot"; "cloud" -> "Cloud"; else -> kind ?: "" }
 
-@Composable
-private fun InboxUpdateReviewDialog(review: InboxUpdateReviewUi, actions: PersonalInboxActions) {
-    val summary = review.summary
-    AlertDialog(
-        onDismissRequest = { if (!review.busy) actions.dismissInboxUpdate() },
-        modifier = Modifier.testTag("inbox.updateReview"),
-        title = { Text("Approve the Inbox update?") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("This adds ${summary.addedTables.size} tables for your private Inbox to this workspace's Ambulando data (version ${summary.baseVersion} to ${summary.version}). It cannot be removed afterwards. Existing data, ${summary.preservedTables.joinToString(", ")}, is unchanged.", style = MaterialTheme.typography.bodySmall)
-                Text("New tables: ${summary.addedTables.joinToString(", ")}.", style = MaterialTheme.typography.bodySmall)
-                Text("Who can do what, on your Inbox channel only: you read, write and manage it (${summary.ownerPermissions.sorted().joinToString(", ")}); your Chief of Staff may read it, create proposals and read who has access (${summary.chiefOfStaffPermissions.sorted().joinToString(", ")}); nobody else, including workspace admins and groups, has any access. Only you can write captures, selections and handoffs; only your Chief of Staff can write proposals.", style = MaterialTheme.typography.bodySmall)
-                Text("Exact content: version ${summary.version}, checksum ${summary.sha256}", style = MaterialTheme.typography.labelSmall, modifier = Modifier.testTag("inbox.updateChecksum"))
-                review.error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("inbox.updateError")) }
-            }
-        },
-        confirmButton = { TextButton(onClick = actions::approveInboxUpdate, enabled = !review.busy, modifier = Modifier.testTag("inbox.approveUpdate")) { Text(if (review.busy) "Approving…" else "Approve version ${summary.version}") } },
-        dismissButton = { TextButton(onClick = actions::dismissInboxUpdate, enabled = !review.busy, modifier = Modifier.testTag("inbox.cancelUpdate")) { Text("Not now") } },
-    )
-}

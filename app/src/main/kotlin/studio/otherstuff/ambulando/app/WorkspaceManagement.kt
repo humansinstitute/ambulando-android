@@ -65,6 +65,7 @@ internal data class ManagementTarget(val route: AdminRoute, val boundaryId: Stri
             session = session, workspace = w, scopes = model.scopes, channels = model.channels, done = done, initial = initial,
             scopeChannelContent = { back, openChannelAccess, openScopeAccess -> ScopeChannelManagement(model, back, openChannelAccess, openScopeAccess) },
             chiefOfStaffContent = { back -> ChiefOfStaffAdminPage(model, session, w, openTopics = { done(); openChiefOfStaffTopics() }, back = back) },
+            nstackSchemaContent = { back -> NStackSchemaPage(model, session, w, back) },
         )
     }
 }

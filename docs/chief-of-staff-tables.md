@@ -44,7 +44,7 @@ The package is validated with Tower's own `validateManifest`/`additive`/`digest`
 
 ## Approval (owner, in the app)
 
-The Chief of Staff screen (topics) shows "The topic index needs a one-time update" when the workspace's installed manifest is exactly the bundled base, Inbox v3 (`45e24eef…`). Only the workspace owner sees "Review the update"; every other member is told the owner must review. The review dialog shows the added tables, the unchanged ones, the owner and Chief of Staff permissions and the exact version 4 digest. One explicit tap runs `TypedChiefOfStaffApproval`, the same staged-then-approve flow as the Inbox v3 approval:
+Approval happens on Manage Workspace > NStack Schema (see docs/app-schema-installation-profiles.md); the Chief of Staff screen (topics) shows a card that links there. The card shows "The topic index needs a one-time update" when the workspace's installed manifest is exactly the bundled base, Inbox v3 (`45e24eef…`). Only the workspace owner sees "Review the update"; every other member is told the owner must review. The review dialog shows the added tables, the unchanged ones, the owner and Chief of Staff permissions and the exact version 4 digest. One explicit tap runs `TypedChiefOfStaffApproval`, the same staged-then-approve flow as the Inbox v3 approval:
 
 1. read `capabilities` and require the installed manifest to be exactly the bundled base (version 3, pinned digest); any other base fails closed with `base_mismatch` before anything is sent;
 2. `PUT /api/v5/workspaces/{workspace}/apps/{app}/manifest` with `expected_manifest_version: 3` and the bundled manifest, and require Tower's returned checksum to equal the bundled digest;
