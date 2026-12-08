@@ -268,6 +268,26 @@ class ChatStoreTests {
         }
     }
 
+    @Test fun claimUsesExactRequestAndCannotPostARowAlreadyRetiredBySync() = runBlocking {
+        val h = harness()
+        h.store.use { store ->
+            val first = h.enqueue("First")
+            val second = h.enqueue("Second")
+            val request = byteArrayOf(1, 2, 3)
+            store.writer.freezeOutbox(first.id, request)
+            store.writer.freezeOutbox(second.id, request)
+
+            val snapshot = store.reader.outboxItem(first.id)!!
+            store.writer.upsertMessages(listOf(message(Fixtures.newId(), "First", "2026-01-01T00:00:00Z", clientRequestId = first.id)))
+            assertFalse(store.writer.claimOutboxSend(snapshot.id, snapshot.request!!))
+            assertFalse(store.writer.claimOutboxSend(second.id, byteArrayOf(4)))
+            assertEquals(OutboxRemoval.SendMayHaveStarted, store.writer.discardOutbox(second.id, restoreDraft = false))
+            assertTrue(store.writer.claimOutboxSend(second.id, request))
+            assertFalse(store.writer.claimOutboxSend(second.id, request))
+            assertEquals(OutboxRemoval.SendMayHaveStarted, store.writer.discardOutbox(second.id, restoreDraft = true))
+        }
+    }
+
     @Test fun acknowledgementAndSyncedCopyRetireTheOutboxRow() = runBlocking {
         val h = harness()
         h.store.use { store ->

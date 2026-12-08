@@ -33,7 +33,6 @@ import studio.otherstuff.ambulando.core.store.*
     val c = model.connection ?: return
     val store = model.store
     val syncService = model.sync
-    val outbox = model.outbox
     val services = LocalAppServices.current
     val labels = channelLabels(model)
     val channels = model.channels.filter { !w.accessRemoved && !it.accessRemoved &&
@@ -114,8 +113,9 @@ import studio.otherstuff.ambulando.core.store.*
         val navigation = WorkNavigation(model.scopes.filter { !it.accessRemoved }.map { s -> SidebarGroup(NavScope(s.id, s.name, s.kind),
             channels.filter { it.scopeId == s.id }.map { NavChannel(it.id, it.scopeId, it.name, it.kind, it.position, it.raw) },
             SidebarNavigation.isDirectMessageScope(NavScope(s.id, s.name, s.kind))) }, labels, model.context)
+        val gate = model.active?.writeActivity?.state?.collectAsState()
         DeckNewThread(store, c.id to w.id, ScreenScope(c.id, w.id, w.appNpub, c.signerNpub, model.context.scopeId, model.context.channelId), navigation,
-            onClose = { composing = false }, onRetry = { model.act { outbox.retry(it, c) } },
+            onClose = { composing = false }, canSend = gate?.value?.open == true, onRetry = model::retrySavedSend, onRemove = model::removeSavedSend,
             onCreated = { channel, thread -> services.open(WorkRoute.Thread(w.id, channel, thread)) },
             composer = { channel, enqueued -> ConnectedChat(model, null, ComposeOnly(channel, enqueued)) })
     }

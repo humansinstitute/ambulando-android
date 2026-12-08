@@ -27,6 +27,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -36,6 +37,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import studio.otherstuff.ambulando.app.ui.chat.readingWidth
 import studio.otherstuff.ambulando.app.ui.nav.ScreenScope
@@ -48,7 +50,11 @@ import studio.otherstuff.ambulando.core.store.StoreTable
 import studio.otherstuff.ambulando.core.store.liveQuery
 import studio.otherstuff.ambulando.core.store.outbox
 import studio.otherstuff.ambulando.core.store.ChatTarget
-import studio.otherstuff.ambulando.core.store.OutboxState
+import studio.otherstuff.ambulando.core.store.OutboxItem
+import studio.otherstuff.ambulando.core.store.OutboxRemoval
+import studio.otherstuff.ambulando.core.chat.MentionCodec
+import studio.otherstuff.ambulando.app.ui.chat.OutboxActions
+import studio.otherstuff.ambulando.app.ui.chat.statusLabel
 import studio.otherstuff.ambulando.core.store.outboxItem
 import studio.otherstuff.ambulando.core.store.sentMessage
 
@@ -70,11 +76,14 @@ internal fun DeckNewThread(
     current: ScreenScope,
     navigation: WorkNavigation,
     onClose: () -> Unit,
-    onRetry: (String) -> Unit,
+    canSend: Boolean,
+    onRetry: suspend (OutboxItem) -> Unit,
+    onRemove: suspend (OutboxItem, restoreDraft: Boolean) -> OutboxRemoval.Removed?,
     onCreated: (channelId: String, threadId: String) -> Unit,
     composer: @Composable (channelId: String, onEnqueued: (String) -> Unit) -> Unit,
 ) {
     val amb = Amb.colors
+    val actionScope = rememberCoroutineScope()
     val bound = opened.first == current.connectionId && opened.second == current.workspaceId
     if (!bound) { LaunchedEffect(Unit) { onClose() }; return }
     val openedContext = remember { navigation.context }
@@ -153,21 +162,35 @@ internal fun DeckNewThread(
                 if (request == null) {
                     recoverable.forEach { saved ->
                         TextButton(onClick = { requestId = saved.id }, modifier = Modifier.testTag("deck.compose.recover")) {
-                            Text("Review saved send" + if (saved.attachments.any { it.mimeType.startsWith("audio/") }) " · recording" else "")
+                            val preview = remember(saved.body) { MentionCodec.decode(saved.body).text.lineSequence().firstOrNull()?.take(60).orEmpty() }
+                            val label = preview.ifBlank { saved.attachments.firstOrNull()?.filename.orEmpty() }
+                            Text(if (label.isBlank()) "Review saved send" else "Review saved send · $label", maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
                 if (request == null) Box(Modifier.weight(1f).fillMaxWidth()) { key(id) { composer(id) { requestId = it } } }
                 else Column {
-                    pending?.attachments?.firstOrNull { it.mimeType.startsWith("audio/") }?.let {
-                        Text("Saved recording", Modifier.padding(horizontal = 16.dp), color = amb.foreground)
+                    val item = pending?.takeIf { it.id == request && it.target == ChatTarget(opened.first, workspaceId, id) }
+                    if (item != null) {
+                        val body = remember(item.body) { MentionCodec.decode(item.body).text }
+                        if (body.isNotBlank()) Text(body, Modifier.padding(horizontal = 16.dp), color = amb.foreground,
+                            maxLines = 4, overflow = TextOverflow.Ellipsis)
+                        if (item.attachments.isNotEmpty()) {
+                            Text(item.attachments.joinToString { it.filename }, Modifier.padding(horizontal = 16.dp),
+                                color = amb.foreground, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
                     }
                     Text(
-                        pending?.lastError ?: "Starting thread… Your message is saved on this device.",
+                        item?.statusLabel(canSend) ?: "Starting thread…",
                         Modifier.padding(horizontal = 16.dp).testTag("deck.compose.pending"), fontSize = AmbType.subheadline, color = amb.mutedForeground,
                     )
-                    if (pending?.state == OutboxState.FAILED || pending?.state == OutboxState.RETRYING) {
-                        TextButton(onClick = { onRetry(request) }, modifier = Modifier.testTag("deck.compose.retry")) { Text("Retry saved send") }
+                    if (item != null) key(item.id) {
+                        OutboxActions(item, canSend, onRetry,
+                            onEdit = { if (onRemove(it, true) != null) requestId = null },
+                            onCancel = { if (onRemove(it, false) != null) requestId = null },
+                            inlineRetryTag = "deck.compose.retry",
+                            actionScope = actionScope,
+                        )
                     }
                 }
             } else {

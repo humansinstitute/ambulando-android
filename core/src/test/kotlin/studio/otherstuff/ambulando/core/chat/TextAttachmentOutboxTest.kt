@@ -1,5 +1,6 @@
 package studio.otherstuff.ambulando.core.chat
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
@@ -13,6 +14,8 @@ import studio.otherstuff.ambulando.core.sync.WorkspaceSync
 import studio.otherstuff.ambulando.core.transport.HttpResponse
 import studio.otherstuff.ambulando.core.transport.HttpRequest
 import studio.otherstuff.ambulando.core.transport.HttpTransport
+import studio.otherstuff.ambulando.core.transport.parseJsonObjectOrNull
+import studio.otherstuff.ambulando.core.transport.string
 import java.io.File
 
 /** Staged text attachments through the durable draft, the outbox and a synthetic Tower. */
@@ -131,6 +134,71 @@ class TextAttachmentOutboxTest {
             assertEquals("body", draft.text)
             assertEquals(listOf(a.copy(objectId = null, uploadURL = null, complete = false)), draft.attachments)
             assertEquals("keep me", r.sender.readStagedText(draft.attachments[0]))
+        }
+    }
+
+    @Test fun returnToDraftKeepsBothMessagesOnConflictAndTransfersStagedBytesWhenEmpty() = runBlocking {
+        withRig { r, c, w, target ->
+            val text = r.sender.stageText("Queued attachment", "Queued.txt", "paste")
+            val photo = r.sender.stage(byteArrayOf(1, 2, 3), "Queued.png")
+            val row = r.store.writer.enqueueSend(target, c.origin, c.signerNpub, w.appNpub, "Queued text", emptyList(), listOf(text, photo))
+            r.store.writer.saveDraft(target, Draft("Newer text", emptyList()))
+            val newer = r.sender.addDraftText(target, "Newer attachment")
+            val draft = r.store.reader.draft(target)
+            assertEquals(OutboxRemoval.DraftOccupied, r.sender.discard(row.id, restoreDraft = true))
+            assertEquals(draft, r.store.reader.draft(target))
+            assertEquals(row, r.store.reader.outboxItem(row.id))
+            assertEquals("Newer attachment", r.sender.readStagedText(newer))
+
+            r.sender.removeDraftText(target, newer.id)
+            r.store.writer.saveDraft(target, Draft("", emptyList()))
+            val restored = r.sender.discard(row.id, restoreDraft = true) as OutboxRemoval.Removed
+            assertEquals("Queued text", restored.draft?.text)
+            assertEquals(listOf(text, photo), restored.draft?.attachments)
+            assertEquals(restored.draft, r.store.reader.draft(target))
+            assertNull(r.store.reader.outboxItem(row.id))
+            assertEquals("Queued attachment", r.sender.readStagedText(text))
+            assertTrue(File(r.sender.staging!!, photo.staged).isFile)
+        }
+    }
+
+    @Test fun drainSkipsSignedRowRetiredBySyncAfterItsSnapshotEvenWithAnotherKick() = runBlocking {
+        withRig { r, c, w, target ->
+            val first = r.store.writer.enqueueSend(target, c.origin, c.signerNpub, w.appNpub, "First", emptyList())
+            val second = r.store.writer.enqueueSend(target, c.origin, c.signerNpub, w.appNpub, "Already received", emptyList())
+            r.store.writer.freezeOutbox(second.id, OutboxRequest.build(second, r.sender.identity))
+            val firstPost = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val posted = mutableListOf<String>()
+            val transport = object : HttpTransport {
+                override suspend fun send(request: HttpRequest): HttpResponse {
+                    if (request.method == "POST" && java.net.URI(request.url).path.endsWith("/messages")) {
+                        val id = checkNotNull(parseJsonObjectOrNull(request.body!!)?.string("client_request_id"))
+                        posted += id
+                        if (id == first.id) {
+                            firstPost.complete(Unit)
+                            release.await()
+                        }
+                    }
+                    return r.tower.send(request)
+                }
+            }
+            val sender = OutboxSender(r.store, r.engine, r.sender.identity, transport)
+            sender.kick(c)
+            try {
+                withTimeout(5_000) { firstPost.await() }
+                r.store.writer.upsertMessages(listOf(StoreFixtures.message(
+                    Fixtures.newId(), second.body, "2026-01-01T00:00:00Z",
+                    channel = target.channelId, workspace = w.id, clientRequestId = second.id,
+                )))
+                assertNull(r.store.reader.outboxItem(second.id))
+                sender.kick(c)
+            } finally {
+                release.complete(Unit)
+            }
+            withTimeout(5_000) { r.engine.waitUntilIdle() }
+            assertEquals(listOf(first.id), posted)
+            assertTrue(r.store.reader.outbox(target).isEmpty())
         }
     }
 

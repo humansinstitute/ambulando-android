@@ -22,9 +22,11 @@ import studio.otherstuff.ambulando.core.store.isChannelAccessRemoved
 import studio.otherstuff.ambulando.core.store.isAccessRemoved
 import studio.otherstuff.ambulando.core.store.FlaggedTable
 import studio.otherstuff.ambulando.core.store.OutboxItem
+import studio.otherstuff.ambulando.core.store.OutboxRemoval
 import studio.otherstuff.ambulando.core.store.OutboxState
 import studio.otherstuff.ambulando.core.store.PendingAttachment
 import studio.otherstuff.ambulando.core.store.acknowledgeSend
+import studio.otherstuff.ambulando.core.store.claimOutboxSend
 import studio.otherstuff.ambulando.core.store.discardOutbox
 import studio.otherstuff.ambulando.core.store.draft
 import studio.otherstuff.ambulando.core.store.editDraftAttachments
@@ -292,12 +294,20 @@ class OutboxSender(
         return item
     }
 
-    /** Removes an unsent message and its staged attachment bytes. */
-    suspend fun discard(id: String, restoreDraft: Boolean) {
-        val item = store.reader.outboxItem(id)
-        store.writer.discardOutbox(id, restoreDraft)
-        // Text attachments of a restored draft keep their staged bytes; everything else is removed with the row.
-        if (store.reader.outboxItem(id) == null) removeStaged(item?.attachments?.filter { !(restoreDraft && it.isText) } ?: emptyList())
+    /** Cancels one unsubmitted send, or transfers it and its staged bytes to an empty composer. */
+    suspend fun discard(id: String, restoreDraft: Boolean): OutboxRemoval {
+        if (restoreDraft) {
+            val item = store.reader.outboxItem(id) ?: return OutboxRemoval.Missing
+            val staged = withContext(kotlinx.coroutines.Dispatchers.IO) {
+                item.attachments.all { attachment -> staging?.let { File(it, attachment.staged).isFile } == true }
+            }
+            if (!staged) return OutboxRemoval.CannotRestore
+        }
+        val result = store.writer.discardOutbox(id, restoreDraft)
+        if (!restoreDraft && result is OutboxRemoval.Removed) {
+            withContext(NonCancellable + kotlinx.coroutines.Dispatchers.IO) { removeStaged(result.attachments) }
+        }
+        return result
     }
 
     private fun removeStaged(attachments: List<PendingAttachment>) {
@@ -432,17 +442,23 @@ class OutboxSender(
                 request = store.reader.outboxItem(item.id)?.request
             }
             if (request == null) continue
-            store.writer.markOutbox(item.id, OutboxState.SENDING, item.lastStatus, item.lastCode, item.lastError)
+            currentCoroutineContext().ensureActive()
+            var claimed = false
             val reply = try {
+                // Keep the result of an atomic claim even if the workspace stops during the write.
+                withContext(NonCancellable) { claimed = store.writer.claimOutboxSend(item.id, request) }
+                if (!claimed) continue
+                currentCoroutineContext().ensureActive()
                 client.exchange("POST", TowerAPI.base(item.workspaceId) + "/channels/" + TowerAPI.uuid(item.channelId) + "/messages", item.appNpub, request)
             } catch (e: Throwable) {
                 if (e is CancellationException || !currentCoroutineContext().isActive) {
                     // Interrupted (lock, workspace removal, app suspension): the request may have arrived; replay is safe.
-                    withContext(NonCancellable) {
+                    if (claimed) withContext(NonCancellable) {
                         runCatching { store.writer.markOutbox(item.id, OutboxState.QUEUED, item.lastStatus, item.lastCode, item.lastError) }
                     }
                     throw cancellation(e)
                 }
+                if (!claimed) throw e
                 store.writer.markOutbox(item.id, OutboxState.RETRYING, error = networkMessage(e), countAttempt = true)
                 blocked.add(conversation)
                 scheduleRetry(item.attempts + 1)

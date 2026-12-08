@@ -2,6 +2,8 @@
 
 package studio.otherstuff.ambulando.app
 
+import studio.otherstuff.ambulando.app.ui.chat.OutboxActions
+import studio.otherstuff.ambulando.app.ui.chat.statusLabel
 import studio.otherstuff.ambulando.core.store.conversationAgentActivities
 import studio.otherstuff.ambulando.core.surfaces.refreshAgentActivity
 import studio.otherstuff.ambulando.core.surfaces.turnId
@@ -305,6 +307,8 @@ internal class ComposeOnly(val channelId: String, val onEnqueued: (String) -> Un
     LaunchedEffect(sent) { if (sent > 0) windowEndOffset = 0 }
     val ids = messages.map { it.id }
     LaunchedEffect(target, ids) { if (threadId != null) model.markViewed(ViewStateRecord.ResourceType.THREAD, threadId); if (!w.accessRemoved && model.channels.firstOrNull { it.id == channel }?.accessRemoved != true) model.sync.refreshReactions(c, w, threadId ?: channel, ids) }
+    val outboxActivity = model.active?.writeActivity
+    val outboxGate = outboxActivity?.state?.collectAsState()
     val removed = !writeAllowed || threadRemoved || w.accessRemoved || model.channels.firstOrNull { it.id == channel }?.accessRemoved == true
     val richActions = storedRichActions(model, !removed)
     // Editing and delete confirmation belong to the screen, independently of recycled message rows.
@@ -314,7 +318,8 @@ internal class ComposeOnly(val channelId: String, val onEnqueued: (String) -> Un
     val pendingSend = model.pendingSend(target, c, w)
     // Typing, pasting and attaching stay available while an artefact Send prepares; only Send (and artefact actions)
     // wait. That Send was captured when pressed, so anything composed now stays in the draft for the next one.
-    val typing = ready && !removed && !editSaving
+    var restoringSend by remember(target) { mutableStateOf(false) }
+    val typing = ready && !removed && !editSaving && !restoringSend
     // Once a Send is queued the composer shows the stored draft: empty, or whatever was composed after Send was pressed.
     // Send stays unavailable until then, so the text just sent is never offered for sending again.
     var settling by remember(target) { mutableStateOf<AppModel.PendingSend?>(null) }
@@ -332,6 +337,18 @@ internal class ComposeOnly(val channelId: String, val onEnqueued: (String) -> Un
         } finally { if (settling === send) settling = null }
     }
     val composing = pendingSend == null && settling == null && artefacts?.busy != true && typing
+    suspend fun restoreSavedSend(item: OutboxItem) {
+        if (restoringSend || editing != null) return
+        val edits = composerEdits
+        restoringSend = true
+        try {
+            val draft = model.removeSavedSend(item, restoreDraft = true)?.draft ?: return
+            if (composerEdits == edits && editing == null) {
+                text = draft.text
+                mentions = draft.mentions
+            }
+        } finally { restoringSend = false }
+    }
     val voiceAction = if (!family) studio.otherstuff.ambulando.app.voice.rememberVoiceRecorderAction(model, c, w, target, composing) else null
     val amb = studio.otherstuff.ambulando.app.ui.theme.Amb.colors
     val composerFocus = remember(target) { androidx.compose.ui.focus.FocusRequester() }
@@ -442,14 +459,13 @@ internal class ComposeOnly(val channelId: String, val onEnqueued: (String) -> Un
                     item.attachments.filter { it.isText }.forEach { a ->
                         TextAttachmentCard(a.filename, a.sizeBytes, a.text?.lines, null, if (a.complete) "Uploaded" else "Waiting to upload", "chat.pending.attachment.${a.id}", onOpen = null)
                     }
-                    Text(item.lastError ?: item.state.wire, fontSize = AmbType.caption, color = studio.otherstuff.ambulando.app.ui.theme.Amb.colors.mutedForeground)
-                    if (item.state == OutboxState.FAILED || item.state == OutboxState.RETRYING) {
-                        androidx.compose.foundation.layout.FlowRow {
-                            TextButton(onClick = { model.act { model.outbox.retry(item.id, c) } }) { Text("Retry") }
-                            TextButton(onClick = { model.act { model.outbox.discard(item.id, true); text = model.store.reader.draft(target)?.text ?: text } }) { Text("Edit draft") }
-                            if (!family) TextButton(onClick = { model.act { model.outbox.discard(item.id, false) } }) { Text("Discard") }
-                        }
-                    }
+                    val canSend = outboxGate?.value?.open == true && !removed
+                    Text(item.statusLabel(canSend), fontSize = AmbType.caption, color = amb.mutedForeground)
+                    OutboxActions(item, canSend, model::retrySavedSend,
+                        onEdit = if (composing && editing == null) ::restoreSavedSend else null,
+                        onCancel = if (family) null else { selected -> model.removeSavedSend(selected, restoreDraft = false) },
+                        actionScope = draftScope,
+                    )
                   }
                 }
             }
@@ -486,6 +502,12 @@ internal class ComposeOnly(val channelId: String, val onEnqueued: (String) -> Un
                 onOpen = { openDraft = a }, onRemove = { model.removeDraftAttachment(target, a.id); if (justAdded?.id == a.id) justAdded = null },
                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
             )
+        }
+        if (editing == null) draftAttachments.filterNot { it.isText }.forEach { attachment ->
+            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                Text(attachment.filename, Modifier.weight(1f), maxLines = 1)
+                TextButton(onClick = { model.removeDraftAttachment(target, attachment.id) }) { Text("Remove") }
+            }
         }
         justAdded?.takeIf { editing == null }?.let { added -> Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
             Text("${added.filename} added from your paste", style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f).testTag("chat.paste.notice"))
@@ -558,7 +580,7 @@ internal class ComposeOnly(val channelId: String, val onEnqueued: (String) -> Un
             }
             if (PastedTextPolicy.showsCounter(text)) Text("${PastedTextPolicy.remaining(text)} characters left", fontSize = AmbType.caption, color = amb.mutedForeground, modifier = Modifier.padding(start = 12.dp, top = 2.dp).testTag("chat.counter"))
             }
-            val sendEnabled = composing && (text.isNotBlank() || (editing == null && draftAttachments.any { it.isText })) && !UploadToken.containsAny(text)
+            val sendEnabled = composing && (text.isNotBlank() || (editing == null && draftAttachments.isNotEmpty())) && !UploadToken.containsAny(text)
             val sendAction = {
                 val body = text
                 val message = editing

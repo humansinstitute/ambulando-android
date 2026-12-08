@@ -90,7 +90,8 @@ import studio.otherstuff.ambulando.core.workspaces.featureEnabled
         canvasEnabled = w.featureEnabled(WorkspaceFeatureFlags.CANVAS),
         onChannelOptions = inboxChannel?.let { channel -> { onChannelOptions(channel.id) } },
         newThread = { opened, current, close ->
-            DeckNewThread(model.store, opened, current, navigation, close, onRetry = { id -> model.act { model.outbox.retry(id, c) } }, onCreated = { channelId, threadId -> intents.openInChat(channelId, threadId) },
+            val gate = model.active?.writeActivity?.state?.collectAsState()
+            DeckNewThread(model.store, opened, current, navigation, close, canSend = gate?.value?.open == true, onRetry = model::retrySavedSend, onRemove = model::removeSavedSend, onCreated = { channelId, threadId -> intents.openInChat(channelId, threadId) },
                 composer = { channelId, onEnqueued -> ConnectedChat(model, null, ComposeOnly(channelId, onEnqueued)) })
         })
 }

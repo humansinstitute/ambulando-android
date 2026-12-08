@@ -497,6 +497,55 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
     fun cancelSend(pending: PendingSend): Boolean = pending.cancel().also { stopped ->
         notice = if (stopped) "Send cancelled. Nothing was sent; your draft is kept." else "Can't cancel now: this message is being queued. If it can't be queued, your draft is kept and you'll see why."
     }
+    private fun outboxOwner(item: OutboxItem): WorkspaceRuntime {
+        val owner = ownerOf(item.target)
+        check(owner === active && identityState is IdentityState.Unlocked &&
+            item.signerNpub == identityState?.npub && item.signerNpub == owner.connection.signerNpub &&
+            item.origin == owner.connection.origin && item.appNpub == owner.workspace.appNpub) {
+            "Open the original workspace with its account to manage this send."
+        }
+        return owner
+    }
+
+    internal suspend fun retrySavedSend(item: OutboxItem) {
+        try {
+            val owner = outboxOwner(item)
+            check(owner.canSend) { "Waiting for workspace connection and verification" }
+            val current = owner.store.reader.outboxItem(item.id)?.takeIf { it.target == item.target } ?: return
+            when (current.state) {
+                OutboxState.FAILED, OutboxState.RETRYING -> owner.outbox.retry(current.id, owner.connection)
+                OutboxState.AWAITING_SIGNATURE, OutboxState.QUEUED -> owner.outbox.kick(owner.connection)
+                OutboxState.SENDING -> Unit
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            notice = ConnectionFailure.userMessage(e)
+        }
+    }
+
+    internal suspend fun removeSavedSend(item: OutboxItem, restoreDraft: Boolean): OutboxRemoval.Removed? {
+        return try {
+            val result = inLane(item.target.draftKey) {
+                val owner = outboxOwner(item)
+                owner.outbox.discard(item.id, restoreDraft)
+            }
+            notice = when (result) {
+                is OutboxRemoval.Removed -> return result
+                OutboxRemoval.Missing -> "This send is no longer in the queue."
+                OutboxRemoval.SendMayHaveStarted -> "This message may already be sending or delivered. The saved send is kept."
+                OutboxRemoval.DraftOccupied -> "Finish your current draft first. Both messages are kept."
+                OutboxRemoval.CannotRestore -> "This message’s attachments or context could not be restored. The saved send is kept."
+            }
+            null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            notice = ConnectionFailure.userMessage(e)
+            null
+        }
+    }
+
     /** The target's stored draft once every composer command queued before this call has been applied. */
     internal suspend fun settledDraft(target: ChatTarget): Draft? = inLane(target.draftKey) { ownerOf(target).store.reader.draft(target) }
     /** Test seam: runs on the lane after a Send has claimed its commit and before its authority re-check and enqueue. */

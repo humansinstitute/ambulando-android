@@ -114,6 +114,11 @@ class OutboxItem(
 ) {
     val target: ChatTarget get() = ChatTarget(connectionId, workspaceId, channelId, threadId)
 
+    // A frozen request can already have reached the server, including QUEUED rows recovered after interruption.
+    val canCancelSend: Boolean get() = state != OutboxState.SENDING && request == null
+    val canRestoreDraft: Boolean get() = canCancelSend && artefactContext == null &&
+        attachments.all { it.staged.isNotEmpty() && (it.isText || it.mimeType.startsWith("image/")) }
+
     private fun fields(): List<Any?> = listOf(id, connectionId, origin, signerNpub, workspaceId, appNpub, channelId, threadId, createThread,
         body, mentions, request?.toList(), state, attempts, lastStatus, lastCode, lastError, createdAt, attachments, artefactContext)
 
@@ -356,28 +361,43 @@ suspend fun StoreWriter.retryOutbox(id: String) = write {
     db.outboxWorkspace(id)?.let { emit(StoreTable.OUTBOX, it) }
 }
 
-/**
- * Removes an unsent message (never one that is `SENDING`). With `restoreDraft`, its text returns to the composer it
- * came from (when that composer is empty), so the user can edit and resend it.
- */
-suspend fun StoreWriter.discardOutbox(id: String, restoreDraft: Boolean) = write {
-    val item = db.outboxRow(id) ?: return@write
-    if (item.state == OutboxState.SENDING) return@write
+/** Claims exactly the request the drain read. Cancellation, reconciliation or replacement can win before this write. */
+suspend fun StoreWriter.claimOutboxSend(id: String, request: ByteArray): Boolean = write {
+    val claimed = db.run(
+        "UPDATE outbox SET state = ?, updated_at = ? WHERE id = ? AND request = ? AND state IN (?, ?)",
+        OutboxState.SENDING.wire, StoreTime.now(), id, request, OutboxState.QUEUED.wire, OutboxState.RETRYING.wire,
+    ) > 0
+    if (claimed) db.outboxWorkspace(id)?.let { emit(StoreTable.OUTBOX, it) }
+    claimed
+}
+
+sealed interface OutboxRemoval {
+    data class Removed(val attachments: List<PendingAttachment>, val draft: Draft?) : OutboxRemoval
+    data object Missing : OutboxRemoval
+    data object SendMayHaveStarted : OutboxRemoval
+    data object DraftOccupied : OutboxRemoval
+    data object CannotRestore : OutboxRemoval
+}
+
+/** Removes one unsubmitted send. A restore creates a draft and transfers its staged attachments in the same write. */
+suspend fun StoreWriter.discardOutbox(id: String, restoreDraft: Boolean): OutboxRemoval = write {
+    val item = db.outboxRow(id) ?: return@write OutboxRemoval.Missing
+    if (!item.canCancelSend) return@write OutboxRemoval.SendMayHaveStarted
     if (restoreDraft) {
+        if (!item.canRestoreDraft) return@write OutboxRemoval.CannotRestore
+        if (db.draftRow(item.target) != null) return@write OutboxRemoval.DraftOccupied
         val decoded = MentionCodec.decode(item.body)
-        // Text attachments return to the composer (merged after any attachments already there); images do not.
-        val restored = item.attachments.filter { it.isText }.map { it.copy(objectId = null, uploadURL = null, complete = false) }
-        val existing = db.textValue("SELECT attachments FROM drafts WHERE key = ?", item.target.draftKey)?.let { JsonText.attachments(it) } ?: emptyList()
+        val restored = item.attachments.map { it.copy(objectId = null, uploadURL = null, complete = false) }
         db.run(
-            """INSERT INTO drafts(key, connection_id, workspace_id, channel_id, thread_id, text, mentions, updated_at, attachments, revision) VALUES(?,?,?,?,?,?,?,?,?,?)
-               ON CONFLICT(key) DO UPDATE SET attachments = excluded.attachments, revision = excluded.revision""",
+            "INSERT INTO drafts(key, connection_id, workspace_id, channel_id, thread_id, text, mentions, updated_at, attachments, revision) VALUES(?,?,?,?,?,?,?,?,?,?)",
             item.target.draftKey, item.connectionId, item.workspaceId, item.channelId, item.threadId, decoded.text,
-            JsonText.mentions(decoded.mentions), StoreTime.precise(), JsonText.attachments(existing + restored), db.nextDraftRevision(),
+            JsonText.mentions(decoded.mentions), StoreTime.precise(), JsonText.attachments(restored), db.nextDraftRevision(),
         )
+        emit(StoreTable.DRAFTS, item.workspaceId)
     }
     db.run("DELETE FROM outbox WHERE id = ?", id)
     emit(StoreTable.OUTBOX, item.workspaceId)
-    emit(StoreTable.DRAFTS, item.workspaceId)
+    OutboxRemoval.Removed(item.attachments, if (restoreDraft) db.draftRow(item.target) else null)
 }
 
 /** After relaunch nothing is in flight: a send interrupted mid-request is queued again (idempotent replay). */
