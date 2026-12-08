@@ -1,3 +1,9 @@
+## 0.9.128 (156)
+
+- New Manage Workspace > NStack Schema screen: lists the schema versions applied to this workspace and the updates waiting for approval, and applies one with a single reviewed approval (exact checksum shown, verified against the installed version, read back afterwards). Unsupported or unreachable states say why and offer Retry.
+- The Inbox and Chief of Staff update cards now open that screen. Approving is for the workspace owner or a manager; everyone else is told who must.
+- The workspace owner sees one pop-up when a new schema is waiting, with what it adds, keeps and permits. "Remind me tomorrow" silences it for a day; it never blocks the app.
+
 ## 0.9.127 (155)
 
 - Chief of Staff: the workspace owner can now review and approve, from the Chief of Staff screen, the one-time update that moves the topic index into private tables (exact checksum shown; cancelling changes nothing). Other members are told the owner must review. Until approved, the index you see does not change.
