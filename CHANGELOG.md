@@ -1,3 +1,7 @@
+## 0.9.127 (155)
+
+- Chief of Staff: the workspace owner can now review and approve, from the Chief of Staff screen, the one-time update that moves the topic index into private tables (exact checksum shown; cancelling changes nothing). Other members are told the owner must review. Until approved, the index you see does not change.
+
 ## 0.9.126 (154)
 
 - Restores Inbox profile compatibility on workspaces with the reviewed Typed Personal Inbox or Chief of Staff storage upgrades.
