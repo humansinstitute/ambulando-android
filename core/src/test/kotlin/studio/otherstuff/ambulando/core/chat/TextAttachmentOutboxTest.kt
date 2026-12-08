@@ -10,6 +10,9 @@ import studio.otherstuff.ambulando.core.store.*
 import studio.otherstuff.ambulando.core.support.*
 import studio.otherstuff.ambulando.core.sync.SyncEngine
 import studio.otherstuff.ambulando.core.sync.WorkspaceSync
+import studio.otherstuff.ambulando.core.transport.HttpResponse
+import studio.otherstuff.ambulando.core.transport.HttpRequest
+import studio.otherstuff.ambulando.core.transport.HttpTransport
 import java.io.File
 
 /** Staged text attachments through the durable draft, the outbox and a synthetic Tower. */
@@ -186,6 +189,47 @@ class TextAttachmentOutboxTest {
             assertEquals(1, prepares.get())
             assertEquals(1, store.reader.latestMessages(workspace.id, SampleIds.GENERAL, 500).count { it.clientRequestId == item.id })
         } finally { engine.cancelAll(); engine.close(); store.close() }
+    }
+
+    @Test fun deniedAttachmentDoesNotBlockPlainTextAndCanBeRetried() = runBlocking {
+        withRig { r, connection, workspace, target ->
+            val denyUpload = java.util.concurrent.atomic.AtomicBoolean(true)
+            val deniedAttempts = java.util.concurrent.atomic.AtomicInteger()
+            val transport = object : HttpTransport {
+                override suspend fun send(request: HttpRequest): HttpResponse {
+                    if (request.url.substringBefore('?').endsWith("/storage/prepare") && denyUpload.get()) {
+                        deniedAttempts.incrementAndGet()
+                        return HttpResponse(403, """{"code":"permission_denied"}""".toByteArray())
+                    }
+                    return r.tower.send(request)
+                }
+            }
+            val sender = OutboxSender(r.store, r.engine, r.sender.identity, transport, r.sender.staging)
+            val attachment = sender.stageText("original bytes", "Pasted text.txt", "paste")
+            val older = r.store.writer.enqueueSend(target, connection.origin, connection.signerNpub,
+                workspace.appNpub, "older message", emptyList(), listOf(attachment))
+            val plain = sender.send("new plain text", emptyList(), target, connection, workspace)!!
+            withTimeout(5_000) { r.engine.waitUntilIdle() }
+
+            val saved = r.store.reader.outboxItem(older.id)!!
+            assertEquals(OutboxState.FAILED, saved.state)
+            assertEquals(403, saved.lastStatus)
+            assertEquals("permission_denied", saved.lastCode)
+            assertEquals("older message", saved.body)
+            assertEquals("original bytes", sender.readStagedText(saved.attachments.single()))
+            assertEquals(1, deniedAttempts.get())
+            assertNull(r.store.reader.outboxItem(plain.id))
+            val sent = r.store.reader.latestMessages(workspace.id, target.channelId, 500)
+            assertEquals("new plain text", sent.single { it.clientRequestId == plain.id }.body)
+
+            denyUpload.set(false)
+            sender.retry(older.id, connection)
+            withTimeout(5_000) { r.engine.waitUntilIdle() }
+            assertTrue(r.store.reader.outbox(target).isEmpty())
+            val afterRetry = r.store.reader.latestMessages(workspace.id, target.channelId, 500)
+            assertEquals("older message", afterRetry.single { it.clientRequestId == older.id }.body)
+            assertEquals(1, afterRetry.count { it.clientRequestId == plain.id })
+        }
     }
 
     @Test fun repeatedPastesAreNumberedAndRemoveRenameAndEditKeepTheRest() = runBlocking {

@@ -411,13 +411,19 @@ class OutboxSender(
                     uploadAttachments(item, TowerAPI(client, transfers))
                 } catch (e: Throwable) {
                     if (e is CancellationException || !currentCoroutineContext().isActive) throw cancellation(e)
-                    val permanent = e is FileTransferError
+                    val http = e as? TowerError.Http
+                    // A signed storage request denied by Tower needs user Retry, just like a denied message POST.
+                    // An unsigned object-provider upload can also return 403 (for example on an expired URL).
+                    val permanent = e is FileTransferError || (http?.status == 403 && http.stage != "upload")
                     store.writer.markOutbox(
                         item.id, if (permanent) OutboxState.FAILED else OutboxState.RETRYING,
+                        status = http?.status, code = http?.code?.takeIf { it.matches(Regex("[a-z][a-z0-9_]{0,63}")) },
                         error = "Attachment upload: " + networkMessage(e), countAttempt = true,
                     )
-                    blocked.add(conversation)
-                    if (!permanent) scheduleRetry(item.attempts + 1)
+                    if (!permanent) {
+                        blocked.add(conversation)
+                        scheduleRetry(item.attempts + 1)
+                    }
                     continue
                 }
                 val inherited = ready.threadId?.let { store.reader.thread(ready.workspaceId, it)?.raw?.obj("metadata")?.string("inherited_agent_recipient_npub") }
