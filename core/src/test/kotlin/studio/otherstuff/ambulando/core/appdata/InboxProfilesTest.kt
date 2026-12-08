@@ -32,9 +32,36 @@ class InboxProfilesTest {
         assertEquals(two, result.pair.read)
         assertEquals(InboxProfiles.Pair(two, two), InboxProfiles.verify(caps(two)))
     }
-    @Test fun productionAdmitsExactlyTheTwoProfile2Pairs() {
-        assertEquals(listOf(InboxProfiles.Pair(two, three), InboxProfiles.Pair(two, two)), InboxProfiles.supported)
+    private val typedInboxThree = InboxProfiles.Identity("3", "45e24eefaab6f24fc589305d70531112219c2b22a18248d0bbec7d05f65900ab")
+    private val chiefOfStaffFour = InboxProfiles.Identity("4", "68a182d539eebf124b346edcf2c269afe5c083d63c6e982bd5ed6177f9809ea5")
+
+    @Test fun productionAdmitsExactlyTheReviewedProfile2Pairs() {
         assertEquals(three, InboxProfiles.storage3)
+        assertEquals(
+            InboxProfiles.Pair(two, typedInboxThree),
+            (InboxProfiles.discover(caps(one, typedInboxThree)) as InboxProfiles.Discovery.Verify).pair,
+        )
+        assertEquals(
+            InboxProfiles.Pair(two, typedInboxThree),
+            InboxProfiles.verify(caps(two, typedInboxThree)),
+        )
+        assertEquals(
+            InboxProfiles.Pair(two, chiefOfStaffFour),
+            (InboxProfiles.discover(caps(one, chiefOfStaffFour)) as InboxProfiles.Discovery.Verify).pair,
+        )
+        assertEquals(
+            InboxProfiles.Pair(two, chiefOfStaffFour),
+            InboxProfiles.verify(caps(two, chiefOfStaffFour)),
+        )
+        assertEquals(
+            listOf(
+                InboxProfiles.Pair(two, three),
+                InboxProfiles.Pair(two, typedInboxThree),
+                InboxProfiles.Pair(two, chiefOfStaffFour),
+                InboxProfiles.Pair(two, two),
+            ),
+            InboxProfiles.supported,
+        )
     }
     @Test fun additiveStorage3KeepsProfile2ReadAndLegacyFirstDiscovery() {
         // Discovery is headerless and proposes the immutable profile 2 read, never profile 3.
