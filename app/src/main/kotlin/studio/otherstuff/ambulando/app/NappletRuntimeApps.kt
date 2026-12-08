@@ -19,18 +19,14 @@ import studio.otherstuff.ambulando.core.surfaces.*
 @Composable internal fun NappletRuntimeApps(model: AppModel, content: @Composable (@Composable () -> Unit, @Composable () -> Unit) -> Unit) {
     val c=model.connection ?: return; val w=model.workspace ?: return
     val services=LocalAppServices.current; val boundary=model.activeBoundaryId; val scope=rememberCoroutineScope()
-    val authority=runCatching {NappletRuntimeContext.create(c,w)}.getOrNull()
-    if(authority==null) { content({}, { Text("Reconnect to make workspace apps available.") }); return }
-    val authorityKey=GenericJson.canonical(authority)
-    val sync=remember(boundary,authorityKey,services.unlocked) { NappletRuntimeSync(model.sync,c,w) {
-        model.activeBoundaryId==boundary && model.connection?.id==c.id && model.workspace?.id==w.id && services.unlocked && model.identityState is studio.otherstuff.ambulando.core.crypto.IdentityState.Unlocked && model.identityState?.npub==c.signerNpub && model.workspace?.accessRemoved==false && runCatching {NappletRuntimeContext.create(requireNotNull(model.connection),requireNotNull(model.workspace))==authority}.getOrDefault(false)
-    } }
+    val handle=rememberNappletRuntimeSync(model)
+    if(handle==null) { content({}, { Text("Reconnect to make workspace apps available.") }); return }
+    val sync=handle.sync; val authorityKey=handle.authorityKey
     val state by sync.state.collectAsState()
     var selected by remember(boundary,authorityKey,services.unlocked) { mutableStateOf<String?>(null) }
     var adding by remember(boundary,authorityKey,services.unlocked) { mutableStateOf(false) }; var link by remember(boundary,authorityKey,services.unlocked) { mutableStateOf("") }
     var publisher by remember(boundary,authorityKey,services.unlocked) { mutableStateOf(c.signerNpub) }
     var busy by remember(boundary,authorityKey,services.unlocked) { mutableStateOf(false) }; var error by remember(boundary,authorityKey,services.unlocked) { mutableStateOf<String?>(null) }
-    DisposableEffect(sync) { onDispose { sync.clear() } }
     val active = studio.otherstuff.ambulando.app.ui.shell.LocalEditorActive.current
     LaunchedEffect(services.unlocked,w.accessRemoved) {
         if(!services.unlocked || w.accessRemoved) { sync.clear(); selected=null }

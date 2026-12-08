@@ -517,7 +517,14 @@ object PersonalInboxProtocol {
     fun sortActiveCardsFifo(cards: List<PersonalInboxCard>): List<PersonalInboxCard> =
         cards.sortedWith(compareBy<PersonalInboxCard>({ it.capture.capturedAt }, { it.capture.id }))
 
-    /** Attaches canonical structured mention for the bound CoS without requiring the user to type @Rick. */
+    /**
+     * Attaches canonical structured mention for the bound CoS without requiring the user to type @Rick.
+     *
+     * Authority contract: the structured `mentions` list is the only routing input and it is ONLY the bound Chief of Staff.
+     * Anything the user tagged while writing (people, agents, documents, tasks, threads, channels, scopes, files) stays in
+     * the signed body as a canonical `@[Label](mention:type:id)` token: context for the thought, never a request to run that
+     * agent. A Chief of Staff the user tagged by hand, under any label, is not tagged twice.
+     */
     fun buildCaptureMessagePayload(
         rawText: String,
         cosNpub: String?,
@@ -528,10 +535,41 @@ object PersonalInboxProtocol {
             return trimmed to emptyList()
         }
         val label = cosDisplayName?.trim()?.takeIf { it.isNotEmpty() && it.none { c -> c == ']' || c == '\n' || c == '\r' } } ?: "Chief of Staff"
-        val tag = "@[$label](mention:agent:$cosNpub)"
-        val body = if (trimmed.contains(tag)) trimmed else "$tag $trimmed"
-        return body to listOf(PersonalInboxMention("agent", cosNpub, label))
+        // A hand-typed CoS tag (any label) is kept as is, and the structured mention reuses ITS label: Autopilot requires the
+        // structured label to equal the visible canonical token's label exactly.
+        val existing = captureToken.findAll(trimmed).firstOrNull { it.groupValues[2] == "agent" && it.groupValues[3] == cosNpub }
+        if (existing != null) return trimmed to listOf(PersonalInboxMention("agent", cosNpub, existing.groupValues[1]))
+        return "@[$label](mention:agent:$cosNpub) $trimmed" to listOf(PersonalInboxMention("agent", cosNpub, label))
     }
+
+    /** A capture's references as the user's picks left them in the body: every canonical token, any kind, once each. */
+    fun captureReferences(body: String): List<PersonalInboxMention> {
+        val seen = mutableSetOf<String>()
+        return captureToken.findAll(body).mapNotNull { m ->
+            val (label, kind, id) = m.destructured
+            val type = studio.otherstuff.ambulando.core.chat.MentionType.fromRaw(kind)?.raw ?: kind
+            if (seen.add("$type:$id")) PersonalInboxMention(type, id, label) else null
+        }.toList()
+    }
+
+    private val captureToken = Regex("@\\[([^\\]]+)\\]\\(mention:([A-Za-z_][A-Za-z0-9_-]*):([^)\\s]+)\\)")
+
+    /** A capture as a card shows it: every canonical token (any kind) as a friendly `@Name`. The stored body is never rewritten. */
+    fun friendlyCaptureBody(body: String): String = captureToken.replace(body) { "@" + it.groupValues[1] }
+
+    /** Agents tagged inside the thought other than the bound Chief of Staff: carried as context only, never dispatched. */
+    fun contextAgents(body: String, cosNpub: String?): List<PersonalInboxMention> =
+        captureReferences(body).filter { it.type == "agent" && it.npub != cosNpub }
+
+    /** The durable outbox payload: canonical wire text plus the references derived from it, so a retry sends exactly what was saved. */
+    fun captureOutboxPayload(canonicalText: String, operationId: String, capturedAt: String): String = buildJsonObject {
+        put("raw_text", canonicalText)
+        put("operation_id", operationId)
+        put("captured_at", capturedAt)
+        put("references", JsonArray(captureReferences(canonicalText).map { r ->
+            buildJsonObject { put("type", r.type); put("id", r.npub); put("label", r.label) }
+        }))
+    }.toString()
 
     /** Strips leading CoS routing tag for clean capture card presentation while preserving the human thought. */
     fun displayCaptureBody(body: String, cosNpub: String?): String {

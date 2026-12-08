@@ -31,6 +31,11 @@ object DiagnosticsRedactor {
         add("$base/:id/events/stream")
         add("/api/v4/storage/:id/content")
         add("/.well-known/nstack.json")
+        val app = "/api/v5/workspaces/:id/apps/:id"
+        for (route in setOf("capabilities", "installation", "installation/preview", "sync", "batch", "manifest", "manifest/approve")) add("$app/$route")
+        add("$app/tables/:id/query")
+        add("$app/tables/:id/rows/:id")
+        add("$app/sources/:id/snapshot")
     }.map { it.split('/').filter(String::isNotEmpty) }
     private val queries = setOf("channel_id", "cursor", "family", "history_limit", "include_archived", "limit", "row_version", "target_id", "target_type", "thread_id", "scope_id")
     fun endpoint(method: String, url: String): String {

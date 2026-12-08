@@ -46,4 +46,11 @@ class HostTopBarTest {
         compose.onNodeWithTag("t.back").assertIsNotEnabled()
         compose.onAllNodesWithTag("t.menu").assertCountEquals(0)
     }
+
+    @Test fun standardRuntimeMenuListsEveryActionByName() {
+        compose.setContent { AmbulandoTheme { HostTopBar("App", onBack = {}, backTag = "t.back", menuTag = "t.menu",
+            actions = listOf("Update app", "Reload", "Access and data", "Forget approval").map { HostMenuAction(it, "t.$it") {} }) } }
+        compose.onNodeWithTag("t.menu").performClick()
+        listOf("Update app", "Reload", "Access and data", "Forget approval").forEach { compose.onNodeWithText(it).assertIsDisplayed() }
+    }
 }

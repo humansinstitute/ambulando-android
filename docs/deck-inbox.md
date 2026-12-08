@@ -35,3 +35,7 @@ Resurfacing follows the source activity token Tower supplies for the file. There
 Frozen `inbox-commands.v1.json` and `inbox-joins.v1.json` are copied byte-for-byte from sol and pinned by SHA256. Local queue/transport tests cover uncertain retries, imported-row insertion races, independent token conflicts, CAS rebases, no-op writes and unchanged-watermark override clearing. Source-join tests cover scope/time boundaries and neutral missing/unauthorized sources.
 
 Sample-Tower device tests and Robolectric Home/Deck controls are synthetic UI evidence. They do not prove an authenticated generic inbox, real two-device persistence, acceptance of the activated backend or public delivery. Candidate builds remain local until manager acceptance, actual-client checks and the AP Vault/Zapstore delivery gates are lifted.
+
+Android Deck already provides the purple floating new-thread action and the same `DeckNewThread`/`ConnectedChat`
+composer used by Chats. The destination picker excludes removed-access scopes and channels. Cancellation retains
+the channel draft and Deck context; a successful send opens its exact returned thread on Deck's navigation stack.

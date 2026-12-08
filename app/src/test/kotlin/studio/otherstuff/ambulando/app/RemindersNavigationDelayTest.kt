@@ -6,6 +6,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import kotlinx.coroutines.*
+import kotlinx.coroutines.android.asCoroutineDispatcher
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.test.resetMain
 import kotlinx.serialization.json.*
@@ -35,8 +36,15 @@ class RemindersNavigationDelayTest {
     }
     @Test fun sidebarNavigationDoesNotAwaitSlowTransport() = scenario(false)
     @Test fun offlineNavigationAndPendingWriteRollback() = scenario(true)
+    // Main state stays on Android's looper; pre-composition waits must explicitly drain its Robolectric queue.
+    private fun awaitModel(timeoutMillis: Long, condition: () -> Boolean) {
+        compose.waitUntil(timeoutMillis) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            condition()
+        }
+    }
     private fun scenario(offline: Boolean) {
-        Dispatchers.setMain(Dispatchers.Unconfined)
+        Dispatchers.setMain(android.os.Handler(android.os.Looper.getMainLooper()).asCoroutineDispatcher())
         val root = Files.createTempDirectory("reminders-ui").toFile()
         val base = RuntimeEnvironment.getApplication() as Context
         val context = object : ContextWrapper(base) { override fun getCacheDir() = File(root, "cache").also { it.mkdirs() } }
@@ -82,9 +90,9 @@ class RemindersNavigationDelayTest {
         lateinit var model: AppModel
         compose.runOnUiThread { model = AppModel(AppEnvironment.Sample(context), context, AppSessionDependencies(identity, transport, tower.events), restoreInteractiveIdentity = false) }
         try {
-            compose.waitUntil(30_000) { model.active?.validated == true }
+            awaitModel(30_000) { model.active?.validated == true }
             compose.runOnIdle { model.selectWorkspace(model.workspaces.first { it.id == tower.workspacesForTest() }) }
-            compose.waitUntil(10_000) { model.workspace?.id == tower.workspacesForTest() && model.active?.validated == true }
+            awaitModel(10_000) { model.workspace?.id == tower.workspacesForTest() && model.active?.validated == true }
             runBlocking { model.sharedEngine.waitUntilIdle() }
             val w = model.workspace!!.id
             Assert.assertEquals(tower.workspacesForTest(), w)
@@ -97,27 +105,27 @@ class RemindersNavigationDelayTest {
                 model.store.writer.upsertChannels(w, scope, listOf(ChannelRecord(w, board, scope, "Note to Self", kind = "dm", updatedAt = "", raw = jsonObjectOf("participant_npubs" to listOf(npub)))), complete = false)
             }
             runBlocking { model.store.writer.upsertTasks(w, (0 until 600).map { cached.copy(id = java.util.UUID.nameUUIDFromBytes("unassigned-$it".toByteArray()).toString(), title = "Unassigned $it", assignedToNpub = null, updatedAt = "2026-11-28T01:00:00Z") } + cached.copy(channelId = board, scopeId = scope) + cached.copy(id = source, channelId = board, scopeId = scope, title = "Personal reminder", state = if (offline) "done" else "ready")) }
-            compose.waitUntil(10_000) { compose.onAllNodesWithTag("sidebar.open").fetchSemanticsNodes().isNotEmpty() }
+            awaitModel(10_000) { compose.onAllNodesWithTag("sidebar.open").fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithTag("sidebar.open").performClick()
             ready = true
             val start = System.nanoTime()
             compose.onNodeWithContentDescription("Reminders in ${model.workspace!!.label}").performClick()
             var navigationFailure: Throwable? = null
             try {
-                compose.waitUntil(750) { compose.onAllNodesWithTag("reminders.list").fetchSemanticsNodes().isNotEmpty() }
+                awaitModel(750) { compose.onAllNodesWithTag("reminders.list").fetchSemanticsNodes().isNotEmpty() }
             } catch (failure: Throwable) { navigationFailure = failure
             } finally {
                 println("REMINDERS_NAV elapsedMs=" + (System.nanoTime()-start)/1_000_000 +
                     " sidebarVisible=" + compose.onAllNodesWithContentDescription("Reminders in ${model.workspace!!.label}").fetchSemanticsNodes().isNotEmpty())
             }
             if (navigationFailure != null) {
-                compose.waitUntil(10_000) { model.section == studio.otherstuff.ambulando.app.ui.shell.AppSection.TASKS }
+                awaitModel(10_000) { model.section == studio.otherstuff.ambulando.app.ui.shell.AppSection.TASKS }
                 println("REMINDERS_BASELINE actualDestinationMs=" + (System.nanoTime()-start)/1_000_000)
                 throw navigationFailure!!
             }
             compose.onNodeWithTag("reminders.list").assertIsDisplayed()
             if (!offline) {
-                compose.waitUntil(750) { compose.onAllNodesWithTag("reminder.$savedId").fetchSemanticsNodes().isNotEmpty() }
+                awaitModel(750) { compose.onAllNodesWithTag("reminder.$savedId").fetchSemanticsNodes().isNotEmpty() }
                 compose.onNodeWithTag("reminders.rows").performScrollToNode(hasTestTag("reminder.$source"))
                 compose.onNodeWithTag("reminder.$source").assertIsDisplayed()
             }
@@ -126,38 +134,38 @@ class RemindersNavigationDelayTest {
             compose.onNodeWithTag("reminder.$savedId").assertIsDisplayed()
             if (offline) {
                 val write = runBlocking { model.store.writer.enqueueWrite(model.connection!!, model.workspace!!, studio.otherstuff.ambulando.app.ui.tasks.TaskWrites.state(savedId, TaskState.DONE)) }
-                compose.waitUntil(2_000) { compose.onAllNodesWithTag("reminder.$savedId").fetchSemanticsNodes().isEmpty() }
+                awaitModel(2_000) { compose.onAllNodesWithTag("reminder.$savedId").fetchSemanticsNodes().isEmpty() }
                 compose.onNodeWithTag("reminders.rows").performScrollToNode(hasText("No saved open tasks in Note to Self."))
                 compose.onNodeWithText("No saved open tasks in Note to Self.").assertIsDisplayed()
                 runBlocking { model.store.writer.markWrite(write.id, WriteState.FAILED, error = "Test rejected change") }
-                compose.waitUntil(2_000) { compose.onAllNodesWithText("No saved open tasks in Note to Self.").fetchSemanticsNodes().isEmpty() }
-                compose.waitUntil(2_000) { compose.onAllNodesWithTag("reminder.$savedId").fetchSemanticsNodes().isNotEmpty() }
+                awaitModel(2_000) { compose.onAllNodesWithText("No saved open tasks in Note to Self.").fetchSemanticsNodes().isEmpty() }
+                awaitModel(2_000) { compose.onAllNodesWithTag("reminder.$savedId").fetchSemanticsNodes().isNotEmpty() }
                 compose.onNodeWithText("Test rejected change", substring = true).assertExists()
                 compose.onNodeWithTag("reminders.rows").performScrollToNode(hasTestTag("reminder.$savedId"))
                 compose.onNodeWithTag("reminder.$savedId").performClick()
-                compose.waitUntil(2_000) { compose.onAllNodesWithTag("task.title").fetchSemanticsNodes().isNotEmpty() }
+                awaitModel(2_000) { compose.onAllNodesWithTag("task.title").fetchSemanticsNodes().isNotEmpty() }
                 compose.onNodeWithTag("task.title").assertTextEquals("Cached assigned reminder")
                 compose.onNodeWithTag("task.assignee").performScrollTo().performClick()
-                compose.waitUntil(2_000) { compose.onAllNodesWithTag("task.assignee.search").fetchSemanticsNodes().isNotEmpty() }
+                awaitModel(2_000) { compose.onAllNodesWithTag("task.assignee.search").fetchSemanticsNodes().isNotEmpty() }
                 compose.onNodeWithTag("task.assignee.search").assertExists()
                 compose.onNodeWithTag("task.assignee.cancel").performClick()
                 compose.onNodeWithTag("task.assignee").performScrollTo().performClick()
                 compose.onNodeWithTag("task.assignee.option.unassigned").performClick()
                 compose.onNodeWithTag("task.assignee.save").performClick()
-                compose.waitUntil(2_000) { compose.onAllNodesWithContentDescription("Assignee: Unassigned").fetchSemanticsNodes().isNotEmpty() }
+                awaitModel(2_000) { compose.onAllNodesWithContentDescription("Assignee: Unassigned").fetchSemanticsNodes().isNotEmpty() }
                 val assignment = runBlocking { model.store.reader.workspaceWrites(model.connection!!.id, w, savedId).last { it.kind == WriteKind.TASK_ASSIGN } }
                 compose.onNodeWithTag("nav.back").performClick()
                 compose.onNodeWithTag("reminders.list").assertIsDisplayed()
-                compose.waitUntil(2_000) { compose.onAllNodesWithTag("reminders.loading").fetchSemanticsNodes().isEmpty() }
+                awaitModel(2_000) { compose.onAllNodesWithTag("reminders.loading").fetchSemanticsNodes().isEmpty() }
                 // Unassigning a personal task must not hide it from its own channel's list.
-                compose.waitUntil(2_000) { compose.onAllNodesWithTag("reminder.$savedId").fetchSemanticsNodes().isNotEmpty() }
+                awaitModel(2_000) { compose.onAllNodesWithTag("reminder.$savedId").fetchSemanticsNodes().isNotEmpty() }
                 compose.onNodeWithTag("reminder.$savedId").assertExists()
                 runBlocking { model.store.writer.markWrite(assignment.id, WriteState.FAILED, error = "Test assignment rejected") }
-                compose.waitUntil(2_000) { compose.onAllNodesWithText("Test assignment rejected", substring = true).fetchSemanticsNodes().isNotEmpty() }
+                awaitModel(2_000) { compose.onAllNodesWithText("Test assignment rejected", substring = true).fetchSemanticsNodes().isNotEmpty() }
                 runBlocking { model.store.writer.markAccessRemoved(w, AccessTarget.Task(savedId)) }
-                compose.waitUntil(2_000) { compose.onAllNodesWithTag("reminder.$savedId").fetchSemanticsNodes().isEmpty() }
+                awaitModel(2_000) { compose.onAllNodesWithTag("reminder.$savedId").fetchSemanticsNodes().isEmpty() }
                 compose.runOnIdle { model.selectWorkspace(model.workspaces.first { it.id != w }) }
-                compose.waitUntil(5_000) { model.workspace?.id != w }
+                awaitModel(5_000) { model.workspace?.id != w }
                 compose.onNodeWithTag("reminders.list").assertDoesNotExist()
             }
         } finally {

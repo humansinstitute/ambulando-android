@@ -237,9 +237,9 @@ internal fun nappletManifest(html: String): JsonObject? = runCatching {
         HostTopBar(file.displayName, onBack = { close() }, backTag = "napplet.close", menuTag = "napplet.menu", backEnabled = !busy && !updating,
             status = if (updating) "Updating…" else if (busy) "Saving…" else if (dirty) "Unsaved" else if (newerData) "Newer data" else "NStack",
             actions = listOfNotNull(
-                if (newerData) HostMenuAction("New saved data available · Reload", "napplet.reloadSaved", !busy && !dirty) {
+                HostMenuAction(if (newerData) "Reload · new saved data available" else "Reload", if (newerData) "napplet.reloadSaved" else "napplet.reload", !busy && !dirty && trusted) {
                     operationJob?.cancel();transport.clear();deferredResult=null;page?.destroy();page=null;newerData=false;frameEpoch++
-                } else null,
+                },
                 if (trusted && updateAvailable) HostMenuAction("Update app", "napplet.update", !busy && !remembering && !updating && !checking && failure == null) { updateConfirmation = true } else null,
                 if (trusted) HostMenuAction("Forget approval", "napplet.forget", !busy && !remembering && !updating) { if (dirty) forgetting = true else forget() } else null),
             extraMenu = { dismiss -> RecordPin(model, PinRecord.ResourceType.FILE, file.id, inMenu = true, onInvoked = dismiss) })

@@ -139,3 +139,19 @@ These rules apply to every Ambulando client (Android reference: `FreshCorePerson
 - **Runtime connection:** an Autopilot Chief of Staff is connected to an Inbox through the existing agent enrollment run on the viewer's own Inbox channel with contribution access (channel grant, producer child resource, `autopilot_connections`, `workspace_agents` roster and the host plan/approval receipt). The binding's CoS and `runtime_kind = autopilot` are written only after that receipt, from the reviewed agent. A runtime counts as connected only when the roster has a non-archived row in the Inbox channel for the assigned CoS with a producer and `fresh_runtime_verified`; otherwise the client shows "not connected to this Inbox" with Connect (never an assignment request), and the enrollment is accepted only for the workspace's own Chief of Staff. An enrollment on another channel does not connect the Inbox.
 - **Navigation:** Inbox appears in navigation only as its own destination. Clients leave the canonical shared Inbox scope (matched by canonical id, never by name) and its private `<npub>` channels out of ordinary scope/channel lists, pickers and Deck; the records remain stored, synced and available to the Inbox screen and its agent.
 - **Retry:** Retry on a card whose current preparation failed or expired (nothing local pending) records one owner re-preparation operation that CAS-advances `capture_items.processing_generation` and clears `active_proposal_id`, keeping the original message, body, source revision, capture time and history; the runtime prepares the new generation. Live binding, capture and preparation are re-read first; a moved generation or assignment, a remote selection/handoff, an active preparation or a commit conflict refreshes instead of advancing again. The operation is frozen before sending, so a lost answer replays it and two devices advance once. A local capture or selection operation is only ever reconciled with its exact operation and payload, never re-prepared.
+
+## 9. Quick Capture tagging (context only)
+
+Typing `@` in Quick Capture opens the chat composer's own picker over the selected workspace's authorized local rows
+(people, agents, documents, tasks, threads, channels, scopes, files); a pick inserts `@Label` and is saved as a canonical
+`@[Label](mention:type:id)` token in the capture body. The durable outbox payload carries that text as `raw_text` plus a
+`references: [{type,id,label}]` list derived from the tokens (`PersonalInboxProtocol.captureOutboxPayload`), so a retried
+or restored capture is sent exactly as saved; the human-signed message body is the same text, so the signature covers the
+references. Both engines read `raw_text`; `references` is derived data and never widens what is sent.
+
+Authority: the structured `mentions` sent with a capture stay ONLY the bound Chief of Staff. Tagged people and agents are
+context in the signed body: they are never added to the routing list or dispatched, and the CoS is not tagged twice
+when the user tagged it by hand (detected by npub, under any label). The modal says so ("<Agent> is tagged as context
+only. <CoS> receives this capture; no other agent is run."). Suggestions and Capture are disabled once the selected
+workspace/boundary is no longer the Inbox's, so no tag crosses workspaces; a failed save keeps the text and tags. Cards
+show `@Name` (`friendlyCaptureBody`); search still runs over the stored body. No schema, grant or service change.

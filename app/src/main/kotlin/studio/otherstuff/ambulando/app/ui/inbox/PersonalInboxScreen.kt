@@ -49,7 +49,11 @@ data class PersonalInboxUiState(
     /** The workspace's single Chief of Staff as derived from Settings (see [PersonalInboxChiefOfStaff.derive]). */
     val cos: PersonalInboxChiefOfStaff = PersonalInboxChiefOfStaff(null, null, null, reconcile = false, fromWorkspaceAssignment = false),
     val statusNotice: String? = null,
+    /** Empty cached rows are not proof of a current empty server Inbox. */
+    val refreshing: Boolean = false,
     val canCapture: Boolean = true,
+    /** The workspace boundary this Inbox captured; a changed id restarts `@` suggestions so none cross workspaces. */
+    val captureBoundaryId: String? = null,
     /** See [PersonalInboxProtocol.isRuntimeConnected]; false means the assigned agent is not connected to this Inbox. */
     val runtimeConnected: Boolean = false,
     /** False when the workspace cannot hold the Inbox at all (see PersonalInboxAvailability): connecting an agent cannot help. */
@@ -72,6 +76,9 @@ data class InboxUpdateReviewUi(
 interface PersonalInboxActions {
     /** Saves locally, then reports on the main thread: null once the capture is durably stored, else why it was not. */
     fun capture(text: String, onLocalSave: (error: String?) -> Unit)
+    /** The chat's `@` picker over this Inbox's own workspace only; empty once the selected workspace is no longer this Inbox's. */
+    suspend fun localMentionCandidates(query: String): List<studio.otherstuff.ambulando.core.store.MentionCandidate> = emptyList()
+    suspend fun mentionCandidates(query: String): List<studio.otherstuff.ambulando.core.store.MentionCandidate> = emptyList()
     fun selectOption(card: PersonalInboxCard, option: PersonalInboxOption)
     fun handoffToCosChat(card: PersonalInboxCard)
     fun archiveCapture(card: PersonalInboxCard)
@@ -243,9 +250,15 @@ fun PersonalInboxScreen(
                     Box(Modifier.weight(1f).fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Icon(Icons.Outlined.Inbox, null, Modifier.size(36.dp), tint = amb.mutedForeground)
-                            Text("Your Inbox is clear", style = MaterialTheme.typography.titleSmall, color = amb.foreground, modifier = Modifier.testTag("inbox.empty"))
+                            val emptyTitle = when {
+                                state.refreshing -> "Checking your Inbox…"
+                                !state.syncAvailable || state.statusNotice != null -> "Inbox could not be checked"
+                                else -> "Your Inbox is clear"
+                            }
+                            Text(emptyTitle, style = MaterialTheme.typography.titleSmall, color = amb.foreground, modifier = Modifier.testTag("inbox.empty"))
                             Text(
-                                "Tap + to capture a thought without deciding where it belongs.",
+                                if (!state.syncAvailable || state.statusNotice != null) "Saved captures remain on this phone. Refresh to try again."
+                                else "Tap + to capture a thought without deciding where it belongs.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = amb.mutedForeground,
                             )
@@ -317,6 +330,11 @@ fun PersonalInboxScreen(
 
         if (captureOpen) {
             QuickCaptureModal(
+                enabled = state.canCapture,
+                boundary = state.captureBoundaryId,
+                cos = state.cos,
+                localLookup = actions::localMentionCandidates,
+                lookup = actions::mentionCandidates,
                 onDismiss = { captureOpen = false },
                 onCapture = { text, done ->
                     actions.capture(text) { error ->
@@ -374,7 +392,7 @@ private fun ActiveCaptureCard(
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    card.sourceBody,
+                    PersonalInboxProtocol.friendlyCaptureBody(card.sourceBody),
                     style = MaterialTheme.typography.bodyLarge,
                     fontWeight = FontWeight.Medium,
                     color = amb.foreground,
@@ -594,7 +612,7 @@ private fun ProcessedCaptureCard(
             .testTag("inbox.processed.${card.capture.id}"),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Text(card.sourceBody, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = amb.foreground)
+        Text(PersonalInboxProtocol.friendlyCaptureBody(card.sourceBody), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = amb.foreground)
         card.selection?.selectedOutgoingBody?.let { outgoing ->
             Text(
                 "Sent: $outgoing",
@@ -629,19 +647,29 @@ private fun ProcessedCaptureCard(
 }
 
 /**
- * Focused Quick Capture modal: no title, topic, or destination required; keyboard opens immediately.
+ * Focused Quick Capture modal: no title, topic, or destination required; keyboard opens immediately. `@` opens the chat's
+ * picker over this workspace; picked records are saved as canonical tokens in the capture body. Picked people and agents are
+ * context only: the capture is routed to the Chief of Staff alone (see [PersonalInboxProtocol.buildCaptureMessagePayload]).
+ * [enabled] is false once the selected workspace is no longer this Inbox's, which also stops suggestions and Capture.
  */
 @Composable
 fun QuickCaptureModal(
     onDismiss: () -> Unit,
     onCapture: (text: String, done: (error: String?) -> Unit) -> Unit,
+    enabled: Boolean = true,
+    boundary: Any? = null,
+    cos: PersonalInboxChiefOfStaff? = null,
+    localLookup: (suspend (String) -> List<studio.otherstuff.ambulando.core.store.MentionCandidate>)? = null,
+    lookup: suspend (String) -> List<studio.otherstuff.ambulando.core.store.MentionCandidate> = { emptyList() },
 ) {
     val amb = Amb.colors
-    var text by rememberSaveable { mutableStateOf("") }
+    val draft = studio.otherstuff.ambulando.app.ui.work.rememberCommentDraft()
     // The modal closes only after the local save commits; until then the text stays and a second submit is refused.
     var saving by remember { mutableStateOf(false) }
     var saveError by remember { mutableStateOf<String?>(null) }
     val focusRequester = remember { FocusRequester() }
+    val encoded = draft.encoded()
+    val contextAgents = PersonalInboxProtocol.contextAgents(encoded.body, cos?.npub)
 
     Dialog(
         onDismissRequest = { if (!saving) onDismiss() },
@@ -666,17 +694,27 @@ fun QuickCaptureModal(
                 fontWeight = FontWeight.SemiBold,
                 color = amb.foreground,
             )
-            OutlinedTextField(
-                value = text,
-                onValueChange = { text = it },
-                placeholder = { Text("Write down a thought, task, or idea…") },
-                minLines = 3,
-                maxLines = 8,
-                modifier = Modifier
+            studio.otherstuff.ambulando.app.ui.work.MentionTextEntry(
+                text = draft.text, onValue = { draft.text = it }, mentions = draft.mentions, onMentions = { draft.mentions = it },
+                lookup = lookup, localLookup = localLookup, lookupBoundary = boundary,
+                placeholder = "Write down a thought, task, or idea… Type @ to tag", enabled = enabled && !saving,
+                minLines = 3, maxLines = 8,
+                fieldModifier = Modifier
                     .fillMaxWidth()
+                    .border(1.dp, amb.border, RoundedCornerShape(Amb.radiusControl))
+                    .padding(12.dp)
                     .focusRequester(focusRequester)
                     .testTag("inbox.capture.input"),
             )
+            contextAgents.firstOrNull()?.let { agent ->
+                val names = contextAgents.joinToString(", ") { it.label }
+                Text(
+                    "${if (contextAgents.size == 1) agent.label else names} ${if (contextAgents.size == 1) "is" else "are"} tagged as context only. " +
+                        "${cos?.displayName ?: "Your Chief of Staff"} receives this capture; no other agent is run.",
+                    style = MaterialTheme.typography.bodySmall, color = amb.mutedForeground,
+                    modifier = Modifier.testTag("inbox.capture.contextOnly"),
+                )
+            }
             saveError?.let {
                 Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error,
                     modifier = Modifier.testTag("inbox.capture.error"))
@@ -690,13 +728,13 @@ fun QuickCaptureModal(
                 Spacer(Modifier.width(8.dp))
                 Button(
                     onClick = {
-                        val trimmed = text.trim()
-                        if (trimmed.isNotEmpty() && !saving) {
+                        val body = draft.encoded().body.trim()
+                        if (body.isNotEmpty() && enabled && !saving) {
                             saving = true; saveError = null
-                            onCapture(trimmed) { error -> saving = false; saveError = error }
+                            onCapture(body) { error -> saving = false; saveError = error }
                         }
                     },
-                    enabled = text.trim().isNotEmpty() && !saving,
+                    enabled = enabled && !draft.isBlank && !saving,
                     modifier = Modifier.testTag("inbox.capture.submit"),
                 ) { Text(if (saving) "Saving…" else "Capture") }
             }

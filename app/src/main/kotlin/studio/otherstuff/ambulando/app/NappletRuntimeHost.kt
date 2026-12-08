@@ -166,9 +166,9 @@ import studio.otherstuff.ambulando.core.surfaces.*
         HostTopBar(installation?.manifest?.get("title")?.jsonPrimitive?.content ?: id,onBack={act(onClose)},backTag="runtime.close",menuTag="runtime.menu",backEnabled=!busy,
             status=if(dirty) "Unsaved" else if(newerData) "Newer data" else if(updatePending) "Update available" else null,
             actions=listOfNotNull(
-                if(newerData) HostMenuAction("New saved data available · Reload","runtime.reloadSaved",!busy) { act { newerData=false; epoch++ } } else null,
                 if(updatePending) HostMenuAction("Load available update","runtime.loadUpdate",!busy) { act { scope.launch { gate.withLock {refresh()} } } } else null,
-                HostMenuAction("Check for update","runtime.update",!busy) { scope.launch {gate.withLock {refresh()}} },
+                HostMenuAction("Update app","runtime.update",!busy) { scope.launch {gate.withLock {refresh()}} },
+                HostMenuAction(if(newerData) "Reload · new saved data available" else "Reload",if(newerData) "runtime.reloadSaved" else "runtime.reload",!busy && trusted && installation!=null) { act { newerData=false; epoch++ } },
                 HostMenuAction("Access and data","runtime.access",!busy && installation!=null) { act { access=true; epoch++ } },
                 if(trusted) HostMenuAction("Forget approval","runtime.forget",!busy) { act { installation?.let { notice=if(approvals.forget(it)) "Approval forgotten. Saved data is unchanged." else "Approval could not be forgotten." }; sync.invalidate(id); trusted=false } } else null))
         notice?.let { Text(it,Modifier.padding(12.dp)) }

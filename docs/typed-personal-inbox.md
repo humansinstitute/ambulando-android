@@ -23,6 +23,21 @@ The general client transport refuses `registration`, `manifest` and `manifest/ap
 
 Reads and writes of the Inbox tables select the approved profile with the `x-nstack-app-data-manifest-version` header; older clients keep reading their own profile (verified with Tower's `verifyReadProfile` and against the real backend).
 
+## Android discovery and recovery
+
+Opening Inbox renders cached captures immediately while its scoped foreground job checks the installation and hydrates
+the private channel. Missing local channel evidence does not establish that the remote Inbox is absent: Android discovers
+the existing channel and verifies its exact grants before reading it, without creating a replacement or changing grants.
+Installation evidence updates the open screen through catalog observation. Foreground and network return retry the open
+Inbox, and a successful targeted refresh clears its prior notice. Empty cached rows during loading, denial or unsupported
+sync are shown as unchecked rather than “Your Inbox is clear”; cached cards and queued captures remain available.
+
+HTTP authorization, installation compatibility and realtime health are separate from device connectivity. The global
+update warning can describe an unrelated scoped read. Connection diagnostics retain bounded method/route templates and
+HTTP status, including App Data capabilities/table reads, without deployment, namespace, record identifiers, bodies or
+authorization material. Neither cached installation evidence nor a successful request by an agent establishes a human
+device's current permission. Read-only refresh does not approve a schema or bypass a denied request.
+
 ## Evidence
 
 Behaviour that depends on the server was run against Tower's real routes, App Data engine and authorization over a disposable PostgreSQL (channel isolation from owner role, manager groups, scope grants and sibling channels; both directions of the human/producer split; chat idempotency; a claim race; revoked and reassigned agents; the exact requests the Android engine sends, replayed). The Android engine's reaction to lost replies and crashes at each step of claim, send and finish runs against an in-process fake. Operational scripts and recorded wire stay in ignored task evidence, not in the product source.

@@ -46,6 +46,7 @@ class TypedPersonalInboxEngineTest {
         var failBeforeMutation: String? = null
         var loseAfterMutation: String? = null
         var counter = 0
+        var denyQueries = false
         /** Every accepted request in order, so the exact bytes can be replayed against the real typed backend. */
         val wire = mutableListOf<JsonObject>()
         private fun reply(status: Int, o: JsonObject) = HttpResponse(status, o.toString().toByteArray())
@@ -99,7 +100,7 @@ class TypedPersonalInboxEngineTest {
                     }
                     if (failure != null) { rows.clear(); rows.putAll(snapshot); failure } else { receipts[mutation] = request.body!!.toString(Charsets.UTF_8); reply(200, jsonObjectOf("status" to "committed", "results" to out)) }
                 }
-                path.endsWith("/query") -> reply(200, jsonObjectOf("rows" to rows.filterKeys { it.first == path.substringAfter("tables/").substringBefore('/') }.values.toList(), "has_more" to false))
+                path.endsWith("/query") -> if (denyQueries) reply(403, jsonObjectOf("code" to "permission_denied")) else reply(200, jsonObjectOf("rows" to rows.filterKeys { it.first == path.substringAfter("tables/").substringBefore('/') }.values.toList(), "has_more" to false))
                 path.contains("/rows/") -> {
                     val table = path.substringAfter("tables/").substringBefore('/'); val key = path.substringAfterLast('/')
                     when (request.method) {
@@ -151,9 +152,10 @@ class TypedPersonalInboxEngineTest {
         val tower = TypedTower(); val chat = ChatFake(tower.wire)
         val port = MemoryTypedInboxPort(listOf(me, rick, bob), me)
         val store = LocalStore(Files.createTempDirectory("typed-inbox").toFile().let { java.io.File(it, "p.sqlite").also { f -> f.deleteOnExit() } })
-        val engine = TypedPersonalInboxEngine(
+        val engine = engineFor(store)
+        fun engineFor(target: LocalStore) = TypedPersonalInboxEngine(
             boundary.id, ws, app, TestKeys.NPUB, TypedInboxSpace(port, TestKeys.NPUB, pkg.ownerPermissions, pkg.chiefOfStaffPermissions),
-            TypedInboxTables(TowerClient(TowerOrigin(boundary.origin), tower, signer), ws, app, 3), chat, { port.members() }, signer, store,
+            TypedInboxTables(TowerClient(TowerOrigin(boundary.origin), tower, signer), ws, app, 3), chat, { port.members() }, signer, target,
         )
         val channelId get() = port.channels.single().id
         suspend fun queueCapture(op: String, text: String = "Draft Q3 partner comparison") = store.writer.enqueuePersonalInboxCapture(
@@ -192,6 +194,40 @@ class TypedPersonalInboxEngineTest {
         // An unset assignment never unassigns on its own.
         assertEquals(rick.npub, w.engine.ensureProvisioned(null, null, null, false).assignedCosNpub)
         w.store.close()
+    }
+
+    @Test fun foregroundRefreshDiscoversExistingInboxWithoutLocalChannelEvidenceOrProvisioning() = runBlocking {
+        val w = World()
+        val freshRoot = Files.createTempDirectory("typed-inbox-cold").toFile()
+        val fresh = LocalStore(java.io.File(freshRoot, "p.sqlite"))
+        try {
+            w.provision(); w.queueCapture("remote-capture"); w.drain()
+            val writes = w.port.writes.toList()
+            val remoteRows = w.tower.rows.toMap()
+            w.engineFor(fresh).syncInbox(rick.npub, "Rick", "autopilot", false, false)
+            assertEquals("Draft Q3 partner comparison", fresh.reader.personalInboxActiveCards(keys, memberMap).single().sourceBody)
+            assertNotNull(fresh.reader.personalInboxBinding(keys))
+            assertEquals("Discovery must not repair grants", writes, w.port.writes)
+            assertEquals("Discovery must not mutate server rows", remoteRows, w.tower.rows)
+        } finally { fresh.close(); w.store.close(); freshRoot.deleteRecursively() }
+    }
+
+    @Test fun deniedInboxHydrationRetainsCachedCapturesAndQueuedWritesThenRecovers() = runBlocking {
+        val w = World()
+        try {
+            w.provision(); w.queueCapture("sent-capture"); w.drain(); w.queueCapture("offline-capture", "Kept offline")
+            val queued = w.store.reader.retryablePersonalInboxOutbox(ws, includeFailed = true)
+            val cached = w.activeCards()
+            w.tower.denyQueries = true
+            try { w.engine.syncInbox(rick.npub, "Rick", "autopilot", false, false); fail("403 must not become a successful empty snapshot") }
+            catch (e: TypedInboxTablesException) { assertEquals(403, e.status); assertEquals("permission_denied", e.code) }
+            assertEquals(cached, w.activeCards())
+            assertEquals(queued, w.store.reader.retryablePersonalInboxOutbox(ws, includeFailed = true))
+            w.tower.denyQueries = false
+            w.engine.syncInbox(rick.npub, "Rick", "autopilot", false, false)
+            assertEquals(setOf("Draft Q3 partner comparison", "Kept offline"), w.activeCards().map { it.sourceBody }.toSet())
+            assertEquals(queued, w.store.reader.retryablePersonalInboxOutbox(ws, includeFailed = true))
+        } finally { w.store.close() }
     }
 
     @Test fun aQueuedCaptureIsSentOnceAndRecordedEvenWhenTheReplyToTheRowIsLost() = runBlocking {

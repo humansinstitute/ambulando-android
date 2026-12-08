@@ -65,6 +65,7 @@ fun ConnectedPersonalInboxScreen(
     }
 
     var statusNotice by remember(screen, captured?.boundary?.id) { mutableStateOf<String?>(null) }
+    var refreshing by remember(screen, captured?.boundary?.id) { mutableStateOf(true) }
     // Autopilot setup for this Inbox: the preferred agent (may be null) while the enrollment dialog is open.
     var enrollment by remember(screen, captured?.boundary?.id) { mutableStateOf<Pair<String, String?>?>(null) }
     // Cleared when this Inbox leaves composition, so a late confirmation never navigates from elsewhere.
@@ -109,9 +110,10 @@ fun ConnectedPersonalInboxScreen(
     val cosName = cos.displayName
 
     // Targeted Inbox sync + outbox drain on screen open. Preserves CancellationException and surfaces sync errors.
-    LaunchedEffect(captured?.boundary?.id, cos.npub, cos.reconcile) {
+    LaunchedEffect(captured?.boundary?.id, cos.npub, cos.reconcile, model.inboxRecoveryGeneration) {
         val ctx = captured ?: return@LaunchedEffect
         if (ctx.workspace.accessRemoved) return@LaunchedEffect
+        refreshing = true
         val err = try {
             model.syncAndDrainPersonalInboxFor(
                 connection = ctx.connection,
@@ -129,16 +131,24 @@ fun ConnectedPersonalInboxScreen(
         } catch (e: Exception) {
             e.message ?: "Could not refresh Inbox; cached captures preserved."
         }
-        if (err != null && model.activeBoundaryId == ctx.boundary.id) statusNotice = err
+        if (model.activeBoundaryId == ctx.boundary.id) { statusNotice = err; refreshing = false }
     }
 
     // Local evidence only, so it is known offline; null until read. Decides whether "Connect" can help at all.
-    val availability by produceState<PersonalInboxAvailability?>(null, captured?.boundary?.id) {
-        value = captured?.let { model.personalInboxAvailability(it.connection, it.workspace, it.boundary) }
-    }
+    val availability by remember(captured?.boundary?.id) {
+        model.catalog.liveQuery({ it.table == StoreTable.APP_STATE || it.table == StoreTable.CONNECTIONS }) {
+            captured?.let { model.personalInboxAvailability(it.connection, it.workspace, it.boundary) }
+        }
+    }.collectAsState(null)
 
     val actions = remember(screen, captured, binding, cos) {
         object : PersonalInboxActions {
+            // Suggestions are this Inbox's own workspace only: nothing is offered once another workspace/boundary is selected.
+            override suspend fun localMentionCandidates(query: String) =
+                if (captured != null && model.activeBoundaryId == captured.boundary.id) model.localMentionCandidates(query) else emptyList()
+            override suspend fun mentionCandidates(query: String) =
+                if (captured != null && model.activeBoundaryId == captured.boundary.id) model.mentionCandidates(query) else emptyList()
+
             override fun capture(text: String, onLocalSave: (error: String?) -> Unit) {
                 val trimmed = text.trim()
                 val ctx = captured ?: return onLocalSave("This workspace is not ready for captures yet.")
@@ -151,11 +161,7 @@ fun ConnectedPersonalInboxScreen(
                 val messageId = UUID.nameUUIDFromBytes("${ctx.boundary.id}|personal-inbox|capture-message|$operationId".toByteArray()).toString()
                 val threadId = UUID.nameUUIDFromBytes("${ctx.boundary.id}|personal-inbox|capture-thread|$operationId".toByteArray()).toString()
                 val capturedAt = Instant.now().toString()
-                val payload = jsonObjectOf(
-                    "raw_text" to trimmed,
-                    "operation_id" to operationId,
-                    "captured_at" to capturedAt,
-                ).toString()
+                val payload = PersonalInboxProtocol.captureOutboxPayload(trimmed, operationId, capturedAt)
                 model.act {
                     // Write strictly to the captured boundary's partitioned store (never re-reading model.store).
                     // The modal closes only after this local commit; sending continues in the background.
@@ -456,7 +462,7 @@ fun ConnectedPersonalInboxScreen(
 
             override fun refresh() {
                 val ctx = captured ?: return
-                statusNotice = null
+                refreshing = true
                 model.act {
                     val err = try {
                         model.syncAndDrainPersonalInboxFor(
@@ -474,7 +480,7 @@ fun ConnectedPersonalInboxScreen(
                     } catch (e: Exception) {
                         e.message ?: "Could not refresh Inbox; cached captures preserved."
                     }
-                    if (err != null && model.activeBoundaryId == ctx.boundary.id) statusNotice = err
+                    if (model.activeBoundaryId == ctx.boundary.id) { statusNotice = err; refreshing = false }
                 }
             }
         }
@@ -511,7 +517,9 @@ fun ConnectedPersonalInboxScreen(
             binding = binding,
             cos = cos,
             statusNotice = statusNotice,
-            canCapture = captured != null && !captured.workspace.accessRemoved,
+            refreshing = refreshing,
+            canCapture = captured != null && !captured.workspace.accessRemoved && activeBoundaryId == captured.boundary.id,
+            captureBoundaryId = captured?.boundary?.id,
             runtimeConnected = binding != null && snapshot.runtimeConnected,
             syncAvailable = availability == null || availability == PersonalInboxAvailability.Available,
             // Core connects an agent to the Inbox channel; a typed workspace's agent is connected through its assignment, not a screen.

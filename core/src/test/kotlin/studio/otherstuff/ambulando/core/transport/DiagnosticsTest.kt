@@ -7,6 +7,32 @@ import java.net.SocketTimeoutException
 import javax.net.ssl.SSLHandshakeException
 
 class DiagnosticsTest {
+    @Test fun appDataRequestDiagnosticsRetainMethodAndRouteWithoutNamespaceOrTableIdentity() {
+        val log = DiagnosticsLog()
+        for ((method, suffix, expected) in listOf(
+            Triple("GET", "capabilities", "capabilities"),
+            Triple("POST", "tables/private_table/query", "tables/:id/query"),
+            Triple("PATCH", "tables/private_table/rows/private_record", "tables/:id/rows/:id"),
+        )) {
+            val request = HttpRequest(method, "https://secret.example/api/v5/workspaces/private_workspace/apps/private_app/$suffix")
+            log.request(request, 10, HttpResponse(403, byteArrayOf()), null)
+            assertEquals("$method /api/v5/workspaces/:id/apps/:id/$expected", DiagnosticsRedactor.endpoint(method, request.url))
+        }
+        val exported = log.export("test", 1, 36)
+        assertTrue(exported.contains("status=403")); assertFalse(exported.contains("private_")); assertFalse(exported.contains("secret.example"))
+    }
+    @Test fun observedAppDataDenialIsRecordedAtTheTransportBoundary() = runBlocking {
+        val log = DiagnosticsLog()
+        val transport = ObservedTransport(object : HttpTransport {
+            override suspend fun send(request: HttpRequest) = HttpResponse(403, "private response".toByteArray())
+        }, log)
+        transport.send(HttpRequest("GET", "https://private.example/api/v5/workspaces/private_workspace/apps/private_app/capabilities"))
+        val exported = log.export("test", 1, 36)
+        assertTrue(exported, exported.contains("GET /api/v5/workspaces/:id/apps/:id/capabilities"))
+        assertTrue(exported.contains("status=403"))
+        assertFalse(exported.contains("private.example")); assertFalse(exported.contains("private_")); assertFalse(exported.contains("private response"))
+    }
+
     @Test fun structuralRoutesRedactEvenKnownWordsInIdSlotsAndEncodedSlugsAndQueryNames() {
         for (secret in listOf("alice", "tasks", "npub1secret", "sk_live_secret", "%61lice", "%2Ftasks", "Alice", "é")) {
             val route = DiagnosticsRedactor.endpoint("GET", "https://user.example.com/api/v4/flightdeck-pg/workspaces/$secret/tasks/$secret/comments?password=secret&user_alice=secret&limit=999999&cursor=secret&%6cimit=secret")

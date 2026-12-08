@@ -175,6 +175,27 @@ class ChatDeckInteractionTest {
         assertTrue(bodies(model, text).isEmpty())
     }
 
+    @Test fun deckComposerExcludesCachedChannelsWhoseAccessWasRemoved() = launch { model ->
+        val removed = model.channels.first { it.id == SampleIds.GENERAL }
+        val retained = model.channels.first { it.id != removed.id && !it.accessRemoved }
+        runBlocking { model.store.writer.upsertChannels(SampleIds.STUDIO, removed.scopeId,
+            listOf(removed.copy(rowVersion = removed.rowVersion + 1)), complete = false)
+            model.store.writer.markAccessRemoved(SampleIds.STUDIO, AccessTarget.Channel(removed.id)) }
+        try {
+            compose.waitUntil(10_000) { model.channels.none { it.id == removed.id } }
+            openDeck(model, null, null, "inbox")
+            compose.onNodeWithTag("deck.fab.new").assertIsDisplayed().assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp).performClick()
+            compose.waitUntil(10_000) { compose.onAllNodesWithTag("deck.compose.option.${retained.id}").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithTag("deck.compose.option.${removed.id}").assertDoesNotExist()
+            compose.onNodeWithTag("deck.compose.cancel").performClick()
+            compose.onNodeWithTag("deck.fab.new").assertIsDisplayed()
+            assertEquals(AppSection.DECK, model.section)
+        } finally {
+            runBlocking { model.store.writer.upsertChannels(SampleIds.STUDIO, removed.scopeId,
+                listOf(removed.copy(rowVersion = removed.rowVersion + 2)), complete = false) }
+        }
+    }
+
     @Test fun theCanvasPlusCreatesACanvasFromItsTitle() = launch { model ->
         openDeck(model, null, null, "canvas")
         compose.waitUntil(20_000) { compose.onAllNodes(hasTestTag("canvas.new")).fetchSemanticsNodes().isNotEmpty() }

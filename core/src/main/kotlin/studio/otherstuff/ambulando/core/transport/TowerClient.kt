@@ -239,7 +239,7 @@ class TowerClient(val origin: TowerOrigin, val transport: HttpTransport, val sig
         currentCoroutineContext().ensureActive()
         if (response.status !in 200..299) {
             val failure = parseJsonObjectOrNull(response.body)
-            throw TowerError.Http(response.status, failure?.string("code") ?: failure?.string("error"), stage(path))
+            throw TowerError.Http(response.status, failure?.string("code") ?: failure?.string("error"), stage(path) ?: DiagnosticsRedactor.endpoint(request.method, request.url))
         }
         return response.body
     }

@@ -179,8 +179,9 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
             inboxInstallation = (dependencies?.inboxInstallation ?: studio.otherstuff.ambulando.core.appdata.InboxInstallation()).copy(cardNow = { if (environment.isSample) studio.otherstuff.ambulando.core.sample.SampleClock.NOW_MILLIS else System.currentTimeMillis() }),
         )
     }
+    internal var inboxRecoveryGeneration by mutableStateOf(0L); private set
     private val networkReturn = NetworkReturn(androidContext, viewModelScope) {
-        if (foreground && identityState is IdentityState.Unlocked) { resumeEnabled(force = true); refresh() }
+        if (foreground && identityState is IdentityState.Unlocked) { resumeEnabled(force = true); refresh(); inboxRecoveryGeneration++ }
     }
     var foreground = true; private set
     fun foreground(active: Boolean) = act {
@@ -190,7 +191,7 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
         browser.tabs.forEach { if (active) it.webView.onResume() else it.webView.onPause() }
         runStructureTicker(active)
         updateRuntimeVisibility()
-        if (active) { networkReturn.start(); resumeEnabled(); refresh() } else { networkReturn.stop() }
+        if (active) { networkReturn.start(); resumeEnabled(); refresh(); inboxRecoveryGeneration++ } else { networkReturn.stop() }
     }
     private var watchDelivery: studio.otherstuff.ambulando.app.voice.VoiceDestination? = null
     /** A watch recording keeps only its original workspace stream alive for the server acknowledgement. */

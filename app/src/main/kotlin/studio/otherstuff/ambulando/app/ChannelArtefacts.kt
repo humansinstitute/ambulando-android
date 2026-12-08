@@ -363,7 +363,8 @@ private data class HtmlArtefactRead(
                 val manifest = nappletManifest(rendered)
                 val bound = manifest?.let { runCatching { FileNapplet.binding(file.raw.getValue("metadata").jsonObject, it) }.getOrNull() }
                 val legacyReport=manifest?.let { runCatching { WorkspaceReport.binding(file.raw.getValue("metadata").jsonObject,it) }.getOrNull() }
-                require(parsed!=null || bound!=null || legacyReport!=null || !GenericNapplet.claimsRuntime(rendered,verified.raw.obj("metadata") ?: JsonObject(emptyMap()))) { "This napplet declaration is invalid or unsupported." }
+                val runtimeApp=runCatching { NappletRuntimeProtocol.parse(rendered) }.isSuccess
+                require(parsed!=null || bound!=null || legacyReport!=null || runtimeApp || !GenericNapplet.claimsRuntime(rendered,verified.raw.obj("metadata") ?: JsonObject(emptyMap()))) { "This napplet declaration is invalid or unsupported." }
                 val preview = if (selected == null && (parsed != null || bound != null || manifest?.let { runCatching { WorkspaceReport.binding(file.raw.getValue("metadata").jsonObject, it) }.getOrNull() } != null)) {
                     val version = history.versions.first { it.id == history.currentVersionId }
                     require(version.contentType?.substringBefore(';') == "text/html" && version.sizeBytes in 1..FileNapplet.MAX_BYTES.toLong() && version.sha256 != null)
@@ -439,6 +440,9 @@ private data class HtmlArtefactRead(
     if(error != null && (verifiedFile.raw.obj("metadata")?.obj("napplet")?.get("version") == JsonPrimitive(2) || generic != null)) {
         Text("This napplet is invalid or unavailable. Close and reopen to verify it.", Modifier.padding(16.dp)); return
     }
+    // A v3 napplet File opens in the same full-screen runtime host as an app launched from Apps; it never falls through to a viewer.
+    val runtimeManifest = remember(html, selected, source, generic) { html?.takeIf { selected == null && source == null && generic == null }?.let { h -> runCatching { NappletRuntimeProtocol.parse(h) }.getOrNull() } }
+    if (runtimeManifest != null) { key(model.activeBoundaryId, file.id) { NappletRuntimeFileHost(model, verifiedFile, runtimeManifest) }; return }
     if(selected==null && source==null && html!=null && generic!=null && versions?.currentVersionId!=null) {
         key(model.activeBoundaryId,file.id,versions!!.currentVersionId,generic) {
             GenericNappletHost(model,verifiedFile,html!!,generic!!,versions!!.currentVersionId!!) { reload++ }

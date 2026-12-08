@@ -139,7 +139,14 @@ class ComposerUploadTransfer(
             val bytes = job.staged.readBytes()
             if (Sha256Hex.of(bytes) != job.sha256) throw FileTransferError.Integrity
             val client = TowerClient(TowerOrigin(connection.origin), transport, identity)
-            val objectId = TowerAPI(client, transfers).store(job.target.workspaceId, job.appNpub, bytes, job.mimeType, job.filename, job.prepared, job.onPrepared)
+            // Bind inside the scheduled job: SyncScheduler runs work in its own scope, so caller context is not inherited.
+            val context = studio.otherstuff.ambulando.core.appdata.FreshCoreMessagingContext(
+                studio.otherstuff.ambulando.core.workspaces.WorkspaceBoundary(connection.origin, connection.signerNpub, job.appNpub, job.target.workspaceId),
+                job.target.channelId, job.id,
+            )
+            val objectId = withContext(context) {
+                TowerAPI(client, transfers).store(job.target.workspaceId, job.appNpub, bytes, job.mimeType, job.filename, job.prepared, job.onPrepared)
+            }
             // Hand off the exact verified upload bytes before the coordinator removes staging or publishes Markdown.
             cacheUploaded(objectId, bytes)
             objectId

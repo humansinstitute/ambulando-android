@@ -50,7 +50,7 @@ class ObservedTransport(private val base: HttpTransport, val log: DiagnosticsLog
     val failing = _failing.asStateFlow()
     override suspend fun send(request: HttpRequest): HttpResponse {
         val path = runCatching { URI(request.url).rawPath }.getOrNull()
-        if (path?.startsWith("/api/v4/") != true && path != TowerClient.DESCRIPTOR_PATH) return base.send(request)
+        if (path?.startsWith("/api/v4/") != true && path?.startsWith("/api/v5/") != true && path != TowerClient.DESCRIPTOR_PATH) return base.send(request)
         val started = System.nanoTime()
         try {
             val response = base.send(request)

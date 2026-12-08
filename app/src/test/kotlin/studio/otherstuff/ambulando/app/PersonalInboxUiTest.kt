@@ -2,6 +2,8 @@ package studio.otherstuff.ambulando.app
 
 import studio.otherstuff.ambulando.core.appdata.summary
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import org.junit.Assert.*
@@ -211,6 +213,7 @@ class PersonalInboxUiTest {
         rule.setContent { AmbulandoTheme { PersonalInboxScreen(state, actions) } }
         rule.onNodeWithTag("inbox.cosSummary").assertTextContains("Inbox sync unavailable on this workspace", substring = true)
         rule.onAllNodesWithTag("inbox.connectRuntime").assertCountEquals(0)
+        rule.onNodeWithText("Your Inbox is clear").assertDoesNotExist()
     }
 
     @Test fun managerSeesTheExactReviewAndApprovalIsOneExplicitTapOnTheReviewedVersion() {
@@ -313,6 +316,17 @@ class PersonalInboxUiTest {
         rule.onAllNodesWithTag("inbox.connectRuntime").assertCountEquals(0)
     }
 
+    @Test fun cachedCaptureStaysVisibleDuringRefreshAndOfflineFailure() {
+        val state = androidx.compose.runtime.mutableStateOf(PersonalInboxUiState(
+            activeCards = listOf(sampleCard("cached", "My saved thought", "2026-12-01T09:00:00Z")), refreshing = true,
+        ))
+        rule.setContent { AmbulandoTheme { PersonalInboxScreen(state.value, cosActions(mutableListOf())) } }
+        rule.onNodeWithTag("inbox.card.body.cached").assertTextEquals("My saved thought")
+        rule.runOnIdle { state.value = state.value.copy(refreshing = false, statusNotice = "Offline; showing saved captures.", syncAvailable = false) }
+        rule.onNodeWithTag("inbox.card.body.cached").assertTextEquals("My saved thought")
+        rule.onNodeWithText("Your Inbox is clear").assertDoesNotExist()
+    }
+
     @Test fun noWorkspaceAssignmentPointsToSettingsWithoutAnAgentPicker() {
         val settings = mutableListOf<Unit>()
         val actions = cosActions(mutableListOf(), settings)
@@ -322,5 +336,84 @@ class PersonalInboxUiTest {
         rule.onNodeWithTag("inbox.openCosSettings").performClick()
         assertEquals(1, settings.size)
         rule.onAllNodesWithTag("inbox.assignCos.dialog").assertCountEquals(0)
+    }
+
+    @Test fun taggedAgentIsContextOnlyAndSavedAsCanonicalTokenNeverAsRouting() {
+        val cosNpub = "npub1llwrq3rtah3rg3r2dyfyht55ek7aa0ey7z47ujju407pzfp38shqa7zcvr"
+        val scout = studio.otherstuff.ambulando.core.chat.Mention(studio.otherstuff.ambulando.core.chat.MentionType.AGENT, "npub1hd37reqgfcnz3pvzj4grknd2nkzc94p9ercmunrxx22razr2rfxsw6dns5", "Scout")
+        val captured = mutableListOf<String>()
+        var open by androidx.compose.runtime.mutableStateOf(true)
+        var enabled by androidx.compose.runtime.mutableStateOf(true)
+        rule.setContent {
+            AmbulandoTheme {
+                if (open) QuickCaptureModal(
+                    onDismiss = { open = false }, onCapture = { text, done -> captured += text; done(null) },
+                    enabled = enabled, boundary = "b1", cos = PersonalInboxChiefOfStaff(cosNpub, "Rick", null, false, true),
+                    lookup = { listOf(studio.otherstuff.ambulando.core.store.MentionCandidate(scout, "Agent")) },
+                )
+            }
+        }
+        rule.onNodeWithTag("inbox.capture.input").performTextInput("Ask @")
+        rule.waitUntil(5_000) { rule.onAllNodesWithTag("chat.mention.agent.${scout.id}").fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithTag("chat.mention.agent.${scout.id}").performClick()
+        rule.onNodeWithTag("inbox.capture.contextOnly").assertTextEquals("Scout is tagged as context only. Rick receives this capture; no other agent is run.")
+        // Another workspace came to the front: no more suggestions and no Capture.
+        rule.runOnIdle { enabled = false }
+        rule.onNodeWithTag("inbox.capture.submit").assertIsNotEnabled()
+        rule.runOnIdle { enabled = true }
+        rule.onNodeWithTag("inbox.capture.submit").performClick()
+        assertEquals(listOf("Ask ${scout.token}"), captured)
+        // The saved body carries the token only; routing is built later from the Chief of Staff, not from picks.
+        assertEquals(listOf(cosNpub), PersonalInboxProtocol.buildCaptureMessagePayload(captured.single(), cosNpub, "Rick").second.map { it.npub })
+    }
+
+    @Test fun failedSaveKeepsTheTextAndThePickedTagAndRetriesTheSameToken() {
+        val scout = studio.otherstuff.ambulando.core.chat.Mention(studio.otherstuff.ambulando.core.chat.MentionType.AGENT, "npub1hd37reqgfcnz3pvzj4grknd2nkzc94p9ercmunrxx22razr2rfxsw6dns5", "Scout")
+        val captured = mutableListOf<String>()
+        var pending: ((String?) -> Unit)? = null
+        rule.setContent {
+            AmbulandoTheme {
+                QuickCaptureModal(
+                    onDismiss = {}, onCapture = { text, done -> captured += text; pending = done },
+                    lookup = { listOf(studio.otherstuff.ambulando.core.store.MentionCandidate(scout, "Agent")) },
+                )
+            }
+        }
+        rule.onNodeWithTag("inbox.capture.input").performTextInput("Ask @")
+        rule.waitUntil(5_000) { rule.onAllNodesWithTag("chat.mention.agent.${scout.id}").fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithTag("chat.mention.agent.${scout.id}").performClick()
+        rule.onNodeWithTag("inbox.capture.submit").performClick()
+        rule.runOnIdle { pending!!("Storage is full") }
+        rule.onNodeWithTag("inbox.capture.error").assertTextEquals("Storage is full")
+        rule.onNodeWithTag("inbox.capture.contextOnly").assertExists()
+        rule.onNodeWithTag("inbox.capture.submit").assertIsEnabled().performClick()
+        assertEquals(listOf("Ask ${scout.token}", "Ask ${scout.token}"), captured)
+    }
+
+    @Test fun noSuggestionsAreOfferedOnceTheBoundaryIsNoLongerThisInboxs() {
+        var enabled by androidx.compose.runtime.mutableStateOf(false)
+        rule.setContent {
+            AmbulandoTheme {
+                QuickCaptureModal(onDismiss = {}, onCapture = { _, _ -> }, enabled = enabled, lookup = { emptyList() })
+            }
+        }
+        rule.onNodeWithTag("inbox.capture.input").assertIsNotEnabled()
+        rule.onNodeWithTag("inbox.capture.submit").assertIsNotEnabled()
+        rule.onAllNodesWithTag("chat.mentions").assertCountEquals(0)
+    }
+
+    @Test fun cardsShowFriendlyNamesForTaggedReferencesNotRawTokens() {
+        val body = "Read @[Plan](mention:doc:doc-1) with @[Scout](mention:agent:npub1hd37reqgfcnz3pvzj4grknd2nkzc94p9ercmunrxx22razr2rfxsw6dns5)"
+        val actions = object : PersonalInboxActions {
+            override fun capture(text: String, onLocalSave: (String?) -> Unit) {}
+            override fun selectOption(card: PersonalInboxCard, option: PersonalInboxOption) {}
+            override fun handoffToCosChat(card: PersonalInboxCard) {}
+            override fun archiveCapture(card: PersonalInboxCard) {}
+            override fun retryCard(card: PersonalInboxCard) {}
+            override fun openDestination(channelId: String, threadId: String?) {}
+            override fun refresh() {}
+        }
+        rule.setContent { AmbulandoTheme { PersonalInboxScreen(PersonalInboxUiState(activeCards = listOf(sampleCard("cap-tag", body, "2026-11-20T08:00:00Z"))), actions) } }
+        rule.onNodeWithTag("inbox.card.body.cap-tag").assertTextEquals("Read @Plan with @Scout")
     }
 }

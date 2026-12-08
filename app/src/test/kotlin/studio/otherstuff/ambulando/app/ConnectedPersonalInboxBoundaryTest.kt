@@ -3,7 +3,7 @@ package studio.otherstuff.ambulando.app
 import android.content.Context
 import android.content.ContextWrapper
 import androidx.compose.ui.test.*
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.v2.createComposeRule
 import kotlinx.coroutines.*
 import kotlinx.coroutines.android.asCoroutineDispatcher
 import kotlinx.coroutines.test.resetMain
@@ -20,7 +20,12 @@ import studio.otherstuff.ambulando.core.nostr.Bech32
 import studio.otherstuff.ambulando.core.sample.SampleIds
 import studio.otherstuff.ambulando.core.sample.SampleTower
 import studio.otherstuff.ambulando.core.store.*
+import studio.otherstuff.ambulando.core.chat.MentionCodec
 import studio.otherstuff.ambulando.core.transport.ChannelRecord
+import studio.otherstuff.ambulando.core.transport.TowerJson
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import studio.otherstuff.ambulando.core.transport.ScopeRecord
 import java.io.File
 import java.nio.file.Files
@@ -48,7 +53,7 @@ class ConnectedPersonalInboxBoundaryTest {
     }
 
     /** Sample app with Studio in front and, when [text] is given, the Inbox capture modal open with it typed. */
-    private fun withStudioCapture(text: String?, block: (model: AppModel, studio: studio.otherstuff.ambulando.core.workspaces.WorkspaceRuntime, npub: String) -> Unit) {
+    private fun withStudioCapture(text: String?, intercept: (studio.otherstuff.ambulando.core.transport.HttpRequest) -> studio.otherstuff.ambulando.core.transport.HttpResponse? = { null }, block: (model: AppModel, studio: studio.otherstuff.ambulando.core.workspaces.WorkspaceRuntime, npub: String) -> Unit) {
         Dispatchers.setMain(android.os.Handler(android.os.Looper.getMainLooper()).asCoroutineDispatcher())
         val root = Files.createTempDirectory("inbox-boundary-ui").toFile()
         val base = RuntimeEnvironment.getApplication() as Context
@@ -57,7 +62,10 @@ class ConnectedPersonalInboxBoundaryTest {
         val npub = runBlocking { identity.importIdentity(Bech32.encode("nsec", ByteArray(32) { 31 }), "123456").npub!! }
         val tower = SampleTower(File(root, "tower")).also { it.prepare(npub) }
         lateinit var model: AppModel
-        compose.runOnUiThread { model = AppModel(AppEnvironment.Sample(context), context, AppSessionDependencies(identity, tower, tower.events), restoreInteractiveIdentity = false) }
+        val http = object : studio.otherstuff.ambulando.core.transport.HttpTransport {
+            override suspend fun send(request: studio.otherstuff.ambulando.core.transport.HttpRequest) = intercept(request) ?: tower.send(request)
+        }
+        compose.runOnUiThread { model = AppModel(AppEnvironment.Sample(context), context, AppSessionDependencies(identity, http, tower.events), restoreInteractiveIdentity = false) }
         try {
             awaitModel(30_000) { model.active?.validated == true }
             compose.runOnIdle { model.selectWorkspace(model.workspaces.first { it.id == SampleIds.STUDIO }) }
@@ -76,6 +84,43 @@ class ConnectedPersonalInboxBoundaryTest {
             runBlocking { model.runtimes.close() }; model.sharedEngine.close(); model.catalog.close()
             Dispatchers.resetMain()
             root.deleteRecursively()
+        }
+    }
+
+    @Test fun foregroundInboxRetryRecoversCapabilityDenialWithoutReopeningOrResettingData() = capabilityRecovery(false)
+    @Test fun foregroundReturnRecoversCapabilityDenialWithoutReopeningInbox() = capabilityRecovery(true)
+
+    private fun capabilityRecovery(foregroundReturn: Boolean) {
+        val pkg = studio.otherstuff.ambulando.core.appdata.TypedInboxPackage.bundled()
+        val profile = pkg.profiles.single()
+        var denied = true
+        var calls = 0
+        withStudioCapture(null, intercept = { request ->
+            if (java.net.URI(request.url).path.endsWith("/apps/${SampleIds.APP}/capabilities")) {
+                calls++
+                val body = if (denied) studio.otherstuff.ambulando.core.transport.jsonObjectOf("code" to "permission_denied")
+                else studio.otherstuff.ambulando.core.transport.jsonObjectOf(
+                    "contract" to "app-data-v5", "storage_manifest_version" to profile.version.toString(),
+                    "storage_manifest_sha256" to profile.sha256, "ready" to true,
+                    "tables" to pkg.tables.map { mapOf("name" to it, "binding" to mapOf("state" to "active", "verified" to true)) },
+                )
+                studio.otherstuff.ambulando.core.transport.HttpResponse(if (denied) 403 else 200, body.toString().toByteArray())
+            } else null
+        }) { model, _, _ ->
+            compose.onNodeWithTag("sidebar.open").performClick()
+            compose.onNodeWithTag("sidebar.inbox").performClick()
+            awaitModel(10_000) { calls > 0 }
+            awaitModel(10_000) { compose.onAllNodesWithText("permission_denied", substring = true).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText("Your Inbox is clear").assertDoesNotExist()
+            denied = false
+            if (foregroundReturn) {
+                compose.runOnIdle { model.foreground(false) }
+                awaitModel(10_000) { !model.foreground }
+                compose.runOnIdle { model.foreground(true) }
+            } else compose.onNodeWithTag("inbox.refresh").performClick()
+            awaitModel(10_000) { calls >= 3 }
+            awaitModel(10_000) { compose.onAllNodesWithText("Inbox sync unavailable on this workspace", substring = true).fetchSemanticsNodes().isEmpty() }
+            awaitModel(10_000) { compose.onAllNodesWithText("permission_denied", substring = true).fetchSemanticsNodes().isEmpty() }
         }
     }
 
@@ -147,5 +192,41 @@ class ConnectedPersonalInboxBoundaryTest {
         Assert.assertTrue(runBlocking { labRuntime.store.reader.retryablePersonalInboxOutbox(SampleIds.LAB, includeFailed = true) }.isEmpty())
         Assert.assertTrue(runBlocking { labRuntime.store.reader.retryablePersonalInboxOutbox(SampleIds.STUDIO, includeFailed = true) }.isEmpty())
         Assert.assertTrue(runBlocking { labRuntime.store.reader.personalInboxActiveCards(PersonalInboxKeys.of(SampleIds.LAB, labRuntime.workspace.appNpub, npub), emptyMap()) }.isEmpty())
+    }
+
+    @Test fun atInTheRealModalOpensTheChatPickerAndThePickPersistsToTheQueuedCapture() = withStudioCapture(null) { model, studio, npub ->
+        compose.runOnIdle { model.pendingQuickCapture = true }
+        awaitModel(10_000) { compose.onAllNodesWithTag("inbox.capture.input").fetchSemanticsNodes().isNotEmpty() }
+        val pick = runBlocking { model.localMentionCandidates("") }.first().mention
+        compose.onNodeWithTag("inbox.capture.input").performTextInput("Ask @")
+        awaitModel(10_000) { compose.onAllNodesWithTag("chat.mentions").fetchSemanticsNodes().isNotEmpty() }
+        // The very same lookahead rows the chat composer shows, keyed by type and id.
+        awaitModel(10_000) { compose.onAllNodesWithTag("chat.mention.${pick.type.raw}.${pick.id}").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("chat.mention.${pick.type.raw}.${pick.id}").performClick()
+        compose.onNodeWithTag("inbox.capture.submit").performClick()
+        awaitModel(10_000) { runBlocking { studio.store.reader.retryablePersonalInboxOutbox(SampleIds.STUDIO, includeFailed = true) }.isNotEmpty() }
+
+        val queued = runBlocking { studio.store.reader.retryablePersonalInboxOutbox(SampleIds.STUDIO, includeFailed = true) }.single()
+        val payload = TowerJson.parseToJsonElement(queued.payloadJson).let { it as JsonObject }
+        val raw = (payload["raw_text"] as JsonPrimitive).content
+        Assert.assertTrue(raw, raw.contains(pick.token))
+        val refs = payload["references"] as JsonArray
+        Assert.assertTrue(refs.any { r -> (r as JsonObject).let { (it["id"] as JsonPrimitive).content == pick.id } })
+        // The queued local card keeps the canonical body (the token), so a relaunch or retry sends exactly what was picked.
+        val card = runBlocking { studio.store.reader.personalInboxActiveCards(PersonalInboxKeys.of(SampleIds.STUDIO, studio.workspace.appNpub, npub), emptyMap()) }.single()
+        Assert.assertTrue(card.sourceBody, card.sourceBody.contains(pick.token))
+    }
+
+    @Test fun cancellingAModalWithAPickedTagWritesNothing() = withStudioCapture(null) { model, studio, npub ->
+        compose.runOnIdle { model.pendingQuickCapture = true }
+        awaitModel(10_000) { compose.onAllNodesWithTag("inbox.capture.input").fetchSemanticsNodes().isNotEmpty() }
+        val pick = runBlocking { model.localMentionCandidates("") }.first().mention
+        compose.onNodeWithTag("inbox.capture.input").performTextInput("Ask @")
+        awaitModel(10_000) { compose.onAllNodesWithTag("chat.mention.${pick.type.raw}.${pick.id}").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("chat.mention.${pick.type.raw}.${pick.id}").performClick()
+        compose.onNodeWithTag("inbox.capture.cancel").performClick()
+        compose.waitForIdle()
+        Assert.assertTrue(runBlocking { studio.store.reader.retryablePersonalInboxOutbox(SampleIds.STUDIO, includeFailed = true) }.isEmpty())
+        Assert.assertTrue(runBlocking { studio.store.reader.personalInboxActiveCards(PersonalInboxKeys.of(SampleIds.STUDIO, studio.workspace.appNpub, npub), emptyMap()) }.isEmpty())
     }
 }

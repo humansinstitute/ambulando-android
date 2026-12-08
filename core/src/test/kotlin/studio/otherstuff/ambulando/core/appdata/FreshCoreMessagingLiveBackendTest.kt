@@ -33,7 +33,10 @@ import java.util.UUID
  * The loopback bridge supplies the exact signed HTTPS origin through NStack's supported proxy URL headers.
  */
 class FreshCoreMessagingLiveBackendTest {
-    @Test fun realSignedMessagingPrivateObjectsDmReactionsBranchesAndRecovery()=runBlocking {
+    @Test fun realSignedMessagingPrivateObjectsDmReactionsBranchesAndRecovery() = runFixture(pasteOnly = false)
+    @Test fun scheduledComposerPasteUploadsReadsAndRetriesThroughRealCoreAuthority() = runFixture(pasteOnly = true)
+
+    private fun runFixture(pasteOnly: Boolean) = runBlocking {
         var target=System.getenv("FRESH_CORE_FIXTURE_URL")
         val script=System.getenv("FRESH_CORE_FIXTURE_SCRIPT")
         assumeTrue("Requires explicitly coordinated disposable FRESH_CORE_FIXTURE_URL or FRESH_CORE_FIXTURE_SCRIPT",!target.isNullOrBlank() || !script.isNullOrBlank())
@@ -127,6 +130,29 @@ class FreshCoreMessagingLiveBackendTest {
                 val connection=ConnectionRecord.create(origin,npub,service)
                 store.writer.saveConnection(connection)
                 val targetChat=ChatTarget(connection.id,workspace.workspaceId,channel.id,null)
+                phase="scheduled-composer-upload"
+                // Exercise the actual native paste transfer, including the scheduler's separate coroutine scope.
+                val pasteIdentity = studio.otherstuff.ambulando.core.crypto.IdentityService(
+                    File(directory, "paste-vault.json"), studio.otherstuff.ambulando.core.support.MemorySecretStore())
+                pasteIdentity.importIdentity(Bech32.encode("nsec", secret), "123456")
+                val pasteEngine = studio.otherstuff.ambulando.core.sync.SyncEngine()
+                val pasteBytes = "Scheduled paste café".toByteArray()
+                val pasteFile = File(directory, "scheduled-paste.txt").also { it.writeBytes(pasteBytes) }
+                val attachmentId = UUID.randomUUID().toString()
+                var preparedPaste: PreparedObject? = null
+                try {
+                    val job = ComposerUploadJob(attachmentId, targetChat, boundary.appNpub, pasteFile, "text/plain", "paste.txt",
+                        Sha256Hex.of(pasteBytes), null) { preparedPaste = it }
+                    val transfer = ComposerUploadTransfer(pasteEngine, pasteIdentity, composed.transport)
+                    val pastedObject = transfer.upload(job, connection)
+                    assertNotNull(preparedPaste)
+                    assertArrayEquals(pasteBytes, TowerAPI(client()).storageContent(pastedObject))
+                    // Retry resumes the same durable attachment/object; it cannot allocate a replacement or cross channel.
+                    val retry = ComposerUploadJob(attachmentId, targetChat, boundary.appNpub, pasteFile, "text/plain", "paste.txt",
+                        Sha256Hex.of(pasteBytes), preparedPaste) { error("Completed paste must not be prepared again") }
+                    assertEquals(pastedObject, transfer.upload(retry, connection))
+                } finally { pasteEngine.close(); pasteIdentity.lock(); pasteFile.delete() }
+                if (pasteOnly) return@runBlocking
                 phase="send"
                 val item=store.writer.enqueueSend(targetChat,origin.url,npub,boundary.appNpub,"Real signed message",emptyList())
                 val body=OutboxRequest.build(item,signer)

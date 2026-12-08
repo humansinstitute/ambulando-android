@@ -1,3 +1,13 @@
+## 0.9.122 (150)
+
+- Installed Napplet Files open in the shared full-screen runtime with its standard menu.
+- New Inbox channels receive the standard agent instructions; an empty existing default can be filled without replacing a saved edit.
+- Pasted images and files keep their original channel and durable attachment identity through scheduled uploads and retries on fresh NStack workspaces.
+- Inbox refresh discovers an existing private Inbox even when this phone has no saved channel marker.
+- The open Inbox updates when installation verification succeeds, retries on foreground/network return, and clears its prior notice after a successful refresh.
+- An empty Inbox that cannot be checked shows that state instead of saying it is clear. Saved captures remain visible during refresh and offline failures.
+- Connection diagnostics identify App Data request routes and HTTP status without including workspace, identity or record identifiers.
+
 ## 0.9.121 (149)
 
 - The Inbox now works on existing workspaces that have not moved to the newer NStack data model: your captures are saved as before, and the workspace manager can review and approve a one-time Inbox update from the Inbox itself (exact checksum shown; cancelling changes nothing).

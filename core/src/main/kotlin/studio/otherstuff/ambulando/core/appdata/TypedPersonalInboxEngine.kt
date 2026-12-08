@@ -349,14 +349,22 @@ class TypedPersonalInboxEngine(
 
     override suspend fun syncInbox(assignedCosNpub: String?, assignedCosDisplayName: String?, runtimeKind: String?, provisionIfMissing: Boolean, reconcileUnassigned: Boolean) {
         val known = store.reader.state(channelStateKey())
-        if (known == null && !provisionIfMissing) return
-        ensureProvisioned(assignedCosNpub, assignedCosDisplayName, runtimeKind, reconcileUnassigned)
+        if (known == null && !provisionIfMissing) {
+            // A new local partition says nothing about the remote Inbox. Discover and verify it without creating
+            // a replacement channel, changing grants or replaying an assignment just to read existing captures.
+            when (val remote = space.resolve()) {
+                is TypedInboxSpaceState.Ready -> realChannelId = remote.channel.id
+                is TypedInboxSpaceState.NeedsProvision -> return
+                is TypedInboxSpaceState.Unsafe -> throw PersonalInboxValidationException("inbox_channel_unexpected_grants", remote.reason)
+            }
+        } else ensureProvisioned(assignedCosNpub, assignedCosDisplayName, runtimeKind, reconcileUnassigned)
         val channelId = realChannelId ?: store.reader.state(channelStateKey()) ?: return
         realChannelId = channelId
         for (table in listOf("inbox_bindings", "capture_items", "capture_preparations", "capture_proposals", "proposal_options", "capture_selections", "capture_handoffs")) {
             project(tables.rows(table).filter { it.string("container_id") == channelId }, table)
         }
         for (m in messages.messages(channelId)) store.writer.upsertPersonalInboxSourceMessage(workspaceId, m.id, m.body)
+        store.writer.setState(channelStateKey(), channelId)
     }
 
     override suspend fun drainOutbox(assignedCosNpub: String?, assignedCosDisplayName: String?, runtimeKind: String?, includeFailed: Boolean, onlyCaptureItemId: String?): PersonalInboxEngine.Drain = drainLock(workspaceId + signerNpub).withLock {

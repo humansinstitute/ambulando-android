@@ -5,6 +5,7 @@ import android.content.ContextWrapper
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import kotlinx.coroutines.*
+import kotlinx.coroutines.android.asCoroutineDispatcher
 import kotlinx.serialization.json.*
 import org.junit.*
 import org.junit.runner.RunWith
@@ -38,8 +39,15 @@ class SelfDeckNavigationTest {
     @Test fun absentSelfNeverCreatesAReplacement() = scenario(false, absent = true)
     @Test fun ambiguousSelfNeverChoosesByName() = scenario(true, ambiguous = true)
     @Test fun lockRejectsDelayedDiscovery() = scenario(false, lockDuringDiscovery = true)
+    // Main state stays on Android's looper; pre-composition waits must explicitly drain its Robolectric queue.
+    private fun awaitModel(timeoutMillis: Long, condition: () -> Boolean) {
+        compose.waitUntil(timeoutMillis) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            condition()
+        }
+    }
     private fun scenario(cached: Boolean, absent: Boolean = false, ambiguous: Boolean = false, lockDuringDiscovery: Boolean = false) {
-        Dispatchers.setMain(Dispatchers.Unconfined)
+        Dispatchers.setMain(android.os.Handler(android.os.Looper.getMainLooper()).asCoroutineDispatcher())
         val root = java.nio.file.Files.createTempDirectory("self-deck-navigation").toFile()
         val base = RuntimeEnvironment.getApplication() as android.content.Context
         val context = object : ContextWrapper(base) { override fun getCacheDir() = File(root, "cache").also { it.mkdirs() } }
@@ -83,9 +91,9 @@ class SelfDeckNavigationTest {
         lateinit var model: AppModel
         compose.runOnUiThread { model = AppModel(AppEnvironment.Sample(context), context, AppSessionDependencies(identity, transport, tower.events), restoreInteractiveIdentity = false) }
         try {
-            compose.waitUntil(30_000) { model.active?.validated == true }
+            awaitModel(30_000) { model.active?.validated == true }
             compose.runOnIdle { model.selectWorkspace(model.workspaces.first { it.id == tower.workspacesForTest() }) }
-            compose.waitUntil(10_000) { model.workspace?.id == tower.workspacesForTest() && model.active?.validated == true }
+            awaitModel(10_000) { model.workspace?.id == tower.workspacesForTest() && model.active?.validated == true }
             runBlocking { model.sharedEngine.waitUntilIdle() }
             val w = model.workspace!!.id
             Assert.assertEquals(tower.workspacesForTest(), w)
@@ -110,20 +118,20 @@ class SelfDeckNavigationTest {
             val start = System.nanoTime()
             compose.onNodeWithTag("sidebar.noteToSelf").performClick()
             if (lockDuringDiscovery) {
-                runBlocking { withTimeout(5_000) { entered.await() } }
+                awaitModel(5_000) { entered.isCompleted }
                 compose.runOnIdle { model.lock() }
-                compose.waitUntil(5_000) { model.identityState !is IdentityState.Unlocked }
+                awaitModel(5_000) { model.identityState !is IdentityState.Unlocked }
                 release.complete(Unit)
                 runBlocking { model.sharedEngine.waitUntilIdle() }
                 Assert.assertNotEquals(board, model.context.channelId)
                 return
             }
             if (absent || ambiguous) {
-                compose.waitUntil(5_000) { model.notice?.contains(if (absent) "unavailable" else "More than one") == true }
+                awaitModel(5_000) { model.notice?.contains(if (absent) "unavailable" else "More than one") == true }
                 Assert.assertNotEquals(board, model.context.channelId)
                 return
             }
-            compose.waitUntil(5_000) { model.context.channelId == board && model.section == studio.otherstuff.ambulando.app.ui.shell.AppSection.DECK }
+            awaitModel(5_000) { model.context.channelId == board && model.section == studio.otherstuff.ambulando.app.ui.shell.AppSection.DECK }
             println("SELF_DECK cached=$cached offline=$offline elapsedMs=${(System.nanoTime()-start)/1_000_000}")
             compose.onNodeWithTag("deck.track").assertIsDisplayed()
             Assert.assertEquals(scope, model.context.scopeId)
