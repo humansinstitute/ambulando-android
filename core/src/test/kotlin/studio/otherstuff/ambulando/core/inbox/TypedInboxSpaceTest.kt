@@ -5,7 +5,11 @@ import kotlinx.serialization.json.JsonObject
 import org.junit.Assert.*
 import org.junit.Test
 import studio.otherstuff.ambulando.core.appdata.TypedInboxPackage
+import studio.otherstuff.ambulando.core.management.contextPrompt
+import studio.otherstuff.ambulando.core.management.metadata
 import studio.otherstuff.ambulando.core.transport.ChannelRecord
+import studio.otherstuff.ambulando.core.transport.obj
+import studio.otherstuff.ambulando.core.transport.string
 import studio.otherstuff.ambulando.core.transport.MemberRecord
 import studio.otherstuff.ambulando.core.transport.ScopeRecord
 import studio.otherstuff.ambulando.core.transport.jsonObjectOf
@@ -88,5 +92,59 @@ class TypedInboxSpaceTest {
     @Test fun agentsOutsideTheWorkspaceCannotBeAssigned() = runBlocking {
         val port = MemoryTypedInboxPort(listOf(me, rick), me)
         assertTrue(space(port).ensure(npub(0x77)) is TypedInboxSpaceState.Unsafe); assertTrue(port.writes.isEmpty())
+    }
+
+    private fun TypedInboxSpaceTest.prompt(c: ChannelRecord) = c.contextPrompt
+    private fun legacyInbox(port: MemoryTypedInboxPort, metadata: JsonObject): ChannelRecord = runBlocking {
+        val scope = port.createScope("Inbox", "Personal capture Inbox")
+        port.createChannel(scope.id, "Inbox", "", metadata, mapOf(rick.actorId to pkg.chiefOfStaffPermissions)).also { port.grants.getValue(it.id)[me.actorId] = pkg.ownerPermissions }
+    }
+
+    @Test fun aNewInboxChannelIsProvisionedWithTheBundledDefaultInstructions() = runBlocking {
+        val port = MemoryTypedInboxPort(listOf(me, rick), me); val ready = space(port).ensure(rick.npub) as TypedInboxSpaceState.Ready
+        assertEquals(TypedInboxChannelDefaults.bundled(), prompt(ready.channel))
+        assertEquals("mention_then_continue", ready.channel.metadata.obj("agent_chat")?.string("activation"))
+        assertFalse(port.writes.contains("prompt"))
+    }
+
+    @Test fun anExistingInboxWithAnEmptyDefaultIsRepairedOnceAndKeepsItsOtherMetadata() = runBlocking {
+        val port = MemoryTypedInboxPort(listOf(me, rick), me)
+        val old = legacyInbox(port, jsonObjectOf("system_key" to TypedInboxSpace.CHANNEL_KEY, "personal_inbox" to jsonObjectOf("schema_version" to 1, "owner_npub" to me.npub), "agent_chat" to jsonObjectOf("enabled" to true, "context_prompt" to "", "activation" to "mention_then_continue")))
+        val s = space(port); val ready = s.ensure(rick.npub) as TypedInboxSpaceState.Ready
+        assertEquals(old.id, ready.channel.id); assertEquals(TypedInboxChannelDefaults.bundled(), prompt(ready.channel))
+        assertTrue(TypedInboxSpace.isChannelOf(ready.channel, me.npub))
+        s.ensure(rick.npub); assertEquals(1, port.writes.count { it == "prompt" })
+    }
+
+    @Test fun aSavedPromptIsNeverReplacedIncludingAnOwnerEdit() = runBlocking {
+        val port = MemoryTypedInboxPort(listOf(me, rick), me)
+        legacyInbox(port, TypedInboxSpace.channelMetadata(me.npub, "Owner wrote this"))
+        val ready = space(port).ensure(rick.npub) as TypedInboxSpaceState.Ready
+        assertEquals("Owner wrote this", prompt(ready.channel)); assertFalse(port.writes.contains("prompt"))
+    }
+
+    @Test fun aPromptSavedBetweenTheReadAndTheWriteIsNotOverwritten() = runBlocking {
+        val port = MemoryTypedInboxPort(listOf(me, rick), me)
+        val old = legacyInbox(port, jsonObjectOf("system_key" to TypedInboxSpace.CHANNEL_KEY, "personal_inbox" to jsonObjectOf("schema_version" to 1, "owner_npub" to me.npub)))
+        val racing = object : TypedInboxPort by port {
+            var first = true
+            override suspend fun channels(scopeId: String): List<ChannelRecord> {
+                val listed = port.channels(scopeId)
+                if (!first) return listed
+                first = false
+                port.saveContextPrompt(old, "Edited elsewhere"); return listed
+            }
+        }
+        val ready = TypedInboxSpace(racing, me.npub, pkg.ownerPermissions, pkg.chiefOfStaffPermissions).ensure(rick.npub) as TypedInboxSpaceState.Ready
+        assertEquals("Edited elsewhere", prompt(ready.channel)); assertEquals(1, port.writes.count { it == "prompt" })
+    }
+
+    @Test fun theBundledDefaultsFitTowersLimitAndMatchTheReviewedAutopilotDocument() {
+        val text = TypedInboxChannelDefaults.bundled()
+        assertTrue(text.length <= TypedInboxChannelDefaults.MAX_CHARACTERS)
+        val bytes = javaClass.classLoader!!.getResourceAsStream("inbox/inbox-channel-defaults.md")!!.readBytes()
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        assertEquals("d6ff02fe691532207409cdb98ee6527e98012a7610e91cb14bd0751f85cbb975", digest)
+        assertTrue(text.contains("45e24eefaab6f24fc589305d70531112219c2b22a18248d0bbec7d05f65900ab"))
     }
 }

@@ -1,6 +1,7 @@
 package studio.otherstuff.ambulando.core.inbox
 
 import kotlinx.serialization.json.JsonObject
+import studio.otherstuff.ambulando.core.management.metadata
 import studio.otherstuff.ambulando.core.transport.ChannelRecord
 import studio.otherstuff.ambulando.core.transport.MemberRecord
 import studio.otherstuff.ambulando.core.transport.ScopeRecord
@@ -32,6 +33,12 @@ class MemoryTypedInboxPort(val members: List<MemberRecord>, val creator: MemberR
     override suspend fun grants(channelId: String) = grants.getValue(channelId).map { (actor, perms) -> ChannelGrantBundle(actor, members.firstOrNull { it.actorId == actor }?.npub, false, perms) } +
         (if (groupGrant) listOf(ChannelGrantBundle(null, null, true, setOf("channel.read"))) else emptyList())
     override suspend fun replaceGrant(channelId: String, actorId: String, permissions: Set<String>) { writes += "replace:$actorId"; grants.getValue(channelId)[actorId] = permissions }
+    override suspend fun saveContextPrompt(channel: ChannelRecord, prompt: String): ChannelRecord {
+        writes += "prompt"
+        val saved = channel.copy(raw = jsonObjectOf(*(channel.raw + ("metadata" to studio.otherstuff.ambulando.core.management.AgentChatConfig.write(channel.metadata, prompt))).toList().toTypedArray()))
+        channels[channels.indexOfFirst { it.id == channel.id }] = saved
+        return saved
+    }
     override suspend fun removeGrant(channelId: String, actorId: String) { writes += "remove:$actorId"; grants.getValue(channelId).remove(actorId) }
 }
 

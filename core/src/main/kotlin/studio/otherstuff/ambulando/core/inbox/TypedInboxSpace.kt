@@ -1,6 +1,8 @@
 package studio.otherstuff.ambulando.core.inbox
 
 import kotlinx.serialization.json.JsonObject
+import studio.otherstuff.ambulando.core.management.AgentChatConfig
+import studio.otherstuff.ambulando.core.management.contextPrompt
 import studio.otherstuff.ambulando.core.transport.ChannelRecord
 import studio.otherstuff.ambulando.core.transport.MemberRecord
 import studio.otherstuff.ambulando.core.transport.ScopeRecord
@@ -25,6 +27,8 @@ interface TypedInboxPort {
     /** Replaces one actor's whole bundle with exactly [permissions]. */
     suspend fun replaceGrant(channelId: String, actorId: String, permissions: Set<String>)
     suspend fun removeGrant(channelId: String, actorId: String)
+    /** Saves [prompt] as the channel's `agent_chat.context_prompt`; Tower merges the key into the channel's other metadata. */
+    suspend fun saveContextPrompt(channel: ChannelRecord, prompt: String): ChannelRecord
 }
 
 sealed interface TypedInboxSpaceState {
@@ -47,13 +51,16 @@ class TypedInboxSpace(
     private val viewerNpub: String,
     private val owner: Set<String>,
     private val chiefOfStaff: Set<String>,
+    private val defaultInstructions: String = TypedInboxChannelDefaults.bundled(),
 ) {
     companion object {
         const val CHANNEL_KEY = "ambulando.inbox"
         const val SCOPE_NAME = "Inbox"
         const val CHANNEL_NAME = "Inbox"
 
-        fun channelMetadata(owner: String) = jsonObjectOf("system_key" to CHANNEL_KEY, "personal_inbox" to jsonObjectOf("schema_version" to 1, "owner_npub" to owner))
+        fun channelMetadata(owner: String, instructions: String = TypedInboxChannelDefaults.bundled()) = AgentChatConfig.write(
+            jsonObjectOf("system_key" to CHANNEL_KEY, "personal_inbox" to jsonObjectOf("schema_version" to 1, "owner_npub" to owner)), instructions,
+        )
 
         fun isChannelOf(channel: ChannelRecord, viewer: String): Boolean {
             if (channel.kind != "channel" || channel.accessRemoved || channel.raw.string("record_state") == "deleted" || channel.raw.string("archived_at") != null) return false
@@ -106,6 +113,18 @@ class TypedInboxSpace(
         return TypedInboxSpaceState.Ready(channel, cos)
     }
 
+    /**
+     * Fills an empty channel default so an owner mention reaches the agent with the app contract. A saved prompt, including one the
+     * owner edited, is never replaced. Tower merges channel metadata but has no row-version check, so the channel is read again
+     * immediately before the single write rather than relying on the earlier read.
+     */
+    private suspend fun withDefaultInstructions(channel: ChannelRecord): ChannelRecord {
+        if (channel.contextPrompt.isNotBlank()) return channel
+        val fresh = port.channels(channel.scopeId).firstOrNull { it.id == channel.id } ?: return channel
+        if (fresh.contextPrompt.isNotBlank()) return fresh
+        return port.saveContextPrompt(fresh, defaultInstructions)
+    }
+
     /** Idempotently provisions the scope (when none) and channel, then makes both principals' bundles exactly the reviewed ones. */
     suspend fun ensure(cosNpub: String?): TypedInboxSpaceState {
         val members = port.members()
@@ -117,10 +136,11 @@ class TypedInboxSpace(
             val scope = findScope() ?: try { port.createScope(SCOPE_NAME, "Personal capture Inbox") }
                 catch (e: TowerError.Http) { if (e.status == 409) port.createScope("$SCOPE_NAME (${viewerNpub.takeLast(6)})", "Personal capture Inbox") else throw e }
             channel = port.createChannel(
-                scope.id, CHANNEL_NAME, "Private Inbox: visible only to you and your Chief of Staff.", channelMetadata(viewerNpub),
+                scope.id, CHANNEL_NAME, "Private Inbox: visible only to you and your Chief of Staff.", channelMetadata(viewerNpub, defaultInstructions),
                 buildMap { cos?.let { put(it.actorId, chiefOfStaff) } },
             )
         }
+        else channel = withDefaultInstructions(channel)
         // Tower gives a channel's creator its default bundle; the reviewed owner bundle excludes the producer permission.
         val grants = port.grants(channel.id)
         val mine = grants.firstOrNull { !it.isGroup && (it.actorId == me.actorId || it.npub == viewerNpub) }

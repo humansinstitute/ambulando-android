@@ -50,6 +50,14 @@ class TowerTypedInboxPort(private val api: TowerAPI, private val workspaceId: St
         api.client.request(method = "PUT", path = "${grantsPath(channelId)}/person/${actorId.lowercase()}", appNpub = appNpub, jsonBody = jsonBody(jsonObjectOf("permissions" to JsonArray(permissions.sorted().map(::JsonPrimitive)))))
     }
 
+    override suspend fun saveContextPrompt(channel: ChannelRecord, prompt: String): ChannelRecord {
+        val request = ScopeChannelRequests.saveContextPrompt(workspaceId, channel, prompt)
+        val o = parseJsonObject(api.client.request(method = request.method, path = request.path, appNpub = appNpub, jsonBody = jsonBody(request.body!!)), "channel")
+        val saved = ChannelRecord.parse(o.obj("channel") ?: throw TowerError.Malformed("channel"))
+        if (saved.workspaceId != workspaceId || saved.id != channel.id) throw TowerError.Malformed("channel")
+        return saved
+    }
+
     override suspend fun removeGrant(channelId: String, actorId: String) {
         api.client.request(method = "DELETE", path = "${grantsPath(channelId)}/person/${actorId.lowercase()}", appNpub = appNpub)
     }
