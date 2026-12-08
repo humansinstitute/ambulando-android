@@ -69,3 +69,11 @@ __pycache__/
 
 # Embedded FIPS build output
 native/fips-android/target/
+
+# --- Plans and private notes (never public) ---
+plans/
+docs/plans/
+docs/private/
+*.plan.md
+PLAN*.md
+handoffs/

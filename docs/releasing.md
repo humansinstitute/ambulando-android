@@ -1,7 +1,7 @@
-# Release procedure and public history boundary
+# Release procedure
 
-The public repository contains reviewed source snapshots, not private development history. Never push a private
-checkout's branches, tags or other refs to the public destination. Never force-push or mirror private refs.
+Source lives in the GitHub repository (`github` remote, branch `main`). Commit and push there normally; never force-push.
+Operational records stay out of Git: `tmp/`, plans, handoffs, evidence, logs, signing material and device records are ignored (see `.gitignore`).
 
 ## Standing Android delivery requirement
 
@@ -23,23 +23,12 @@ with any existing release owner and inspect current public versions before assig
 It does not print credentials. A release must pass `apksigner verify --verbose --print-certs`; record its public
 certificate fingerprint and APK SHA-256. Signing material, passwords and recovery details must never be committed.
 
-## Create or update a clean export
+## Push source
 
-Use a separate, verified Git-ignored staging directory under `tmp/docs/handoffs/public-export`. Export only the tracked
-tree using `git archive` into that directory. Initialize its own `main` branch for the first snapshot, with the public
-project name and GitHub noreply email. Review the exported tree before committing it. Do not copy `.git`, ignored files,
-private refs or the development log. Do not add coauthor trailers.
-
-Audit the export's entire history and tree, then push **only the export repository's main branch** to the public
-repository using a normal push. Later snapshots are ordinary commits in that same export repository. Private
-source-to-snapshot mappings belong only in private operational evidence, never in the public tree or commit message.
-
-Set both author and committer explicitly when committing an export: inherited `GIT_AUTHOR_*` and `GIT_COMMITTER_*`
-environment values override local Git configuration. For example, use `GIT_AUTHOR_NAME=Ambulando`,
-`GIT_COMMITTER_NAME=Ambulando`, and set both email variables to the project's GitHub noreply address for that command.
-Before every public push, inspect `git show -s --format=fuller HEAD` and audit the **new commit's** metadata as well as
-its tree. Do not treat an accepted historical metadata finding as approval for a new one. A published mistake requires
-explicit authority before rewriting public history; never silently amend and force-push it.
+Commit the tested tracked tree on `main` and push it to the `github` remote with a normal push. Before pushing, confirm
+`git status` shows no ignored/private material staged, set author and committer explicitly if inherited `GIT_AUTHOR_*` or
+`GIT_COMMITTER_*` values would leak a private identity, and do not add coauthor trailers. Never rewrite published history without
+explicit authority. Keep private operational evidence in the ignored `tmp/docs/handoffs/` directory.
 
 ## Publish assets and Zapstore events
 

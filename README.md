@@ -74,8 +74,7 @@ Debug builds can explicitly select isolated, labelled synthetic data using the `
 boolean launch extra. Release builds ignore that extra and cannot enter sample mode. Never use a personal device or
 real identity for fixture tests.
 
-See [release and public-export procedure](docs/releasing.md). Do not push private development history to the public
-repository. Source is MIT; **brand artwork is excluded** and must be replaced in forks. See [NOTICE.md](NOTICE.md).
+See [release procedure](docs/releasing.md). Source is MIT; **brand artwork is excluded** and must be replaced in forks. See [NOTICE.md](NOTICE.md).
 
 Cross-app private Tower discovery and native connection announcements share the existing kind-33356 protocol. See [discovery, namespace and retry behavior](docs/workspace-self-index.md).
 
