@@ -1,3 +1,8 @@
+## 0.9.126 (154)
+
+- Restores Inbox profile compatibility on workspaces with the reviewed Typed Personal Inbox or Chief of Staff storage upgrades.
+- Adds Retry and cancel controls for saved chat sends. Cancelling an unsent message can restore its text as a draft.
+
 ## 0.9.125 (153)
 
 - A channel's task permission error no longer blocks workspace catch-up or leaves chat sending disabled. Other channel lists can still load.
