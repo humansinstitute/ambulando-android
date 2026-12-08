@@ -1,3 +1,7 @@
+## 0.9.124 (152)
+
+- A failed attachment no longer holds up later text messages. The failed attachment is kept so you can tap Retry.
+
 ## 0.9.122 (150)
 
 - Installed Napplet Files open in the shared full-screen runtime with its standard menu.
