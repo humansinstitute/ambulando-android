@@ -107,6 +107,7 @@ internal object ChiefOfStaffTables {
         val delta = held != null && !forceFull && now >= held.fullAt && now - held.fullAt < FULL_REFRESH_MILLIS
         val merged = LinkedHashMap<String, Map<String, JsonObject>>()
         val high = LinkedHashMap<String, String>()
+        var changed = held == null || !delta
         for ((table, order) in DELTA_TABLES) {
             val heldRows = held?.tables?.get(table).orEmpty()
             val since = if (delta) held?.high?.get(table) else null
@@ -116,19 +117,22 @@ internal object ChiefOfStaffTables {
             val byId = LinkedHashMap<String, JsonObject>(if (incremental) heldRows else emptyMap())
             for (row in fetched) {
                 val id = row.string("id") ?: continue
-                if (row.string("deleted_at") != null) byId.remove(id) else byId[id] = row
+                if (row.string("deleted_at") != null) { if (byId.remove(id) != null) changed = true }
+                else if (byId.put(id, row) != row) changed = true
             }
             merged[table] = byId
             (fetched.mapNotNull { it.text(order) } + listOfNotNull(if (incremental) since else null)).maxOrNull()?.let { high[table] = it }
         }
         val coverage = queryAll(client, workspaceId, appNpub, profileVersion, "cos_coverage", channelId, "section")
         merged["cos_coverage"] = coverage.mapNotNull { r -> r.string("id")?.let { it to r } }.toMap()
+        if (held != null && (held.tables["cos_coverage"] != merged["cos_coverage"] || held.status != status || held.channel != channelRaw)) changed = true
         // The status row is read first and again last: a phase change mid-read must not mix two states of the index.
         val after = client.exchange("GET", "${base(workspaceId, appNpub)}/tables/cos_job_status/rows/$statusKey", null, null, extraHeaders = headers(profileVersion))
         val statusAfter = parseJsonObjectOrNull(after.body)?.obj("row")
         if (after.status !in 200..299 || statusAfter?.string("storage_phase") != "active") return Read.Unavailable(IndexUnavailableReason.UNAVAILABLE, "storage_changed_during_read")
 
-        cache?.save(CosRowSnapshot(profileVersion, cohortId, channelId, channelRaw, if (delta) held!!.fullAt else now, status, merged, high))
+        // Nothing changed since the last read: the stored copy is already right (it can be megabytes, so it is not rewritten).
+        if (changed) cache?.save(CosRowSnapshot(profileVersion, cohortId, channelId, channelRaw, if (delta) held!!.fullAt else now, status, merged, high))
         return assemble(
             profileVersion, status, merged.getValue("cos_topics").values, merged.getValue("cos_evidence").values,
             merged.getValue("cos_corrections").values, coverage, workspaceId, ownerNpub, appNpub, agentNpub, cohortId, assignmentEpoch,
