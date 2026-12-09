@@ -46,6 +46,7 @@ class EventPlan {
     }
 
     val refreshes: MutableSet<Refresh> = LinkedHashSet()
+    val briefingAuthorityChannels: MutableSet<String?> = LinkedHashSet()
     val tombstones: MutableSet<Tombstone> = LinkedHashSet()
     /** Highest reported `row_version` per direct record refresh; a local row already at that version is not fetched. */
     val versions: MutableMap<Refresh, Long> = HashMap()
@@ -163,7 +164,10 @@ class EventPlan {
                     "workspace_agent", "autopilot_connection" -> plan.refreshes.add(Refresh.Agents)
                     "personal_wapp" -> plan.refreshes.add(Refresh.Toolbox)
                     else -> when (e.entityType) {
-                        in ACCESS_TYPES -> plan.refreshes.addAll(listOf(Refresh.Access, Refresh.Structure, Refresh.Directory))
+                        in ACCESS_TYPES -> {
+                            plan.briefingAuthorityChannels.add(e.channelId)
+                            plan.refreshes.addAll(listOf(Refresh.Access, Refresh.Structure, Refresh.Directory))
+                        }
                         in DIRECTORY_TYPES -> plan.refreshes.add(Refresh.Directory)
                         else -> plan.ignored += 1
                     }

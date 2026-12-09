@@ -6,7 +6,7 @@ import studio.otherstuff.ambulando.core.transport.*
 import java.time.*
 
 /** Immutable dated agent analysis, never inferred from the current goals. Format owned by Ambulando. */
-data class Briefing(val workspace: String, val owner: String, val author: String, val entries: Map<LocalDate, BriefingEntry>, val location: BriefingLocation? = null, val authorName: String? = null) {
+data class Briefing(val workspace: String, val owner: String, val author: String, val entries: Map<LocalDate, BriefingEntry>, val location: BriefingLocation? = null, val authorName: String? = null, val version: String? = null) {
     companion object {
         const val MIME = "application/vnd.ambulando.briefing+json"
         const val SYSTEM_KEY = "ambulando.briefings"
@@ -50,6 +50,14 @@ object BriefingPrivacy {
     fun owns(channel: ChannelRecord, viewer: String): Boolean = channel.kind == "channel" && !channel.accessRemoved && active(channel.raw) && channel.raw.obj("metadata")?.let { m ->
         m.string("system_key")==Briefing.SYSTEM_KEY && m.obj("briefing")?.let { it["schema_version"]?.jsonPrimitive?.intOrNull==1 && it.string("owner_npub")==viewer }==true
     }==true
+    fun owns(file: FileRecord, viewer: String, author: String): Boolean =
+        !file.archived && !file.accessRemoved && active(file.raw) &&
+            file.contentType?.substringBefore(';')?.trim()?.lowercase() == Briefing.MIME &&
+            file.raw.obj("metadata")?.obj("briefing")?.let {
+                it["schema_version"]?.jsonPrimitive?.intOrNull == 1 &&
+                    it.string("owner_npub") == viewer && it.string("author_npub") == author
+            } == true
+
     fun active(raw: JsonObject): Boolean = raw.string("record_state") !in setOf("deleted","archived") && raw.string("deleted_at")==null && raw.string("archived_at")==null
     fun grants(grants: List<JsonObject>, members: List<MemberRecord>, owner: String, author: String): Boolean {
         val o=members.singleOrNull { it.npub==owner } ?: return false

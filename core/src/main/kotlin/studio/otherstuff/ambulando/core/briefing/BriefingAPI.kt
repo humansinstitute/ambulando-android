@@ -5,8 +5,22 @@ import studio.otherstuff.ambulando.core.chat.members
 import studio.otherstuff.ambulando.core.nostr.Sha256Hex
 import studio.otherstuff.ambulando.core.transport.*
 
+internal class VerifiedBriefing(
+    val content: Briefing,
+    val scope: String,
+    val version: String,
+    val digest: String,
+    val bytes: ByteArray,
+)
+
 /** Read-only Home reader; no provisioning, source sweep or goal changes in the client. */
-suspend fun TowerAPI.personalBriefing(workspace: String,app: String,viewer: String,location: BriefingLocation? = null): Briefing? {
+suspend fun TowerAPI.personalBriefing(workspace: String,app: String,viewer: String,location: BriefingLocation? = null): Briefing? =
+    readVerifiedBriefing(workspace, app, viewer, location)?.content
+
+internal suspend fun TowerAPI.readVerifiedBriefing(workspace: String, app: String, viewer: String, location: BriefingLocation?): VerifiedBriefing? {
+    val identity = obj(client.request(path = TowerAPI.base(workspace) + "/me", appNpub = app), "briefing owner").obj("identity")
+    require(identity?.string("workspace_id") == workspace && identity.string("app_npub") == app &&
+        identity.string("workspace_owner_npub") == viewer) { "This briefing belongs to another workspace owner." }
     val channel=if(location!=null) {
         val row=obj(client.request(path=TowerAPI.base(workspace)+"/channels/${TowerAPI.uuid(location.channelId)}",appNpub=app),"briefing channel").obj("channel")?.let(ChannelRecord::parse) ?: error("Briefing channel is unavailable.")
         require(row.workspaceId==workspace && row.id==location.channelId && BriefingPrivacy.owns(row,viewer))
@@ -14,6 +28,7 @@ suspend fun TowerAPI.personalBriefing(workspace: String,app: String,viewer: Stri
     } else {
         val found=ArrayList<ChannelRecord>()
         for(scope in scopes(workspace,app)) {
+            require(scope.workspaceId == workspace)
             if(scope.kind=="dm" || scope.accessRemoved || !BriefingPrivacy.active(scope.raw)) continue
             for(ch in channels(workspace,scope.id,app)) if(BriefingPrivacy.owns(ch,viewer)) {
                 require(ch.workspaceId==workspace&&ch.scopeId==scope.id); found+=ch
@@ -34,9 +49,7 @@ suspend fun TowerAPI.personalBriefing(workspace: String,app: String,viewer: Stri
         require(BriefingPrivacy.grants(grants,people,viewer,author)) { "This Briefings space is not private to you and its author." }
     }
     checkGrants()
-    fun matches(file: FileRecord): Boolean = !file.archived && !file.accessRemoved && BriefingPrivacy.active(file.raw) && file.contentType?.substringBefore(';')?.trim()?.lowercase()==Briefing.MIME && file.raw.obj("metadata")?.obj("briefing")?.let {
-        it["schema_version"]?.jsonPrimitive?.intOrNull==1 && it.string("owner_npub")==viewer && it.string("author_npub")==author
-    }==true
+    fun matches(file: FileRecord): Boolean = BriefingPrivacy.owns(file, viewer, author)
     val fileId=location?.fileId ?: run {
         val files=client.list(TowerAPI.base(workspace)+"/channels/${TowerAPI.uuid(channel.id)}/files",app,"files").map(FileRecord::parse).filter(::matches)
         require(files.size<=1) { "Multiple briefing Files need reconciliation." }
@@ -53,5 +66,8 @@ suspend fun TowerAPI.personalBriefing(workspace: String,app: String,viewer: Stri
     require(bytes.size.toLong()==size && Sha256Hex.of(bytes)==hash.lowercase()) { "Briefing content could not be verified." }
     val result=Briefing.parse(bytes,workspace,viewer,author)
     checkGrants()
-    return result.copy(location=BriefingLocation(channel.id,fileId,author),authorName=authorName)
+    return VerifiedBriefing(
+        result.copy(location=BriefingLocation(channel.id,fileId,author),authorName=authorName, version=version),
+        channel.scopeId, version, hash.lowercase(), bytes,
+    )
 }

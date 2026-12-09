@@ -76,8 +76,8 @@ body owner/author and exact-byte digest. ACL is checked again around publication
 
 Use the fixed Perth date, independent of device timezone. Show the selected saved day and its narrative as plain
 paragraphs. Keep author, generated time, source links and coverage notes in the saved record. The stepper stops at today. Before 05:30 an absent today entry is pending; after 05:30 it is unavailable.
-Previous entries remain explicitly dated, never relabelled today. Failed refresh is unavailable, never an empty
-success. Historical paragraphs describe that day's saved analysis; current goal facts are not substituted.
+Previous entries remain explicitly dated. A failed refresh without a verified local copy shows an unavailable state.
+Historical paragraphs describe that day's saved analysis; current goal facts are not substituted.
 
 Rick writes a short chief-of-staff overview from authorized current chats/tasks/goals only: changes, saved-goal
 progress, attention, gaps/stalled work and suggested focus. Mention coverage limitations. Do not read Notes to Self,
@@ -87,17 +87,15 @@ schedule or passing unit test is not a real publication; first authenticated pub
 
 Web and iPhone parity are separately tracked; this document does not imply their implementation or installation.
 
-Foreground reads retain only an in-memory canonical location. Subsequent record events compare that File/channel’s
-local metadata before a targeted read; unrelated uploads do not rescan scopes. Foreground resume and explicit refresh
-rediscover safely. With no saved location, event-driven discovery is limited to once a minute. Existing central sync
-continues to own SSE, cursor recovery and local record hydration. Android does not persist briefing prose offline;
-failed reads show unavailable and do not present remembered text as current.
+Android Home reads the last verified briefing from the private workspace store after unlock. The saved snapshot
+binds the owner, backend, app, workspace, channel, File and exact version digest. Home rechecks that saved location
+in the background on entry or resume. Initial discovery for an uncached workspace still checks for a single
+canonical source. Temporary network failures preserve verified history. Confirmed access loss, stale grant evidence,
+deleted sources or invalid replies clear it. In-flight refreshes cannot restore a snapshot across an access or
+workspace change.
 
-A missing today entry does not remove history. Home starts at today's Perth date and offers the latest previous
-saved entry, with its original date, after a successful read. Previous/next day controls remain available.
-A failed access/hash/network check hides all prose and shows an error; it must not fall back to unverified cached
-history. The writer and each client need the same explicit-permission validation; repairing the scheduled helper
-alone cannot repair an installed reader that rejects `custom` grants.
+A missing today entry leaves previous days available under their original dates. The writer and each client use the
+same explicit-permission validation.
 
 ## Bounded source collection
 

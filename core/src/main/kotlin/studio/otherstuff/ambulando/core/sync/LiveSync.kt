@@ -1,5 +1,7 @@
 package studio.otherstuff.ambulando.core.sync
 
+import studio.otherstuff.ambulando.core.briefing.invalidateBriefingAuthority
+
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.coroutineScope
@@ -404,6 +406,9 @@ suspend fun WorkspaceSync.applyEvents(events: List<TowerEvent>, connection: Conn
 
 private suspend fun WorkspaceSync.applyEventPlan(plan: EventPlan, connection: ConnectionRecord, workspace: WorkspaceRecord) {
     store.writer.applyTombstones(workspace.id, plan.tombstones)
+    if (plan.briefingAuthorityChannels.isNotEmpty()) {
+        store.writer.invalidateBriefingAuthority(workspace.id, plan.briefingAuthorityChannels)
+    }
     val visible = live.feed(workspace.id).visibleChannelId
     val ordered = plan.refreshes.sortedBy { liveRank(it, visible) }
     val api = api(connection)

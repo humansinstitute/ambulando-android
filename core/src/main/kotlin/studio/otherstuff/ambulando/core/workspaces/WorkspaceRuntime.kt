@@ -1,5 +1,8 @@
 package studio.otherstuff.ambulando.core.workspaces
 
+import studio.otherstuff.ambulando.core.briefing.invalidateBriefingAuthority
+import studio.otherstuff.ambulando.core.transport.obj
+
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -512,11 +515,13 @@ class WorkspaceRuntime(
      * pending local work stays queued for recovery. Regained access reopens through [start].
      */
     suspend fun updateWorkspace(record: WorkspaceRecord) {
+        val authorityChanged = record.raw.obj("identity") != workspace.raw.obj("identity")
         val lost = record.accessRemoved && !workspace.accessRemoved
         val regained = !record.accessRemoved && workspace.accessRemoved
         workspace = record
         if (closed) return
         if (lost) closeAccess()
+        if (authorityChanged) store.writer.invalidateBriefingAuthority(record.id, setOf(null))
         // Listed again: the partition's workspace row is unflagged, but nothing is sent until a resume revalidates it.
         if (regained) withContext(NonCancellable) { runCatching { store.writer.replaceWorkspaces(connection.id, listOf(record)) } }
     }

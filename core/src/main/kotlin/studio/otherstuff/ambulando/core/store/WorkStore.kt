@@ -1,5 +1,7 @@
 package studio.otherstuff.ambulando.core.store
 
+import studio.otherstuff.ambulando.core.briefing.reconcileBriefingFiles
+
 import studio.otherstuff.ambulando.core.chat.MentionCodec
 import studio.otherstuff.ambulando.core.context.ContextQueries
 import studio.otherstuff.ambulando.core.context.WorkContext
@@ -269,6 +271,9 @@ private fun WriteTx.writeFiles(workspaceId: String, records: List<FileRecord>, c
            VALUES(?, 'file', ?, ?, ?, ?, 0, ?, 0, ?, 0, 0, 0)""",
     ).use { s -> for (r in rows) if (!r.archived) seeded += s.run(workspaceId, r.id, r.scopeId, r.channelId, r.rowVersion, r.rowVersion, r.updatedAt) }
     if (seeded > 0) emit(StoreTable.VIEW_STATES, workspaceId)
+    if (changed > 0 || completeChannel != null && completeChannel !in blocked) {
+        reconcileBriefingFiles(workspaceId, rows.mapTo(HashSet()) { it.id }, completeChannel)
+    }
     if (completeChannel != null && completeChannel !in blocked) {
         changed += flagMissing("files", workspaceId, "channel_id", completeChannel, rows.mapTo(HashSet()) { it.id })
     }

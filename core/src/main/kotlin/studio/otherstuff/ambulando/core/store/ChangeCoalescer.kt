@@ -26,6 +26,9 @@ enum class StoreTable {
     /** Personal Inbox captures, preparations, proposals, selections, handoffs and durable outbox. */
     PERSONAL_INBOX,
 
+    /** A live permission change invalidated verified personal briefing evidence. */
+    BRIEFING_AUTHORITY,
+
     /** Public Nostr profiles; connection-scoped, so their change key has no workspace. */
     PROFILES,
 

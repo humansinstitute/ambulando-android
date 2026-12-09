@@ -1,5 +1,8 @@
 package studio.otherstuff.ambulando.core.store
 
+import studio.otherstuff.ambulando.core.briefing.reconcileBriefingChannels
+import studio.otherstuff.ambulando.core.briefing.reconcileBriefingScopes
+
 import studio.otherstuff.ambulando.core.context.WorkspaceSelection
 import studio.otherstuff.ambulando.core.transport.ChannelRecord
 import studio.otherstuff.ambulando.core.transport.MessageRecord
@@ -95,6 +98,9 @@ suspend fun StoreWriter.upsertScopes(workspaceId: String, records: List<ScopeRec
         emit(StoreTable.CONTEXT_TREE, workspaceId)
     }
     if (changed > 0) { emit(StoreTable.SCOPES, workspaceId); emit(StoreTable.CHANNELS, workspaceId) }
+    if (changed > 0 || complete) {
+        reconcileBriefingScopes(workspaceId, rows.mapTo(HashSet()) { it.id }, complete)
+    }
     if (complete) {
         val keep = rows.mapTo(HashSet()) { it.id }
         val gone = db.query("SELECT id FROM scopes WHERE workspace_id = ? AND access_removed = 0", workspaceId) { it.text(0)!! }.filter { it !in keep }
@@ -129,6 +135,9 @@ suspend fun StoreWriter.upsertChannels(workspaceId: String, scopeId: String, rec
         emit(channelContentKeys(workspaceId))
     }
     if (changed > 0) emit(StoreTable.CHANNELS, workspaceId)
+    if (changed > 0 || complete) {
+        reconcileBriefingChannels(workspaceId, scopeId, rows.mapTo(HashSet()) { it.id }, complete)
+    }
     if (complete) {
         val keep = rows.mapTo(HashSet()) { it.id }
         val gone = db.query("SELECT id FROM channels WHERE workspace_id = ? AND scope_id = ? AND access_removed = 0", workspaceId, scopeId) { it.text(0)!! }

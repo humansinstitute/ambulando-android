@@ -1,5 +1,10 @@
 package studio.otherstuff.ambulando.core.store
 
+import studio.otherstuff.ambulando.core.briefing.invalidateBriefingFile
+import studio.otherstuff.ambulando.core.briefing.invalidateBriefingChannel
+import studio.otherstuff.ambulando.core.briefing.invalidateBriefingScope
+import studio.otherstuff.ambulando.core.briefing.invalidateBriefingWorkspace
+
 // Non-destructive access loss (Android owner decision). Where the iOS store deletes local copies because a scope,
 // channel or record stopped being visible (403/404, missing from a complete list, access revoked), this store sets
 // `access_removed = 1` instead: the rows stay readable (screens label them "no longer available"), every sync selection
@@ -68,6 +73,7 @@ suspend fun StoreWriter.markWorkspaceAccessRemoved(connectionId: String, workspa
 }
 
 internal fun WriteTx.flagWorkspace(connectionId: String, workspaceId: String): Boolean {
+    invalidateBriefingWorkspace(workspaceId)
     val n = db.run("UPDATE workspaces SET access_removed = 1 WHERE connection_id = ? AND workspace_id = ? AND access_removed = 0", connectionId, workspaceId)
     if (n > 0) {
         emit(StoreTable.WORKSPACES)
@@ -98,8 +104,14 @@ internal fun WriteTx.flag(w: String, target: AccessTarget): Int {
     val n: Int
     val keys = LinkedHashSet<StoreTable>()
     when (target) {
-        is AccessTarget.Scope -> return flagScope(w, target.id)
-        is AccessTarget.Channel -> return flagChannel(w, target.id)
+        is AccessTarget.Scope -> {
+            invalidateBriefingScope(w, target.id)
+            return flagScope(w, target.id)
+        }
+        is AccessTarget.Channel -> {
+            invalidateBriefingChannel(w, target.id)
+            return flagChannel(w, target.id)
+        }
         is AccessTarget.Message -> { n = db.setFlag("messages", "workspace_id = ? AND id = ?", w, target.id); keys.add(StoreTable.MESSAGES) }
         is AccessTarget.Thread -> {
             n = db.setFlag("threads", "workspace_id = ? AND id = ?", w, target.id) +
@@ -116,7 +128,7 @@ internal fun WriteTx.flag(w: String, target: AccessTarget): Int {
                 db.setFlag("comments", "workspace_id = ? AND parent = 'doc' AND parent_id = ?", w, target.id)
             keys += listOf(StoreTable.DOCS, StoreTable.COMMENTS)
         }
-        is AccessTarget.File -> { n = db.setFlag("files", "workspace_id = ? AND id = ?", w, target.id); keys.add(StoreTable.FILES) }
+        is AccessTarget.File -> { invalidateBriefingFile(w, target.id); n = db.setFlag("files", "workspace_id = ? AND id = ?", w, target.id); keys.add(StoreTable.FILES) }
         is AccessTarget.Folder -> { n = db.setFlag("folders", "workspace_id = ? AND id = ?", w, target.id); keys.add(StoreTable.FOLDERS) }
         is AccessTarget.Comment -> { n = db.setFlag("comments", "workspace_id = ? AND id = ?", w, target.id); keys.add(StoreTable.COMMENTS) }
         is AccessTarget.ContextComponent -> {
@@ -147,6 +159,7 @@ internal fun WriteTx.flag(w: String, target: AccessTarget): Int {
             keys += listOf(StoreTable.DOCS, StoreTable.COMMENTS)
         }
         is AccessTarget.ChannelFiles -> {
+            invalidateBriefingChannel(w, target.channelId)
             n = db.setFlag("files", "workspace_id = ? AND channel_id = ?", w, target.channelId) +
                 db.setFlag("folders", "workspace_id = ? AND channel_id = ?", w, target.channelId)
             keys += listOf(StoreTable.FILES, StoreTable.FOLDERS)

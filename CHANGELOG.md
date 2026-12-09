@@ -1,3 +1,7 @@
+## 0.9.131 (159)
+
+- Home opens a previously verified Daily Briefing from this device, including after restart and while offline. Access and updates are checked in the background.
+
 ## 0.9.130 (158)
 
 - The Chief of Staff topic index is read only from its private NStack tables on Android: it never shows an older file snapshot. When the tables are not ready, Topics says why (the owner must approve the update in NStack Schema, not installed, this version cannot read the workspace's data model, migration unfinished, or could not be reached) and offers Retry.

@@ -163,8 +163,9 @@ internal const val HomeLatestCount = 10
             }
         }
     }
+    val briefing = rememberPersonalBriefing(model)
     val sideSection: LazyListScope.() -> Unit = {
-        item("briefing") { ConnectedPersonalBriefing(model) }
+        item("briefing") { briefing() }
         item("latest.header") { Text("Latest updates", fontSize = 22.sp, fontWeight = FontWeight.SemiBold, color = Amb.colors.foreground, modifier = Modifier.padding(top = 16.dp).semantics { heading() }.testTag("home.latest.title")) }
         val snapshot = updates
         val visible = snapshot?.items?.filter { attention.showsActivity(it.isUnread, it.kind.wire) }

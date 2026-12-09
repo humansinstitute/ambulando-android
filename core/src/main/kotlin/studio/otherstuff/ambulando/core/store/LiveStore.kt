@@ -1,5 +1,7 @@
 package studio.otherstuff.ambulando.core.store
 
+import studio.otherstuff.ambulando.core.briefing.invalidateBriefingFile
+
 // Live-update bookkeeping: tombstones from Tower events and the per-connection event cursor of each workspace
 // (iOS LiveStore.swift).
 
@@ -48,7 +50,10 @@ suspend fun StoreWriter.applyTombstones(workspaceId: String, tombstones: Set<Tom
                 run("DELETE FROM doc_bodies WHERE workspace_id = ? AND doc_id = ?", t.id, StoreTable.DOC_BODIES)
                 run("DELETE FROM comments WHERE workspace_id = ? AND parent = 'doc' AND parent_id = ?", t.id, StoreTable.COMMENTS)
             }
-            is Tombstone.File -> run("DELETE FROM files WHERE workspace_id = ? AND id = ?", t.id, StoreTable.FILES)
+            is Tombstone.File -> {
+                invalidateBriefingFile(workspaceId, t.id)
+                run("DELETE FROM files WHERE workspace_id = ? AND id = ?", t.id, StoreTable.FILES)
+            }
             is Tombstone.Comment -> run("DELETE FROM comments WHERE workspace_id = ? AND id = ?", t.id, StoreTable.COMMENTS)
             is Tombstone.Reaction -> run("DELETE FROM reactions WHERE workspace_id = ? AND id = ?", t.id, StoreTable.REACTIONS)
         }
