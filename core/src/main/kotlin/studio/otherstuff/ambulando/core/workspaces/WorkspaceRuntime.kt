@@ -197,6 +197,8 @@ class RuntimeEnvironment(
     val applicationDiscovery: (suspend (ConnectionRecord) -> List<WorkspaceRecord>?)? = null,
     /** Merges verified core workspaces of a backend that also serves typed ones into the typed listing; never removes a typed workspace. */
     val combinedDiscovery: (suspend (ConnectionRecord, List<WorkspaceRecord>) -> List<WorkspaceRecord>)? = null,
+    /** Wall clock (epoch milliseconds) for the lifetime of a remembered access confirmation. */
+    val clock: () -> Long = System::currentTimeMillis,
 )
 
 /**
@@ -228,7 +230,12 @@ class WorkspaceRuntime(
     /** Queue senders: also closed until access is revalidated; a closed gate cancels (the queued row waits). */
     private val writeTransport: HttpTransport = WorkspaceHttpTransport(readTransport, writeActivity)
     /** Direct writes from screens (canvas, board, scopes, task tree): same gates, but a closed one is a visible failure. */
-    val directTransport: HttpTransport = WorkspaceHttpTransport(readTransport, writeActivity) { studio.otherstuff.ambulando.core.sync.WritesNotReady() }
+    private val directWriteTransport: HttpTransport = WorkspaceHttpTransport(readTransport, writeActivity) { studio.otherstuff.ambulando.core.sync.WritesNotReady() }
+    /** Pure reads (GET/HEAD and table queries) only need the read gate; they change nothing, and the server still enforces access. */
+    val directTransport: HttpTransport = object : HttpTransport {
+        override suspend fun send(request: HttpRequest): HttpResponse =
+            if (AccessConfirmation.isRead(request)) readTransport.send(request) else directWriteTransport.send(request)
+    }
     private val transfers: ObjectTransfers? = env.transfers?.let { BoundaryTransfers(it, boundary) }
 
     /**
@@ -280,6 +287,8 @@ class WorkspaceRuntime(
         private set
     @Volatile var enabled = false
         private set
+    /** True once this object ran its first validation; remembered confirmations apply to a cold runtime only, never to a resume. */
+    @Volatile private var everStarted = false
     /** Set first by [close]; a runtime that was released for good (Disconnect, teardown) can never be started or opened again. */
     @Volatile private var closed = false
 
@@ -315,33 +324,68 @@ class WorkspaceRuntime(
             try {
                 LocalStages.trace(Stage.VALIDATION) validation@{
                     env.identity.requireReader(connection.signerNpub)
-                    if (!validated) {
-                        // A cached membership is not enough: the exact workspace and application must be listed now, and the saved
-                        // cursor caught up, before anything durable is sent.
-                        val listed = engine.perform("resume-access", SyncPriority.VISIBLE) { LocalStages.trace(Stage.MEMBERSHIP) { sync.api(connection).workspaces() } }
-                        activity.check(lease)
-                        if (listed.none { it.id == workspace.id && it.appNpub == workspace.appNpub }) {
-                            updateWorkspace(workspace.copy(accessRemoved = true))
-                            env.discovery.discover(connection, SyncPriority.BACKGROUND, true)
-                            return@validation
-                        }
-                        // Routes are settled before the first read or send, so no personal write is ever sent to the wrong transport.
-                        if (application == null) engine.perform("app-data-routes", SyncPriority.VISIBLE) { appData.resolve(sync.api(connection), force = true) }
-                        activity.check(lease)
-                        sync.refreshWorkspace(connection, workspace, SyncPriority.VISIBLE)
-                        val caught = LocalStages.trace(Stage.CATCH_UP) {
-                            if (application == null) sync.catchUpEventsAndWait(connection, workspace, priority = SyncPriority.VISIBLE)
-                            else { application.catchUp(); null }
-                        }
-                        if (!activity.isCurrent(lease)) return@validation
-                        if (caught?.accessLost == true) { closeAccess(); return@validation }
-                        if (caught?.complete == false) { _validationIssue.value = "Connection catch-up is incomplete. Refresh to validate before sending."; return@validation }
-                        // A pause that landed after the checks above must not be undone by a stale "validated".
+                    // A cold runtime whose access was confirmed within the last week (same identity, same boundary) opens from that
+                    // confirmation at once and re-verifies in the background; it never outlives a revocation signal (see closeAccess).
+                    val remembered = !validated && !everStarted && rememberedConfirmation()
+                    everStarted = true
+                    if (remembered) {
                         synchronized(gate) { if (!activity.isCurrent(lease)) return@validation; validated = true }
+                        openWrites(lease)
+                        onValidated()
+                        if (foreground) startForegroundUpdates()
                     }
-                    openWrites(lease)
-                    onValidated()
-                    if (foreground) startForegroundUpdates()
+                    if (!validated || remembered) {
+                        try {
+                            // A cached membership is not enough on its own: the exact workspace and application must be listed now, and the saved
+                            // cursor caught up, before anything durable is sent (unless a fresh confirmation already allowed it above).
+                            val listed = engine.perform("resume-access", SyncPriority.VISIBLE) { LocalStages.trace(Stage.MEMBERSHIP) { sync.api(connection).workspaces() } }
+                            activity.check(lease)
+                            if (listed.none { it.id == workspace.id && it.appNpub == workspace.appNpub }) {
+                                forgetConfirmation()
+                                updateWorkspace(workspace.copy(accessRemoved = true))
+                                env.discovery.discover(connection, SyncPriority.BACKGROUND, true)
+                                return@validation
+                            }
+                            // Routes are settled before the first read or send, so no personal write is ever sent to the wrong transport.
+                            if (application == null) engine.perform("app-data-routes", SyncPriority.VISIBLE) { appData.resolve(sync.api(connection), force = true) }
+                            activity.check(lease)
+                            sync.refreshWorkspace(connection, workspace, SyncPriority.VISIBLE)
+                            val caught = LocalStages.trace(Stage.CATCH_UP) {
+                                if (application == null) sync.catchUpEventsAndWait(connection, workspace, priority = SyncPriority.VISIBLE)
+                                else { application.catchUp(); null }
+                            }
+                            if (!activity.isCurrent(lease)) return@validation
+                            if (caught?.accessLost == true) { forgetConfirmation(); closeAccess(); return@validation }
+                            if (caught?.complete == false) {
+                                if (!remembered) _validationIssue.value = "Connection catch-up is incomplete. Refresh to validate before sending."
+                                return@validation
+                            }
+                            // A pause that landed after the checks above must not be undone by a stale "validated".
+                            synchronized(gate) { if (!activity.isCurrent(lease)) return@validation; validated = true }
+                            rememberConfirmation()
+                        } catch (c: CancellationException) {
+                            throw c
+                        } catch (e: Exception) {
+                            // Only being unreachable keeps a remembered confirmation; any other answer (401/403, an update requirement, a
+                            // refusal) is a failed re-check: the write gate closes again and the confirmation is forgotten.
+                            if (remembered && !ConnectionFailure.isTransient(e)) {
+                                forgetConfirmation()
+                                synchronized(gate) { if (activity.isCurrent(lease)) { validated = false; writeActivity.pause() } }
+                                if (activity.isCurrent(lease)) _validationIssue.value = ConnectionFailure.validationMessage(e)
+                                return@validation
+                            }
+                            if (remembered) return@validation
+                            throw e
+                        }
+                    }
+                    if (!remembered) {
+                        openWrites(lease)
+                        onValidated()
+                        if (foreground) startForegroundUpdates()
+                    } else if (validated) {
+                        // Re-verified: refresh the senders and catch up now that the listing and cursor are current.
+                        kickSenders()
+                    }
                 }
             } catch (c: CancellationException) {
                 throw c
@@ -531,7 +575,20 @@ class WorkspaceRuntime(
         writeActivity.pause(); activity.pause(); validated = false
     }
 
+    private suspend fun rememberedConfirmation(): Boolean = runCatching {
+        AccessConfirmation.isFresh(store.reader.state(AccessConfirmation.key(workspace.id)), boundary.id, connection.signerNpub, env.clock())
+    }.getOrDefault(false)
+
+    private suspend fun rememberConfirmation() {
+        runCatching { store.writer.setState(AccessConfirmation.key(workspace.id), AccessConfirmation.encode(boundary.id, connection.signerNpub, env.clock())) }
+    }
+
+    private suspend fun forgetConfirmation() {
+        withContext(NonCancellable) { runCatching { store.writer.setState(AccessConfirmation.key(workspace.id), "") } }
+    }
+
     private suspend fun closeAccess() {
+        forgetConfirmation()
         synchronized(gate) { writeActivity.pause(); validated = false }
         engine.pause()
         applicationPoll?.cancel(); applicationPoll = null

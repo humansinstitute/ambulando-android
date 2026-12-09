@@ -1,6 +1,7 @@
 package studio.otherstuff.ambulando.core.workspaces
 
 import kotlinx.coroutines.async
+import studio.otherstuff.ambulando.core.store.state
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
@@ -182,10 +183,11 @@ class MultiWorkspaceRuntimeTests {
         val previous = beforeRequest
         beforeRequest = { request -> directRequests++; previous(request) }
         val requestUrl = ca.origin + "/api/v4/flightdeck-pg/workspaces/" + ra.workspace.id + "/scopes"
-        for (method in listOf("GET", "POST")) {
-            assertTrue(runCatching { ra.directTransport.send(HttpRequest(method, requestUrl)) }.exceptionOrNull() is studio.otherstuff.ambulando.core.sync.WritesNotReady)
-        }
-        assertEquals("closed direct gate must refuse before HTTP", 0, directRequests)
+        // A mutation is refused before any HTTP while the write gate is closed; a pure read only needs the (open) read gate.
+        assertTrue(runCatching { ra.directTransport.send(HttpRequest("POST", requestUrl)) }.exceptionOrNull() is studio.otherstuff.ambulando.core.sync.WritesNotReady)
+        assertEquals("closed direct write gate must refuse before HTTP", 0, directRequests)
+        assertFalse(runCatching { ra.directTransport.send(HttpRequest("GET", requestUrl)) }.exceptionOrNull() is studio.otherstuff.ambulando.core.sync.WritesNotReady)
+        assertEquals("a direct read passes the read gate", 1, directRequests)
         val observed = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.currentCoroutineContext()).async {
             ra.readiness.first { it.ready }
         }
@@ -285,6 +287,61 @@ class MultiWorkspaceRuntimeTests {
         runtimes.enable(ca, studio(ca))
         waitFor(20_000) { ra.canSend }; settle()
         waitFor(20_000) { posts.toList() == listOf("two.sample.invalid", "one.sample.invalid") }
+    }
+
+    private suspend fun World.coldRuntime(c: ConnectionRecord): WorkspaceRuntime {
+        val first = runtimes.enable(c, studio(c))
+        waitFor(20_000) { first.canSend }; settle()
+        assertTrue("confirmation remembered", AccessConfirmation.isFresh(first.store.reader.state(AccessConfirmation.key(first.workspace.id)), first.boundary.id, c.signerNpub, System.currentTimeMillis()))
+        runtimes.invalidateApplication(first.boundary)
+        return first
+    }
+
+    @Test fun aColdStartOpensFromTheRememberedConfirmationWhileTheListingIsStillOutstanding() = test {
+        val ca = connect(a)
+        val first = coldRuntime(ca)
+        val entered = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+        beforeRequest = { request -> if (URI(request.url).path == "/api/v4/flightdeck-pg/workspaces") { entered.complete(Unit); release.await() } }
+        val cold = runtimes.enable(ca, studio(ca))
+        assertTrue(cold !== first)
+        entered.await()
+        waitFor(20_000) { cold.canSend }
+        assertTrue("write gate open before the background re-check answered", cold.readinessSnapshot().ready)
+        assertEquals("a direct write is not refused", false, runCatching { cold.directTransport.send(HttpRequest("POST", ca.origin + "/api/v4/flightdeck-pg/workspaces/" + cold.workspace.id + "/scopes")) }.exceptionOrNull() is studio.otherstuff.ambulando.core.sync.WritesNotReady)
+        release.complete(Unit); cold.awaitStarted(); settle()
+        assertTrue(cold.canSend); assertEquals(null, cold.validationIssue.value)
+    }
+
+    @Test fun anUnreachableServerKeepsARememberedConfirmationOpenWithoutAnError() = test {
+        val ca = connect(a)
+        coldRuntime(ca)
+        a.offline = true
+        val cold = runtimes.enable(ca, studio(ca))
+        cold.awaitStarted(); settle()
+        assertTrue(cold.canSend); assertEquals(null, cold.validationIssue.value)
+    }
+
+    @Test fun aBackgroundRecheckThatFindsAccessGoneClosesTheGatesAndForgetsTheConfirmation() = test {
+        val ca = connect(a)
+        val first = coldRuntime(ca)
+        a.revokedWorkspaces = setOf(SampleIds.STUDIO)
+        val cold = runtimes.enable(ca, studio(ca))
+        waitFor(20_000) { cold.workspace.accessRemoved }; settle()
+        assertFalse(cold.canSend); assertFalse(cold.activity.isOpen)
+        assertFalse(AccessConfirmation.isFresh(first.store.reader.state(AccessConfirmation.key(cold.workspace.id)), cold.boundary.id, ca.signerNpub, System.currentTimeMillis()))
+    }
+
+    @Test fun aRememberedConfirmationLapsesAfterAWeekAndIsBoundToItsAccountAndBoundary() {
+        val now = 10_000_000_000L
+        val fresh = AccessConfirmation.encode("b1", "npubA", now - AccessConfirmation.LIFETIME_MILLIS + 1_000)
+        assertTrue(AccessConfirmation.isFresh(fresh, "b1", "npubA", now))
+        assertFalse("expired", AccessConfirmation.isFresh(AccessConfirmation.encode("b1", "npubA", now - AccessConfirmation.LIFETIME_MILLIS), "b1", "npubA", now))
+        assertFalse("other account", AccessConfirmation.isFresh(fresh, "b1", "npubB", now))
+        assertFalse("other boundary", AccessConfirmation.isFresh(fresh, "b2", "npubA", now))
+        assertFalse("from the future", AccessConfirmation.isFresh(AccessConfirmation.encode("b1", "npubA", now + 3_600_000), "b1", "npubA", now))
+        assertFalse("cleared", AccessConfirmation.isFresh("", "b1", "npubA", now))
+        assertFalse("garbage", AccessConfirmation.isFresh("{", "b1", "npubA", now))
     }
 
     @Test fun nothingIsSentUntilTheBoundaryHasBeenRevalidatedAfterAResume() = test {

@@ -39,6 +39,8 @@ object StoreStateKeys {
     fun scopeOrder(workspaceId: String): String = "scope-order:$workspaceId"
     /** The last resolved App Data route per family of one workspace (typed or generic). */
     fun appDataRoutes(workspaceId: String): String = "appdata.routes:$workspaceId"
+    /** The last server confirmation of this account's access to one workspace (see `AccessConfirmation`). */
+    fun accessConfirmed(workspaceId: String): String = "access.confirmed:$workspaceId"
     /** Per-connection live event cursor of one workspace. */
     fun eventCursor(connectionId: String, workspaceId: String): String = "events.cursor:$connectionId:$workspaceId"
 }
