@@ -85,6 +85,8 @@ class ChiefOfStaffTablesTest {
         var capabilitiesStatus: Int = 200, var evidenceExtra: List<JsonObject> = emptyList(),
     ) : HttpTransport {
         val requests = mutableListOf<String>()
+        /** `table` to the `gte` lower bound sent with the query, when any. */
+        val sinceSent = mutableListOf<Pair<String, String?>>()
         val inserts = mutableListOf<JsonObject>()
         val rows = mutableMapOf<String, MutableList<JsonObject>>()
         init {
@@ -123,11 +125,16 @@ class ChiefOfStaffTablesTest {
                     val table = Regex("tables/(cos_[a-z_]+)/query").matchEntire(sub)!!.groupValues[1]
                     val body = TowerJson.parseToJsonElement(request.body!!.toString(Charsets.UTF_8)).jsonObject
                     assertEquals(profile.version.toString(), request.headers["x-nstack-app-data-manifest-version"])
-                    val where = body.getValue("where").jsonArray.single().jsonObject
+                    val wheres = body.getValue("where").jsonArray.map { it.jsonObject }
+                    val where = wheres.first()
                     assertEquals("container_id", where.getValue("column").jsonPrimitive.content)
                     assertEquals(channelId, where.getValue("value").jsonPrimitive.content)
                     assertEquals(200, body.getValue("limit").jsonPrimitive.content.toInt())
+                    val gte = wheres.getOrNull(1)
+                    if (gte != null) assertEquals("gte", gte.getValue("op").jsonPrimitive.content)
+                    sinceSent += table to gte?.getValue("value")?.jsonPrimitive?.content
                     val all = (rows[table].orEmpty() + if (table == "cos_evidence") evidenceExtra else emptyList())
+                        .filter { r -> gte == null || (r[gte.getValue("column").jsonPrimitive.content]?.jsonPrimitive?.content ?: "") >= gte.getValue("value").jsonPrimitive.content }
                     val start = body["after"]?.jsonPrimitive?.content?.toInt() ?: 0
                     val page = all.drop(start).take(200)
                     val more = start + 200 < all.size
@@ -150,6 +157,66 @@ class ChiefOfStaffTablesTest {
                 else -> json(404, buildJsonObject { })
             }
         }
+    }
+
+    private class MemoryRows : CosRowStore {
+        var snapshot: CosRowSnapshot? = null
+        override suspend fun load() = snapshot
+        override suspend fun save(snapshot: CosRowSnapshot) { this.snapshot = CosRowSnapshot.decode(snapshot.encode()) } // through the wire form, as the store does
+        override suspend fun clear() { snapshot = null }
+    }
+    private suspend fun TowerAPI.readCached(cache: CosRowStore, forceFull: Boolean = false) =
+        readChiefOfStaffCohort(ws, ownerNpub, appNpub, ownerNpub, agentNpub, 1, tablesPackage = pkg, rowCache = cache, forceFull = forceFull)
+
+    @Test fun aRefreshWithTheRowCopyFetchesOnlyRowsChangedSinceAndMergesThemByIdIncludingDeletions() = runBlocking {
+        val tower = Tower(); val cache = MemoryRows(); val client = api(tower)
+        val first = client.readCached(cache) as CohortLoadResult.Ready
+        assertTrue("the first read is full", tower.sinceSent.all { it.second == null })
+        assertEquals(2, first.ontology.topics.size)
+        // The row copy alone renders the same index, with no network.
+        val offline = cohortFromSnapshot(cache.snapshot!!, ws, ownerNpub, appNpub, agentNpub, 1) as CohortLoadResult.Ready
+        assertEquals(first.ontology.topics, offline.ontology.topics)
+        assertEquals(first.ontology.evidence, offline.ontology.evidence)
+        assertEquals(first.corrections.corrections, offline.corrections.corrections)
+        assertEquals(first.channel.id, offline.channel.id)
+
+        // The server renames one topic and adds another (both with a newer changed_at).
+        tower.sinceSent.clear()
+        val topics = tower.rows.getValue("cos_topics")
+        val changed = JsonObject(topics[0] + mapOf("name" to JsonPrimitive("Renamed By Delta"), "changed_at" to JsonPrimitive("2026-12-09T00:00:00+00:00"), "row_version" to JsonPrimitive("2")))
+        val added = JsonObject(topics[1] + mapOf("id" to JsonPrimitive("added.topic"), "topic_key" to JsonPrimitive("added-topic"), "name" to JsonPrimitive("Added By Delta"), "changed_at" to JsonPrimitive("2026-12-09T00:00:01+00:00")))
+        topics[0] = changed; topics += added
+        val second = client.readCached(cache) as CohortLoadResult.Ready
+        val topicQuery = tower.sinceSent.filter { it.first == "cos_topics" }
+        assertEquals("the delta starts at the cached high-water mark", listOf<String?>("2026-12-04T00:00:01+00:00"), topicQuery.map { it.second })
+        assertTrue(tower.sinceSent.filter { it.first != "cos_coverage" }.all { it.second != null })
+        assertEquals(setOf("Renamed By Delta", "Platform Suite Architecture", "Added By Delta"), second.ontology.topics.map { it.name }.toSet())
+        // A soft-deleted row leaves the copy.
+        tower.rows.getValue("cos_topics")[topics.indexOf(added)] = JsonObject(added + mapOf("deleted_at" to JsonPrimitive("2026-12-09T01:00:00+00:00"), "changed_at" to JsonPrimitive("2026-12-09T01:00:00+00:00")))
+        val third = client.readCached(cache) as CohortLoadResult.Ready
+        assertEquals(setOf("Renamed By Delta", "Platform Suite Architecture"), third.ontology.topics.map { it.name }.toSet())
+        // An explicit retry reads everything again.
+        tower.sinceSent.clear()
+        client.readCached(cache, forceFull = true)
+        assertTrue(tower.sinceSent.filter { it.first != "cos_coverage" }.all { it.second == null })
+    }
+
+    @Test fun aFailedRefreshLeavesTheRowCopyAndALossOfAccessDropsIt() = runBlocking {
+        val tower = Tower(); val cache = MemoryRows(); val client = api(tower)
+        client.readCached(cache)
+        val before = cache.snapshot!!.encode()
+        tower.rows["cos_topics"] = mutableListOf()
+        tower.phase = "imported"
+        assertEquals(CohortLoadResult.IndexUnavailable(IndexUnavailableReason.NOT_MIGRATED), client.readCached(cache))
+        assertEquals("only an active read replaces the copy", before, cache.snapshot!!.encode())
+        // Another viewer never gets the owner+agent copy.
+        val store = studio.otherstuff.ambulando.core.store.LocalStore(Files.createTempDirectory("cos-rows").toFile())
+        ChiefOfStaffRowCache.store(store, "c1", ws, appNpub).save(cache.snapshot!!)
+        assertNotNull(ChiefOfStaffRowCache.cachedCohort(store, "c1", ws, appNpub, ownerNpub, ownerNpub, agentNpub, 1))
+        assertNull(ChiefOfStaffRowCache.cachedCohort(store, "c1", ws, appNpub, ownerNpub, Bech32.encode("npub", ByteArray(32) { 9 }), agentNpub, 1))
+        assertNull("another epoch is another cohort", ChiefOfStaffRowCache.cachedCohort(store, "c1", ws, appNpub, ownerNpub, ownerNpub, agentNpub, 2))
+        ChiefOfStaffRowCache.clear(store, "c1", ws, appNpub)
+        assertNull(ChiefOfStaffRowCache.cachedCohort(store, "c1", ws, appNpub, ownerNpub, ownerNpub, agentNpub, 1))
     }
 
     private fun api(tower: Tower) = TowerAPI(TowerClient(TowerOrigin("https://tower.invalid"), tower, identity()))

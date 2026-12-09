@@ -504,6 +504,10 @@ suspend fun TowerAPI.readChiefOfStaffCohort(
     assignmentEpoch: Int,
     /** The reviewed table profile. */
     tablesPackage: TypedChiefOfStaffPackage,
+    /** The local row copy: when given, only rows changed since the last read are fetched and the copy is updated. */
+    rowCache: CosRowStore? = null,
+    /** Reads every page even when a row copy exists (an explicit retry). */
+    forceFull: Boolean = false,
 ): CohortLoadResult {
     val ws = workspaceId.lowercase()
     if (viewerNpub != ownerNpub && viewerNpub != agentNpub) {
@@ -532,22 +536,38 @@ suspend fun TowerAPI.readChiefOfStaffCohort(
 
     verifyPrivateGrants()
     val expected = ExpectedWorkspaceContext(ws, ownerNpub, appNpub)
-    return when (val read = ChiefOfStaffTables.read(client, ws, appNpub, ownerNpub, agentNpub, epoch, channel.id, tablesPackage)) {
+    return when (val read = ChiefOfStaffTables.read(client, ws, appNpub, ownerNpub, agentNpub, epoch, channel.id, tablesPackage, rowCache, channel.raw, forceFull)) {
         ChiefOfStaffTables.Read.NoIndexYet -> CohortLoadResult.PendingSetup(epoch)
         is ChiefOfStaffTables.Read.Unavailable -> CohortLoadResult.IndexUnavailable(read.reason, read.code)
         is ChiefOfStaffTables.Read.Active -> {
-            val jobStatus = ChiefOfStaffJobStatus.parse(read.jobStatus, expected)
-            val ontology = ChiefOfStaffOntology.parse(read.ontology, expected)
-            val corrections = ChiefOfStaffCorrections.parse(read.corrections, expected)
-            verifyPrivateGrants()
-            CohortLoadResult.Ready(
-                channel = channel, assignmentEpoch = epoch,
-                jobStatus = jobStatus, jobStatusVersionId = read.jobStatusVersion,
-                ontology = ontology, ontologyVersionId = read.ontologyVersion,
-                corrections = corrections, correctionsVersionId = read.correctionsVersion,
-                tableProfileVersion = read.profileVersion,
-            )
+            val ready = readyFrom(read, channel, epoch, expected)
+            // The row copy was written by the read; if the grants no longer hold it must not outlive them.
+            try { verifyPrivateGrants() } catch (e: Exception) { if (e !is CancellationException) rowCache?.clear(); throw e }
+            ready
         }
+    }
+}
+
+internal fun readyFrom(read: ChiefOfStaffTables.Read.Active, channel: ChannelRecord, epoch: Int, expected: ExpectedWorkspaceContext): CohortLoadResult.Ready =
+    CohortLoadResult.Ready(
+        channel = channel, assignmentEpoch = epoch,
+        jobStatus = ChiefOfStaffJobStatus.parse(read.jobStatus, expected), jobStatusVersionId = read.jobStatusVersion,
+        ontology = ChiefOfStaffOntology.parse(read.ontology, expected), ontologyVersionId = read.ontologyVersion,
+        corrections = ChiefOfStaffCorrections.parse(read.corrections, expected), correctionsVersionId = read.correctionsVersion,
+        tableProfileVersion = read.profileVersion,
+    )
+
+/** The index as the local row copy last held it, or null when the copy is for another cohort or cannot be parsed. */
+internal fun cohortFromSnapshot(snapshot: CosRowSnapshot, workspaceId: String, ownerNpub: String, appNpub: String, agentNpub: String, epoch: Int): CohortLoadResult.Ready? {
+    val ws = workspaceId.lowercase()
+    if (snapshot.cohortId != ChiefOfStaffContract.cohortId(ownerNpub, agentNpub, epoch)) return null
+    return try {
+        val read = ChiefOfStaffTables.assembleCached(snapshot, ws, ownerNpub, appNpub, agentNpub, epoch)
+        readyFrom(read, ChannelRecord.parse(snapshot.channel), epoch, ExpectedWorkspaceContext(ws, ownerNpub, appNpub))
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
     }
 }
 

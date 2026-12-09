@@ -70,9 +70,19 @@ internal object ChiefOfStaffTables {
 
     private fun headers(profileVersion: Long) = mapOf(TypedInboxInstaller.PROFILE_HEADER to profileVersion.toString())
 
+    /** A full read of every table also picks up deletions a `changed_at` delta may not carry; one is made at least this often. */
+    private const val FULL_REFRESH_MILLIS = 24L * 60 * 60 * 1000
+
+    /**
+     * Reads the cohort's rows. With a [cache] the rows already held are kept and only rows changed since the last read are fetched
+     * (`changed_at`/`authored_at` >= the cached high-water mark, merged by id); without one, or on [forceFull], every page is read.
+     * A failed read leaves the cache untouched.
+     */
     suspend fun read(
         client: TowerClient, workspaceId: String, appNpub: String, ownerNpub: String, agentNpub: String, assignmentEpoch: Int, channelId: String,
         pkg: TypedChiefOfStaffPackage,
+        cache: CosRowStore? = null, channelRaw: JsonObject = JsonObject(emptyMap()), forceFull: Boolean = false,
+        now: Long = System.currentTimeMillis(),
     ): Read {
         val state = TypedChiefOfStaffInstaller(client, workspaceId, appNpub, pkg).state()
         val profileVersion = when (state) {
@@ -93,15 +103,56 @@ internal object ChiefOfStaffTables {
         // A row still on `files`/`imported` means the one-off migration from the old index File was started but not finished.
         if (status.string("storage_phase") != "active") return Read.Unavailable(IndexUnavailableReason.NOT_MIGRATED)
 
-        val topics = queryAll(client, workspaceId, appNpub, profileVersion, "cos_topics", channelId, "changed_at")
-        val evidence = queryAll(client, workspaceId, appNpub, profileVersion, "cos_evidence", channelId, "changed_at")
-        val corrections = queryAll(client, workspaceId, appNpub, profileVersion, "cos_corrections", channelId, "authored_at")
+        val held = cache?.load()?.takeIf { it.profileVersion == profileVersion && it.channelId == channelId && it.cohortId == cohortId }
+        val delta = held != null && !forceFull && now >= held.fullAt && now - held.fullAt < FULL_REFRESH_MILLIS
+        val merged = LinkedHashMap<String, Map<String, JsonObject>>()
+        val high = LinkedHashMap<String, String>()
+        for ((table, order) in DELTA_TABLES) {
+            val heldRows = held?.tables?.get(table).orEmpty()
+            val since = if (delta) held?.high?.get(table) else null
+            // A delta needs a high-water mark; a table that holds rows but has none is read in full.
+            val incremental = delta && (since != null || heldRows.isEmpty())
+            val fetched = queryRows(client, workspaceId, appNpub, profileVersion, table, channelId, order, if (incremental) since else null)
+            val byId = LinkedHashMap<String, JsonObject>(if (incremental) heldRows else emptyMap())
+            for (row in fetched) {
+                val id = row.string("id") ?: continue
+                if (row.string("deleted_at") != null) byId.remove(id) else byId[id] = row
+            }
+            merged[table] = byId
+            (fetched.mapNotNull { it.text(order) } + listOfNotNull(if (incremental) since else null)).maxOrNull()?.let { high[table] = it }
+        }
         val coverage = queryAll(client, workspaceId, appNpub, profileVersion, "cos_coverage", channelId, "section")
+        merged["cos_coverage"] = coverage.mapNotNull { r -> r.string("id")?.let { it to r } }.toMap()
         // The status row is read first and again last: a phase change mid-read must not mix two states of the index.
         val after = client.exchange("GET", "${base(workspaceId, appNpub)}/tables/cos_job_status/rows/$statusKey", null, null, extraHeaders = headers(profileVersion))
         val statusAfter = parseJsonObjectOrNull(after.body)?.obj("row")
         if (after.status !in 200..299 || statusAfter?.string("storage_phase") != "active") return Read.Unavailable(IndexUnavailableReason.UNAVAILABLE, "storage_changed_during_read")
 
+        cache?.save(CosRowSnapshot(profileVersion, cohortId, channelId, channelRaw, if (delta) held!!.fullAt else now, status, merged, high))
+        return assemble(
+            profileVersion, status, merged.getValue("cos_topics").values, merged.getValue("cos_evidence").values,
+            merged.getValue("cos_corrections").values, coverage, workspaceId, ownerNpub, appNpub, agentNpub, cohortId, assignmentEpoch,
+        )
+    }
+
+    /** The documents the parser and UI work with, from a local row copy only (no network). */
+    fun assembleCached(snapshot: CosRowSnapshot, workspaceId: String, ownerNpub: String, appNpub: String, agentNpub: String, assignmentEpoch: Int): Read.Active =
+        assemble(
+            snapshot.profileVersion, snapshot.status, snapshot.rows("cos_topics"), snapshot.rows("cos_evidence"), snapshot.rows("cos_corrections"),
+            snapshot.rows("cos_coverage"), workspaceId, ownerNpub, appNpub, agentNpub, snapshot.cohortId, assignmentEpoch,
+        )
+
+    private val DELTA_TABLES = listOf("cos_topics" to "changed_at", "cos_evidence" to "changed_at", "cos_corrections" to "authored_at")
+
+    private fun assemble(
+        profileVersion: Long, status: JsonObject, topicRows: Collection<JsonObject>, evidenceRows: Collection<JsonObject>,
+        correctionRows: Collection<JsonObject>, coverageRows: Collection<JsonObject>,
+        workspaceId: String, ownerNpub: String, appNpub: String, agentNpub: String, cohortId: String, assignmentEpoch: Int,
+    ): Read.Active {
+        val topics = topicRows.sortedWith(compareBy({ it.text("changed_at") ?: "" }, { it.string("id") ?: "" }))
+        val evidence = evidenceRows.sortedWith(compareBy({ it.text("changed_at") ?: "" }, { it.string("id") ?: "" }))
+        val corrections = correctionRows.sortedWith(compareBy({ it.text("authored_at") ?: "" }, { it.string("id") ?: "" }))
+        val coverage = coverageRows.toList()
         val coverageDoc = coverageDocument(coverage)
         val jobStatus = jobStatusDocument(status, coverageDoc, workspaceId, ownerNpub, appNpub, cohortId)
         val ontology = ontologyDocument(topics, evidence, status, coverageDoc, workspaceId, ownerNpub, appNpub, agentNpub, cohortId, assignmentEpoch, jobStatus)
@@ -116,13 +167,20 @@ internal object ChiefOfStaffTables {
         Sha256Hex.of(rows.map { "${it.string("id")}@${it.string("row_version")}" }.sorted().joinToString("\n")).take(32)
 
     /** Every visible row of [table] in this cohort channel, by keyset pages of 200 (not snapshot sync, which caps at 10,000 rows). */
-    suspend fun queryAll(client: TowerClient, workspaceId: String, appNpub: String, profileVersion: Long, table: String, channelId: String, order: String): List<JsonObject> {
+    suspend fun queryAll(client: TowerClient, workspaceId: String, appNpub: String, profileVersion: Long, table: String, channelId: String, order: String): List<JsonObject> =
+        queryRows(client, workspaceId, appNpub, profileVersion, table, channelId, order, null).filter { it.string("deleted_at") == null }
+
+    /** Rows of this cohort channel including soft-deleted ones, optionally only those whose [order] column is >= [since]. */
+    suspend fun queryRows(client: TowerClient, workspaceId: String, appNpub: String, profileVersion: Long, table: String, channelId: String, order: String, since: String?): List<JsonObject> {
         val out = ArrayList<JsonObject>()
         var after: String? = null
         val seen = HashSet<String>()
         for (page in 0 until MAX_PAGES) {
             val body = linkedMapOf<String, JsonElement>(
-                "where" to JsonArray(listOf(JsonObject(linkedMapOf("column" to JsonPrimitive("container_id"), "op" to JsonPrimitive("eq"), "value" to JsonPrimitive(channelId))))),
+                "where" to JsonArray(listOfNotNull(
+                    JsonObject(linkedMapOf("column" to JsonPrimitive("container_id"), "op" to JsonPrimitive("eq"), "value" to JsonPrimitive(channelId))),
+                    since?.let { JsonObject(linkedMapOf("column" to JsonPrimitive(order), "op" to JsonPrimitive("gte"), "value" to JsonPrimitive(it))) },
+                )),
                 "order" to JsonArray(listOf(JsonObject(linkedMapOf("column" to JsonPrimitive(order), "direction" to JsonPrimitive("asc"))))),
                 "limit" to JsonPrimitive(PAGE),
             )
@@ -131,7 +189,7 @@ internal object ChiefOfStaffTables {
             val o = parseJsonObjectOrNull(r.body)
             if (r.status !in 200..299 || o == null) throw ChiefOfStaffError.Offline("Topic index table $table could not be read (HTTP ${r.status}).")
             val rows = o.objects("rows") ?: throw ChiefOfStaffError.Integrity("Topic index table $table returned no rows list.")
-            out += rows.filter { it.string("deleted_at") == null && it.string("container_id") == channelId }
+            out += rows.filter { it.string("container_id") == channelId }
             if (o.bool("has_more") != true) return out
             val next = o.string("after") ?: throw ChiefOfStaffError.Integrity("Topic index table $table has an invalid cursor.")
             if (!seen.add(next) || rows.isEmpty()) throw ChiefOfStaffError.Integrity("Topic index table $table has a repeating cursor.")
