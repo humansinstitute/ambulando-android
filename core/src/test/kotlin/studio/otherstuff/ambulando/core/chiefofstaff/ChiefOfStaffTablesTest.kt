@@ -82,7 +82,7 @@ class ChiefOfStaffTablesTest {
 
     private inner class Tower(
         var phase: String? = "active", var installedVersion: Long = profile.version, var installedSha: String = profile.sha256,
-        var capabilitiesStatus: Int = 200, var evidenceExtra: List<JsonObject> = emptyList(), var filesMarkerTables: Boolean = false,
+        var capabilitiesStatus: Int = 200, var evidenceExtra: List<JsonObject> = emptyList(),
     ) : HttpTransport {
         val requests = mutableListOf<String>()
         val inserts = mutableListOf<JsonObject>()
@@ -95,14 +95,6 @@ class ChiefOfStaffTablesTest {
         }
         private fun json(status: Int, o: JsonObject) = HttpResponse(status, o.toString().toByteArray())
         private fun grant(id: String, perms: List<String>) = buildJsonObject { put("principal_type", "actor"); put("principal_id", id); put("permissions", JsonArray(perms.map(::JsonPrimitive))) }
-        private fun cohortFiles(): JsonObject = buildJsonObject {
-            val marker = buildJsonObject {
-                put("schema", ChiefOfStaffContract.SCHEMA_JOB_STATUS); put("schema_version", 1); put("workspace_id", ws); put("workspace_owner_npub", ownerNpub); put("app_npub", appNpub)
-                put("bound_agent_npub", agentNpub); put("assignment_revision_seen", 1); put("schedule_state", "healthy"); put("updated_at", "2026-12-04T00:00:00Z")
-                if (filesMarkerTables) put("storage", buildJsonObject { put("mode", "tables") })
-            }
-            put("marker", marker)
-        }
 
         override suspend fun send(request: HttpRequest): HttpResponse {
             val path = URI(request.url).path
@@ -155,55 +147,18 @@ class ChiefOfStaffTablesTest {
                     val key = sub.substringAfterLast('/')
                     rows.getValue("cos_corrections").firstOrNull { it.getValue("id").jsonPrimitive.content == key }?.let { json(200, buildJsonObject { put("row", it) }) } ?: json(404, buildJsonObject { put("code", "unavailable") })
                 }
-                path.endsWith("/channels/$channelId/files") -> json(200, buildJsonObject { put("files", buildJsonArray {
-                    // Only the cutover marker matters for the fallback tests; the files list must still be complete to be read at all.
-                    listOf("job_status" to ChiefOfStaffContract.MIME_JOB_STATUS, "ontology" to ChiefOfStaffContract.MIME_ONTOLOGY, "corrections" to ChiefOfStaffContract.MIME_CORRECTIONS).forEachIndexed { i, (kind, mime) ->
-                        add(fileJson("77777777-7777-4777-8777-77777777777$i", mime, ChiefOfStaffContract.cohortFileMetadata(kind, ws, appNpub, ownerNpub, agentNpub, 1), bytesFor(kind)))
-                    }
-                }) })
-                Regex(".*/files/(77777777-7777-4777-8777-77777777777\\d)$").matches(path) -> {
-                    val i = path.last().digitToInt()
-                    val (kind, mime) = listOf("job_status" to ChiefOfStaffContract.MIME_JOB_STATUS, "ontology" to ChiefOfStaffContract.MIME_ONTOLOGY, "corrections" to ChiefOfStaffContract.MIME_CORRECTIONS)[i]
-                    json(200, buildJsonObject { put("file", fileJson("77777777-7777-4777-8777-77777777777$i", mime, ChiefOfStaffContract.cohortFileMetadata(kind, ws, appNpub, ownerNpub, agentNpub, 1), bytesFor(kind))) })
-                }
-                path.contains("/versions/") && path.endsWith("/object") -> {
-                    val i = path.substringAfter("/files/77777777-7777-4777-8777-77777777777").first().digitToInt()
-                    HttpResponse(200, bytesFor(listOf("job_status", "ontology", "corrections")[i]))
-                }
                 else -> json(404, buildJsonObject { })
             }
-        }
-
-        fun bytesFor(kind: String): ByteArray = ChiefOfStaffEnvelope.encode(when (kind) {
-            "job_status" -> cohortFiles().getValue("marker").jsonObject
-            "ontology" -> buildJsonObject {
-                put("schema", ChiefOfStaffContract.SCHEMA_ONTOLOGY); put("schema_version", 1); put("workspace_id", ws); put("workspace_owner_npub", ownerNpub); put("app_npub", appNpub)
-                put("cohort_id", cohortId); put("agent_npub", agentNpub); put("snapshot_revision", 1); put("assignment_revision_seen", 1); put("generated_at", "2026-12-04T00:00:00Z")
-                put("coverage", buildJsonObject {}); put("topics", buildJsonArray {}); put("evidence", buildJsonArray {})
-            }
-            else -> buildJsonObject {
-                put("schema", ChiefOfStaffContract.SCHEMA_CORRECTIONS); put("schema_version", 1); put("workspace_id", ws); put("workspace_owner_npub", ownerNpub); put("app_npub", appNpub)
-                put("cohort_id", cohortId); put("corrections", buildJsonArray {}); put("updated_at", "2026-12-04T00:00:00Z")
-            }
-        })
-
-        private fun fileJson(id: String, mime: String, metadata: JsonObject, bytes: ByteArray) = buildJsonObject {
-            put("id", id); put("workspace_id", ws); put("channel_id", channelId); put("display_name", "x"); put("content_type", mime)
-            put("current_version_id", "88888888-8888-4888-8888-888888888881"); put("created_by_actor_id", ownerActor); put("created_by_actor_npub", ownerNpub)
-            put("current_version", buildJsonObject { put("id", "88888888-8888-4888-8888-888888888881"); put("created_by_actor_id", ownerActor); put("created_by_actor_npub", ownerNpub) })
-            put("metadata", metadata)
-            put("object", buildJsonObject { put("storage_object", buildJsonObject { put("sha256_hex", Sha256Hex.of(bytes)); put("size_bytes", bytes.size); put("is_public", false) }) })
         }
     }
 
     private fun api(tower: Tower) = TowerAPI(TowerClient(TowerOrigin("https://tower.invalid"), tower, identity()))
-    private suspend fun TowerAPI.read(viewer: String = ownerNpub, tables: TypedChiefOfStaffPackage? = pkg) =
-        readChiefOfStaffCohort(ws, ownerNpub, appNpub, viewer, agentNpub, 1, tablesPackage = tables)
+    private suspend fun TowerAPI.read(viewer: String = ownerNpub) =
+        readChiefOfStaffCohort(ws, ownerNpub, appNpub, viewer, agentNpub, 1, tablesPackage = pkg)
 
     @Test fun anActiveCohortReadsFromTablesAndAssemblesTheDocumentsTheFilesHold() = runBlocking {
         val tower = Tower()
         val ready = api(tower).read() as CohortLoadResult.Ready
-        assertEquals(CohortStorage.TABLES, ready.storage)
         assertEquals(profile.version, ready.tableProfileVersion)
         val expected = fixture.getValue("expected").jsonObject
         assertEquals(2, ready.ontology.topics.size)
@@ -241,32 +196,30 @@ class ChiefOfStaffTablesTest {
         assertEquals(3, tower.requests.count { "tables/cos_evidence/query" in it })
     }
 
-    @Test fun tablesAreNotUsedUntilTheOwnerApprovedAndTheCohortWasSwitched() = runBlocking {
-        for (gate in listOf(
-            "not cut over" to Tower(phase = "imported"),
-            "never imported" to Tower(phase = null),
-            "manifest not v4" to Tower(installedVersion = 3, installedSha = "a".repeat(64)),
-            "wrong digest" to Tower(installedSha = "b".repeat(64)),
+    @Test fun whenTheTablesAreNotReadyTheIndexIsUnavailableWithAReasonAndNoFileIsEverRead() = runBlocking {
+        val base = profile.base
+        for ((gate, expected) in listOf(
+            Tower(phase = "imported") to CohortLoadResult.IndexUnavailable(IndexUnavailableReason.NOT_MIGRATED),
+            Tower(installedVersion = base.version, installedSha = base.sha256!!) to CohortLoadResult.IndexUnavailable(IndexUnavailableReason.NEEDS_APPROVAL),
+            Tower(installedVersion = 3, installedSha = "a".repeat(64)) to CohortLoadResult.IndexUnavailable(IndexUnavailableReason.UNSUPPORTED),
+            Tower(installedSha = "b".repeat(64)) to CohortLoadResult.IndexUnavailable(IndexUnavailableReason.UNSUPPORTED),
+            Tower(capabilitiesStatus = 503) to CohortLoadResult.IndexUnavailable(IndexUnavailableReason.UNAVAILABLE, "app_data_unavailable"),
         )) {
-            val ready = api(gate.second).read() as CohortLoadResult.Ready
-            assertEquals(gate.first, CohortStorage.FILES, ready.storage)
-            assertTrue(gate.first, gate.second.requests.none { "tables/cos_topics/query" in it || "tables/cos_evidence/query" in it })
+            assertEquals(expected, api(gate).read())
+            assertTrue(gate.requests.none { "/files" in it || "tables/cos_topics/query" in it || "tables/cos_evidence/query" in it })
         }
-        // A caller that does not pass the reviewed package (every existing caller) is unchanged: no App Data request at all.
-        val plain = Tower()
-        assertEquals(CohortStorage.FILES, (api(plain).read(tables = null) as CohortLoadResult.Ready).storage)
-        assertTrue(plain.requests.none { "/api/v5/" in it })
+        // A cohort whose job has never run has no status row: it is pending, not an error and not a File.
+        val fresh = Tower(phase = null)
+        assertEquals(CohortLoadResult.PendingSetup(1), api(fresh).read())
+        assertTrue(fresh.requests.none { "/files" in it || "tables/cos_topics/query" in it })
     }
 
-    @Test fun afterCutoverAFilesFallbackNeverPassesAsCurrent() {
-        // The marker in the last job-status File says the index moved; unconfirmable tables must not show the frozen snapshot.
-        for (tower in listOf(Tower(capabilitiesStatus = 503, filesMarkerTables = true), Tower(installedVersion = 3, installedSha = "a".repeat(64), filesMarkerTables = true))) {
-            val failure = runCatching { runBlocking { api(tower).read() } }.exceptionOrNull()
-            assertTrue("$failure", failure is ChiefOfStaffError.Offline)
-        }
-        // Before cutover the same transient failure simply reads the Files.
-        val before = runBlocking { api(Tower(capabilitiesStatus = 503)).read() } as CohortLoadResult.Ready
-        assertEquals(CohortStorage.FILES, before.storage)
+    @Test fun anotherAssignmentEpochHasItsOwnCohortAndReadsNothingFromThisOne() = runBlocking {
+        val tower = Tower()
+        // Only epoch 1's cohort channel exists: a later epoch is pending, never answered with epoch 1's rows.
+        val result = api(tower).readChiefOfStaffCohort(ws, ownerNpub, appNpub, ownerNpub, agentNpub, 3, tablesPackage = pkg)
+        assertEquals(CohortLoadResult.PendingSetup(3), result)
+        assertTrue(tower.requests.none { "tables/" in it })
     }
 
     @Test fun anOutsiderIsRestrictedBeforeAnyTableIsRequested() = runBlocking {
@@ -280,7 +233,7 @@ class ChiefOfStaffTablesTest {
         val tower = Tower()
         val api = api(tower)
         val correction = ChiefOfStaffCorrection(id = "10000000-0000-4000-8000-0000000000b1", kind = "archive_topic", createdByNpub = ownerNpub, createdAt = "2026-12-07T00:00:00Z", topicId = "topic_x", archived = true)
-        val saved = api.appendChiefOfStaffCorrection(ws, ownerNpub, appNpub, ownerNpub, agentNpub, 1, correction, tablesPackage = pkg)
+        val saved = api.appendChiefOfStaffCorrection(ws, ownerNpub, appNpub, ownerNpub, agentNpub, 1, correction, pkg)
         assertEquals(3, saved.corrections.size)
         val insert = tower.inserts.single()
         assertEquals(channelId, insert.getValue("container_id").jsonPrimitive.content)
@@ -291,7 +244,7 @@ class ChiefOfStaffTablesTest {
         assertEquals(cohortId, data.getValue("cohort_id").jsonPrimitive.content)
         assertEquals("2026-12-07T00:00:00Z", TowerJson.parseToJsonElement(data.getValue("payload_json").jsonPrimitive.content).jsonObject.getValue("_orig").jsonObject.getValue("created_at").jsonPrimitive.content)
         // The same id again (a retry after a lost answer) is already stored: no second insert, still a success.
-        val again = api.appendChiefOfStaffCorrection(ws, ownerNpub, appNpub, ownerNpub, agentNpub, 1, correction, tablesPackage = pkg)
+        val again = api.appendChiefOfStaffCorrection(ws, ownerNpub, appNpub, ownerNpub, agentNpub, 1, correction, pkg)
         assertEquals(3, again.corrections.size)
         assertEquals(1, tower.inserts.size)
         // And nothing touched the frozen Files.

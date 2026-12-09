@@ -24,25 +24,34 @@ import studio.otherstuff.ambulando.core.transport.objects
 import studio.otherstuff.ambulando.core.transport.parseJsonObjectOrNull
 import studio.otherstuff.ambulando.core.transport.string
 
-/** Where a cohort's topic index is read from for this load. */
-enum class CohortStorage { FILES, TABLES }
+/** Why the topic index cannot be shown. Never answered by reading a File: the index lives only in the NStack tables. */
+enum class IndexUnavailableReason {
+    /** The reviewed Chief of Staff tables are not installed yet; the workspace owner approves them in NStack Schema. */
+    NEEDS_APPROVAL,
+    /** Ambulando App Data is not installed (or not at the version the tables extend) on this workspace. */
+    NOT_INSTALLED,
+    /** The workspace runs a manifest this build has no reviewed tables for. */
+    UNSUPPORTED,
+    /** The cohort's one-off migration from the old index File was not finished (an operator step). */
+    NOT_MIGRATED,
+    /** The server could not be reached or refused; nothing was concluded. Retry. */
+    UNAVAILABLE,
+}
 
 /**
- * The Chief of Staff topic index as NStack App Data tables, read by keyset query (docs/chief-of-staff-tables.md).
- *
- * Tables are used only when the owner approved the exact reviewed manifest AND the cohort's `cos_job_status` row says
- * `storage_phase = active` (the deliberate cutover). Otherwise the Files are read exactly as before. The rows are assembled into
- * the same documents the Files hold, so the one parser, correction replay and UI serve both storages.
+ * The Chief of Staff topic index as NStack App Data tables, read by keyset query (docs/chief-of-staff-tables.md). This is the only
+ * place a topic index is read from: when the tables are not ready the result says why ([Read.Unavailable]) and no File is read.
+ * The rows are assembled into the documents the parser, correction replay and UI work with.
  */
 internal object ChiefOfStaffTables {
     private const val PAGE = 200
     private const val MAX_PAGES = 400
 
     sealed interface Read {
-        /** Tables are not (yet) this cohort's storage: read the Files. */
-        data object NotActive : Read
-        /** Whether the tables are in use could not be confirmed (offline, server hiccup, or approval no longer verifiable). */
-        data class Unconfirmed(val code: String) : Read
+        /** The tables are ready and this cohort has no status row yet: the hourly job has not run since setup. */
+        data object NoIndexYet : Read
+        /** The tables cannot serve this cohort right now, for [reason] (and server [code] when there is one). */
+        data class Unavailable(val reason: IndexUnavailableReason, val code: String? = null) : Read
         data class Active(
             val profileVersion: Long,
             val jobStatus: JsonObject,
@@ -68,26 +77,30 @@ internal object ChiefOfStaffTables {
         val state = TypedChiefOfStaffInstaller(client, workspaceId, appNpub, pkg).state()
         val profileVersion = when (state) {
             is TypedChiefOfStaffState.Ready -> state.profileVersion
-            is TypedChiefOfStaffState.Unavailable -> return Read.Unconfirmed(state.code)
-            else -> return Read.NotActive
+            is TypedChiefOfStaffState.NeedsApproval -> return Read.Unavailable(IndexUnavailableReason.NEEDS_APPROVAL)
+            TypedChiefOfStaffState.NotInstalled -> return Read.Unavailable(IndexUnavailableReason.NOT_INSTALLED)
+            is TypedChiefOfStaffState.Unsupported -> return Read.Unavailable(IndexUnavailableReason.UNSUPPORTED)
+            is TypedChiefOfStaffState.Unavailable -> return Read.Unavailable(IndexUnavailableReason.UNAVAILABLE, state.code)
         }
         val cohortId = ChiefOfStaffContract.cohortId(ownerNpub, agentNpub, assignmentEpoch)
         val statusKey = rowId(cohortId, "current")
         val statusResponse = client.exchange("GET", "${base(workspaceId, appNpub)}/tables/cos_job_status/rows/$statusKey", null, null, extraHeaders = headers(profileVersion))
-        if (statusResponse.status == 404) return Read.NotActive
-        if (statusResponse.status !in 200..299) return Read.Unconfirmed("http_${statusResponse.status}")
-        val status = parseJsonObjectOrNull(statusResponse.body)?.obj("row") ?: return Read.Unconfirmed("malformed_status_row")
-        if (status.string("container_id") != channelId || status.string("deleted_at") != null) return Read.NotActive
-        if (status.string("storage_phase") != "active") return Read.NotActive
+        if (statusResponse.status == 404) return Read.NoIndexYet
+        if (statusResponse.status !in 200..299) return Read.Unavailable(IndexUnavailableReason.UNAVAILABLE, "http_${statusResponse.status}")
+        val status = parseJsonObjectOrNull(statusResponse.body)?.obj("row") ?: return Read.Unavailable(IndexUnavailableReason.UNAVAILABLE, "malformed_status_row")
+        if (status.string("deleted_at") != null) return Read.NoIndexYet
+        if (status.string("container_id") != channelId) return Read.Unavailable(IndexUnavailableReason.UNAVAILABLE, "status_row_boundary")
+        // A row still on `files`/`imported` means the one-off migration from the old index File was started but not finished.
+        if (status.string("storage_phase") != "active") return Read.Unavailable(IndexUnavailableReason.NOT_MIGRATED)
 
         val topics = queryAll(client, workspaceId, appNpub, profileVersion, "cos_topics", channelId, "changed_at")
         val evidence = queryAll(client, workspaceId, appNpub, profileVersion, "cos_evidence", channelId, "changed_at")
         val corrections = queryAll(client, workspaceId, appNpub, profileVersion, "cos_corrections", channelId, "authored_at")
         val coverage = queryAll(client, workspaceId, appNpub, profileVersion, "cos_coverage", channelId, "section")
-        // The status row is read first and again last: a cutover rolled back mid-read must not mix storages.
+        // The status row is read first and again last: a phase change mid-read must not mix two states of the index.
         val after = client.exchange("GET", "${base(workspaceId, appNpub)}/tables/cos_job_status/rows/$statusKey", null, null, extraHeaders = headers(profileVersion))
         val statusAfter = parseJsonObjectOrNull(after.body)?.obj("row")
-        if (after.status !in 200..299 || statusAfter?.string("storage_phase") != "active") return Read.Unconfirmed("storage_changed_during_read")
+        if (after.status !in 200..299 || statusAfter?.string("storage_phase") != "active") return Read.Unavailable(IndexUnavailableReason.UNAVAILABLE, "storage_changed_during_read")
 
         val coverageDoc = coverageDocument(coverage)
         val jobStatus = jobStatusDocument(status, coverageDoc, workspaceId, ownerNpub, appNpub, cohortId)

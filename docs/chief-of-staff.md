@@ -110,20 +110,16 @@ To guarantee private-source knowledge is never silently promoted workspace-wide 
 - Direct actor grants ONLY for `owner_npub` (`channel.read`, `file.read`, `file.write`, `channel.manage`, `channel.grants.manage`) and `agent_npub` (`channel.read`, `file.read`, `file.write`).
 - Zero groups and zero additional principals. Every read and write validates explicit `permissions` arrays against current workspace members before reading or writing bytes.
 
-**Three separate canonical Files (zero write contention between assignment, status, ontology, and corrections):**
+**The topic index lives only in NStack App Data tables** (see [chief-of-staff-tables.md](chief-of-staff-tables.md)): topics, evidence, corrections, job status and coverage are rows in `cos_topics`, `cos_evidence`, `cos_corrections`, `cos_job_status` and `cos_coverage`, scoped to this cohort channel by the container policy. No client and no scheduled run reads or writes an index File: the legacy `Chief of Staff.ontology.json`, `…corrections.json` and `…job-status.json` (which hit a 4 MiB cap) are a frozen backup that only the one-off `import-tables` / `cutover-tables` migration reads.
 
-1. `Chief of Staff.job-status.json` (`application/vnd.ambulando.chief-of-staff-job-status+json`)
-   - Separates Autopilot schedule/job status from the workspace assignment.
-   - `schedule_state`: `unconfigured | pending | scheduled | running | healthy | error | disabled_stale`.
-   - Records `autopilot_job_id`, `bound_agent_npub`, `assignment_revision_seen`, `cron_expression`, `timezone`, `last_run_at`, `last_success_at`, `last_error`, `topic_count`, `evidence_count`, `cursor_summary`, `coverage`.
-2. `Chief of Staff.ontology.json` (`application/vnd.ambulando.chief-of-staff-ontology+json`)
-   - Versioned durable topic ontology (`topics[]`: stable `id`, `name`, `kind`, `aliases[]`, `description`, `archived`, `source_origin`, `updated_at`), ranked multi-topic `evidence[]` (`id`, `topic_id`, `source_type`, `record_id`, `channel_id`, `thread_id`, `source_revision`, `source_title`, `explanation`, `score`, `status`, `pinned`, `updated_at`), `cursor` checkpoint, and explicit `coverage` (`supported_types`, `scanned_counts`, `unsupported_inputs[]`).
-   - Wrapped in `envelope_version: 1, encryption: { mode: "none" }`. Encryption is deferred; the envelope and storage adapter permit future client/agent encryption of names, aliases, descriptions, and associations without changing topic IDs, record references, or agent lookup APIs. Not claimed encrypted or operator-unreadable today.
-3. `Chief of Staff.corrections.json` (`application/vnd.ambulando.chief-of-staff-corrections+json`)
-   - Separate durable list of human/manager corrections (`rename`, `set_description`, `set_aliases`, `set_kind`, `merge_topics`, `reject_evidence`, `pin_evidence`, `archive_topic`).
-   - Mutated with `base_version_id` CAS and automatically reapplied on every incremental sync or full rebuild.
+- Job status carries `schedule_state` (`unconfigured | pending | scheduled | running | healthy | error | disabled_stale`), `autopilot_job_id`, `bound_agent_npub`, `assignment_revision_seen`, `cron_expression`, `timezone`, `last_run_at`, `last_success_at`, `last_error`, `topic_count`, `evidence_count`, `cursor_summary` and `coverage`.
+- Topics (`id`, `name`, `kind`, `aliases[]`, `description`, `archived`, `source_origin`, `updated_at`) and ranked multi-topic evidence (`id`, `topic_id`, `source_type`, `record_id`, `channel_id`, `thread_id`, `source_revision`, `source_title`, `explanation`, `score`, `status`, `pinned`, `updated_at`) keep the same document shape the parser and correction replay use; rows are a lossless projection of it.
+- Corrections (`rename`, `set_description`, `set_aliases`, `set_kind`, `merge_topics`, `reject_evidence`, `pin_evidence`, `archive_topic`) are append-only rows, replayed on every run.
+- Encryption is deferred: App Data v5 rows are server-readable (`encryption.mode: none`). Not claimed encrypted or operator-unreadable today.
 
-**Table storage (source only until approved):** the index also has a table home that removes the 4 MiB ceiling; see [chief-of-staff-tables.md](chief-of-staff-tables.md). The Files above remain authoritative until the owner approves the manifests and a cohort is deliberately switched.
+**What stays a File: the assignment record** (`Chief of Staff.assignment.json` in the assignment channel). It is workspace configuration (who the Chief of Staff is, the runtime binding and schedule), not index data, is small and manager-written with `base_version_id` CAS, and is read by every member to discover the assignment. It is unchanged.
+
+**When the tables are not ready** the app shows a visible state with its reason and Retry (needs the owner's approval in NStack Schema, not installed, unsupported, migration unfinished, or unreachable) and the scheduled run fails with a structured retryable or owner-action error. Neither ever falls back to a File.
 
 ## Viewer-specific Chief of Staff DM shortcut
 

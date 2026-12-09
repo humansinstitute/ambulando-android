@@ -43,7 +43,7 @@ class ChiefOfStaffHierarchyUiTest {
             channel = ChannelRecord(ws, ws, ws, "Index", "channel", updatedAt = ""), assignmentEpoch = 1,
             jobStatus = ChiefOfStaffJobStatus(ws, npub, npub, "cohort", 1, agent, 1, "healthy", null, null, null, null, null, null, null, topics.size, 3, null, ChiefOfStaffCoverage(), "2026-11-29T00:00:00Z"),
             jobStatusVersionId = "v", ontology = ChiefOfStaffOntology(ws, npub, npub, "cohort", 1, agent, 1, 1, "2026-11-29T00:00:00Z", ChiefOfStaffCoverage(), topics, listOf(ChiefOfStaffEvidence("e", "a", "task", sourceId, sourceTitle = "Noisy alert evidence", explanation = "A narrow historical fix"), ChiefOfStaffEvidence("c-source", "c", "message", sourceId), ChiefOfStaffEvidence("aim-source", "aim", "message", sourceId))),
-            ontologyVersionId = "v", corrections = ChiefOfStaffCorrections(ws, npub, npub, "cohort", 1, emptyList(), "2026-11-29T00:00:00Z"), correctionsFileId = "f", correctionsVersionId = "v",
+            ontologyVersionId = "v", corrections = ChiefOfStaffCorrections(ws, npub, npub, "cohort", 1, emptyList(), "2026-11-29T00:00:00Z"), correctionsVersionId = "v", tableProfileVersion = 4,
         )
     }
     private fun render() {

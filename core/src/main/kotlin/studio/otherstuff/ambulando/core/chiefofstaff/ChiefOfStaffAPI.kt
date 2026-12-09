@@ -62,8 +62,13 @@ sealed interface AssignmentLoadResult {
 sealed interface CohortLoadResult {
     /** Viewer is not an authorized principal of the owner+agent private ontology cohort. */
     data object Restricted : CohortLoadResult
-    /** Assignment exists, but the private cohort channel/files for this assignment epoch have not been provisioned yet. */
+    /** Assignment exists, but the private cohort channel for this assignment epoch is not provisioned or the index job has not run yet. */
     data class PendingSetup(val assignmentEpoch: Int) : CohortLoadResult
+    /**
+     * The topic index cannot be shown, and [reason] says why. There is no File to fall back to: the index lives only in the
+     * NStack tables, so the screen shows this state and a Retry, never an older snapshot.
+     */
+    data class IndexUnavailable(val reason: IndexUnavailableReason, val code: String? = null) : CohortLoadResult
     data class Ready(
         val channel: ChannelRecord,
         val assignmentEpoch: Int,
@@ -72,11 +77,9 @@ sealed interface CohortLoadResult {
         val ontology: ChiefOfStaffOntology,
         val ontologyVersionId: String,
         val corrections: ChiefOfStaffCorrections,
-        val correctionsFileId: String,
         val correctionsVersionId: String,
-        /** Where the index was read from. Tables only after the owner approved the manifest and the cohort was cut over. */
-        val storage: CohortStorage = CohortStorage.FILES,
-        val tableProfileVersion: Long? = null,
+        /** The reviewed table profile the rows were read (and corrections are written) with. */
+        val tableProfileVersion: Long,
     ) : CohortLoadResult {
         val applied: ChiefOfStaffAppliedOntology
             get() = ontology.applyCorrections(corrections.corrections)
@@ -485,11 +488,12 @@ suspend fun TowerAPI.setChiefOfStaffAssignment(
 }
 
 /**
- * Reads the private owner+assigned-agent ontology cohort for the exact [assignmentEpoch].
+ * Reads the private owner+assigned-agent topic index for the exact [assignmentEpoch] from the NStack tables, and only from them.
  *
  * Unauthorized viewers (anyone other than [ownerNpub] or [agentNpub]) receive [CohortLoadResult.Restricted]
  * immediately so private-source knowledge is never surfaced to ordinary workspace members.
- * Strict 2-actor grants are verified both before and after reading bytes.
+ * Strict 2-actor grants of the cohort channel (the table policy's access boundary) are verified before and after reading rows.
+ * When the tables are not ready the result is [CohortLoadResult.IndexUnavailable]: no File is read as a substitute.
  */
 suspend fun TowerAPI.readChiefOfStaffCohort(
     workspaceId: String,
@@ -498,9 +502,8 @@ suspend fun TowerAPI.readChiefOfStaffCohort(
     viewerNpub: String,
     agentNpub: String,
     assignmentEpoch: Int,
-    adapter: ChiefOfStaffEnvelopeAdapter = PlaintextEnvelopeAdapter,
-    /** The reviewed table profile. Null reads the Files only (typed workspaces pass it; nothing changes until the owner approves and the cohort is cut over). */
-    tablesPackage: TypedChiefOfStaffPackage? = null,
+    /** The reviewed table profile. */
+    tablesPackage: TypedChiefOfStaffPackage,
 ): CohortLoadResult {
     val ws = workspaceId.lowercase()
     if (viewerNpub != ownerNpub && viewerNpub != agentNpub) {
@@ -529,66 +532,28 @@ suspend fun TowerAPI.readChiefOfStaffCohort(
 
     verifyPrivateGrants()
     val expected = ExpectedWorkspaceContext(ws, ownerNpub, appNpub)
-    if (tablesPackage != null) {
-        val read = ChiefOfStaffTables.read(client, ws, appNpub, ownerNpub, agentNpub, epoch, channel.id, tablesPackage)
-        if (read is ChiefOfStaffTables.Read.Active) {
+    return when (val read = ChiefOfStaffTables.read(client, ws, appNpub, ownerNpub, agentNpub, epoch, channel.id, tablesPackage)) {
+        ChiefOfStaffTables.Read.NoIndexYet -> CohortLoadResult.PendingSetup(epoch)
+        is ChiefOfStaffTables.Read.Unavailable -> CohortLoadResult.IndexUnavailable(read.reason, read.code)
+        is ChiefOfStaffTables.Read.Active -> {
             val jobStatus = ChiefOfStaffJobStatus.parse(read.jobStatus, expected)
             val ontology = ChiefOfStaffOntology.parse(read.ontology, expected)
             val corrections = ChiefOfStaffCorrections.parse(read.corrections, expected)
             verifyPrivateGrants()
-            return CohortLoadResult.Ready(
+            CohortLoadResult.Ready(
                 channel = channel, assignmentEpoch = epoch,
                 jobStatus = jobStatus, jobStatusVersionId = read.jobStatusVersion,
                 ontology = ontology, ontologyVersionId = read.ontologyVersion,
-                corrections = corrections, correctionsFileId = "", correctionsVersionId = read.correctionsVersion,
-                storage = CohortStorage.TABLES, tableProfileVersion = read.profileVersion,
+                corrections = corrections, correctionsVersionId = read.correctionsVersion,
+                tableProfileVersion = read.profileVersion,
             )
         }
     }
-    val allFiles = client.list(TowerAPI.base(ws) + "/channels/${TowerAPI.uuid(channel.id)}/files", appNpub, "files")
-        .map(FileRecord::parse)
-    fun pick(kind: String, mime: String): FileRecord? {
-        val matches = allFiles.filter { ChiefOfStaffContract.isCohortFile(it, kind, mime, ws, appNpub, ownerNpub, agentNpub, epoch) }
-        if (matches.size > 1) throw ChiefOfStaffError.Integrity("Multiple Chief of Staff $kind files need reconciliation.")
-        return matches.singleOrNull()
-    }
-    val jobStatusFile = pick("job_status", ChiefOfStaffContract.MIME_JOB_STATUS)
-    val ontologyFile = pick("ontology", ChiefOfStaffContract.MIME_ONTOLOGY)
-    val correctionsFile = pick("corrections", ChiefOfStaffContract.MIME_CORRECTIONS)
-    if (jobStatusFile == null || ontologyFile == null || correctionsFile == null) {
-        return CohortLoadResult.PendingSetup(epoch)
-    }
-
-    var cutOverToTables = false
-    val (_, jobStatusVer, jobStatus) = readVerifiedChiefOfStaffFile(ws, appNpub, jobStatusFile.id, channel.id, adapter) {
-        cutOverToTables = it.obj("storage")?.string("mode") == "tables"
-        ChiefOfStaffJobStatus.parse(it, expected)
-    }
-    // The Files froze at cutover. When the tables cannot be confirmed, say so rather than show a stale snapshot as current.
-    if (cutOverToTables) throw ChiefOfStaffError.Offline("The topic index moved to NStack tables and cannot be reached or verified right now. Try again shortly.")
-    val (_, ontologyVer, ontology) = readVerifiedChiefOfStaffFile(ws, appNpub, ontologyFile.id, channel.id, adapter) {
-        ChiefOfStaffOntology.parse(it, expected)
-    }
-    val (_, correctionsVer, corrections) = readVerifiedChiefOfStaffFile(ws, appNpub, correctionsFile.id, channel.id, adapter) {
-        ChiefOfStaffCorrections.parse(it, expected)
-    }
-    verifyPrivateGrants()
-    return CohortLoadResult.Ready(
-        channel = channel,
-        assignmentEpoch = epoch,
-        jobStatus = jobStatus,
-        jobStatusVersionId = jobStatusVer,
-        ontology = ontology,
-        ontologyVersionId = ontologyVer,
-        corrections = corrections,
-        correctionsFileId = correctionsFile.id,
-        correctionsVersionId = correctionsVer,
-    )
 }
 
 /**
- * Appends a durable human/manager correction to `Chief of Staff.corrections.json` using `base_version_id` CAS
- * with bounded retry on `409 stale_base_version`.
+ * Appends a durable human/manager correction as one insert-only `cos_corrections` row in the cohort channel. A retry with the same
+ * correction id is a no-op, so no compare-and-swap loop is needed.
  */
 suspend fun TowerAPI.appendChiefOfStaffCorrection(
     workspaceId: String,
@@ -598,49 +563,19 @@ suspend fun TowerAPI.appendChiefOfStaffCorrection(
     agentNpub: String,
     assignmentEpoch: Int,
     correction: ChiefOfStaffCorrection,
-    adapter: ChiefOfStaffEnvelopeAdapter = PlaintextEnvelopeAdapter,
+    tablesPackage: TypedChiefOfStaffPackage,
     now: Instant = Instant.now(),
-    maxAttempts: Int = 4,
-    tablesPackage: TypedChiefOfStaffPackage? = null,
 ): ChiefOfStaffCorrections {
     val ws = workspaceId.lowercase()
     require(correction.kind in ChiefOfStaffContract.CORRECTION_KINDS) { "Unsupported correction kind." }
-    for (attempt in 0 until maxAttempts) {
-        val state = readChiefOfStaffCohort(ws, ownerNpub, appNpub, viewerNpub, agentNpub, assignmentEpoch, adapter, tablesPackage)
-        if (state !is CohortLoadResult.Ready) {
-            throw ChiefOfStaffError.NotInitialized("Chief of Staff topic index is not ready for corrections yet.")
-        }
-        val cur = state.corrections
-        if (cur.corrections.any { it.id == correction.id }) return cur
-        if (state.storage == CohortStorage.TABLES) {
-            // Append-only rows in the cohort channel: one insert per correction id, idempotent on replay.
-            appendCorrectionRow(ws, appNpub, ownerNpub, agentNpub, assignmentEpoch, state, correction)
-            return cur.copy(corrections = cur.corrections + correction, updatedAt = now.toString())
-        }
-        val next = cur.copy(
-            corrections = cur.corrections + correction,
-            updatedAt = now.toString(),
-        )
-        val bytes = ChiefOfStaffEnvelope.encode(next.toJson(), adapter)
-        try {
-            writeVerifiedChiefOfStaffVersion(
-                workspaceId = ws,
-                appNpub = appNpub,
-                fileId = state.correctionsFileId,
-                baseVersionId = state.correctionsVersionId,
-                bytes = bytes,
-                mime = ChiefOfStaffContract.MIME_CORRECTIONS,
-                fileName = ChiefOfStaffContract.FILE_NAME_CORRECTIONS,
-            )
-            return next
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: ChiefOfStaffError.Conflict) {
-            if (attempt < maxAttempts - 1) continue
-            throw e
-        }
+    val state = readChiefOfStaffCohort(ws, ownerNpub, appNpub, viewerNpub, agentNpub, assignmentEpoch, tablesPackage)
+    if (state !is CohortLoadResult.Ready) {
+        throw ChiefOfStaffError.NotInitialized("Chief of Staff topic index is not ready for corrections yet.")
     }
-    throw ChiefOfStaffError.Conflict("Could not save correction after conflict retries.")
+    val cur = state.corrections
+    if (cur.corrections.any { it.id == correction.id }) return cur
+    appendCorrectionRow(ws, appNpub, ownerNpub, agentNpub, assignmentEpoch, state, correction)
+    return cur.copy(corrections = cur.corrections + correction, updatedAt = now.toString())
 }
 
 private suspend fun TowerAPI.appendCorrectionRow(
@@ -648,7 +583,7 @@ private suspend fun TowerAPI.appendCorrectionRow(
     state: CohortLoadResult.Ready, correction: ChiefOfStaffCorrection,
 ) {
     val cohortId = ChiefOfStaffContract.cohortId(ownerNpub, agentNpub, assignmentEpoch)
-    val tables = TypedInboxTables(client, workspaceId, appNpub, state.tableProfileVersion ?: throw ChiefOfStaffError.Integrity("Missing table profile."))
+    val tables = TypedInboxTables(client, workspaceId, appNpub, state.tableProfileVersion)
     val op = TypedRowOp(
         table = "cos_corrections", key = ChiefOfStaffTables.rowId(cohortId, correction.id), kind = "insert", expectedRowVersion = "0",
         data = ChiefOfStaffTables.correctionData(cohortId, assignmentEpoch, correction), container = state.channel.id,

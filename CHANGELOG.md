@@ -1,3 +1,9 @@
+## 0.9.130 (158)
+
+- The Chief of Staff topic index is read only from its private NStack tables on Android: it never shows an older file snapshot. When the tables are not ready, Topics says why (the owner must approve the update in NStack Schema, not installed, this version cannot read the workspace's data model, migration unfinished, or could not be reached) and offers Retry.
+- Corrections to topics are saved as table rows.
+- The assignment record is unchanged.
+
 ## 0.9.129 (157)
 
 - Daily Briefing shows the narrative paragraphs as plain text, with the existing date navigation and refresh controls.

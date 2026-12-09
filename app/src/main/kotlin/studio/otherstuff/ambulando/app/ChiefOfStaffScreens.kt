@@ -90,7 +90,7 @@ import studio.otherstuff.ambulando.core.chiefofstaff.ChiefOfStaffReconcileStore
 import studio.otherstuff.ambulando.core.chiefofstaff.ChiefOfStaffStore
 import studio.otherstuff.ambulando.core.chiefofstaff.ChiefOfStaffTopic
 import studio.otherstuff.ambulando.core.chiefofstaff.CohortLoadResult
-import studio.otherstuff.ambulando.core.chiefofstaff.CohortStorage
+import studio.otherstuff.ambulando.core.chiefofstaff.IndexUnavailableReason
 import studio.otherstuff.ambulando.core.chiefofstaff.appendChiefOfStaffCorrection
 import studio.otherstuff.ambulando.core.chiefofstaff.setChiefOfStaffAssignment
 import studio.otherstuff.ambulando.core.management.ConfirmedAutopilotOrigin
@@ -587,6 +587,7 @@ private fun JobStatusSummaryLine(assignment: ChiefOfStaffAssignment?, cohort: Co
         assignment == null || !assignment.isAssigned -> "Index status: Unassigned"
         cohort is CohortLoadResult.Restricted -> "Index status: Private to workspace owner & assigned agent"
         cohort is CohortLoadResult.PendingSetup -> "Index status: Assigned · Job setup pending (epoch ${cohort.assignmentEpoch})"
+        cohort is CohortLoadResult.IndexUnavailable -> "Index status: Unavailable · ${indexUnavailableTitle(cohort.reason)}"
         cohort is CohortLoadResult.Ready -> {
             val s = cohort.jobStatus
             val base = "Index status: ${scheduleStateLabel(s.scheduleState)} · ${s.topicCount} topics, ${s.evidenceCount} evidence links"
@@ -883,8 +884,6 @@ internal fun ChiefOfStaffTopicsContent(
             }
         }
 
-        tablesUpdate?.let { update -> item("tablesUpdate") { ChiefOfStaffTablesUpdateCard(update) } }
-
         if (loading) {
             item("loading") {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -950,6 +949,15 @@ internal fun ChiefOfStaffTopicsContent(
                             style = MaterialTheme.typography.bodySmall,
                             color = amb.mutedForeground,
                         )
+                    }
+                }
+            }
+            is CohortLoadResult.IndexUnavailable -> {
+                item("indexUnavailable") {
+                    if (cohort.reason == IndexUnavailableReason.NEEDS_APPROVAL && tablesUpdate != null) {
+                        ChiefOfStaffTablesUpdateCard(tablesUpdate)
+                    } else {
+                        ChiefOfStaffIndexUnavailableCard(cohort, onRetry = onRefresh, retrying = loading)
                     }
                 }
             }
@@ -1084,6 +1092,41 @@ internal fun ChiefOfStaffTopicsContent(
     }
 }
 
+internal fun indexUnavailableTitle(reason: IndexUnavailableReason): String = when (reason) {
+    IndexUnavailableReason.NEEDS_APPROVAL -> "needs a one-time update"
+    IndexUnavailableReason.NOT_INSTALLED -> "not installed on this workspace"
+    IndexUnavailableReason.UNSUPPORTED -> "this app version cannot read this workspace's data model"
+    IndexUnavailableReason.NOT_MIGRATED -> "migration to tables not finished"
+    IndexUnavailableReason.UNAVAILABLE -> "could not be reached"
+}
+
+internal fun indexUnavailableDetail(reason: IndexUnavailableReason): String = when (reason) {
+    IndexUnavailableReason.NEEDS_APPROVAL -> "The workspace owner must approve the Chief of Staff tables in Manage Workspace > NStack Schema."
+    IndexUnavailableReason.NOT_INSTALLED -> "The workspace has not installed the Ambulando data model the topic index lives in. A workspace manager can set it up."
+    IndexUnavailableReason.UNSUPPORTED -> "Update Ambulando to read this workspace's topic index."
+    IndexUnavailableReason.NOT_MIGRATED -> "The Chief of Staff's old index was not fully moved into the tables. Ask the workspace operator to finish the one-time migration."
+    IndexUnavailableReason.UNAVAILABLE -> "The topic index is stored only in private NStack tables, and they could not be read right now. Nothing older is shown instead."
+}
+
+/** The topic index lives only in the NStack tables, so when they cannot be read this says why and offers Retry; it never shows an older snapshot. */
+@Composable
+internal fun ChiefOfStaffIndexUnavailableCard(state: CohortLoadResult.IndexUnavailable, onRetry: () -> Unit, retrying: Boolean) {
+    val amb = Amb.colors
+    Column(
+        Modifier.fillMaxWidth()
+            .background(amb.card, RoundedCornerShape(Amb.radiusPanel))
+            .border(1.dp, amb.border, RoundedCornerShape(Amb.radiusPanel))
+            .padding(14.dp)
+            .testTag("chiefOfStaff.indexUnavailable"),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text("Topic index unavailable", fontWeight = FontWeight.SemiBold)
+        Text(indexUnavailableDetail(state.reason), style = MaterialTheme.typography.bodySmall, color = amb.mutedForeground, modifier = Modifier.testTag("chiefOfStaff.indexUnavailableReason"))
+        state.code?.let { Text("Reason code: $it", style = MaterialTheme.typography.labelSmall, color = amb.mutedForeground) }
+        TextButton(onClick = onRetry, enabled = !retrying, modifier = Modifier.testTag("chiefOfStaff.retryIndex")) { Text("Retry") }
+    }
+}
+
 /** The one-time update that moves the topic index into private tables. It is reviewed and approved on Manage Workspace > NStack Schema. */
 internal data class ChiefOfStaffTablesUpdate(
     val version: Long,
@@ -1103,10 +1146,10 @@ internal fun ChiefOfStaffTablesUpdateCard(update: ChiefOfStaffTablesUpdate) {
     ) {
         Text("The topic index needs a one-time update", fontWeight = FontWeight.SemiBold, color = amb.warning)
         if (update.canApprove) {
-            Text("Approving moves your Chief of Staff topic index from a single file into private tables. Until then you keep seeing the index you have now.", style = MaterialTheme.typography.bodySmall)
+            Text("The Chief of Staff topic index lives in private tables, which this workspace has not installed yet. Until the owner approves, the topic index is unavailable.", style = MaterialTheme.typography.bodySmall)
             TextButton(onClick = update.onReview, modifier = Modifier.testTag("chiefOfStaff.reviewTablesUpdate")) { Text("Review in NStack Schema") }
         } else {
-            Text("The workspace owner must review and approve this update. Until then the index keeps showing what it does now.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("chiefOfStaff.ownerMustReview"))
+            Text("The workspace owner must review and approve this update. Until then the topic index is unavailable.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("chiefOfStaff.ownerMustReview"))
         }
     }
 }
@@ -1156,7 +1199,7 @@ private fun ChiefOfStaffStatusCard(assignment: ChiefOfStaffAssignment, cohort: C
             )
         }
         Text(
-            chiefOfStaffStorageLabel(cohort),
+            chiefOfStaffStorageLabel(),
             style = MaterialTheme.typography.labelSmall,
             color = amb.mutedForeground,
             modifier = Modifier.testTag("chiefOfStaff.storageLabel"),
@@ -1168,12 +1211,8 @@ private fun ChiefOfStaffStatusCard(assignment: ChiefOfStaffAssignment, cohort: C
 internal const val CHIEF_OF_STAFF_PRIVATE_LABEL = "Private: you and your Chief of Staff"
 
 /** Where the index lives, never claiming more than is true: access is limited, the content is not end-to-end encrypted. */
-internal fun chiefOfStaffStorageLabel(cohort: CohortLoadResult?): String =
-    if (cohort is CohortLoadResult.Ready && cohort.storage == CohortStorage.TABLES) {
-        "Storage: private NStack tables for this workspace (plaintext, readable by the NStack operator; encryption deferred)."
-    } else {
-        "Storage: versioned private NStack Files (plaintext v1 envelope; encryption deferred)."
-    }
+internal fun chiefOfStaffStorageLabel(): String =
+    "Storage: private NStack tables for this workspace (plaintext, readable by the NStack operator; encryption deferred)."
 
 @Composable
 private fun ChiefOfStaffTopicDetail(

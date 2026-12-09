@@ -2,7 +2,7 @@
 
 The topic index (topics, evidence, corrections, job status, coverage) outgrew one JSON File: `Chief of Staff.ontology.json` is capped at 4 MiB and a run failed with "Chief of Staff document exceeds 4 MiB limit." The index now has a table home that scales by row, written by the hourly job as per-row changes. Ambulando owns the schema; NStack supplies generic App Data v5. No NStack endpoint, table or type was added.
 
-**Status:** the owner approves the manifest in the Android app (Chief of Staff screen); an operator then imports and switches a cohort. Source until a release carries it and the owner approves. Until then every client and the pipeline behave exactly as before.
+**Status:** the tables are the **only** storage of the topic index. The owner approves the manifest in Manage Workspace > NStack Schema; an operator runs the one-off migration for a cohort that already has index Files. Android and the scheduled pipeline never read or write an index File; when the tables are not ready they say so (below) and do not fall back. The assignment record stays a File: it is configuration, not index data.
 
 ## Access
 
@@ -53,29 +53,29 @@ Approval happens on Manage Workspace > NStack Schema (see docs/app-schema-instal
 
 The client routes are admitted only for that workspace's and that application's `manifest` and `manifest/approve` paths. Tower still enforces `workspace.manage`; a staged version is immutable, so approval cannot bind to different content. If the workspace is still on Inbox v2, approve the Inbox update first (Inbox screen); this screen offers nothing over an unknown base. The command-line package under `tmp/docs/handoffs/cos-owner-approval/` (`tools/build-typed-chief-of-staff-schema.mjs --approval-package`) remains an equivalent owner path.
 
-## Gates (nothing changes until every one is passed deliberately)
+## Runtime rule: tables only, no Files fallback
 
-The pipeline (`scripts/chief-of-staff`) uses tables only when **all** hold:
+Both runtimes serve the index from the tables or say why they cannot.
 
-1. The installed manifest is exactly the reviewed v4 (version and digest) and every table is active and verified (capability check, selected profile header).
-2. This cohort's `cos_job_status` row has `storage_phase = active`. Only the explicit `cutover-tables` command sets it. A normal run can never flip it.
+**Pipeline (`scripts/chief-of-staff`).** `requireCohortTables` runs once per run and needs both:
 
-Android applies the same two gates (`ChiefOfStaffTables.read`); without both it reads the Files as before. After a cutover:
+1. the installed manifest is exactly the reviewed v4 (version and digest) and every table is active and verified (capability check, profile header);
+2. this cohort's `cos_job_status` row is absent (a new cohort starts empty) or `storage_phase = active`.
 
-- The last job-status File version carries `storage.mode = "tables"`. A run or an Android load that cannot confirm the tables **fails** (retryable, structured) instead of reading or writing the frozen Files.
-- Installed clients without table support keep showing the last Files snapshot. **This needs the owner's explicit acceptance** and has not been given; `cutover-tables` refuses without `--accept-frozen-files-snapshot`.
+A cohort whose row is still `files`/`imported` fails with `not_cut_over`; a cohort with no row but a legacy ontology File that was never imported fails with `legacy_index_not_imported`; both mean the migration is unfinished, never "rebuild over it". Not installed, `manifest_not_approved` and `tables_unverified` are owner actions (not retryable); a transient capability failure is `storage_unavailable` (retryable). With no App Data transport the run fails `tables_unavailable`. The old `CHIEF_OF_STAFF_TABLES=off` switch is gone. `setup-cohort` creates only the cohort channel (the container policy anchor): no index File is created, and a reassignment no longer copies the previous epoch's corrections from a File (the new agent cannot read the previous cohort's rows anyway).
 
-## Operator runbook (after approval; none of this has been run live)
+Writes: batches of at most 100 operations with per-row CAS (`expected_row_version`, deterministic `client_mutation_id`, so a lost answer replays the receipt). Only rows whose content hash changed are sent, so a run with no new activity writes no topic or evidence row, only the job-status row. A CAS conflict aborts as `concurrent_change` and the next run retries; status publication retries itself.
 
-All commands: `bun scripts/chief-of-staff/cli.mjs <command> --workspace W --owner OWNER_NPUB --app APP_NPUB --agent AGENT_NPUB --tower URL` (broker signing).
+**Android (`ChiefOfStaffTables.read`).** The screen reads by keyset query and shows one of: the index; "Assigned · Job setup pending" (no status row yet); or **Topic index unavailable** with a reason and Retry: `NEEDS_APPROVAL` (owner approves in NStack Schema; owner sees the review link, others are told who must approve), `NOT_INSTALLED`, `UNSUPPORTED` (this app version cannot read the workspace's data model), `NOT_MIGRATED` (`storage_phase` is not `active`) or `UNAVAILABLE` (offline or server refused; the server code is shown). No File is read in any of these states, so an older snapshot can never pass as current.
 
-- `storage-status`: which storage this cohort uses and why (read-only).
-- `import-tables [--refresh]`: reads the Files and inserts missing rows (existing rows win; `--refresh` also updates changed rows while the Files are still authoritative). Verifies the rows read back equal the Files, sets `imported`. Idempotent; the Files are only read.
-- `cutover-tables --accept-frozen-files-snapshot`: refresh, verify, require the Files unchanged since, set `active`, write the marker into the job-status File. Run it while the hourly job is idle.
-- `rollback-tables`: writes everything the tables hold back into the Files (fails, changing nothing, if it no longer fits 4 MiB), clears the marker, returns to `imported`.
-- `CHIEF_OF_STAFF_TABLES=off` disables the table transport for a process.
+## One-off migration (operator; not a runtime path)
 
-Writes are batches of at most 100 operations with per-row CAS (`expected_row_version`, deterministic `client_mutation_id`, so a lost answer replays the receipt). Only rows whose content hash changed are sent. A CAS conflict aborts as `concurrent_change` and the next run retries.
+`scripts/chief-of-staff/importer.mjs` is the only code that reads the legacy Files, and `cli.mjs` exposes it as commands. Nothing in the scheduled pipeline or an app imports it. All commands: `bun scripts/chief-of-staff/cli.mjs <command> --workspace W --owner OWNER_NPUB --app APP_NPUB --agent AGENT_NPUB --tower URL` (broker signing).
+
+- `storage-status`: read-only; whether this cohort's tables can serve a run and why not.
+- `import-tables [--refresh]`: reads the Files and inserts missing rows (existing rows win; `--refresh` also updates changed rows while the Files are still authoritative). Verifies the rows read back equal the Files, sets `storage_phase = imported`. Idempotent.
+- `cutover-tables --accept-frozen-files-snapshot`: refresh, verify, require the Files unchanged since, set `active` and write a `storage.mode = "tables"` marker into the job-status File so an old installed client that still reads Files knows the index moved. Old installed clients keep showing the last Files snapshot (needs the owner's explicit acceptance, hence the flag). Run it while the hourly job is idle.
+- There is no `rollback-tables`: no runtime reads Files any more, so restoring them would leave nothing able to use them. The Files are a frozen backup.
 
 ## Pipeline failures
 
@@ -83,11 +83,10 @@ Writes are batches of at most 100 operations with per-row CAS (`expected_row_ver
 
 ## Android
 
-`readChiefOfStaffCohort(tablesPackage = …)` reads by keyset query (`POST tables/{t}/query`, 200 rows per page ordered by `changed_at`, filtered to the cohort channel), not snapshot sync (10,000-row / 8 MB ceiling), assembles the same documents the Files hold and reuses the parser, correction replay and UI. Corrections append as `cos_corrections` rows (insert-only, idempotent by id). The status card shows "Private: you and your Chief of Staff" to the owner and agent only. Fixture `scripts/chief-of-staff/fixtures/table-rows.v1.json` is written by the Node code and read by the Kotlin test, so the two implementations cannot drift apart silently (`UPDATE_FIXTURES=1 bun test scripts/chief-of-staff` regenerates it).
+`readChiefOfStaffCohort(tablesPackage = …)` reads by keyset query (`POST tables/{t}/query`, 200 rows per page ordered by `changed_at`, filtered to the cohort channel), not snapshot sync (10,000-row / 8 MB ceiling), assembles the documents the parser, correction replay and UI work with. The cohort channel's exact owner + agent grants are verified before and after each read. Corrections append as `cos_corrections` rows (insert-only, idempotent by id). The status card shows "Private: you and your Chief of Staff" to the owner and agent only. Fixture `scripts/chief-of-staff/fixtures/table-rows.v1.json` is written by the Node code and read by the Kotlin test, so the two implementations cannot drift apart silently (`UPDATE_FIXTURES=1 bun test scripts/chief-of-staff` regenerates it).
 
 ## Limits and platform gaps
 
 - Reads are full pages each time (no delta cache yet); a very large index costs one request per 200 rows. A `changed_at` delta cache is the next step. The agent reads all tables once per phase of a run, paced by the broker (1 request/second).
-- Mac, iPhone and web do not read the tables yet and keep showing the Files snapshot after a cutover (recorded on the task; no parity claimed).
-- The denial of another workspace member is covered by the Tower container-policy fixtures, not probed live (one broker identity exists).
-- Nothing has been installed or approved on any live instance.
+- Mac, iPhone and web still read the legacy Files snapshot until they are moved to the tables (recorded on the task; no parity claimed, and the Files snapshot stops updating once a cohort is migrated).
+- The denial of another workspace member is covered by the Tower container-policy fixtures and the in-repo App Data fake, not probed live.

@@ -31,7 +31,7 @@ import studio.otherstuff.ambulando.core.chiefofstaff.ChiefOfStaffJobStatus
 import studio.otherstuff.ambulando.core.chiefofstaff.ChiefOfStaffOntology
 import studio.otherstuff.ambulando.core.chiefofstaff.ChiefOfStaffTopic
 import studio.otherstuff.ambulando.core.chiefofstaff.CohortLoadResult
-import studio.otherstuff.ambulando.core.chiefofstaff.CohortStorage
+import studio.otherstuff.ambulando.core.chiefofstaff.IndexUnavailableReason
 import studio.otherstuff.ambulando.core.context.NavChannel
 import studio.otherstuff.ambulando.core.context.NavScope
 import studio.otherstuff.ambulando.core.context.NavigationLoadState
@@ -106,7 +106,7 @@ class ChiefOfStaffUiTest {
     private fun tablesUpdateContent(update: ChiefOfStaffTablesUpdate?) = compose.setContent {
         AmbulandoTheme {
             ChiefOfStaffTopicsContent(
-                workspaceLabel = "Studio", unlocked = true, loading = false, assignment = sampleAssignment, cohort = CohortLoadResult.Restricted, error = null,
+                workspaceLabel = "Studio", unlocked = true, loading = false, assignment = sampleAssignment, cohort = CohortLoadResult.IndexUnavailable(IndexUnavailableReason.NEEDS_APPROVAL), error = null,
                 searchQuery = "", showArchived = false, selectedTopicId = null, savingCorrection = false, correctionNotice = null,
                 viewerNpub = ownerNpub, onSearchChange = {}, onShowArchivedChange = {}, onSelectTopic = {}, onRefresh = {}, onOpenDm = {},
                 onOpenEvidence = {}, onSubmitCorrection = {}, tablesUpdate = update,
@@ -236,21 +236,14 @@ class ChiefOfStaffUiTest {
         assertEquals("rename", submitted.last().kind)
     }
 
-    @Test fun theStatusCardStatesAccessPlainlyAndNeverClaimsEncryptionWhicheverStorageHoldsTheIndex() {
+    @Test fun theStatusCardStatesAccessPlainlyAndNeverClaimsEncryption() {
         val taskId = "99999999-9999-4999-8999-999999999999"
-        for ((storage, expected) in listOf(
-            CohortStorage.FILES to "Storage: versioned private NStack Files (plaintext v1 envelope; encryption deferred).",
-            CohortStorage.TABLES to "Storage: private NStack tables for this workspace (plaintext, readable by the NStack operator; encryption deferred).",
-        )) {
-            val cohort = readyCohort(taskId, storage)
-            assertEquals("Private: you and your Chief of Staff", CHIEF_OF_STAFF_PRIVATE_LABEL)
-            assertEquals(expected, chiefOfStaffStorageLabel(cohort))
-        }
-        assertEquals("Storage: versioned private NStack Files (plaintext v1 envelope; encryption deferred).", chiefOfStaffStorageLabel(null))
+        assertEquals("Private: you and your Chief of Staff", CHIEF_OF_STAFF_PRIVATE_LABEL)
+        assertEquals("Storage: private NStack tables for this workspace (plaintext, readable by the NStack operator; encryption deferred).", chiefOfStaffStorageLabel())
         compose.setContent {
             AmbulandoTheme {
                 ChiefOfStaffTopicsContent(
-                    workspaceLabel = "Studio", unlocked = true, loading = false, assignment = sampleAssignment, cohort = readyCohort(taskId, CohortStorage.TABLES), error = null,
+                    workspaceLabel = "Studio", unlocked = true, loading = false, assignment = sampleAssignment, cohort = readyCohort(taskId), error = null,
                     searchQuery = "", showArchived = false, selectedTopicId = null, savingCorrection = false, correctionNotice = null, viewerNpub = ownerNpub,
                     onSearchChange = {}, onShowArchivedChange = {}, onSelectTopic = {}, onRefresh = {}, onOpenDm = {}, onOpenEvidence = {}, onSubmitCorrection = {},
                 )
@@ -259,6 +252,46 @@ class ChiefOfStaffUiTest {
         compose.onNodeWithTag("chiefOfStaff.privateLabel").assertIsDisplayed()
         compose.onNodeWithText("Private: you and your Chief of Staff").assertIsDisplayed()
         compose.onNodeWithTag("chiefOfStaff.storageLabel").assertIsDisplayed()
+    }
+
+    private fun showUnavailable(reason: IndexUnavailableReason, onRefresh: () -> Unit = {}, tablesUpdate: ChiefOfStaffTablesUpdate? = null) = compose.setContent {
+        AmbulandoTheme {
+            ChiefOfStaffTopicsContent(
+                workspaceLabel = "Studio", unlocked = true, loading = false, assignment = sampleAssignment,
+                cohort = CohortLoadResult.IndexUnavailable(reason, "http_503"), error = null,
+                searchQuery = "", showArchived = false, selectedTopicId = null, savingCorrection = false, correctionNotice = null, viewerNpub = ownerNpub,
+                onSearchChange = {}, onShowArchivedChange = {}, onSelectTopic = {}, onRefresh = onRefresh, onOpenDm = {}, onOpenEvidence = {}, onSubmitCorrection = {},
+                tablesUpdate = tablesUpdate,
+            )
+        }
+    }
+
+    @Test fun anUnreachableIndexShowsItsReasonAndRetryNeverATopicList() {
+        var retries = 0
+        showUnavailable(IndexUnavailableReason.UNAVAILABLE, onRefresh = { retries++ })
+        compose.onNodeWithTag("chiefOfStaff.indexUnavailable").assertIsDisplayed()
+        compose.onNodeWithText(indexUnavailableDetail(IndexUnavailableReason.UNAVAILABLE)).assertIsDisplayed()
+        compose.onNodeWithTag("chiefOfStaff.search").assertDoesNotExist()
+        compose.onNodeWithTag("chiefOfStaff.jobStatusSummary").assertDoesNotExist()
+        compose.onNodeWithTag("chiefOfStaff.retryIndex").performClick()
+        assertEquals(1, retries)
+    }
+
+    @Test fun anIndexThatNeedsApprovalPointsTheOwnerToNStackSchemaAndTellsOthersWhoMustApprove() {
+        var reviewed = 0
+        showUnavailable(IndexUnavailableReason.NEEDS_APPROVAL, tablesUpdate = ChiefOfStaffTablesUpdate(version = 4, canApprove = true, onReview = { reviewed++ }))
+        compose.onNodeWithTag("chiefOfStaff.tablesUpdate").assertIsDisplayed()
+        compose.onNodeWithTag("chiefOfStaff.search").assertDoesNotExist()
+        compose.onNodeWithTag("chiefOfStaff.reviewTablesUpdate").performClick()
+        assertEquals(1, reviewed)
+    }
+
+    @Test fun everyUnavailableReasonHasPlainWording() {
+        for (reason in IndexUnavailableReason.entries) {
+            assertTrue(indexUnavailableTitle(reason).isNotBlank())
+            assertTrue(indexUnavailableDetail(reason).isNotBlank())
+            assertTrue("no file is mentioned as a fallback", !indexUnavailableDetail(reason).contains("File", ignoreCase = false))
+        }
     }
 
     @Test fun anOutsiderIsNeverToldTheIndexIsPrivateToThem() {
@@ -281,7 +314,7 @@ class ChiefOfStaffUiTest {
         assertEquals(emptyList<WorkRoute>(), RouteState.decode(encoded, "22222222-2222-4222-8222-222222222222")!!.stacks["home"])
     }
 
-    private fun readyCohort(taskId: String, storage: CohortStorage = CohortStorage.FILES) = CohortLoadResult.Ready(
+    private fun readyCohort(taskId: String) = CohortLoadResult.Ready(
         channel = ChannelRecord(ws, "66666666-6666-4666-8666-666666666666", "33333333-3333-4333-8333-333333333333", "Index", "channel", updatedAt = ""),
         assignmentEpoch = 2,
         jobStatus = ChiefOfStaffJobStatus(
@@ -305,8 +338,7 @@ class ChiefOfStaffUiTest {
         ),
         ontologyVersionId = "v1",
         corrections = ChiefOfStaffCorrections(ws, ownerNpub, appNpub, ChiefOfStaffContract.cohortId(ownerNpub, agentNpub, 2), 2, emptyList(), "2026-11-28T01:00:00Z"),
-        correctionsFileId = "f1",
         correctionsVersionId = "v1",
-        storage = storage,
+        tableProfileVersion = 4,
     )
 }
