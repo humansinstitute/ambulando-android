@@ -1,3 +1,8 @@
+## 0.9.132 (160)
+
+- Opening a workspace no longer waits to "confirm your access" every time: an access check that succeeded within the last week lets a restarted app work at once, and the check is repeated in the background. If your access has been removed, the workspace closes again and the remembered check is discarded.
+- Chief of Staff and Topics open instantly from what you last saw, treat it as current, and refresh in the background by fetching only what changed. A failed or slow refresh no longer replaces the screen with an error or with "No Chief of Staff assigned"; an error appears inline, with Retry, only when nothing has been seen yet.
+
 ## 0.9.131 (159)
 
 - Home opens a previously verified Daily Briefing from this device, including after restart and while offline. Access and updates are checked in the background.
