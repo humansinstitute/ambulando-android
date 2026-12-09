@@ -53,9 +53,8 @@ async function createTowerClient(opts) {
   const sign=await createBrokerSigner();
   sign.sessionContext=brokerSessionContext();
   const client = towerClient({ baseUrl: towerUrl, workspaceId: opts.workspace, sign });
-  // App Data v5 transport for the topic-index tables (profile header per call). Armed by the engine only after the owner approved
-  // the manifest and the cohort was deliberately cut over; otherwise it is never used and the Files path runs unchanged.
-  client.appDataRequest = process.env.CHIEF_OF_STAFF_TABLES === 'off' ? undefined : Tables.createAppDataRequest({ baseUrl: towerUrl, sign });
+  // App Data v5 transport for the topic-index tables (profile header per call): the only storage the topic index has.
+  client.appDataRequest = Tables.createAppDataRequest({ baseUrl: towerUrl, sign });
   return client;
 }
 
@@ -74,7 +73,7 @@ async function main() {
   const { command, opts } = parseArgs(process.argv.slice(2));
   if (!command || command === '--help' || command === '-h') {
     console.log(
-      'Usage: bun cli.mjs <discover|setup-assignment|assign|remove|setup-cohort|prepare-batch|apply-extraction|lookup|fetch-source|correct|reconcile-schedule|status|storage-status|import-tables|cutover-tables|rollback-tables> --workspace UUID --owner NPUB --app NPUB --tower URL [...]',
+      'Usage: bun cli.mjs <discover|setup-assignment|assign|remove|setup-cohort|prepare-batch|apply-extraction|lookup|fetch-source|correct|reconcile-schedule|status|storage-status|import-tables|cutover-tables> --workspace UUID --owner NPUB --app NPUB --tower URL [...]',
     );
     return;
   }
@@ -229,11 +228,6 @@ async function main() {
           state: res.state,
           assignment_epoch: res.assignmentEpoch,
           channel_id: res.channel?.id,
-          files: {
-            job_status: res.files.jobStatus?.id,
-            ontology: res.files.ontology?.id,
-            corrections: res.files.corrections?.id,
-          },
         },
         null,
         2,
@@ -382,23 +376,20 @@ async function main() {
     return;
   }
 
-  if (['import-tables', 'cutover-tables', 'rollback-tables', 'storage-status'].includes(command)) {
+  if (['import-tables', 'cutover-tables', 'storage-status'].includes(command)) {
     need(opts, 'agent');
     const assignment = await Sync.readAssignment(client, { workspaceId: opts.workspace, ownerNpub: opts.owner, appNpub: opts.app });
     const epoch = opts.epoch ? Number(opts.epoch) : assignment.assignment?.assignment_revision || 1;
     const ctx = { workspaceId: opts.workspace, ownerNpub: opts.owner, appNpub: opts.app, agentNpub: opts.agent, assignmentEpoch: epoch };
     if (command === 'storage-status') {
-      const decision = await Sync.selectCohortStorage(client, ctx, { request: client.appDataRequest });
+      const decision = await Sync.requireCohortTables(client, ctx, { request: client.appDataRequest });
       console.log(JSON.stringify({ ok: true, assignment_epoch: epoch, mode: decision.mode, reason: decision.reason, storage_phase: decision.row?.storage_phase ?? null, capability: decision.capability ?? null }, null, 2));
       return;
     }
     const request = client.appDataRequest;
-    if (!request) throw new Tables.TableError('tables_disabled', 'CHIEF_OF_STAFF_TABLES=off disables the table transport.');
     const res = command === 'import-tables'
       ? await Importer.importTables(client, ctx, { request, refresh: opts.refresh === true })
-      : command === 'rollback-tables'
-        ? await Importer.rollbackTables(client, ctx, { request })
-        : await Importer.cutoverTables(client, ctx, { request, acceptFrozenFiles: opts['accept-frozen-files-snapshot'] === true });
+      : await Importer.cutoverTables(client, ctx, { request, acceptFrozenFiles: opts['accept-frozen-files-snapshot'] === true });
     console.log(JSON.stringify(res, null, 2));
     return;
   }

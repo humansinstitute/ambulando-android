@@ -106,32 +106,6 @@ export async function publishOrganisation(client,store,context,{reviewDigest,now
   return {ok:true,version_id:saved.versionId,review_digest:reviewDigest,corrections_count:live.corrections.document.corrections.length,...O.treatmentSummary(snapshot.topics),evidence_count:snapshot.evidence.length};
 }
 
-/** Explicit recovery into a staged candidate only; immutable historical Files remain untouched. */
-export async function recoverOrganisationHistory(client,store,context) {
-  const c=store.getMeta('organisation_candidate');if(!c) throw new Error('Prepare candidate before recovery');
-  const live=await Sync.readCohortState(client,{...context,assignmentEpoch:c.assignment_epoch});
-  if(live.ontology.versionId!==c.base_version_id)throw new Error('Concurrent ontology change');
-  const root=`/api/v4/flightdeck-pg/workspaces/${context.workspaceId}`;
-  const versions=await Sync.listAll(client,`${root}/files/${live.cohort.files.ontology.id}/versions`,'versions');
-  const byId=new Map(c.snapshot.topics.map(t=>[t.id,t])), byEv=new Map(c.snapshot.evidence.map(e=>[e.id,e]));
-  c.recovered_versions=[];
-  for(const v of versions.sort((a,b)=>b.version_number-a.version_number)) {
-    const bytes=await client.readVersionBytes(live.cohort.files.ontology.id,v.id,{maxBytes:M.MAX_BYTES});
-    if(M.sha256Hex(bytes)!==v.sha256_hex)throw new Error('Historical snapshot digest mismatch');
-    const old=M.validateOntology(M.decodeEnvelope(bytes),context);
-    if(old.assignment_revision_seen!==c.assignment_epoch)continue;
-    for(const t of old.topics)if(!byId.has(t.id))byId.set(t.id,O.organisationDefaults(t));
-    for(const e of old.evidence)if(!byEv.has(e.id))byEv.set(e.id,e);
-    c.recovered_versions.push({id:v.id,sha256_hex:v.sha256_hex});
-  }
-  const recovered=M.applyCorrections([...byId.values()],[...byEv.values()],live.corrections.document.corrections);
-  // Store only the private staging candidate; prepare exports no excerpts until current verification completes.
-  c.history_verification_pending=true;
-  c.snapshot.topics=recovered.topics;c.snapshot.evidence=recovered.evidence;
-  c.review_digest=null;store.setMeta('organisation_candidate',c);
-  return {ok:true,history_versions:c.recovered_versions.length,topics:c.snapshot.topics.length,evidence:c.snapshot.evidence.length};
-}
-
 /** Human-stated aim comes from a current dual-authorized owner message, never a fabricated Goal. */
 export async function preserveOwnerAim(client,store,context,{recordId,name}) {
   const c=store.getMeta('organisation_candidate');if(!c)throw new Error('Prepare candidate first');

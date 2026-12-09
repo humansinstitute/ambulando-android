@@ -3,8 +3,7 @@ import * as T from './tables.mjs';
 
 /**
  * Table-backed Chief of Staff state: reads a cohort's rows back into the same documents the File path uses, and writes only the
- * rows that changed. The cutover to this path is deliberate and gated (see resolveStorageMode); nothing here runs for a workspace
- * that has not approved the manifest, imported its Files and been switched explicitly.
+ * rows that changed. This is the only runtime storage for the topic index; it needs the owner-approved manifest (resolveStorageMode).
  */
 
 export function cohortOf({ ownerNpub, agentNpub, assignmentEpoch, channelId }) {
@@ -119,7 +118,7 @@ export async function publishOntologyRows(tables, state, snapshot) {
 export async function publishJobStatusRows(tables, state, document, { storagePhase, importSummary, snapshotRevision } = {}) {
   const { cohort } = tables;
   const current = state.jobStatus.row;
-  const data = T.jobStatusRow(cohort, { ...document, snapshot_revision: snapshotRevision ?? (current ? Number(current.snapshot_revision) : 0) }, { storagePhase: storagePhase ?? current?.storage_phase ?? 'files', importSummary, previous: current });
+  const data = T.jobStatusRow(cohort, { ...document, snapshot_revision: snapshotRevision ?? (current ? Number(current.snapshot_revision) : 0) }, { storagePhase: storagePhase ?? current?.storage_phase ?? 'active', importSummary, previous: current });
   const key = statusRowKey(cohort);
   const ops = [];
   if (!current) ops.push({ table: 'cos_job_status', key, kind: 'insert', expected_row_version: '0', data: { ...data }, container_id: cohort.channelId });
@@ -140,16 +139,22 @@ export async function appendCorrectionRow(tables, correction) {
 }
 
 /**
- * Which storage a cohort uses. Tables are used only when ALL of these hold; otherwise the File path runs unchanged:
- *   1. the owner approved the exact reviewed manifest and every table is active and verified (capability check);
- *   2. this cohort's cos_job_status row says storage_phase = active, which only the explicit `cutover-tables` command sets.
- * `files` is also the answer for any transient failure: a hiccup never switches storage.
+ * Whether the tables can serve this cohort. They can when the owner approved the exact reviewed manifest and every table is active
+ * and verified (capability check), and the cohort is either new (no status row yet) or its status row says `storage_phase = active`
+ * (the one-off migration finished: `import-tables`, then `cutover-tables`). A row still on `files`/`imported` means a legacy index
+ * was only partly migrated, so the run stops instead of rebuilding over it. There is no Files alternative in any answer.
  */
 export async function resolveStorageMode(tables) {
   const capability = await tables.capabilityStatus();
-  if (!capability.ready) return { mode: 'files', reason: capability.reason, capability };
+  if (!capability.ready) return { mode: 'unavailable', reason: capability.reason, capability };
   const row = await readJobStatusRow(tables);
-  if (!row) return { mode: 'files', reason: 'not_imported', capability };
+  if (!row) return { mode: 'tables', reason: 'new_cohort', capability, row: null };
   if (row.storage_phase === 'active') return { mode: 'tables', reason: 'active', capability, row };
-  return { mode: 'files', reason: row.storage_phase === 'imported' ? 'imported_not_cut_over' : 'files', capability, row };
+  return { mode: 'unavailable', reason: 'not_cut_over', capability, row };
+}
+
+/** A visible, actionable reason for an unavailable index (shown to operators; the app has its own wording). */
+export function describeUnavailable(decision) {
+  if (decision.reason === 'not_cut_over') return 'The topic index migration is not finished for this cohort (import-tables, then cutover-tables).';
+  return `The Chief of Staff tables are not ready (${decision.reason}); the owner must approve the reviewed manifest in NStack Schema.`;
 }

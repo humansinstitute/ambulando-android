@@ -4,9 +4,21 @@ import * as TS from './table-store.mjs';
 import * as Sync from './sync.mjs';
 
 /**
- * One-off, idempotent import of a cohort's Files into its tables, and the deliberate cutover that makes the tables authoritative.
- * The Files are only ever read here; they stay as the frozen backup. Nothing in this module runs from the scheduled pipeline.
+ * ONE-OFF MIGRATION TOOL, not a runtime path. Imports a cohort's legacy index Files into its tables (idempotent) and performs the
+ * deliberate cutover that marks the tables active. The Files are only ever read, except one marker written into the job-status File
+ * so installed clients that still read it learn the index moved. The scheduled pipeline and every app screen read tables only and
+ * never import this module. There is no rollback to Files: no runtime can read them any more.
  */
+
+/** The legacy Files for a cohort (migration only). */
+async function readFilesState(client, ctx, adapter) {
+  const cohort = await Sync.discoverCohort(client, { ...ctx, withFiles: true });
+  if (cohort.state !== 'ready') return { state: cohort.state, cohort };
+  const expected = { workspaceId: ctx.workspaceId, ownerNpub: ctx.ownerNpub, appNpub: ctx.appNpub };
+  const read = (file, validator) => Sync.readVerifiedFile(client, ctx.workspaceId, file.id, cohort.channel.id, validator, expected, adapter);
+  const [jobStatus, ontology, corrections] = await Promise.all([read(cohort.files.jobStatus, M.validateJobStatus), read(cohort.files.ontology, M.validateOntology), read(cohort.files.corrections, M.validateCorrections)]);
+  return { state: 'ready', cohort, jobStatus, ontology, corrections };
+}
 
 const canonicalBody = (doc) => M.sha256Hex(Buffer.from(M.canonicalJson({
   topics: doc.topics,
@@ -39,10 +51,10 @@ function missingOnly(table, cohort, current, next) {
  * Reads the cohort's Files (never the tables) and writes the rows that are missing. With `refresh` it also brings changed rows up to
  * the Files (allowed only until cutover, while the Files are authoritative). Re-running with no change writes nothing.
  */
-export const importTables = (client, ctx, options) => Sync.withFilesOnly(client, () => importTablesFromFiles(client, ctx, options));
+export const importTables = (client, ctx, options) => importTablesFromFiles(client, ctx, options);
 
 async function importTablesFromFiles(client, ctx, { request, profile = T.loadProfile(), refresh = false, adapter = M.PLAINTEXT_ADAPTER, now = new Date() }) {
-  const files = await Sync.readCohortState(client, { ...ctx, adapter });
+  const files = await readFilesState(client, ctx, adapter);
   if (files.state !== 'ready') throw new T.TableError('cohort_not_ready', `Chief of Staff cohort for epoch ${ctx.assignmentEpoch} has no Files to import.`);
   const cohort = TS.cohortOf({ ...ctx, channelId: files.cohort.channel.id });
   const tables = new T.CosTables({ request, workspaceId: ctx.workspaceId, appNpub: ctx.appNpub, profile, cohort });
@@ -100,12 +112,12 @@ export function verifyAgainstFiles(tableState, files) {
  * installed clients without table support keep showing the last Files snapshot. Refreshes and verifies first; refuses if the Files
  * moved since, or if the tables are not approved.
  */
-export const cutoverTables = (client, ctx, options) => Sync.withFilesOnly(client, () => cutoverTablesFromFiles(client, ctx, options));
+export const cutoverTables = (client, ctx, options) => cutoverTablesFromFiles(client, ctx, options);
 
 async function cutoverTablesFromFiles(client, ctx, { request, profile = T.loadProfile(), acceptFrozenFiles = false, adapter = M.PLAINTEXT_ADAPTER, now = new Date() }) {
   if (acceptFrozenFiles !== true) throw new T.TableError('acceptance_required', 'Cutover freezes the Files: installed clients without table support will show the last Files snapshot. Pass --accept-frozen-files-snapshot only after the owner accepted that.');
   const imported = await importTablesFromFiles(client, ctx, { request, profile, refresh: true, adapter, now });
-  const files = await Sync.readCohortState(client, { ...ctx, adapter });
+  const files = await readFilesState(client, ctx, adapter);
   if (files.ontology.versionId !== imported.summary.files.ontology_version_id || files.corrections.versionId !== imported.summary.files.corrections_version_id) {
     throw new T.TableError('files_changed_during_cutover', 'The Files changed while cutting over; run again while the scheduled job is idle.');
   }
@@ -115,43 +127,7 @@ async function cutoverTablesFromFiles(client, ctx, { request, profile = T.loadPr
   const storage = { mode: 'tables', cutover_at: now.toISOString(), profile_version: profile.version, profile_sha256: profile.sha256 };
   await TS.publishJobStatusRows(tables, state, { ...state.jobStatus.document, storage, updated_at: now.toISOString() }, { storagePhase: 'active', importSummary: imported.summary });
   // Durable marker for hosts and clients that only read the Files: the index moved, this version is the last one.
-  await Sync.publishJobStatus(client, { ...ctx, adapter, now, statusPatch: { storage } });
+  const marked = M.validateJobStatus({ ...files.jobStatus.document, storage, updated_at: now.toISOString() }, { workspaceId: ctx.workspaceId, ownerNpub: ctx.ownerNpub, appNpub: ctx.appNpub });
+  await Sync.writeVerifiedVersion(client, files.cohort.files.jobStatus.id, files.jobStatus.versionId, M.encodeEnvelope(marked, adapter), M.MIME_JOB_STATUS, M.FILE_NAME_JOB_STATUS);
   return { ok: true, cut_over: true, storage, summary: imported.summary };
-}
-
-/**
- * The way back: the Files become authoritative again with everything the tables hold (topics, evidence, corrections, status), then
- * the cohort's phase returns to `imported`. Fails, changing nothing, when the index no longer fits a File (4 MiB). The Files are
- * written first and the phase last, so there is never a moment where neither storage is current.
- */
-export const rollbackTables = (client, ctx, options) => Sync.withFilesOnly(client, () => rollbackTablesToFiles(client, ctx, options));
-
-async function rollbackTablesToFiles(client, ctx, { request, profile = T.loadProfile(), adapter = M.PLAINTEXT_ADAPTER, now = new Date() }) {
-  const files = await Sync.readCohortState(client, { ...ctx, adapter });
-  if (files.state !== 'ready') throw new T.TableError('cohort_not_ready', 'The Files for this cohort are missing; nothing to restore into.');
-  const cohort = TS.cohortOf({ ...ctx, channelId: files.cohort.channel.id });
-  const tables = new T.CosTables({ request, workspaceId: ctx.workspaceId, appNpub: ctx.appNpub, profile, cohort });
-  const capability = await tables.capabilityStatus();
-  if (!capability.ready) throw new T.TableError('manifest_not_approved', `The tables cannot be read (${capability.reason}); nothing was changed.`, { capability });
-  const state = await TS.readTableCohortState(tables, ctx);
-  if (state.jobStatus.row?.storage_phase !== 'active') throw new T.TableError('not_cut_over', 'This cohort is not on tables; nothing to roll back.');
-
-  const snapshot = M.validateOntology({ ...state.ontology.document, snapshot_revision: Math.max(state.ontology.document.snapshot_revision, files.ontology.document.snapshot_revision) }, { workspaceId: ctx.workspaceId, ownerNpub: ctx.ownerNpub, appNpub: ctx.appNpub });
-  const ontologyBytes = M.encodeEnvelope(snapshot, adapter);
-  const have = new Set(files.corrections.document.corrections.map((c) => c.id));
-  const added = state.corrections.document.corrections.filter((c) => !have.has(c.id));
-  const corrections = M.validateCorrections({ ...files.corrections.document, corrections: [...files.corrections.document.corrections, ...added], updated_at: now.toISOString() }, { workspaceId: ctx.workspaceId, ownerNpub: ctx.ownerNpub, appNpub: ctx.appNpub });
-  const correctionBytes = M.encodeEnvelope(corrections, adapter);
-  if (ontologyBytes.length > M.MAX_BYTES || correctionBytes.length > M.MAX_BYTES) {
-    throw new T.TableError('too_large_for_files', 'The index no longer fits a File (4 MiB); it stays on tables. Nothing was changed.');
-  }
-  await Sync.writeVerifiedVersion(client, files.cohort.files.ontology.id, files.ontology.versionId, ontologyBytes, M.MIME_ONTOLOGY, M.FILE_NAME_ONTOLOGY);
-  if (added.length) await Sync.writeVerifiedVersion(client, files.cohort.files.corrections.id, files.corrections.versionId, correctionBytes, M.MIME_CORRECTIONS, M.FILE_NAME_CORRECTIONS);
-  const status = state.jobStatus.document;
-  await Sync.publishJobStatus(client, {
-    ...ctx, adapter, now,
-    statusPatch: { ...Object.fromEntries(['schedule_state', 'autopilot_job_id', 'pipeline_definition_id', 'cron_expression', 'timezone', 'last_run_at', 'last_success_at', 'last_error', 'topic_count', 'evidence_count', 'cursor_summary', 'coverage'].map((k) => [k, status[k]])), assignment_revision_seen: status.assignment_revision_seen, storage: { mode: 'files', rolled_back_at: now.toISOString() } },
-  });
-  await TS.publishJobStatusRows(tables, state, { ...status, updated_at: now.toISOString(), storage: { mode: 'files', rolled_back_at: now.toISOString() } }, { storagePhase: 'imported' });
-  return { ok: true, rolled_back: true, restored: { topics: snapshot.topics.length, evidence: snapshot.evidence.length, corrections_added: added.length } };
 }

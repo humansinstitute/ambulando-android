@@ -310,7 +310,7 @@ function createMockTower({ workspaceId = WS_A, ownerNpub = OWNER_NPUB, appNpub =
     versionMeta: new Map([[binArtVer, { id: binArtVer, created_by_actor_id: OWNER_ID, created_by_actor_npub: OWNER_NPUB }]]),
   });
 
-  function clientAs(actorNpub) {
+  function filesClientAs(actorNpub) {
     const member = state.members.find((m) => m.npub === actorNpub);
     const inAdminsGroup = state.groups
       .find((g) => g.id === ADMINS_GROUP)
@@ -704,7 +704,20 @@ function createMockTower({ workspaceId = WS_A, ownerNpub = OWNER_NPUB, appNpub =
     };
   }
 
-  return { state, clientAs };
+  // The topic index is table-only: every client reaches a fake App Data whose container policy is the cohort channel's owner + agent.
+  const profile = T.loadProfile();
+  const cohortAccess = (npub, container) => {
+    const m = state.channels.find((c) => c.id === container)?.metadata?.chief_of_staff;
+    return Boolean(m) && [m.owner_npub, m.agent_npub].includes(npub);
+  };
+  const appData = createFakeAppData({ workspaceId, appNpub, profile, canRead: cohortAccess, canWrite: cohortAccess });
+  function clientAs(actorNpub) {
+    const client = filesClientAs(actorNpub);
+    client.appDataRequest = appData.requestAs(actorNpub);
+    return client;
+  }
+
+  return { state, clientAs, appData };
 }
 
 function makeStructuredExtractor() {
@@ -1122,7 +1135,10 @@ describe('Chief of Staff Engine — ACL, provenance, dual auth, bounded batch qu
       scopeId: SCOPE_HOME,
       assignmentEpoch: 2,
     });
-    await expect(agentAClient.getFile(epoch2Cohort.files.ontology.id)).rejects.toThrow(/Forbidden/);
+    // Epoch isolation holds for the rows too: the previous agent reads nothing from the next epoch's cohort container.
+    const denied = await tower.clientAs(AGENT_A_NPUB).appDataRequest('POST', `/api/v5/workspaces/${WS_A}/apps/${APP_NPUB}/tables/cos_topics/query`, { where: [{ column: 'container_id', op: 'eq', value: epoch2Cohort.channel.id }], order: [{ column: 'changed_at', direction: 'asc' }], limit: 200 }, { 'x-nstack-app-data-manifest-version': String(T.loadProfile().version) });
+    expect(denied.rows).toEqual([]);
+    expect(epoch2Cohort.files).toEqual({});
 
     const jobs = [];
     const schedulerClient = {
@@ -1356,11 +1372,11 @@ for (const failure of ['correction','assignment','source_acl','source_revision',
       const src={source_type:'message',record_id:source.id,channel_id:CH_PROJECT,text_body:source.body,title:source.body,revision:String(source.row_version),updated_at:source.updated_at,content_hash:M.sha256Hex(Buffer.from(source.body)),status:'active'};
       store.commitSyncPage({syncState:store.getSyncState(),items:[src]});
       const topic={id:'fixture-subject',name:'Workspace indexing',kind:'capability',aliases:[],description:'Find authorized work',updated_at:source.updated_at};
-      const ev={id:'fixture-evidence',topic_id:topic.id,source_type:'message',record_id:source.id,channel_id:CH_PROJECT,source_revision:src.revision,source_title:src.title,explanation:'The message specifies workspace indexing.',score:1,status:'active',updated_at:src.updated_at};
+      const ev={id:`ev_${M.sha256Hex(Buffer.from(`${topic.id}::message::${source.id}`)).slice(0,16)}`,topic_id:topic.id,source_type:'message',record_id:source.id,channel_id:CH_PROJECT,source_revision:src.revision,source_title:src.title,explanation:'The message specifies workspace indexing.',score:1,status:'active',updated_at:src.updated_at};
       store.replaceIndex([{...topic,name:'Previously published'}],[ev]);
       store.setMeta('organisation_candidate',{sources_verified_at:new Date().toISOString(),base_version_id:live.ontology.versionId,corrections_version_id:live.corrections.versionId,assignment_epoch:epoch,snapshot:{...live.ontology.document,topics:[topic],evidence:[ev]},classified_ids:[],source_hashes:{},created_at:source.updated_at});
       const stage=stageOrganisation(store,{classifications:[{id:topic.id,role:'capability',purpose:'Find authorized workspace sources',classification:{source_refs:[{source_type:'message',record_id:source.id}],rationale:'Actual specification'},facets:{platforms:[],lifecycle:'unknown',priority:'unknown'}}]});
-      let writes=0;const wrapped={...agent,async createVersion(...args){writes++;if(failure==='ontology_cas'){const e=Error('409 stale_base_version');e.status=409;throw e;}return agent.createVersion(...args);}};
+      let writes=0;const wrapped={...agent,cosStorage:undefined,cosStorageDecided:undefined,async appDataRequest(method,path,...rest){if(/(^|\/)batch$/.test(String(path))){writes++;if(failure==='ontology_cas')throw Object.assign(new Error('409 conflict'),{status:409,body:{code:'conflict',conflict:true}});}return agent.appDataRequest(method,path,...rest);}};
       if(failure==='correction')await Sync.appendCorrection(owner,{...context,assignmentEpoch:epoch,correction:{kind:'rename',topic_id:topic.id,name:'New human label',created_by_npub:OWNER_NPUB}});
       if(failure==='assignment')await Sync.setAssignment(owner,{...context,agentNpub:AGENT_B_NPUB});
       if(failure==='source_acl')tower.state.revokedChannels.add(CH_PROJECT);
@@ -1416,7 +1432,7 @@ test('staged publication replays actual evidence rejection, prunes inferred role
  const msg=tower.state.messages.get(CH_PROJECT)[0];const source={source_type:'message',record_id:msg.id,channel_id:CH_PROJECT,text_body:msg.body,title:msg.body,revision:String(msg.row_version),updated_at:msg.updated_at,content_hash:M.sha256Hex(Buffer.from(msg.body)),status:'active'};
  store.commitSyncPage({syncState:store.getSyncState(),items:[source]});
  const topic={id:tid,name:'Chief of Staff',kind:'capability',aliases:[],description:'Find authorized work',updated_at:msg.updated_at};
- const ev={id:'fixture-rejected',topic_id:tid,source_type:'message',record_id:msg.id,channel_id:CH_PROJECT,source_revision:source.revision,source_title:source.title,explanation:'The source describes indexing.',score:1,status:'active',updated_at:source.updated_at};
+ const ev={id:`ev_${M.sha256Hex(Buffer.from(`${tid}::message::${msg.id}`)).slice(0,16)}`,topic_id:tid,source_type:'message',record_id:msg.id,channel_id:CH_PROJECT,source_revision:source.revision,source_title:source.title,explanation:'The source describes indexing.',score:1,status:'active',updated_at:source.updated_at};
  store.setMeta('organisation_candidate',{sources_verified_at:new Date().toISOString(),base_version_id:live.ontology.versionId,corrections_version_id:live.corrections.versionId,assignment_epoch:epoch,snapshot:{...live.ontology.document,topics:[topic],evidence:[ev]},classified_ids:[],source_hashes:{},created_at:msg.updated_at});
  const stage=stageOrganisation(store,{classifications:[{id:tid,role:'capability',purpose:'Find authorized work',classification:{source_refs:[{source_type:'message',record_id:msg.id}],rationale:'Actual source specification'},facets:{platforms:[],lifecycle:'unknown',priority:'unknown'}}]});
  const published=await publishOrganisation(agent,store,context,{reviewDigest:stage.review_digest});expect(published.ok).toBe(true);
@@ -1459,7 +1475,7 @@ test('explicit migration proof age preserves current ACL checks and normal thirt
 });
 
 
-describe('Chief of Staff topic index tables — rows, import, gated cutover, table-mode runs', () => {
+describe('Chief of Staff topic index — tables only (rows, runs, failures) and the one-off Files migration', () => {
   const profile = T.loadProfile();
 
   async function world() {
@@ -1470,17 +1486,36 @@ describe('Chief of Staff topic index tables — rows, import, gated cutover, tab
     const epoch = assigned.assignment.assignment_revision;
     const cohort = await Sync.setupCohortChannel(ownerClient, { workspaceId: WS_A, ownerNpub: OWNER_NPUB, appNpub: APP_NPUB, agentNpub: AGENT_A_NPUB, scopeId: SCOPE_HOME, assignmentEpoch: epoch });
     const channelId = cohort.channel.id;
-    const both = (npub, container) => container === channelId && [OWNER_NPUB, AGENT_A_NPUB].includes(npub);
-    const fake = createFakeAppData({ workspaceId: WS_A, appNpub: APP_NPUB, profile, canRead: both, canWrite: both });
+    const fake = tower.appData; // the same App Data every tower client reaches; its policy is the cohort channel's owner + agent
     const ctx = { workspaceId: WS_A, ownerNpub: OWNER_NPUB, appNpub: APP_NPUB, agentNpub: AGENT_A_NPUB, assignmentEpoch: epoch };
     // A fresh client per run, as each pipeline step is a fresh process: the storage decision is made once per run.
-    const as = (npub) => { const c = tower.clientAs(npub); c.appDataRequest = fake.requestAs(npub); return c; };
+    const as = (npub) => tower.clientAs(npub);
     const run = (extra = {}) => Sync.runIncrementalSync(as(AGENT_A_NPUB), new LocalOntologyStore(':memory:'), { ...ctx, extractor: makeStructuredExtractor(), ...extra });
     return { tower, fake, ctx, as, run, channelId, epoch, cohort };
   }
-  const filesOf = async (w) => (await Sync.readCohortState(tower_clientNoTables(w), { ...w.ctx }));
-  const tower_clientNoTables = (w) => w.tower.clientAs(AGENT_A_NPUB);
-  const versions = async (w) => { const s = await filesOf(w); return { ontology: s.ontology.versionId, corrections: s.corrections.versionId, status: s.jobStatus.versionId }; };
+  // The legacy index Files of the cohort channel. Only the one-off migration reads them; nothing else may touch them.
+  const cohortFiles = (w) => [...w.tower.state.files.values()].filter((f) => f.channel_id === w.channelId);
+  const versions = (w) => Object.fromEntries(cohortFiles(w).map((f) => [f.display_name, f.current_version_id]));
+  async function seedLegacyFiles(w, ontologyDoc, corrections = []) {
+    const owner = w.tower.clientAs(OWNER_NPUB);
+    const base = { workspaceId: WS_A, ownerNpub: OWNER_NPUB, appNpub: APP_NPUB, agentNpub: AGENT_A_NPUB, assignmentEpoch: w.epoch, assignmentRevision: w.epoch, now: new Date('2026-12-06T00:00:00.000Z') };
+    const docs = [
+      ['job_status', M.MIME_JOB_STATUS, M.FILE_NAME_JOB_STATUS, M.emptyJobStatus(base)],
+      ['ontology', M.MIME_ONTOLOGY, M.FILE_NAME_ONTOLOGY, ontologyDoc],
+      ['corrections', M.MIME_CORRECTIONS, M.FILE_NAME_CORRECTIONS, M.emptyCorrections({ ...base, initialCorrections: corrections })],
+    ];
+    for (const [kind, mime, name, doc] of docs) {
+      const objectId = await owner.uploadObject({ bytes: M.encodeEnvelope(doc, M.PLAINTEXT_ADAPTER), contentType: mime, fileName: name });
+      await owner.createFile(w.channelId, { storage_object_id: objectId, display_name: name, metadata: M.cohortFileMetadata(kind, WS_A, APP_NPUB, OWNER_NPUB, AGENT_A_NPUB, w.epoch) });
+    }
+  }
+  // A populated legacy index: what the old Files pipeline would have left behind.
+  async function legacyIndexOf(extra = {}) {
+    const src = await world();
+    await (await runner(src)).run();
+    const snap = await Sync.readCohortState(src.tower.clientAs(AGENT_A_NPUB), src.ctx);
+    return { ontology: snap.ontology.document, corrections: snap.corrections.document.corrections, ...extra };
+  }
 
   // One store keeps the extraction queue across runs, as the real agent does.
   async function runner(w) {
@@ -1493,7 +1528,7 @@ describe('Chief of Staff topic index tables — rows, import, gated cutover, tab
     const { store, run } = await runner(w);
     expect((await run()).ok).toBe(true);
     const ownerClient = w.tower.clientAs(OWNER_NPUB);
-    const snap = await Sync.readCohortState(w.tower.clientAs(AGENT_A_NPUB), w.ctx);
+    const snap = await Sync.readCohortState(w.as(AGENT_A_NPUB), w.ctx);
     const cosId = M.stableTopicId('Chief of Staff');
     const canopy = M.stableTopicId('Canopy Relay Sync');
     const platform = M.stableTopicId('Platform Suite Architecture');
@@ -1504,7 +1539,7 @@ describe('Chief of Staff topic index tables — rows, import, gated cutover, tab
       { kind: 'set_description', topic_id: cosId, description: 'Owner wording', created_by_npub: OWNER_NPUB },
     ]) await Sync.appendCorrection(ownerClient, { ...w.ctx, correction });
     expect((await run()).ok).toBe(true);
-    const doc = (await Sync.readCohortState(w.tower.clientAs(AGENT_A_NPUB), w.ctx)).ontology.document;
+    const doc = (await Sync.readCohortState(w.as(AGENT_A_NPUB), w.ctx)).ontology.document;
     expect(Object.keys(doc.topic_redirects).length).toBeGreaterThan(0);
     expect(doc.correction_replay.evidence.length + doc.correction_replay.topics.length).toBeGreaterThan(0);
 
@@ -1525,29 +1560,162 @@ describe('Chief of Staff topic index tables — rows, import, gated cutover, tab
     expect(T.rowId(M.cohortId(OWNER_NPUB, AGENT_B_NPUB, 1), topic.id)).not.toBe(T.rowId(cohort.cohortId, topic.id));
   });
 
-  test('nothing changes before the owner approves, imports and switches: Files stay authoritative at every gate', async () => {
+  test('a run reads and writes only the tables: the cohort channel never gets index Files, and status lands in the job-status row', async () => {
+    const w = await world();
+    expect(w.cohort.files).toEqual({});
+    const { run } = await runner(w);
+    const first = await run();
+    expect(first.ok).toBe(true);
+    expect(cohortFiles(w)).toHaveLength(0);
+    expect(w.fake.rowsOf('cos_topics').length).toBeGreaterThan(0);
+    expect(w.fake.rowsOf('cos_evidence').length).toBeGreaterThan(0);
+    const status = w.fake.rowsOf('cos_job_status');
+    expect(status).toHaveLength(1);
+    expect(status[0]).toMatchObject({ storage_phase: 'active', schedule_state: expect.any(String) });
+    expect(Number(status[0].snapshot_revision)).toBe(first.snapshotRevision);
+    // Every request went to the App Data tables or to Tower workspace reads; nothing created or versioned a File.
+    expect([...w.tower.state.files.values()].filter((f) => f.channel_id !== w.assignmentChannelId && f.channel_id === w.channelId)).toHaveLength(0);
+  });
+
+  test('a second run is incremental: unchanged topic and evidence rows are not rewritten and the revision advances', async () => {
     const w = await world();
     const { run } = await runner(w);
-    w.fake.state.installed = false;
-    expect((await run()).ok).toBe(true);
-    expect(w.fake.rowsOf('cos_topics')).toHaveLength(0);
-    expect((await versions(w)).ontology).toBeDefined();
-    const before = await versions(w);
+    const first = await run();
+    await run(); // source verification details may settle on the second pass
+    const batches = () => w.fake.state.calls.filter((c) => c.path === 'batch');
+    const mark = batches().length;
+    const idle = await run();
+    expect(idle.ok).toBe(true);
+    expect(idle.snapshotRevision).toBeGreaterThan(first.snapshotRevision);
+    const ops = batches().slice(mark).flatMap((c) => c.body.ops);
+    expect(ops.filter((o) => o.table === 'cos_topics' || o.table === 'cos_evidence')).toHaveLength(0);
+    expect(ops.some((o) => o.table === 'cos_job_status' && o.kind === 'update')).toBe(true);
+    expect(cohortFiles(w)).toHaveLength(0);
+  });
 
-    w.fake.state.installed = true; // approved, nothing imported yet
-    const probe = await Sync.selectCohortStorage(w.as(AGENT_A_NPUB), w.ctx, { request: w.fake.requestAs(AGENT_A_NPUB) });
-    expect(probe).toMatchObject({ mode: 'files', reason: 'not_imported' });
-    expect((await run()).ok).toBe(true);
+  test('a run that cannot use the tables fails with a structured error and never reads or writes a File', async () => {
+    const w = await world();
+    const { run } = await runner(w);
+    const asAgent = () => w.as(AGENT_A_NPUB);
+    // Not installed / not approved: the owner must act; not retryable.
+    w.fake.state.installed = false;
+    await expect(run()).rejects.toMatchObject({ code: 'not_installed', retryable: false });
+    w.fake.state.installed = true;
+    w.fake.state.storage = { version: 3, sha256: 'a'.repeat(64) };
+    await expect(run()).rejects.toMatchObject({ code: 'manifest_not_approved' });
+    w.fake.state.storage = { version: profile.version, sha256: profile.sha256 };
+    // Installed but not yet verified.
+    w.fake.state.tableActive = false;
+    await expect(run()).rejects.toMatchObject({ code: 'tables_unverified' });
+    w.fake.state.tableActive = true;
+    // A transient backend failure is retryable.
+    w.fake.state.failWith = () => Object.assign(new Error('503'), { status: 503, code: 'app_data_unavailable' });
+    await expect(run()).rejects.toMatchObject({ code: 'storage_unavailable', retryable: true });
+    w.fake.state.failWith = null;
+    // No transport at all (the old CHIEF_OF_STAFF_TABLES=off): still no Files.
+    const bare = w.tower.clientAs(AGENT_A_NPUB);
+    bare.appDataRequest = undefined;
+    await expect(Sync.readCohortState(bare, w.ctx)).rejects.toMatchObject({ code: 'tables_unavailable' });
     expect(w.fake.rowsOf('cos_topics')).toHaveLength(0);
-    expect((await versions(w)).ontology).not.toBe(before.ontology); // the Files kept being written
+    expect(cohortFiles(w)).toHaveLength(0);
+    expect(asAgent().cosStorage).toBeUndefined();
+  });
+
+  test('a legacy index that was never migrated stops the run instead of being rebuilt over; a half-migrated cohort says so', async () => {
+    const w = await world();
+    const legacy = await legacyIndexOf();
+    await seedLegacyFiles(w, legacy.ontology, legacy.corrections);
+    const filesBefore = versions(w);
+    const { run } = await runner(w);
+    await expect(run()).rejects.toMatchObject({ code: 'legacy_index_not_imported', retryable: false });
+    expect(w.fake.rowsOf('cos_topics')).toHaveLength(0);
 
     const imported = await Importer.importTables(w.as(AGENT_A_NPUB), w.ctx, { request: w.fake.requestAs(AGENT_A_NPUB) });
     expect(imported).toMatchObject({ ok: true, tables_phase: 'imported' });
-    const probe2 = await Sync.selectCohortStorage(w.as(AGENT_A_NPUB), w.ctx, { request: w.fake.requestAs(AGENT_A_NPUB) });
-    expect(probe2).toMatchObject({ mode: 'files', reason: 'imported_not_cut_over' });
-    const filesBefore = await versions(w);
+    await expect(run()).rejects.toMatchObject({ code: 'not_cut_over', retryable: false });
+    expect(versions(w)).toEqual(filesBefore); // the migration only reads the Files
+  });
+
+  test('migration import is idempotent, writes only what is missing, verifies against the Files, and leaves the Files untouched', async () => {
+    const w = await world();
+    const legacy = await legacyIndexOf();
+    const cosId = M.stableTopicId('Chief of Staff');
+    const correction = { id: '10000000-0000-4000-8000-0000000000b1', kind: 'rename', topic_id: cosId, name: 'CoS Program', created_by_npub: OWNER_NPUB, created_at: '2026-12-05T00:00:00.000Z' };
+    await seedLegacyFiles(w, legacy.ontology, [correction]);
+    const filesBefore = versions(w);
+    const first = await Importer.importTables(w.as(AGENT_A_NPUB), w.ctx, { request: w.fake.requestAs(AGENT_A_NPUB) });
+    expect(first.written_rows).toBeGreaterThan(0);
+    expect(first.summary.counts.corrections).toBe(1);
+    expect(w.fake.rowsOf('cos_corrections')).toHaveLength(1);
+    const calls = w.fake.state.calls.length;
+    const second = await Importer.importTables(w.as(AGENT_A_NPUB), w.ctx, { request: w.fake.requestAs(AGENT_A_NPUB) });
+    expect(second.written_rows).toBe(0);
+    expect(second.already_current).toBe(true);
+    expect(w.fake.state.calls.slice(calls).filter((c) => c.path === 'batch').every((c) => c.body.ops.every((o) => o.table === 'cos_job_status'))).toBe(true);
+    expect(versions(w)).toEqual(filesBefore);
+    // Every row carries the cohort channel as its container: that is the whole access boundary.
+    for (const t of ['cos_topics', 'cos_evidence', 'cos_corrections', 'cos_job_status', 'cos_coverage']) for (const r of w.fake.rowsOf(t)) expect(r.container_id).toBe(w.channelId);
+  });
+
+  test('migration cutover is deliberate: acceptance required, refuses unapproved tables, then runs use the tables and the Files stay frozen', async () => {
+    const w = await world();
+    const legacy = await legacyIndexOf();
+    await seedLegacyFiles(w, legacy.ontology, legacy.corrections);
+    const request = w.fake.requestAs(AGENT_A_NPUB);
+    await expect(Importer.cutoverTables(w.as(AGENT_A_NPUB), w.ctx, { request })).rejects.toMatchObject({ code: 'acceptance_required' });
+    w.fake.state.installed = false;
+    await expect(Importer.cutoverTables(w.as(AGENT_A_NPUB), w.ctx, { request, acceptFrozenFiles: true })).rejects.toMatchObject({ code: 'manifest_not_approved' });
+    w.fake.state.installed = true;
+    const cut = await Importer.cutoverTables(w.as(AGENT_A_NPUB), w.ctx, { request, acceptFrozenFiles: true });
+    expect(cut).toMatchObject({ ok: true, cut_over: true });
+    const decision = await Sync.requireCohortTables(w.as(AGENT_A_NPUB), w.ctx, { request });
+    expect(decision).toMatchObject({ mode: 'tables', reason: 'active' });
+    const frozen = versions(w);
+    const { run } = await runner(w);
     expect((await run()).ok).toBe(true);
-    expect((await versions(w)).ontology).not.toBe(filesBefore.ontology);
+    expect(versions(w)).toEqual(frozen);
+    await expect(Importer.importTables(w.as(AGENT_A_NPUB), w.ctx, { request })).rejects.toMatchObject({ code: 'already_cut_over' });
+    // The durable marker in the last job-status File version tells Files-only clients the index moved.
+    const marker = [...w.tower.state.files.values()].find((f) => f.channel_id === w.channelId && f.display_name === M.FILE_NAME_JOB_STATUS);
+    const doc = M.decodeEnvelope(marker.versions.get(marker.current_version_id), M.PLAINTEXT_ADAPTER);
+    expect(doc.storage).toMatchObject({ mode: 'tables', profile_version: profile.version });
+  });
+
+  test('corrections append as rows and apply on the next run; outsiders read nothing', async () => {
+    const w = await world();
+    const { run } = await runner(w);
+    expect((await run()).ok).toBe(true);
+    const batches = () => w.fake.state.calls.filter((c) => c.path === 'batch');
+    const cosId = M.stableTopicId('Chief of Staff');
+    const appended = await Sync.appendCorrection(w.as(OWNER_NPUB), { ...w.ctx, correction: { kind: 'rename', topic_id: cosId, name: 'Table Renamed Program', created_by_npub: OWNER_NPUB } });
+    expect(appended.changed).toBe(true);
+    expect(w.fake.rowsOf('cos_corrections')).toHaveLength(1);
+    const again = await Sync.appendCorrection(w.as(OWNER_NPUB), { ...w.ctx, correction: { id: w.fake.rowsOf('cos_corrections')[0].correction_key, kind: 'rename', topic_id: cosId, name: 'Table Renamed Program', created_by_npub: OWNER_NPUB } });
+    expect(again.changed).toBe(false);
+    const mark = batches().length;
+    expect((await run()).ok).toBe(true);
+    const ops = batches().slice(mark).flatMap((c) => c.body.ops);
+    expect(ops.some((o) => o.table === 'cos_topics' && o.kind === 'update')).toBe(true);
+    // An update never carries the immutable identity columns.
+    expect(ops.filter((o) => o.kind === 'update').every((o) => !('cohort_id' in o.data) && !('epoch' in o.data) && !('evidence_key' in o.data) && (o.table !== 'cos_topics' || !('topic_key' in o.data)))).toBe(true);
+    expect(w.fake.rowsOf('cos_topics').find((r) => r.topic_key === cosId).name).toBe('Table Renamed Program');
+    expect(cohortFiles(w)).toHaveLength(0);
+
+    // Access: another member and another agent see nothing, whatever they ask.
+    for (const outsider of [MEMBER_NPUB, AGENT_B_NPUB]) {
+      const q = await w.fake.requestAs(outsider)('POST', `/api/v5/workspaces/${WS_A}/apps/${APP_NPUB}/tables/cos_topics/query`, { where: [{ column: 'container_id', op: 'eq', value: w.channelId }], order: [{ column: 'changed_at', direction: 'asc' }], limit: 200 }, { 'x-nstack-app-data-manifest-version': String(profile.version) });
+      expect(q.rows).toEqual([]);
+    }
+  });
+
+  test('a concurrent change aborts the batch as concurrent_change instead of overwriting', async () => {
+    const w = await world();
+    const { run } = await runner(w);
+    await run();
+    const tables = new T.CosTables({ request: w.fake.requestAs(AGENT_A_NPUB), workspaceId: WS_A, appNpub: APP_NPUB, profile, cohort: TS.cohortOf({ ...w.ctx, channelId: w.channelId }) });
+    const [row] = (await tables.queryAll('cos_topics')).filter((r) => r.visible);
+    await tables.applyOps([{ table: 'cos_topics', key: row.id, kind: 'update', expected_row_version: row.row_version, data: { archived: true } }], { purpose: 'test' });
+    await expect(tables.applyOps([{ table: 'cos_topics', key: row.id, kind: 'update', expected_row_version: row.row_version, data: { archived: false } }], { purpose: 'test2' })).rejects.toMatchObject({ code: 'concurrent_change' });
   });
 
   test('a manifest that is not exactly the reviewed one, or tables that are not verified, never read as ready', async () => {
@@ -1567,139 +1735,6 @@ describe('Chief of Staff topic index tables — rows, import, gated cutover, tab
     expect(await tables.capabilityStatus()).toMatchObject({ ready: false, transient: true });
     w.fake.state.failWith = () => Object.assign(new Error('503'), { status: 503, code: 'app_data_not_configured' });
     expect(await tables.capabilityStatus()).toMatchObject({ ready: false, transient: false });
-  });
-
-  test('import is idempotent, writes only what is missing, verifies against the Files, and leaves the Files untouched', async () => {
-    const w = await world();
-    const { run } = await runner(w);
-    await run();
-    await Sync.appendCorrection(w.tower.clientAs(OWNER_NPUB), { ...w.ctx, correction: { kind: 'rename', topic_id: M.stableTopicId('Chief of Staff'), name: 'CoS Program', created_by_npub: OWNER_NPUB } });
-    await run();
-    const filesBefore = await versions(w);
-    const first = await Importer.importTables(w.as(AGENT_A_NPUB), w.ctx, { request: w.fake.requestAs(AGENT_A_NPUB) });
-    expect(first.written_rows).toBeGreaterThan(0);
-    expect(first.summary.counts.corrections).toBe(1);
-    expect(w.fake.rowsOf('cos_corrections')).toHaveLength(1);
-    const calls = w.fake.state.calls.length;
-    const second = await Importer.importTables(w.as(AGENT_A_NPUB), w.ctx, { request: w.fake.requestAs(AGENT_A_NPUB) });
-    expect(second.written_rows).toBe(0);
-    expect(second.already_current).toBe(true);
-    expect(w.fake.state.calls.slice(calls).filter((c) => c.path === 'batch').every((c) => c.body.ops.every((o) => o.table === 'cos_job_status'))).toBe(true);
-    expect(await versions(w)).toEqual(filesBefore);
-    // Every row carries the cohort channel as its container: that is the whole access boundary.
-    for (const t of ['cos_topics', 'cos_evidence', 'cos_corrections', 'cos_job_status', 'cos_coverage']) for (const r of w.fake.rowsOf(t)) expect(r.container_id).toBe(w.channelId);
-  });
-
-  test('cutover is a deliberate switch: acceptance required, refuses unapproved tables, then tables are authoritative and the Files freeze', async () => {
-    const w = await world();
-    const { run } = await runner(w);
-    await run();
-    const request = w.fake.requestAs(AGENT_A_NPUB);
-    await expect(Importer.cutoverTables(w.as(AGENT_A_NPUB), w.ctx, { request })).rejects.toMatchObject({ code: 'acceptance_required' });
-    w.fake.state.installed = false;
-    await expect(Importer.cutoverTables(w.as(AGENT_A_NPUB), w.ctx, { request, acceptFrozenFiles: true })).rejects.toMatchObject({ code: 'manifest_not_approved' });
-    w.fake.state.installed = true;
-    const cut = await Importer.cutoverTables(w.as(AGENT_A_NPUB), w.ctx, { request, acceptFrozenFiles: true });
-    expect(cut).toMatchObject({ ok: true, cut_over: true });
-    const decision = await Sync.selectCohortStorage(w.as(AGENT_A_NPUB), w.ctx, { request });
-    expect(decision.mode).toBe('tables');
-    // The durable marker in the last job-status File version.
-    const status = (await Sync.readCohortState(w.tower.clientAs(AGENT_A_NPUB), w.ctx)).jobStatus.document;
-    expect(status.storage).toMatchObject({ mode: 'tables', profile_version: profile.version });
-    await expect(Importer.importTables(w.as(AGENT_A_NPUB), w.ctx, { request })).rejects.toMatchObject({ code: 'already_cut_over' });
-  });
-
-  test('after cutover a run writes only changed rows and never the Files; corrections append as rows; outsiders read nothing', async () => {
-    const w = await world();
-    const { run } = await runner(w);
-    await run();
-    const request = w.fake.requestAs(AGENT_A_NPUB);
-    await Importer.cutoverTables(w.as(AGENT_A_NPUB), w.ctx, { request, acceptFrozenFiles: true });
-    const frozen = await versions(w);
-
-    // A no-change run touches no topic or evidence row.
-    const batches = () => w.fake.state.calls.filter((c) => c.path === 'batch');
-    expect((await run()).ok).toBe(true); // the first run after cutover may add source verification details
-    const mark = batches().length;
-    const idle = await run();
-    expect(idle.ok).toBe(true);
-    const idleOps = batches().slice(mark).flatMap((c) => c.body.ops);
-    expect(idleOps.filter((o) => o.table === 'cos_topics' || o.table === 'cos_evidence')).toHaveLength(0);
-
-    // The owner appends a correction through the table; the next run applies it to the topic row.
-    const cosId = M.stableTopicId('Chief of Staff');
-    const appended = await Sync.appendCorrection(w.as(OWNER_NPUB), { ...w.ctx, correction: { kind: 'rename', topic_id: cosId, name: 'Table Renamed Program', created_by_npub: OWNER_NPUB } });
-    expect(appended.changed).toBe(true);
-    expect(w.fake.rowsOf('cos_corrections')).toHaveLength(1);
-    const again = await Sync.appendCorrection(w.as(OWNER_NPUB), { ...w.ctx, correction: { id: w.fake.rowsOf('cos_corrections')[0].correction_key, kind: 'rename', topic_id: cosId, name: 'Table Renamed Program', created_by_npub: OWNER_NPUB } });
-    expect(again.changed).toBe(false);
-    const mark2 = batches().length;
-    expect((await run()).ok).toBe(true);
-    const ops = batches().slice(mark2).flatMap((c) => c.body.ops);
-    expect(ops.some((o) => o.table === 'cos_topics' && o.kind === 'update')).toBe(true);
-    expect(ops.filter((o) => o.kind === 'update').every((o) => !('cohort_id' in o.data) && !('topic_key' in o.data) && !('evidence_key' in o.data))).toBe(true);
-    expect(w.fake.rowsOf('cos_topics').find((r) => r.topic_key === cosId).name).toBe('Table Renamed Program');
-    expect(await versions(w)).toEqual(frozen); // the Files never moved
-
-    // Access: another member and another agent see nothing, whatever they ask.
-    for (const outsider of [MEMBER_NPUB, AGENT_B_NPUB]) {
-      const q = await w.fake.requestAs(outsider)('POST', `/api/v5/workspaces/${WS_A}/apps/${APP_NPUB}/tables/cos_topics/query`, { where: [{ column: 'container_id', op: 'eq', value: w.channelId }], order: [{ column: 'changed_at', direction: 'asc' }], limit: 200 }, { 'x-nstack-app-data-manifest-version': String(profile.version) });
-      expect(q.rows).toEqual([]);
-    }
-  });
-
-  test('after cutover a run never falls back to the frozen Files: unconfirmable tables fail with a structured retryable error', async () => {
-    const w = await world();
-    const { run } = await runner(w);
-    await run();
-    await Importer.cutoverTables(w.as(AGENT_A_NPUB), w.ctx, { request: w.fake.requestAs(AGENT_A_NPUB), acceptFrozenFiles: true });
-    const frozen = await versions(w);
-    w.fake.state.failWith = () => Object.assign(new Error('503'), { status: 503, code: 'app_data_unavailable' });
-    await expect(run()).rejects.toMatchObject({ code: 'storage_unavailable', retryable: true });
-    w.fake.state.failWith = null;
-    w.fake.state.tableActive = false; // definitively not verified: still must not write Files
-    await expect(run()).rejects.toMatchObject({ code: 'storage_cut_over_tables_unavailable' });
-    expect(await versions(w)).toEqual(frozen);
-  });
-
-  test('rollback restores everything the tables hold into the Files, returns the phase to imported, and Files runs resume', async () => {
-    const w = await world();
-    const { run } = await runner(w);
-    await run();
-    const request = w.fake.requestAs(AGENT_A_NPUB);
-    await expect(Importer.rollbackTables(w.as(AGENT_A_NPUB), w.ctx, { request })).rejects.toMatchObject({ code: 'not_cut_over' });
-    await Importer.cutoverTables(w.as(AGENT_A_NPUB), w.ctx, { request, acceptFrozenFiles: true });
-    const cosId = M.stableTopicId('Chief of Staff');
-    await Sync.appendCorrection(w.as(OWNER_NPUB), { ...w.ctx, correction: { kind: 'rename', topic_id: cosId, name: 'Only In Tables', created_by_npub: OWNER_NPUB } });
-    expect((await run()).ok).toBe(true);
-    const filesDuring = await Sync.readCohortState(w.tower.clientAs(AGENT_A_NPUB), w.ctx);
-    expect(filesDuring.corrections.document.corrections).toHaveLength(0); // frozen: the correction lives only in the table
-
-    const back = await Importer.rollbackTables(w.as(AGENT_A_NPUB), w.ctx, { request });
-    expect(back).toMatchObject({ ok: true, rolled_back: true, restored: { corrections_added: 1 } });
-    const files = await Sync.readCohortState(w.tower.clientAs(AGENT_A_NPUB), w.ctx);
-    expect(files.corrections.document.corrections.map((c) => c.name)).toEqual(['Only In Tables']);
-    expect(files.ontology.document.topics.find((t) => t.id === cosId).name).toBe('Only In Tables');
-    expect(files.jobStatus.document.storage.mode).toBe('files');
-    const decision = await Sync.selectCohortStorage(w.as(AGENT_A_NPUB), w.ctx, { request });
-    expect(decision).toMatchObject({ mode: 'files', reason: 'imported_not_cut_over' });
-    const rowsBefore = w.fake.rowsOf('cos_topics').length;
-    expect((await run()).ok).toBe(true); // a Files run, not a table run
-    expect(w.fake.rowsOf('cos_topics')).toHaveLength(rowsBefore);
-    expect((await Sync.readCohortState(w.tower.clientAs(AGENT_A_NPUB), w.ctx)).ontology.versionId).not.toBe(files.ontology.versionId);
-    // It can be switched again deliberately.
-    expect(await Importer.cutoverTables(w.as(AGENT_A_NPUB), w.ctx, { request, acceptFrozenFiles: true })).toMatchObject({ cut_over: true });
-  });
-
-  test('a concurrent change aborts the batch as concurrent_change instead of overwriting', async () => {
-    const w = await world();
-    const { run } = await runner(w);
-    await run();
-    await Importer.cutoverTables(w.as(AGENT_A_NPUB), w.ctx, { request: w.fake.requestAs(AGENT_A_NPUB), acceptFrozenFiles: true });
-    const tables = new T.CosTables({ request: w.fake.requestAs(AGENT_A_NPUB), workspaceId: WS_A, appNpub: APP_NPUB, profile, cohort: TS.cohortOf({ ...w.ctx, channelId: w.channelId }) });
-    const [row] = (await tables.queryAll('cos_topics')).filter((r) => r.visible);
-    await tables.applyOps([{ table: 'cos_topics', key: row.id, kind: 'update', expected_row_version: row.row_version, data: { archived: true } }], { purpose: 'test' });
-    await expect(tables.applyOps([{ table: 'cos_topics', key: row.id, kind: 'update', expected_row_version: row.row_version, data: { archived: false } }], { purpose: 'test2' })).rejects.toMatchObject({ code: 'concurrent_change' });
   });
 
   test('a lost answer is replayed from the receipt: the same operations send the same mutation id', async () => {
