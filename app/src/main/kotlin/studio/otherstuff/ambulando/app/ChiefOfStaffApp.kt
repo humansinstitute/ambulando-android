@@ -6,6 +6,7 @@ import kotlinx.coroutines.withContext
 import studio.otherstuff.ambulando.core.chiefofstaff.AssignmentLoadResult
 import studio.otherstuff.ambulando.core.chiefofstaff.ChiefOfStaffAssignment
 import studio.otherstuff.ambulando.core.chiefofstaff.ChiefOfStaffOntologyLogic
+import studio.otherstuff.ambulando.core.chiefofstaff.ChiefOfStaffRowCache
 import studio.otherstuff.ambulando.core.chiefofstaff.ChiefOfStaffStore
 import studio.otherstuff.ambulando.core.chiefofstaff.CohortLoadResult
 import studio.otherstuff.ambulando.core.chiefofstaff.readChiefOfStaffAssignment
@@ -45,6 +46,7 @@ internal suspend fun AppModel.refreshChiefOfStaffAssignment(
     val boundaryId = runtime.boundary.id
     if (workspace.accessRemoved) {
         ChiefOfStaffStore.clearAssignment(runtime.store, c.id, workspace.id, workspace.appNpub)
+        ChiefOfStaffRowCache.clear(runtime.store, c.id, workspace.id, workspace.appNpub)
         if (activeBoundaryId == boundaryId) chiefOfStaffAssignment = null
         return null
     }
@@ -79,6 +81,7 @@ internal suspend fun AppModel.refreshChiefOfStaffAssignment(
             }
             AssignmentLoadResult.NeedsSetup, is AssignmentLoadResult.NeedsFile -> {
                 ChiefOfStaffStore.clearAssignment(runtime.store, c.id, workspace.id, workspace.appNpub)
+                ChiefOfStaffRowCache.clear(runtime.store, c.id, workspace.id, workspace.appNpub)
             }
         }
         val activeAssignment = (result as? AssignmentLoadResult.Ready)?.assignment
@@ -106,6 +109,7 @@ internal suspend fun AppModel.loadChiefOfStaffCohort(
     workspace: WorkspaceRecord,
     assignment: ChiefOfStaffAssignment,
     priority: SyncPriority = SyncPriority.VISIBLE,
+    forceFull: Boolean = false,
 ): CohortLoadResult {
     val ownerNpub = workspace.ownerNpub ?: return CohortLoadResult.Restricted
     val agentNpub = assignment.assignedNpub ?: return CohortLoadResult.PendingSetup(assignment.assignmentEpoch)
@@ -123,8 +127,30 @@ internal suspend fun AppModel.loadChiefOfStaffCohort(
                 agentNpub = agentNpub,
                 assignmentEpoch = assignment.assignmentEpoch,
                 tablesPackage = chiefOfStaffTablesPackage,
+                rowCache = ChiefOfStaffRowCache.store(runtime.store, c.id, workspace.id, workspace.appNpub),
+                forceFull = forceFull,
             )
         }
+    }
+}
+
+/**
+ * The index exactly as it was last seen, from the boundary's local copy of the `cos_*` rows only (no network and no scheduler), or
+ * null when nothing is cached for this cohort or the viewer is neither the owner nor the assigned agent.
+ */
+internal suspend fun AppModel.cachedChiefOfStaffCohort(
+    runtime: WorkspaceRuntime,
+    workspace: WorkspaceRecord,
+    assignment: ChiefOfStaffAssignment,
+): CohortLoadResult.Ready? {
+    val ownerNpub = workspace.ownerNpub ?: return null
+    val agentNpub = assignment.assignedNpub ?: return null
+    if (workspace.accessRemoved) return null
+    return withContext(Dispatchers.Default) {
+        ChiefOfStaffRowCache.cachedCohort(
+            runtime.store, runtime.connection.id, workspace.id, workspace.appNpub,
+            ownerNpub, runtime.connection.signerNpub, agentNpub, assignment.assignmentEpoch,
+        )
     }
 }
 

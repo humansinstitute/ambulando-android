@@ -114,6 +114,36 @@ class ChiefOfStaffUiTest {
         }
     }
 
+    private fun unknownAssignmentContent(assignmentKnown: Boolean, error: String?, onRefresh: () -> Unit = {}) = compose.setContent {
+        AmbulandoTheme {
+            ChiefOfStaffTopicsContent(
+                workspaceLabel = "Studio", unlocked = true, loading = false, assignment = null, cohort = null, error = error,
+                searchQuery = "", showArchived = false, selectedTopicId = null, savingCorrection = false, correctionNotice = null,
+                viewerNpub = ownerNpub, onSearchChange = {}, onShowArchivedChange = {}, onSelectTopic = {}, onRefresh = onRefresh, onOpenDm = {},
+                onOpenEvidence = {}, onSubmitCorrection = {}, assignmentKnown = assignmentKnown,
+            )
+        }
+    }
+
+    @Test fun anAssignmentThatCouldNotBeReadIsNeverShownAsNotAssignedAndOffersRetryInline() {
+        var retried = 0
+        unknownAssignmentContent(assignmentKnown = false, error = "Still connecting to this workspace.", onRefresh = { retried++ })
+        compose.onNodeWithTag("chiefOfStaff.unassigned").assertDoesNotExist()
+        compose.onNodeWithTag("chiefOfStaff.error").assertIsDisplayed()
+        compose.onNodeWithTag("chiefOfStaff.retry").performClick(); assertEquals(1, retried)
+    }
+
+    @Test fun anAssignmentThatIsPendingAnswerShowsNeitherAnErrorNorTheUnassignedCard() {
+        unknownAssignmentContent(assignmentKnown = false, error = null)
+        compose.onNodeWithTag("chiefOfStaff.unassigned").assertDoesNotExist()
+        compose.onNodeWithTag("chiefOfStaff.error").assertDoesNotExist()
+    }
+
+    @Test fun aKnownAbsentAssignmentStillShowsNoChiefOfStaffAssigned() {
+        unknownAssignmentContent(assignmentKnown = true, error = null)
+        compose.onNodeWithTag("chiefOfStaff.unassigned").assertIsDisplayed()
+    }
+
     @Test fun ownerIsSentToTheNStackSchemaScreenAndNothingIsApprovedHere() {
         val calls = mutableListOf<String>()
         tablesUpdateContent(ChiefOfStaffTablesUpdate(4, canApprove = true, onReview = { calls += "review" }))

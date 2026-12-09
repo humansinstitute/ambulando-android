@@ -63,6 +63,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -623,6 +626,8 @@ internal fun ConnectedChiefOfStaffScreen(model: AppModel) {
     var loading by remember(boundaryId, c.id, c.signerNpub, w.id, unlocked) { mutableStateOf(true) }
     var assignment by remember(boundaryId, c.id, c.signerNpub, w.id, unlocked) { mutableStateOf<ChiefOfStaffAssignment?>(null) }
     var cohort by remember(boundaryId, c.id, c.signerNpub, w.id, unlocked) { mutableStateOf<CohortLoadResult?>(null) }
+    // False until the assignment is cached or the server has answered: "No Chief of Staff assigned" needs it to be known absent.
+    var assignmentKnown by remember(boundaryId, c.id, c.signerNpub, w.id, unlocked) { mutableStateOf(false) }
     var error by remember(boundaryId, c.id, c.signerNpub, w.id, unlocked) { mutableStateOf<String?>(null) }
     var selectedTopicId by remember(boundaryId, c.id, c.signerNpub, w.id, unlocked) { mutableStateOf<String?>(null) }
     var searchQuery by remember(boundaryId, c.id, c.signerNpub, w.id, unlocked) { mutableStateOf("") }
@@ -640,6 +645,20 @@ internal fun ConnectedChiefOfStaffScreen(model: AppModel) {
             model.workspace?.accessRemoved == false &&
             (model.identityState as? IdentityState.Unlocked)?.npub == c.signerNpub
 
+    // Local-first: what was last seen renders at once as the latest state; the refresh below only ever improves it.
+    suspend fun showCached(runtime: studio.otherstuff.ambulando.core.workspaces.WorkspaceRuntime, ownerNpub: String) {
+        if (assignment != null || cohort != null) return
+        val cachedAssignment = ChiefOfStaffStore.loadAssignment(runtime.store, c.id, w.id, ownerNpub, w.appNpub) ?: return
+        if (!current() || assignment != null || cohort != null) return
+        assignment = cachedAssignment
+        assignmentKnown = true
+        if (cachedAssignment.isAssigned) {
+            val cachedCohort = model.cachedChiefOfStaffCohort(runtime, w, cachedAssignment)
+            if (current() && cohort == null) cohort = cachedCohort
+        }
+        loading = false
+    }
+
     suspend fun refresh() {
         val ownerNpub = w.ownerNpub
         val runtime = model.active
@@ -647,10 +666,12 @@ internal fun ConnectedChiefOfStaffScreen(model: AppModel) {
             assignment = null
             cohort = null
             selectedTopicId = null
+            assignmentKnown = false
             loading = false
             return
         }
-        loading = true
+        showCached(runtime, ownerNpub)
+        loading = assignment == null && cohort == null && !assignmentKnown
         error = null
         try {
             // Cheap read-only check; a failure never blocks the index the person already has.
@@ -663,6 +684,8 @@ internal fun ConnectedChiefOfStaffScreen(model: AppModel) {
                 verifyAcl = false,
             )
             if (!current()) return
+            // No answer (not unlocked yet, gate closed) says nothing about the assignment: keep what is shown.
+            if (loadedAssignment == null) return
             val activeAssignment = (loadedAssignment as? AssignmentLoadResult.Ready)?.assignment
             // If the assigned agent or epoch changed, clear prior selected topic immediately.
             if (activeAssignment?.assignedNpub != assignment?.assignedNpub ||
@@ -671,22 +694,30 @@ internal fun ConnectedChiefOfStaffScreen(model: AppModel) {
                 selectedTopicId = null
             }
             assignment = activeAssignment
+            assignmentKnown = true
 
-            cohort = if (activeAssignment != null && activeAssignment.isAssigned) {
-                model.loadChiefOfStaffCohort(
+            if (activeAssignment != null && activeAssignment.isAssigned) {
+                val fresh = model.loadChiefOfStaffCohort(
                     runtime = runtime,
                     workspace = w,
                     assignment = activeAssignment,
                     priority = studio.otherstuff.ambulando.core.sync.SyncPriority.VISIBLE,
                 )
+                if (!current()) return
+                // An unreachable server concludes nothing: the cached index stays (any other answer is a real change of state).
+                val unreachable = fresh is CohortLoadResult.IndexUnavailable && fresh.reason == IndexUnavailableReason.UNAVAILABLE
+                if (!(unreachable && cohort is CohortLoadResult.Ready)) cohort = fresh
             } else {
-                null
+                cohort = null
             }
+        } catch (e: studio.otherstuff.ambulando.core.sync.WorkspacePaused) {
+            // The workspace gate is closed right now; the readiness collector below refreshes once it opens.
+            if (current() && assignment == null && cohort == null) error = "Still connecting to this workspace. It will load as soon as it is ready."
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (current()) {
-                cohort = null
+            // A failed refresh never replaces content already shown; with nothing cached the error is inline with Retry.
+            if (current() && assignment == null && cohort == null) {
                 error = (e as? ChiefOfStaffError)?.message ?: ConnectionFailure.userMessage(e) ?: "Could not load Chief of Staff topics."
             }
         } finally {
@@ -695,6 +726,12 @@ internal fun ConnectedChiefOfStaffScreen(model: AppModel) {
     }
 
     LaunchedEffect(boundaryId, c.id, c.signerNpub, w.id, unlocked, model.chiefOfStaffAssignment?.assignmentRevision) { refresh() }
+    // A workspace that was still connecting when this opened refreshes by itself once its read gate is open.
+    LaunchedEffect(boundaryId, c.id, c.signerNpub, w.id, unlocked) {
+        val runtime = model.active ?: return@LaunchedEffect
+        if (!unlocked) return@LaunchedEffect
+        runtime.activity.state.map { it.open }.distinctUntilChanged().drop(1).collect { open -> if (open && current()) refresh() }
+    }
     LaunchedEffect(boundaryId, c.id, c.signerNpub, w.id, unlocked) {
         if (!unlocked) return@LaunchedEffect
         model.store.changes.stream().collect { changes ->
@@ -783,6 +820,7 @@ internal fun ConnectedChiefOfStaffScreen(model: AppModel) {
         onShowArchivedChange = { showArchived = it },
         onSelectTopic = { selectedTopicId = it },
         onRefresh = { scope.launch { refresh() } },
+        assignmentKnown = assignmentKnown,
         onOpenDm = {
             model.activeEntry?.let { entry ->
                 model.act {
@@ -822,6 +860,8 @@ internal fun ChiefOfStaffTopicsContent(
     onOpenEvidence: (ChiefOfStaffEvidence) -> Unit,
     onSubmitCorrection: (ChiefOfStaffCorrection) -> Unit,
     tablesUpdate: ChiefOfStaffTablesUpdate? = null,
+    /** False while the assignment is neither cached nor answered: "No Chief of Staff assigned" is only for a known absence. */
+    assignmentKnown: Boolean = true,
 ) {
     val amb = Amb.colors
     val browsingKey = (cohort as? CohortLoadResult.Ready)?.ontology?.let { "${it.workspaceId}:${it.cohortId}" }
@@ -895,7 +935,10 @@ internal fun ChiefOfStaffTopicsContent(
 
         error?.let { err ->
             item("error") {
-                Text(err, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("chiefOfStaff.error"))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(err, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f).testTag("chiefOfStaff.error"))
+                    TextButton(onClick = onRefresh, modifier = Modifier.testTag("chiefOfStaff.retry")) { Text("Retry") }
+                }
             }
         }
 
@@ -904,6 +947,9 @@ internal fun ChiefOfStaffTopicsContent(
                 Text(msg, color = amb.primaryText, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("chiefOfStaff.notice"))
             }
         }
+
+        // Not yet known (nothing cached, the server has not answered): say nothing rather than "No Chief of Staff assigned".
+        if (!loading && !assignmentKnown && assignment == null) return@LazyColumn
 
         if (!loading && (assignment == null || !assignment.isAssigned)) {
             item("unassigned") {
