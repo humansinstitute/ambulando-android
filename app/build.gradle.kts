@@ -27,6 +27,8 @@ android {
         buildConfigField("boolean", "GRANDPARENT_CHAT", "false")
         // Exact HOSTING_STRIPE_RETURN_URLS member for invited-onboarding card checkout. Empty keeps card checkout visibly switched off.
         buildConfigField("String", "ONBOARDING_RETURN_URL", "\"${(project.findProperty("ambulandoOnboardingReturnUrl") as String?).orEmpty()}\"")
+        // Ambulando account website origin for managed AI credit (ambulando-web account-v1). Empty hides managed credit; no default.
+        buildConfigField("String", "ACCOUNT_WEBSITE_ORIGIN", "\"${(project.findProperty("ambulandoAccountWebsiteOrigin") as String?).orEmpty()}\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Zapstore distributes arm64-v8a only; the test emulator is arm64 as well.
         ndk { abiFilters += "arm64-v8a" }

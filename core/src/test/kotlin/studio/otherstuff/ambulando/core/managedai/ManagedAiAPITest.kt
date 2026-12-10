@@ -117,3 +117,33 @@ class ManagedAiAPITest {
         assertEquals(ManagedAiFailure.Kind.MALFORMED, runCatching { bad.account() }.exceptionOrNull().let { (it as ManagedAiFailure).kind })
     }
 }
+
+class ManagedAiControllerTest {
+    private val secret = ByteArray(32) { 0x32 }
+    private val topupId = "2d8a0b21-0c6d-4f5e-9b3a-4c5d6e7f8091"
+
+    @Test fun aReturnFromThePaymentPageOnlyCountsAfterServerVerification() = runBlocking<Unit> {
+        val low = ACCOUNT.replace("\"state\":\"ok\"", "\"state\":\"insufficient_credit\"")
+        val site = Website(mutableMapOf(
+            "GET /api/ai/account" to (200 to low),
+            "POST /api/ai/topups" to (200 to """{"topupId":"$topupId","checkoutUrl":"https://checkout.stripe.com/c/pay/cs_test_3"}"""),
+            "GET /api/ai/topups/$topupId" to (200 to """{"topupId":"$topupId","amountCents":5000,"state":"checkout_open"}"""),
+        ))
+        val c = ManagedAiController(ManagedAiAPI(TowerClient(TowerOrigin(SITE), site, { NostrKeys.sign(it, secret) })))
+        c.load()
+        assertTrue(c.snapshot().paused)
+        c.startTopup(5000)
+        assertEquals("https://checkout.stripe.com/c/pay/cs_test_3", c.snapshot().checkoutUrl)
+        c.refresh()                                       // came back, provider not yet verified
+        assertEquals(TopupState.CHECKOUT_OPEN, c.snapshot().pendingTopup!!.state)
+        assertTrue(c.snapshot().paused)
+        site.responses["GET /api/ai/topups/$topupId"] = 200 to """{"topupId":"$topupId","amountCents":5000,"state":"credited"}"""
+        site.responses["GET /api/ai/account"] = 200 to ACCOUNT
+        c.refresh()
+        assertEquals(TopupState.CREDITED, c.snapshot().pendingTopup!!.state)
+        assertNull(c.snapshot().checkoutUrl)
+        assertFalse(c.snapshot().paused)
+        c.startTopup(1000)
+        assertEquals(ManagedAiFailure.Kind.INVALID_AMOUNT, c.snapshot().failure!!.kind)
+    }
+}

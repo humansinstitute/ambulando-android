@@ -11,6 +11,7 @@ import studio.otherstuff.ambulando.core.onboarding.FileOnboardingDraftStore
 import studio.otherstuff.ambulando.core.onboarding.FileTopupDraftStore
 import studio.otherstuff.ambulando.core.onboarding.OnboardingController
 import studio.otherstuff.ambulando.core.onboarding.TopupController
+import studio.otherstuff.ambulando.core.managedai.ManagedAiController
 import studio.otherstuff.ambulando.core.transport.HttpTransport
 import studio.otherstuff.ambulando.core.transport.TowerOrigin
 import java.io.File
@@ -31,6 +32,7 @@ class OnboardingHost(
     private val controllers = HashMap<String, OnboardingController>()
     private val backups = HashMap<String, HostedBackupController>()
     private val topups = HashMap<String, TopupController>()
+    private val managed = HashMap<String, ManagedAiController>()
     private val topupStore by lazy { FileTopupDraftStore(File(directory, "topups")) }
     private val store by lazy { FileOnboardingDraftStore(directory) }
     private val backupStore by lazy { FileHostedBackupStore(File(directory, "backups")) }
@@ -52,6 +54,10 @@ class OnboardingHost(
     @Synchronized fun topup(origin: TowerOrigin, npub: String): TopupController =
         topups.getOrPut(origin.url + "\n" + npub) { TopupController(origin, npub, identity, identity::requireSigner, transport, topupStore) }
 
+    /** Managed AI credit on the account website; signed by this identity with exact-request NIP-98, no stored payment drafts. */
+    @Synchronized fun managedAi(website: TowerOrigin, npub: String): ManagedAiController =
+        managed.getOrPut(website.url + "\n" + npub) { ManagedAiController.create(website, npub, identity, identity::requireSigner, transport) }
+
     fun recovery() = HostedBackupRecovery(identity, transport, backupStore)
 
     @Synchronized fun controller(origin: TowerOrigin, npub: String): OnboardingController =
@@ -63,5 +69,5 @@ class OnboardingHost(
         }
 
     /** Removing the identity removes pending setups, backup records and the origin mark too (a pending invitation code is a bearer secret). */
-    @Synchronized fun wipe() { controllers.clear(); backups.clear(); topups.clear(); directory.deleteRecursively() }
+    @Synchronized fun wipe() { controllers.clear(); backups.clear(); topups.clear(); managed.clear(); directory.deleteRecursively() }
 }

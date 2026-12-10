@@ -38,6 +38,8 @@ import studio.otherstuff.ambulando.core.sync.setNotificationInbox
     var profiles by remember { mutableStateOf(true) }
     var hosted by remember { mutableStateOf(false) }
     var topup by remember { mutableStateOf(false) }
+    var managedAi by remember { mutableStateOf(false) }
+    if (managedAi) { studio.otherstuff.ambulando.app.ui.onboarding.ManagedAiFlow(model, onClose = { managedAi = false }); return }
     if (topup) { studio.otherstuff.ambulando.app.ui.onboarding.TopupFlow(model, onClose = { topup = false }); return }
     if (hosted) { studio.otherstuff.ambulando.app.ui.onboarding.InvitedOnboardingFlow(model, model.connection?.origin, onConnected = { hosted = false }, onClose = { hosted = false }); return }
     LaunchedEffect(model) { background = model.identity.backgroundReadEnabled(); profiles = studio.otherstuff.ambulando.core.profiles.ProfileSync.isEnabled(model.catalog) }
@@ -85,6 +87,9 @@ import studio.otherstuff.ambulando.core.sync.setNotificationInbox
             if (!BuildConfig.GRANDPARENT_CHAT) FormGroup("Hosted workspace", "Set up a workspace on an NStack with an invitation, using the identity on this device. Payment is confirmed by the NStack itself, never by returning to the app.") {
                 SettingsAction("Set up with an invitation", tag = "settings.hosted") { hosted = true }
                 FormDivider(); SettingsAction("Add credit to your hosted account", tag = "settings.topup") { topup = true }
+            }
+            if (!BuildConfig.GRANDPARENT_CHAT && studio.otherstuff.ambulando.app.ui.onboarding.managedAiConfigured) FormGroup("Managed AI credit", "Credit for private managed AI (Tinfoil) used by your agents. Separate from your NStack hosting account; your own OpenRouter key or an installed agent CLI needs none.") {
+                SettingsAction("Managed AI credit and Cloud plan", tag = "settings.managedai") { managedAi = true }
             }
             FormGroup("Ambulando Voice") { Column(Modifier.padding(16.dp)) { studio.otherstuff.ambulando.app.garmin.GarminSetup(model) } }
             FormGroup("Diagnostics", "Diagnostics stay on this device until you choose to share. The newest 300 entries are kept in private app storage until replaced or cleared. No keys, tokens, message text or user identifiers are included.") {
