@@ -84,6 +84,11 @@ class TowerOrigin(value: String) {
          * The only NStack App Data v5 routes a client may sign: row read/write, table query, sync, atomic batch and bounded source snapshots for one
          * workspace and application. Installation preview/approval is a separate exact-boundary owner flow. Raw registration and manifest management stay refused.
          */
+        /**
+         * Managed AI credit routes of the Ambulando account website (ambulando-web account-v1): balance projection, hosted top-up and
+         * Cloud setup start/poll. Exact shapes only; ids are lower-case UUIDs. Used by a client bound to the website origin.
+         */
+        val ACCOUNT_WEBSITE_PATH = Regex("^/api/(?:ai/account|ai/topups(?:/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})?|cloud/setup(?:/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})?)$")
         val CORE_WORKSPACE_PATH = Regex("^/api/v5/workspaces(?:/[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}(?:/(?:capabilities|installations|authority|authority-change))?)?$")
         val TYPED_MANIFEST_APPROVAL_PATH = Regex(
             "^/api/v5/workspaces/[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}/apps/npub1[023456789acdefghjklmnpqrstuvwxyz]+/manifest(?:/approve)?$",
@@ -106,6 +111,7 @@ class TowerOrigin(value: String) {
             APP_DATA_PATH.matches(path) || CORE_WORKSPACE_PATH.matches(path) || (typedManifestBase != null && (path == "$typedManifestBase/manifest" || path == "$typedManifestBase/manifest/approve") && TYPED_MANIFEST_APPROVAL_PATH.matches(path)) ||
             path == "/.well-known/nstack.json" ||
             path in AUTOPILOT_ACTIVATION_PATHS ||
+            ACCOUNT_WEBSITE_PATH.matches(path) ||
             AUTOPILOT_PIPELINE_RUN_PATH.matches(path) ||
             AUTOPILOT_OWNER_PIPELINE_RUN_PATH.matches(path)
         if (!allowed || path.contains("..") || path.contains("?") ||
