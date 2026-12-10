@@ -426,23 +426,27 @@ export class CosTables {
 
   /** The installation must be exactly the reviewed profile and every table active and verified; anything else is not ready. */
   async capabilityStatus() {
-    let body;
-    try {
-      body = await this.request('GET', `${this.base}/capabilities`, undefined, this.headers);
-    } catch (e) {
+    const failure = (e) => {
       if (e.status === 404 && (e.code === 'not_installed' || e.body?.code === 'not_installed')) return { ready: false, reason: 'not_installed' };
       const code = e.code || e.body?.code;
       // Unreachable, rate limited or a 5xx is transient: the answer is unknown. `app_data_not_configured` is the instance saying it has no App Data at all.
       return { ready: false, reason: code || `http_${e.status ?? 'error'}`, transient: !e.status || e.status === 429 || (e.status >= 500 && code !== 'app_data_not_configured') };
+    };
+    let body;
+    try {
+      // The installed manifest is read without a read profile (a version the workspace has not installed would be refused outright);
+      // the matching bundled profile is then adopted and the tables are checked through its own read profile.
+      const installation = await this.request('GET', `${this.base}/capabilities`, undefined, {});
+      if (installation?.contract !== 'app-data-v5') return { ready: false, reason: 'unsupported_contract' };
+      const installed = this.profiles.find((p) => String(installation.storage_manifest_version) === String(p.version) && installation.storage_manifest_sha256 === p.sha256);
+      if (!installed) return { ready: false, reason: 'manifest_not_approved', installed: { version: installation.storage_manifest_version ?? null, sha256: installation.storage_manifest_sha256 ?? null } };
+      this.adopt(installed);
+      body = await this.request('GET', `${this.base}/capabilities`, undefined, this.headers);
+    } catch (e) {
+      return failure(e);
     }
     if (body?.contract !== 'app-data-v5') return { ready: false, reason: 'unsupported_contract' };
-    const installed = this.profiles.find((p) => String(body.storage_manifest_version) === String(p.version) && body.storage_manifest_sha256 === p.sha256);
-    if (installed && installed !== this.profile) {
-      this.adopt(installed);
-      // The read profile header changed with the adopted version, so the tables must be read back with it.
-      return this.capabilityStatus();
-    }
-    if (!installed) {
+    if (String(body.storage_manifest_version) !== String(this.profile.version) || body.storage_manifest_sha256 !== this.profile.sha256) {
       return { ready: false, reason: 'manifest_not_approved', installed: { version: body.storage_manifest_version ?? null, sha256: body.storage_manifest_sha256 ?? null } };
     }
     const byName = new Map((body.tables ?? []).map((t) => [t.name, t]));

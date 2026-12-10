@@ -1,3 +1,9 @@
+## 0.9.133 (161)
+
+- Topic keywords: the Chief of Staff can tag each topic with the words someone would use to ask about it (for example running, exercise and race for the Gold Coast Marathon) and the likely misspellings of its name. A topic's detail shows its keywords, with your own marked "(yours)". Words you add or remove are final: a regeneration or the weekly review never overwrites them.
+- NStack Schema shows a new update waiting for approval (version 5). It adds fields to the existing topic index only, no new tables. Until the workspace owner approves it, everything keeps working as before.
+- The Chief of Staff job also records who wrote each source and the last time you wrote under each topic (once the update is approved).
+
 ## 0.9.132 (160)
 
 - Opening a workspace no longer waits to "confirm your access" every time: an access check that succeeded within the last week lets a restarted app work at once, and the check is repeated in the background. If your access has been removed, the workspace closes again and the remembered check is discarded.
