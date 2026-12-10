@@ -22,7 +22,7 @@ import java.net.URI
 /** The Chief of Staff table profile (version 4 over Inbox version 3): exact digests, access shape, and approval-gated state. */
 class TypedChiefOfStaffInstallerTest {
     private val pkg = TypedChiefOfStaffPackage.bundled()
-    private val profile = pkg.profiles.single()
+    private val profile = pkg.profiles.first { it.version == 4L }
     private val inbox = TypedInboxPackage.bundled().profiles.single()
     private val workspace = "00000000-0000-4000-8000-000000000001"
     private val app = TestKeys.syntheticNpub(0x33)
@@ -49,6 +49,42 @@ class TypedChiefOfStaffInstallerTest {
         assertEquals("68a182d539eebf124b346edcf2c269afe5c083d63c6e982bd5ed6177f9809ea5", profile.sha256)
         assertEquals(inbox.version, profile.base.version); assertEquals(inbox.sha256, profile.base.sha256)
         assertTrue(inbox.sha256.startsWith("45e24eef"))
+    }
+
+    @Test fun versionFiveIsColumnOnlyOverTheInstalledVersionFourAndKeepsEveryOlderColumnByteForByte() {
+        val v5 = pkg.profiles.first { it.version == 5L }
+        assertEquals("088ba18c34087c594741212f2fc410a7da47decceb75d54f10b76b9ed7837abd", v5.sha256)
+        assertEquals(profile.version, v5.base.version); assertEquals(profile.sha256, v5.base.sha256)
+        val before = manifest.getValue("tables").jsonObject
+        val after = TowerJson.parseToJsonElement(v5.manifestJson).jsonObject.getValue("tables").jsonObject
+        assertEquals(before.keys, after.keys)
+        val added = mutableListOf<String>()
+        for ((name, t) in before) {
+            val old = t.jsonObject.getValue("columns").jsonObject; val next = after.getValue(name).jsonObject.getValue("columns").jsonObject
+            for ((c, d) in old) if (name != "cos_corrections" || c != "kind") assertEquals("$name.$c", d, next.getValue(c))
+            next.keys.filter { it !in old }.forEach { added += "$name.$it" }
+            assertEquals(name, t.jsonObject.getValue("policy"), after.getValue(name).jsonObject.getValue("policy"))
+        }
+        assertEquals(listOf("cos_evidence.source_author_kind", "cos_topics.broader_topic_key", "cos_topics.keywords_json", "cos_topics.last_human_activity_at"), added.sorted())
+        // Every added column is nullable or has a default, so existing rows stay valid.
+        for (c in added) { val (t, n) = c.split('.'); val d = after.getValue(t).jsonObject.getValue("columns").jsonObject.getValue(n).jsonObject; assertTrue(c, d.containsKey("default") || d["nullable"]?.jsonPrimitive?.content == "true") }
+    }
+
+    @Test fun versionFiveWidensTheCorrectionKindsAndKeepsEveryVersionFourKind() {
+        val old = table("cos_corrections").getValue("columns").jsonObject.getValue("kind").jsonObject.getValue("enum").jsonArray.map { it.jsonPrimitive.content }
+        val next = TowerJson.parseToJsonElement(pkg.profiles.first { it.version == 5L }.manifestJson).jsonObject.getValue("tables").jsonObject.getValue("cos_corrections").jsonObject.getValue("columns").jsonObject.getValue("kind").jsonObject.getValue("enum").jsonArray.map { it.jsonPrimitive.content }
+        assertTrue(next.containsAll(old)); assertEquals(setOf("add_keyword", "remove_keyword", "add_alias", "remove_alias"), (next - old.toSet()).toSet())
+    }
+
+    @Test fun installedVersionFourStaysReadyAndVersionFiveIsReadyToo() = runBlocking {
+        val v5 = pkg.profiles.first { it.version == 5L }
+        assertEquals(TypedChiefOfStaffState.Ready(4), installer(Host(4, profile.sha256)).state())
+        assertEquals(TypedChiefOfStaffState.Ready(5), installer(Host(5, v5.sha256)).state())
+        assertTrue(pkg.resolve(4, profile.sha256) is TypedChiefOfStaffPackage.Resolution.Current)
+        // Version 5 still contains the Inbox tables: the Inbox resolves through the whole chain back to its own version 3.
+        val successors = pkg.inboxSuccessors
+        assertEquals(inbox.sha256, successors.getValue(AppSchemaInstallationStatus(true, 5, v5.sha256)).sha256)
+        assertTrue(TypedInboxPackage.bundled().resolve(5, v5.sha256, successors) is TypedInboxPackage.Resolution.Current)
     }
 
     @Test fun theProfileAddsOnlyTheFiveTablesAndKeepsEveryInboxTableUntouched() {

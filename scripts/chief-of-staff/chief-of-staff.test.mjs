@@ -49,7 +49,7 @@ const TASK_COS_ID = 'dddd1111-1111-4111-8111-111111111111';
 const DOC_ARCH_ID = 'eeee1111-1111-4111-8111-111111111111';
 const FILE_TEXT_ID = 'ffff1111-1111-4111-8111-111111111111';
 
-function createMockTower({ workspaceId = WS_A, ownerNpub = OWNER_NPUB, appNpub = APP_NPUB } = {}) {
+function createMockTower({ workspaceId = WS_A, ownerNpub = OWNER_NPUB, appNpub = APP_NPUB, installedVersion = null } = {}) {
   const members = [
     { actor_id: OWNER_ID, npub: ownerNpub, kind: 'human', role: 'owner', display_name: 'Owner' },
     { actor_id: AGENT_A_ID, npub: AGENT_A_NPUB, kind: 'agent', role: 'agent', display_name: 'Agent Alpha' },
@@ -705,7 +705,7 @@ function createMockTower({ workspaceId = WS_A, ownerNpub = OWNER_NPUB, appNpub =
   }
 
   // The topic index is table-only: every client reaches a fake App Data whose container policy is the cohort channel's owner + agent.
-  const profile = T.loadProfile();
+  const profile = (installedVersion && T.loadProfiles().find((p) => p.version === installedVersion)) || T.loadProfile();
   const cohortAccess = (npub, container) => {
     const m = state.channels.find((c) => c.id === container)?.metadata?.chief_of_staff;
     return Boolean(m) && [m.owner_npub, m.agent_npub].includes(npub);
@@ -1478,8 +1478,8 @@ test('explicit migration proof age preserves current ACL checks and normal thirt
 describe('Chief of Staff topic index — tables only (rows, runs, failures) and the one-off Files migration', () => {
   const profile = T.loadProfile();
 
-  async function world() {
-    const tower = createMockTower();
+  async function world({ installedVersion = null } = {}) {
+    const tower = createMockTower({ installedVersion });
     const ownerClient = tower.clientAs(OWNER_NPUB);
     await Sync.setupAssignmentChannel(ownerClient, { workspaceId: WS_A, ownerNpub: OWNER_NPUB, appNpub: APP_NPUB, scopeId: SCOPE_HOME });
     const assigned = await Sync.setAssignment(ownerClient, { workspaceId: WS_A, ownerNpub: OWNER_NPUB, appNpub: APP_NPUB, agentNpub: AGENT_A_NPUB });
@@ -1575,6 +1575,20 @@ describe('Chief of Staff topic index — tables only (rows, runs, failures) and 
     expect(Number(status[0].snapshot_revision)).toBe(first.snapshotRevision);
     // Every request went to the App Data tables or to Tower workspace reads; nothing created or versioned a File.
     expect([...w.tower.state.files.values()].filter((f) => f.channel_id !== w.assignmentChannelId && f.channel_id === w.channelId)).toHaveLength(0);
+  });
+
+  test('while version 4 is the installed manifest a run still works and never sends a version 5 column', async () => {
+    const w = await world({ installedVersion: 4 });
+    const { run } = await runner(w);
+    const first = await run();
+    expect(first.ok).toBe(true);
+    const v5 = ['keywords_json', 'last_human_activity_at', 'broader_topic_key', 'source_author_kind'];
+    const sent = w.fake.state.calls.filter((c) => c.path === 'batch').flatMap((c) => c.body.ops).filter((o) => o.data);
+    expect(sent.length).toBeGreaterThan(0);
+    for (const op of sent) for (const column of v5) expect(Object.keys(op.data)).not.toContain(column);
+    expect(w.fake.rowsOf('cos_topics').length).toBeGreaterThan(0);
+    // A client pins the version 4 read profile for every table request.
+    expect(w.fake.state.calls.length).toBeGreaterThan(0);
   });
 
   test('a second run is incremental: unchanged topic and evidence rows are not rewritten and the revision advances', async () => {

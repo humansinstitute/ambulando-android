@@ -23,7 +23,7 @@ enum class NStackSchemaStatus {
 }
 
 /** One link of the bundled schema chain. [kind] is null for the base the first reviewed update extends. */
-data class NStackSchemaEntry(val version: Long, val sha256: String, val kind: NStackSchemaKind?, val status: NStackSchemaStatus, val addedTables: List<String> = emptyList())
+data class NStackSchemaEntry(val version: Long, val sha256: String, val kind: NStackSchemaKind?, val status: NStackSchemaStatus, val addedTables: List<String> = emptyList(), val addedColumns: List<String> = emptyList())
 
 /**
  * What the owner reads before approving, from the bundled profile only (never a server-supplied manifest). [adds] and [keeps] are
@@ -32,6 +32,8 @@ data class NStackSchemaEntry(val version: Long, val sha256: String, val kind: NS
 data class NStackSchemaReview(
     val kind: NStackSchemaKind, val version: Long, val sha256: String, val baseVersion: Long, val baseSha256: String,
     val adds: List<String>, val keeps: List<String>, val ownerPermissions: Set<String>, val chiefOfStaffPermissions: Set<String>,
+    /** `table.column` entries added to tables that already exist (a column-only update adds no tables). */
+    val addedColumns: List<String> = emptyList(),
 )
 
 sealed interface NStackSchemaState {
@@ -70,17 +72,17 @@ object NStackSchemaPrompt {
 class NStackSchemaReader(private val client: TowerClient, workspaceId: String, appNpub: String, private val inbox: TypedInboxPackage, private val cos: TypedChiefOfStaffPackage) {
     private val base = "/api/v5/workspaces/${workspaceId.lowercase()}/apps/$appNpub"
 
-    private class Link(val version: Long, val sha: String, val baseVersion: Long, val baseSha: String, val kind: NStackSchemaKind, val tables: List<String>, val review: NStackSchemaReview)
+    private class Link(val version: Long, val sha: String, val baseVersion: Long, val baseSha: String, val kind: NStackSchemaKind, val tables: List<String>, val columns: List<String>, val review: NStackSchemaReview)
 
     private fun links(): List<Link> =
         inbox.profiles.map { p ->
             val s = inbox.summary(p)
-            Link(p.version, p.sha256, p.base.version, p.base.sha256 ?: "", NStackSchemaKind.INBOX, s.addedTables,
+            Link(p.version, p.sha256, p.base.version, p.base.sha256 ?: "", NStackSchemaKind.INBOX, s.addedTables, emptyList(),
                 NStackSchemaReview(NStackSchemaKind.INBOX, p.version, p.sha256, p.base.version, p.base.sha256 ?: "", s.addedTables, s.preservedTables, s.ownerPermissions, s.chiefOfStaffPermissions))
         } + cos.profiles.map { p ->
             val s = cos.summary(p)
-            Link(p.version, p.sha256, p.base.version, p.base.sha256 ?: "", NStackSchemaKind.CHIEF_OF_STAFF, s.addedTables,
-                NStackSchemaReview(NStackSchemaKind.CHIEF_OF_STAFF, p.version, p.sha256, p.base.version, p.base.sha256 ?: "", s.addedTables, s.preservedTables, s.ownerPermissions, s.chiefOfStaffPermissions))
+            Link(p.version, p.sha256, p.base.version, p.base.sha256 ?: "", NStackSchemaKind.CHIEF_OF_STAFF, s.addedTables, s.addedColumns,
+                NStackSchemaReview(NStackSchemaKind.CHIEF_OF_STAFF, p.version, p.sha256, p.base.version, p.base.sha256 ?: "", s.addedTables, s.preservedTables, s.ownerPermissions, s.chiefOfStaffPermissions, s.addedColumns))
         }
 
     suspend fun read(): NStackSchemaState {
@@ -111,7 +113,7 @@ class NStackSchemaReader(private val client: TowerClient, workspaceId: String, a
                 l.baseVersion == version && l.baseSha == sha -> NStackSchemaStatus.PENDING.also { pending = l.review }
                 else -> NStackSchemaStatus.WAITING_FOR_EARLIER
             }
-            entries += NStackSchemaEntry(l.version, l.sha, l.kind, status, l.tables)
+            entries += NStackSchemaEntry(l.version, l.sha, l.kind, status, l.tables, l.columns)
         }
         return NStackSchemaState.Known(version, sha, entries, pending)
     }

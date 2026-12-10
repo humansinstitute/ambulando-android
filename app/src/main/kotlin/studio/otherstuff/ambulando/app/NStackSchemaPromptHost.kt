@@ -66,8 +66,8 @@ internal fun NStackSchemaPromptHost(model: AppModel, suppressed: Boolean, openSc
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 val what = if (p.kind == NStackSchemaKind.INBOX) "your private Inbox" else "your private Chief of Staff topic index"
-                Text("This version of Ambulando can add ${p.adds.size} tables for $what to ${model.workspace?.label ?: "this workspace"}'s NStack (version ${p.baseVersion} to ${p.version}). It does nothing until you approve it.", style = MaterialTheme.typography.bodySmall)
-                Text("Adds: ${p.adds.joinToString(", ")}.", style = MaterialTheme.typography.bodySmall)
+                Text("This version of Ambulando can add ${if (p.adds.isEmpty()) "${p.addedColumns.size} fields" else "${p.adds.size} tables"} for $what to ${model.workspace?.label ?: "this workspace"}'s NStack (version ${p.baseVersion} to ${p.version}). It does nothing until you approve it.", style = MaterialTheme.typography.bodySmall)
+                Text("Adds: ${(if (p.adds.isEmpty()) p.addedColumns else p.adds).joinToString(", ")}.", style = MaterialTheme.typography.bodySmall)
                 Text("Keeps: existing data is unchanged.", style = MaterialTheme.typography.bodySmall)
                 Text("Permits: you and your assigned Chief of Staff, on your private channel only; nobody else.", style = MaterialTheme.typography.bodySmall)
             }

@@ -18,6 +18,8 @@ data class TypedChiefOfStaffReviewSummary(
     val version: Long, val sha256: String, val baseVersion: Long, val baseSha256: String,
     val addedTables: List<String>, val preservedTables: List<String>,
     val ownerPermissions: Set<String>, val chiefOfStaffPermissions: Set<String>,
+    /** `table.column` entries this profile adds to tables an earlier bundled profile already created (empty for the first profile). */
+    val addedColumns: List<String> = emptyList(),
 )
 
 /** The exact staged manifest the owner is about to approve, already compared (by checksum) with the bundled one. */
@@ -26,8 +28,18 @@ data class TypedChiefOfStaffReview(val profile: TypedChiefOfStaffPackage.Profile
 class TypedChiefOfStaffApprovalException(val code: String) : Exception(code, null, false, false)
 
 fun TypedChiefOfStaffPackage.summary(profile: TypedChiefOfStaffPackage.Profile): TypedChiefOfStaffReviewSummary {
-    val installed = TowerJson.parseToJsonElement(profile.manifestJson).jsonObject.getValue("tables").jsonObject.keys
-    return TypedChiefOfStaffReviewSummary(profile.version, profile.sha256, profile.base.version, profile.base.sha256 ?: "", tables.sorted(), (installed - tables.toSet()).sorted(), ownerPermissions, chiefOfStaffPermissions)
+    val manifestTables = TowerJson.parseToJsonElement(profile.manifestJson).jsonObject.getValue("tables").jsonObject
+    val installed = manifestTables.keys
+    val earlier = baseProfileOf(profile)?.let { TowerJson.parseToJsonElement(it.manifestJson).jsonObject.getValue("tables").jsonObject }
+    // A profile over another profile of this package adds only what that profile does not already have.
+    val added = if (earlier == null) tables.sorted() else (tables.toSet() - earlier.keys).sorted()
+    val columns = earlier?.let { before ->
+        manifestTables.flatMap { (table, definition) ->
+            val old = before[table]?.jsonObject?.getValue("columns")?.jsonObject?.keys ?: return@flatMap emptyList()
+            definition.jsonObject.getValue("columns").jsonObject.keys.filter { it !in old }.map { "$table.$it" }
+        }.sorted()
+    }.orEmpty()
+    return TypedChiefOfStaffReviewSummary(profile.version, profile.sha256, profile.base.version, profile.base.sha256 ?: "", added, (installed - added.toSet()).sorted(), ownerPermissions, chiefOfStaffPermissions, columns)
 }
 
 /**
@@ -48,7 +60,8 @@ class TypedChiefOfStaffApproval(origin: TowerOrigin, transport: HttpTransport, s
         // Fail closed unless the workspace holds exactly the reviewed base (or already holds this profile).
         when (val state = installer().state()) {
             is TypedChiefOfStaffState.NeedsApproval -> if (state.profile.version != profile.version || state.profile.sha256 != profile.sha256) throw TypedChiefOfStaffApprovalException("base_mismatch")
-            is TypedChiefOfStaffState.Ready -> if (state.profileVersion != profile.version) throw TypedChiefOfStaffApprovalException("base_mismatch")
+            // Ready on this profile (a replay) or on the exact bundled profile it extends (version 4 under version 5).
+            is TypedChiefOfStaffState.Ready -> if (state.profileVersion != profile.version && !(state.profileVersion == profile.base.version && pkg.baseProfileOf(profile) != null)) throw TypedChiefOfStaffApprovalException("base_mismatch")
             else -> throw TypedChiefOfStaffApprovalException("base_mismatch")
         }
         val body = jsonObjectOf("expected_manifest_version" to profile.base.version, "manifest" to TowerJson.parseToJsonElement(profile.manifestJson))

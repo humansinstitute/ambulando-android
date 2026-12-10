@@ -53,11 +53,12 @@ function missingOnly(table, cohort, current, next) {
  */
 export const importTables = (client, ctx, options) => importTablesFromFiles(client, ctx, options);
 
-async function importTablesFromFiles(client, ctx, { request, profile = T.loadProfile(), refresh = false, adapter = M.PLAINTEXT_ADAPTER, now = new Date() }) {
+async function importTablesFromFiles(client, ctx, { request, profile: given = null, refresh = false, adapter = M.PLAINTEXT_ADAPTER, now = new Date() }) {
   const files = await readFilesState(client, ctx, adapter);
   if (files.state !== 'ready') throw new T.TableError('cohort_not_ready', `Chief of Staff cohort for epoch ${ctx.assignmentEpoch} has no Files to import.`);
   const cohort = TS.cohortOf({ ...ctx, channelId: files.cohort.channel.id });
-  const tables = new T.CosTables({ request, workspaceId: ctx.workspaceId, appNpub: ctx.appNpub, profile, cohort });
+  const profiles = given ? [given] : T.loadProfiles();
+  const tables = new T.CosTables({ request, workspaceId: ctx.workspaceId, appNpub: ctx.appNpub, profile: given ?? profiles.at(-1), profiles, cohort });
   const capability = await tables.capabilityStatus();
   if (!capability.ready) throw new T.TableError('manifest_not_approved', `The Chief of Staff tables are not installed and verified (${capability.reason}); the owner must approve the reviewed manifest first.`, { capability });
   const state = await TS.readTableCohortState(tables, ctx);
@@ -114,17 +115,19 @@ export function verifyAgainstFiles(tableState, files) {
  */
 export const cutoverTables = (client, ctx, options) => cutoverTablesFromFiles(client, ctx, options);
 
-async function cutoverTablesFromFiles(client, ctx, { request, profile = T.loadProfile(), acceptFrozenFiles = false, adapter = M.PLAINTEXT_ADAPTER, now = new Date() }) {
+async function cutoverTablesFromFiles(client, ctx, { request, profile: given = null, acceptFrozenFiles = false, adapter = M.PLAINTEXT_ADAPTER, now = new Date() }) {
   if (acceptFrozenFiles !== true) throw new T.TableError('acceptance_required', 'Cutover freezes the Files: installed clients without table support will show the last Files snapshot. Pass --accept-frozen-files-snapshot only after the owner accepted that.');
-  const imported = await importTablesFromFiles(client, ctx, { request, profile, refresh: true, adapter, now });
+  const imported = await importTablesFromFiles(client, ctx, { request, profile: given, refresh: true, adapter, now });
   const files = await readFilesState(client, ctx, adapter);
   if (files.ontology.versionId !== imported.summary.files.ontology_version_id || files.corrections.versionId !== imported.summary.files.corrections_version_id) {
     throw new T.TableError('files_changed_during_cutover', 'The Files changed while cutting over; run again while the scheduled job is idle.');
   }
   const cohort = TS.cohortOf({ ...ctx, channelId: files.cohort.channel.id });
-  const tables = new T.CosTables({ request, workspaceId: ctx.workspaceId, appNpub: ctx.appNpub, profile, cohort });
+  const profiles = given ? [given] : T.loadProfiles();
+  const tables = new T.CosTables({ request, workspaceId: ctx.workspaceId, appNpub: ctx.appNpub, profile: given ?? profiles.at(-1), profiles, cohort });
+  await tables.capabilityStatus(); // adopts the installed bundled profile (its read header) before any read
   const state = await TS.readTableCohortState(tables, ctx);
-  const storage = { mode: 'tables', cutover_at: now.toISOString(), profile_version: profile.version, profile_sha256: profile.sha256 };
+  const storage = { mode: 'tables', cutover_at: now.toISOString(), profile_version: tables.profile.version, profile_sha256: tables.profile.sha256 };
   await TS.publishJobStatusRows(tables, state, { ...state.jobStatus.document, storage, updated_at: now.toISOString() }, { storagePhase: 'active', importSummary: imported.summary });
   // Durable marker for hosts and clients that only read the Files: the index moved, this version is the last one.
   const marked = M.validateJobStatus({ ...files.jobStatus.document, storage, updated_at: now.toISOString() }, { workspaceId: ctx.workspaceId, ownerNpub: ctx.ownerNpub, appNpub: ctx.appNpub });

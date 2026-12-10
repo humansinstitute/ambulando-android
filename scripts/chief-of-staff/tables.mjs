@@ -18,12 +18,20 @@ const MAX_ROW_BYTES = 200 * 1024;
 const PAGE = 200;
 const BATCH = 100;
 
-/** The reviewed profile bundled with this checkout: the only manifest this code will ever write rows for. */
-export function loadProfile(artifactPath = fileURLToPath(ARTIFACT_URL)) {
+/** Version 5 first carries the topic keyword columns; the pipeline keeps working on the installed version 4 until the owner approves it. */
+export const KEYWORD_PROFILE_VERSION = 5;
+
+/** Every reviewed profile bundled with this checkout, oldest first: the only manifests this code will ever write rows for. */
+export function loadProfiles(artifactPath = fileURLToPath(ARTIFACT_URL)) {
   const artifact = JSON.parse(readFileSync(artifactPath, 'utf8'));
-  const profile = artifact.profiles?.length === 1 ? artifact.profiles[0] : null;
-  if (!profile) throw new Error('Chief of Staff table profile is missing or ambiguous.');
-  return { version: profile.manifest_version, sha256: profile.manifest_sha256, base: profile.install_from[0], manifest: profile.manifest, tables: artifact.tables };
+  const profiles = (artifact.profiles ?? []).map((p) => ({ version: p.manifest_version, sha256: p.manifest_sha256, base: p.install_from[0], manifest: p.manifest, tables: artifact.tables }));
+  if (!profiles.length || new Set(profiles.map((p) => p.version)).size !== profiles.length) throw new Error('Chief of Staff table profile is missing or ambiguous.');
+  return profiles.sort((a, b) => a.version - b.version);
+}
+
+/** The newest bundled profile (what a fully approved workspace runs). */
+export function loadProfile(artifactPath = fileURLToPath(ARTIFACT_URL)) {
+  return loadProfiles(artifactPath).at(-1);
 }
 
 export class TableError extends Error {
@@ -58,6 +66,8 @@ function checkBytes(row, what) {
   if (Buffer.byteLength(JSON.stringify(row)) > MAX_ROW_BYTES) throw new TableError('row_too_large', `${what} exceeds the row size bound.`, { field: what });
 }
 
+const V5_DEFAULTS_ROW_TOPIC = { keywords_json: '[]', last_human_activity_at: null, broader_topic_key: null };
+export const AUTHOR_KINDS = new Set(['human', 'agent', 'unknown']);
 const TOPIC_COLUMNS = new Set(['id', 'name', 'kind', 'aliases', 'description', 'archived', 'source_origin', 'updated_at']);
 const EVIDENCE_COLUMNS = new Set(['id', 'topic_id', 'source_type', 'record_id', 'channel_id', 'channel_name', 'thread_id', 'source_title', 'explanation', 'score', 'status', 'pinned', 'updated_at']);
 
@@ -80,8 +90,12 @@ function restore(record, body) {
 /** Everything but `changed_at` (server owned) and the hash itself: what the agent compares to skip unchanged rows. */
 function withHash(data) {
   const { content_sha256: _ignored, ...core } = data;
-  return { ...core, content_sha256: hash(core) };
+  // Version 5 columns at their default hash as absent, so a row that has nothing to say there keeps the hash it had under version 4
+  // and the first run after an upgrade rewrites only rows that really gained keywords, activity or an author kind.
+  const hashed = Object.fromEntries(Object.entries(core).filter(([k, v]) => !(k in V5_DEFAULTS) || v !== V5_DEFAULTS[k]));
+  return { ...core, content_sha256: hash(hashed) };
 }
+const V5_DEFAULTS = { keywords_json: '[]', last_human_activity_at: null, broader_topic_key: null, source_author_kind: 'unknown' };
 
 export function topicRow(cohort, topic, { raw = null, visible = true, mergedInto = null } = {}) {
   const data = visible
@@ -94,6 +108,10 @@ export function topicRow(cohort, topic, { raw = null, visible = true, mergedInto
         archived: Boolean(topic.archived),
         source_origin: clampText(topic.source_origin || 'discovered', 32, 'topic source'),
         topic_updated_at: isoOrNull(topic.updated_at),
+        // Version 5 columns derive from the lossless body copy; a version 4 install simply never receives them.
+        keywords_json: json(topic.keywords ?? [], 2048, 'topic keywords'),
+        last_human_activity_at: isoOrNull(topic.last_human_activity_at),
+        broader_topic_key: topic.broader_topic_id ? clampText(topic.broader_topic_id, 128, 'broader topic') : null,
         body_json: json(rest(topic, TOPIC_COLUMNS, ['updated_at']), 24576, 'topic organisation'),
       }
     : {
@@ -105,6 +123,7 @@ export function topicRow(cohort, topic, { raw = null, visible = true, mergedInto
         archived: false,
         source_origin: 'discovered',
         topic_updated_at: null,
+        ...V5_DEFAULTS_ROW_TOPIC,
         body_json: '{}',
       };
   const row = {
@@ -137,6 +156,7 @@ export function evidenceRow(cohort, evidence, { raw = null, visible = true } = {
     pinned: Boolean(evidence.pinned),
     visible,
     evidence_updated_at: isoOrNull(evidence.updated_at),
+    source_author_kind: AUTHOR_KINDS.has(evidence.source_author_kind) ? evidence.source_author_kind : 'unknown',
     body_json: visible ? json(rest(evidence, EVIDENCE_COLUMNS, ['updated_at']), 24576, 'evidence detail') : '{}',
     raw_json: raw ? json(raw, 24576, 'evidence replay record') : null,
   };
@@ -145,8 +165,8 @@ export function evidenceRow(cohort, evidence, { raw = null, visible = true } = {
 }
 
 /** A pruned row stays so ids are never reused, but carries no content: the source was revoked, deleted or corrected away. */
-const prunedTopic = (row) => withHash({ ...row, name: row.topic_key, kind: 'redirect', aliases_json: '[]', description: '', archived: false, topic_updated_at: null, body_json: '{}', raw_json: null, visible: false });
-const prunedEvidence = (row) => withHash({ ...row, source_title: '', explanation: '', channel_name: null, score_bp: 0, status: 'deleted', pinned: false, evidence_updated_at: null, body_json: '{}', raw_json: null, visible: false });
+const prunedTopic = (row) => withHash({ ...row, name: row.topic_key, kind: 'redirect', aliases_json: '[]', description: '', archived: false, topic_updated_at: null, ...V5_DEFAULTS_ROW_TOPIC, body_json: '{}', raw_json: null, visible: false });
+const prunedEvidence = (row) => withHash({ ...row, source_title: '', explanation: '', channel_name: null, score_bp: 0, status: 'deleted', pinned: false, evidence_updated_at: null, source_author_kind: 'unknown', body_json: '{}', raw_json: null, visible: false });
 
 export function correctionRow(cohort, correction) {
   const { id, kind, topic_id: topicId, created_by_npub: author, created_at: at, ...fields } = correction;
@@ -378,12 +398,26 @@ export const pruneEvidence = prunedEvidence;
  * header pins every call to the exact reviewed manifest version.
  */
 export class CosTables {
-  constructor({ request, workspaceId, appNpub, profile, cohort }) {
+  constructor({ request, workspaceId, appNpub, profile, profiles = [profile], cohort }) {
     this.request = request;
     this.profile = profile;
+    // Every reviewed profile this checkout accepts; capabilityStatus adopts the one the workspace actually has installed.
+    this.profiles = profiles;
     this.cohort = cohort;
     this.base = `/api/v5/workspaces/${encodeURIComponent(workspaceId.toLowerCase())}/apps/${encodeURIComponent(appNpub)}`;
     this.headers = { [PROFILE_HEADER]: String(profile.version) };
+  }
+
+  /** Adopts another bundled profile (version 4 while the keyword update is unapproved, then 5): requests carry that version's header. */
+  adopt(profile) {
+    this.profile = profile;
+    this.headers = { [PROFILE_HEADER]: String(profile.version) };
+  }
+
+  /** A row's data limited to the columns the installed manifest defines, so a version 4 install never receives version 5 columns. */
+  fitToProfile(table, data) {
+    const columns = this.profile.manifest.tables[table]?.columns;
+    return columns ? Object.fromEntries(Object.entries(data).filter(([c]) => c in columns)) : data;
   }
 
   call(method, path, body) {
@@ -402,7 +436,13 @@ export class CosTables {
       return { ready: false, reason: code || `http_${e.status ?? 'error'}`, transient: !e.status || e.status === 429 || (e.status >= 500 && code !== 'app_data_not_configured') };
     }
     if (body?.contract !== 'app-data-v5') return { ready: false, reason: 'unsupported_contract' };
-    if (String(body.storage_manifest_version) !== String(this.profile.version) || body.storage_manifest_sha256 !== this.profile.sha256) {
+    const installed = this.profiles.find((p) => String(body.storage_manifest_version) === String(p.version) && body.storage_manifest_sha256 === p.sha256);
+    if (installed && installed !== this.profile) {
+      this.adopt(installed);
+      // The read profile header changed with the adopted version, so the tables must be read back with it.
+      return this.capabilityStatus();
+    }
+    if (!installed) {
       return { ready: false, reason: 'manifest_not_approved', installed: { version: body.storage_manifest_version ?? null, sha256: body.storage_manifest_sha256 ?? null } };
     }
     const byName = new Map((body.tables ?? []).map((t) => [t.name, t]));
@@ -447,7 +487,7 @@ export class CosTables {
       // Deterministic from the exact operations, so a retry after a lost answer replays Tower's receipt instead of double-writing.
       const mutation = `cos-${purpose}-${hash(chunk.map((o) => [o.table, o.key, o.kind, o.expected_row_version, o.data])).slice(0, 40)}`;
       try {
-        const res = await this.call('POST', 'batch', { client_mutation_id: mutation, ops: chunk.map(({ table, key, kind, expected_row_version, data, container_id }) => ({ table, key, kind, expected_row_version, ...(data ? { data } : {}), ...(container_id ? { container_id } : {}) })) });
+        const res = await this.call('POST', 'batch', { client_mutation_id: mutation, ops: chunk.map(({ table, key, kind, expected_row_version, data, container_id }) => ({ table, key, kind, expected_row_version, ...(data ? { data: this.fitToProfile(table, data) } : {}), ...(container_id ? { container_id } : {}) })) });
         if (res?.status !== 'committed') throw new TableError('write_uncertain', 'Batch outcome is not confirmed committed.');
         applied += chunk.length;
       } catch (e) {

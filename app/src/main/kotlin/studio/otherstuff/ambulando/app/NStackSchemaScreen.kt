@@ -117,7 +117,7 @@ private fun Known(s: NStackSchemaState.Known, ui: NStackSchemaUi, actions: NStac
     for (e in waiting) {
         Column(Modifier.testTag("nstackSchema.pending.${e.version}"), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text("Version ${e.version}: ${e.kind?.title}", style = MaterialTheme.typography.bodyMedium)
-            Text("Adds ${e.addedTables.size} tables: ${e.addedTables.joinToString(", ")}.", style = MaterialTheme.typography.bodySmall)
+            Text(if (e.addedTables.isEmpty()) "Adds ${e.addedColumns.size} fields to existing tables: ${e.addedColumns.joinToString(", ")}." else "Adds ${e.addedTables.size} tables: ${e.addedTables.joinToString(", ")}.", style = MaterialTheme.typography.bodySmall)
             if (e.status == NStackSchemaStatus.WAITING_FOR_EARLIER) Text("Approve the earlier update first.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("nstackSchema.blocked.${e.version}"))
             else if (ui.canApprove) TextButton(onClick = actions::review, modifier = Modifier.testTag("nstackSchema.review")) { Text("Review and approve version ${e.version}") }
             else Text("The workspace owner or a manager must review and approve this update. Everything you use keeps working until then.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("nstackSchema.ownerMustReview"))
@@ -134,7 +134,7 @@ private fun ReviewDialog(p: NStackSchemaReview, ui: NStackSchemaUi, actions: NSt
         title = { Text("Approve version ${p.version}?") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Adds: ${p.adds.size} tables for your $what to this workspace's Ambulando data (version ${p.baseVersion} to ${p.version}): ${p.adds.joinToString(", ")}. It cannot be removed afterwards.", style = MaterialTheme.typography.bodySmall)
+                Text(if (p.adds.isEmpty()) "Adds: ${p.addedColumns.size} fields for your $what to this workspace's Ambulando data (version ${p.baseVersion} to ${p.version}): ${p.addedColumns.joinToString(", ")}. No table is added. It cannot be removed afterwards." else "Adds: ${p.adds.size} tables for your $what to this workspace's Ambulando data (version ${p.baseVersion} to ${p.version}): ${p.adds.joinToString(", ")}. It cannot be removed afterwards.", style = MaterialTheme.typography.bodySmall)
                 Text("Keeps: existing data is unchanged (${p.keeps.joinToString(", ")}).", style = MaterialTheme.typography.bodySmall)
                 Text("Permits, on your private channel only: you (${p.ownerPermissions.sorted().joinToString(", ")}); your assigned Chief of Staff (${p.chiefOfStaffPermissions.sorted().joinToString(", ")}); nobody else, including workspace admins and groups. Content is stored as plaintext readable by the NStack operator.", style = MaterialTheme.typography.bodySmall)
                 Text("Exact content: version ${p.version}, checksum ${p.sha256}, over version ${p.baseVersion} (${p.baseSha256}).", style = MaterialTheme.typography.labelSmall, modifier = Modifier.testTag("nstackSchema.checksum"))

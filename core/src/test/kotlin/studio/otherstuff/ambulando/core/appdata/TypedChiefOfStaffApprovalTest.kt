@@ -13,7 +13,7 @@ import java.net.URI
 
 /** The owner's in-app approval of the Chief of Staff tables (version 4): base-verified, staged, digest-compared, then approved. */
 class TypedChiefOfStaffApprovalTest {
-    private val pkg = TypedChiefOfStaffPackage.bundled(); private val profile = pkg.profiles.single()
+    private val pkg = TypedChiefOfStaffPackage.bundled(); private val profile = pkg.profiles.first { it.version == 4L }
     private val ws = "00000000-0000-4000-8000-000000000001"; private val app = TestKeys.syntheticNpub(0x33)
     private val signer = EventSigner { NostrKeys.sign(it, TestKeys.SECRET_HEX.chunked(2).map { h -> h.toInt(16).toByte() }.toByteArray()) }
     private val origin = TowerOrigin("https://typed.example")

@@ -34,7 +34,7 @@ import java.nio.file.Files
  */
 class ChiefOfStaffTablesTest {
     private val pkg = TypedChiefOfStaffPackage.bundled()
-    private val profile = pkg.profiles.single()
+    private val profile = pkg.profiles.maxByOrNull { it.version }!!
     private val ws = "11111111-1111-4111-8111-111111111111"
     private val scopeId = "33333333-3333-4333-8333-333333333333"
     private val channelId = "66666666-6666-4666-8666-666666666661"
@@ -264,7 +264,8 @@ class ChiefOfStaffTablesTest {
     }
 
     @Test fun whenTheTablesAreNotReadyTheIndexIsUnavailableWithAReasonAndNoFileIsEverRead() = runBlocking {
-        val base = profile.base
+        // Version 4 is itself readable (the keyword update is optional); the unapproved state is the Inbox base under version 4.
+        val base = pkg.profiles.minByOrNull { it.version }!!.base
         for ((gate, expected) in listOf(
             Tower(phase = "imported") to CohortLoadResult.IndexUnavailable(IndexUnavailableReason.NOT_MIGRATED),
             Tower(installedVersion = base.version, installedSha = base.sha256!!) to CohortLoadResult.IndexUnavailable(IndexUnavailableReason.NEEDS_APPROVAL),

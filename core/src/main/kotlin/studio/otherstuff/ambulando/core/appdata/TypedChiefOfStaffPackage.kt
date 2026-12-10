@@ -35,7 +35,16 @@ class TypedChiefOfStaffPackage private constructor(
     }
 
     /** Installed state -> the Inbox state it extends. These contain the Inbox tables, so the Inbox keeps working once one is approved. */
-    val inboxSuccessors: Map<AppSchemaInstallationStatus, AppSchemaInstallationStatus> get() = profiles.associate { AppSchemaInstallationStatus(true, it.version, it.sha256) to it.base }
+    val inboxSuccessors: Map<AppSchemaInstallationStatus, AppSchemaInstallationStatus> get() = profiles.associate { AppSchemaInstallationStatus(true, it.version, it.sha256) to inboxBase(it) }
+
+    /** The Inbox state a profile ultimately extends: later profiles (version 5) extend an earlier one of this package (version 4). */
+    private fun inboxBase(profile: Profile): AppSchemaInstallationStatus {
+        var current = profile
+        while (true) current = profiles.firstOrNull { it.version == current.base.version && it.sha256 == current.base.sha256 } ?: return current.base
+    }
+
+    /** The profile that extends [profile] inside this package, if any (version 5 over version 4). */
+    fun baseProfileOf(profile: Profile): Profile? = profiles.firstOrNull { it.version == profile.base.version && it.sha256 == profile.base.sha256 }
 
     companion object {
         fun bundled(): TypedChiefOfStaffPackage = javaClass.classLoader!!.getResourceAsStream("app-schema/ambulando-typed-chief-of-staff-v1.json")

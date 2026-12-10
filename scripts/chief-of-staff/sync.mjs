@@ -458,7 +458,7 @@ export async function requireCohortTables(client, ctx, { request = null, profile
   const cohort = await discoverCohort(client, ctx);
   if (!cohort.channel) throw new T.TableError('cohort_not_ready', `The Chief of Staff cohort for epoch ${cohort.assignmentEpoch} is not set up.`);
   const resolvedProfile = profile ?? T.loadProfile();
-  const tables = new T.CosTables({ request, workspaceId: ctx.workspaceId, appNpub: ctx.appNpub, profile: resolvedProfile, cohort: TS.cohortOf({ ...ctx, channelId: cohort.channel.id }) });
+  const tables = new T.CosTables({ request, workspaceId: ctx.workspaceId, appNpub: ctx.appNpub, profile: resolvedProfile, profiles: profile ? [profile] : T.loadProfiles(), cohort: TS.cohortOf({ ...ctx, channelId: cohort.channel.id }) });
   let decision;
   try {
     decision = await TS.resolveStorageMode(tables);
@@ -472,7 +472,7 @@ export async function requireCohortTables(client, ctx, { request = null, profile
     const legacy = await discoverCohort(client, { ...ctx, withFiles: true });
     if (legacy.files?.ontology) throw new T.TableError('legacy_index_not_imported', 'This cohort still has an index File that was never imported. Run import-tables, then cutover-tables, once.', { retryable: false });
   }
-  client.cosStorage = { mode: 'tables', request, profile: resolvedProfile, workspaceId: ctx.workspaceId, appNpub: ctx.appNpub };
+  client.cosStorage = { mode: 'tables', request, profile: tables.profile, workspaceId: ctx.workspaceId, appNpub: ctx.appNpub };
   return decision;
 }
 

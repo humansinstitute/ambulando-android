@@ -37,10 +37,23 @@ NStack installs only `expected_version + 1` and never reuses a version. The type
 | 2 | installed Deck manifest | `a1372dc90a9ed00d504ca2f10c523891851beab08f3e412bf9bdfad08464c2bf` |
 | 3 | Personal Inbox tables (`tools/build-typed-inbox-schema.mjs`) | `45e24eefaab6f24fc589305d70531112219c2b22a18248d0bbec7d05f65900ab` |
 | 4 | Chief of Staff tables (`tools/build-typed-chief-of-staff-schema.mjs`) | `68a182d539eebf124b346edcf2c269afe5c083d63c6e982bd5ed6177f9809ea5` |
+| 5 | Topic keywords: column-only over v4 (same builder; frozen v4 in `tools/app-schema-baselines/`) | `088ba18c34087c594741212f2fc410a7da47decceb75d54f10b76b9ed7837abd` |
 
 Chief of Staff is **v4 over Inbox v3**, never a combined v3: Inbox v3 may already be installed elsewhere, and a re-pinned v3 could not be proven safe. Approving v4 therefore also needs Inbox v3 approved first. The frozen Inbox v3 baseline lives in `tools/app-schema-baselines/` and the v4 builder refuses a baseline whose digest changed; every earlier table is byte-identical in v4 and `legacy_read_version` is unchanged, so clients that send no profile header read what they always read. The Inbox keeps resolving as current when v4 is installed (`TypedInboxPackage.resolve` accepts the known successor).
 
 The package is validated with Tower's own `validateManifest`/`additive`/`digest` (`NSTACK_MANIFEST_VALIDATOR=<tower>/src/app-data/manifest.ts bun tools/build-typed-chief-of-staff-schema.mjs`). `--check` fails when the bundled artifact is stale; `--approval-package <dir>` writes the owner package.
+
+## Topic keywords (manifest v5, column-only over v4)
+
+The agent searches the index with words it chooses, so each topic carries the words someone would use when asking about it. v5 adds, and changes nothing else:
+
+- `cos_topics.keywords_json` (text 2048, default `[]`): 4 to 10 lowercase words or short phrases as `[{"keyword","provenance":"agent_proposed"|"owner_corrected"}]`. The lossless copy also rides in `body_json.keywords`; the column exists so clients and the lookup CLI read it without parsing the body.
+- `cos_topics.last_human_activity_at` (nullable timestamptz, indexed with `container_id`): the latest source time of a message the owner wrote under the topic; falls back to the evidence's created/ingest time when a source has no event time.
+- `cos_topics.broader_topic_key` (nullable text, indexed): the parent topic's `topic_key`. `body_json.broader_topic_id` has always held that key, but row ids carry a cohort prefix (`<10 hex>.<key>`), so a query by id never matched a parent; this column is the prefix-free link.
+- `cos_evidence.source_author_kind` (`human` | `agent` | `unknown`, default `unknown`): who wrote the source.
+- `cos_corrections.kind` enum gains `add_keyword`, `remove_keyword`, `add_alias`, `remove_alias` (NStack allows an enum to widen; no old kind is removed).
+
+Misspellings go in the existing `aliases`. Corrections always win: an owner-corrected keyword is never overwritten or removed by a regeneration or the weekly review. The pipeline writes the new columns only when v5 is installed (it works unchanged on v4), and `retag-topics` refuses to run before v5. Clients that do not know the columns ignore them.
 
 ## Approval (owner, in the app)
 

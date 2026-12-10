@@ -18,6 +18,8 @@ object InboxProfiles {
     private val typedInboxStorage3 = Identity("3", "45e24eefaab6f24fc589305d70531112219c2b22a18248d0bbec7d05f65900ab")
     /** Reviewed Typed Chief of Staff storage manifest 4 (extends Inbox v3; keeps both release-2 tables byte for byte). */
     private val chiefOfStaffStorage4 = Identity("4", "68a182d539eebf124b346edcf2c269afe5c083d63c6e982bd5ed6177f9809ea5")
+    /** Reviewed Typed Chief of Staff storage manifest 5 (column-only over version 4: topic keywords, last human activity, source author kind). */
+    private val chiefOfStaffStorage5 = Identity("5", "088ba18c34087c594741212f2fc410a7da47decceb75d54f10b76b9ed7837abd")
     /**
      * Exact release compatibility: profile 2 reads against storage 2, or against the reviewed additive storage 3/4 manifests
      * (Deck v3, Typed Personal Inbox v3, and Chief of Staff v4). Profile 2 stays immutable and is always the proposed read,
@@ -27,6 +29,7 @@ object InboxProfiles {
         Pair(profile2, storage3),
         Pair(profile2, typedInboxStorage3),
         Pair(profile2, chiefOfStaffStorage4),
+        Pair(profile2, chiefOfStaffStorage5),
         Pair(profile2, profile2),
     )
     private fun fail(): Nothing = throw AppDataFormatError("inbox_profile_mismatch")

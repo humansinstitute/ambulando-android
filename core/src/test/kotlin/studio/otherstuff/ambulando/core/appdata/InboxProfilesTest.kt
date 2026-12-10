@@ -34,6 +34,7 @@ class InboxProfilesTest {
     }
     private val typedInboxThree = InboxProfiles.Identity("3", "45e24eefaab6f24fc589305d70531112219c2b22a18248d0bbec7d05f65900ab")
     private val chiefOfStaffFour = InboxProfiles.Identity("4", "68a182d539eebf124b346edcf2c269afe5c083d63c6e982bd5ed6177f9809ea5")
+    private val chiefOfStaffFive = InboxProfiles.Identity("5", "088ba18c34087c594741212f2fc410a7da47decceb75d54f10b76b9ed7837abd")
 
     @Test fun productionAdmitsExactlyTheReviewedProfile2Pairs() {
         assertEquals(three, InboxProfiles.storage3)
@@ -54,10 +55,15 @@ class InboxProfilesTest {
             InboxProfiles.verify(caps(two, chiefOfStaffFour)),
         )
         assertEquals(
+            InboxProfiles.Pair(two, chiefOfStaffFive),
+            InboxProfiles.verify(caps(two, chiefOfStaffFive)),
+        )
+        assertEquals(
             listOf(
                 InboxProfiles.Pair(two, three),
                 InboxProfiles.Pair(two, typedInboxThree),
                 InboxProfiles.Pair(two, chiefOfStaffFour),
+                InboxProfiles.Pair(two, chiefOfStaffFive),
                 InboxProfiles.Pair(two, two),
             ),
             InboxProfiles.supported,
