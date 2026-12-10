@@ -27,6 +27,7 @@ import studio.otherstuff.ambulando.app.ui.theme.IconButton
 import androidx.compose.material3.AlertDialog
 import studio.otherstuff.ambulando.core.appdata.TypedChiefOfStaffApprovalException
 import studio.otherstuff.ambulando.core.appdata.TypedChiefOfStaffPackage
+import studio.otherstuff.ambulando.core.chiefofstaff.keywords
 import studio.otherstuff.ambulando.core.appdata.TypedChiefOfStaffReviewSummary
 import studio.otherstuff.ambulando.core.appdata.TypedChiefOfStaffState
 import studio.otherstuff.ambulando.core.appdata.summary
@@ -1297,6 +1298,13 @@ private fun ChiefOfStaffTopicDetail(
         }
         if (topic.aliases.isNotEmpty()) {
             Text("Aliases: ${topic.aliases.joinToString(", ")}", style = MaterialTheme.typography.bodySmall, color = amb.mutedForeground)
+        }
+        if (topic.keywords.isNotEmpty()) {
+            // Words someone would use to ask about this topic; the owner's own words are marked so it is clear they are never replaced.
+            Text(
+                "Keywords: " + topic.keywords.joinToString(", ") { if (it.ownerCorrected) "${it.keyword} (yours)" else it.keyword },
+                style = MaterialTheme.typography.bodySmall, color = amb.mutedForeground, modifier = Modifier.testTag("chiefOfStaff.topic.keywords"),
+            )
         }
         val hierarchy = ChiefOfStaffHierarchy(allTopics)
         Text(hierarchy.path(topic), style = MaterialTheme.typography.bodySmall)

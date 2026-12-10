@@ -47,6 +47,11 @@ export const CORRECTION_KINDS = new Set([
   'reject_evidence',
   'pin_evidence',
   'archive_topic',
+  // Manifest v5: the owner's keyword and alias edits. They are applied after the agent's own proposals, so they always win.
+  'add_keyword',
+  'remove_keyword',
+  'add_alias',
+  'remove_alias',
 ]);
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -54,6 +59,12 @@ const NPUB_RE = /^npub1[023456789acdefghjklmnpqrstuvwxyz]{58}$/;
 // Autopilot pipeline definition IDs, same pattern as Android `ChiefOfStaffPipelineContract`.
 const PIPELINE_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
 const ISO_RE = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/;
+
+/** Lowercase, single-spaced words or short phrases a person could type; anything else is not a keyword. */
+export function normaliseKeyword(value) {
+  const word = String(value ?? '').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}\s'&+./-]+/gu, ' ').replace(/\s+/g, ' ').trim();
+  return word.length >= 2 && word.length <= 40 ? word : '';
+}
 
 export const isObject = (v) => Boolean(v && typeof v === 'object' && !Array.isArray(v));
 export const isUuid = (v) => typeof v === 'string' && UUID_RE.test(v);
@@ -1028,6 +1039,27 @@ export function applyCorrections(discoveredTopics, discoveredEvidence, correctio
           topicMap.set(dstId, { ...src, id: dstId, source_origin: 'corrected', updated_at: c.created_at });
           topicMap.delete(srcId);
         }
+      }
+    } else if (['add_keyword', 'remove_keyword'].includes(c.kind) && c.topic_id && typeof c.keyword === 'string') {
+      const t = topicMap.get(resolveId(c.topic_id));
+      const word = normaliseKeyword(c.keyword);
+      if (t && word) {
+        const rest = (t.keywords || []).filter((k) => k.keyword !== word);
+        // An owner edit is final: an addition is owner_corrected, a removal leaves nothing the agent could re-propose.
+        t.keywords = c.kind === 'add_keyword' ? [...rest, { keyword: word, provenance: 'owner_corrected' }] : rest;
+        t.removed_keywords = c.kind === 'remove_keyword' ? [...new Set([...(t.removed_keywords || []), word])] : (t.removed_keywords || []).filter((k) => k !== word);
+        t.source_origin = 'corrected';
+        t.updated_at = c.created_at;
+      }
+    } else if (['add_alias', 'remove_alias'].includes(c.kind) && c.topic_id && typeof c.alias === 'string') {
+      const t = topicMap.get(resolveId(c.topic_id));
+      const alias = c.alias.trim().slice(0, 100);
+      if (t && alias) {
+        t.aliases = c.kind === 'add_alias' ? Array.from(new Set([...t.aliases, ...(alias === t.name ? [] : [alias])])) : t.aliases.filter((a) => a !== alias);
+        const gone = (t.removed_aliases || []).filter((a) => a.toLowerCase() !== alias.toLowerCase());
+        t.removed_aliases = c.kind === 'remove_alias' ? [...gone, alias] : gone;
+        t.source_origin = 'corrected';
+        t.updated_at = c.created_at;
       }
     } else if (c.kind === 'archive_topic' && c.topic_id) {
       const tid = resolveId(c.topic_id);

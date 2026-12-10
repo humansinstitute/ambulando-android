@@ -55,6 +55,24 @@ The agent searches the index with words it chooses, so each topic carries the wo
 
 Misspellings go in the existing `aliases`. Corrections always win: an owner-corrected keyword is never overwritten or removed by a regeneration or the weekly review. The pipeline writes the new columns only when v5 is installed (it works unchanged on v4), and `retag-topics` refuses to run before v5. Clients that do not know the columns ignore them.
 
+### Tagging runs (one-off retag, weekly review, new topics)
+
+The agent judges which words describe a topic; the CLI does everything else, so no model runs inside it. Three kinds of run share one flow (`scripts/chief-of-staff/tag-workflow.mjs`, pipeline `chief-of-staff-topic-tags.v1`):
+
+- `tag-prepare --run ID --kind retag|review|new [--limit N]` returns the next batch after the run's cursor with what the agent needs per topic (name, kind, purpose, aliases, current and owner-corrected keywords, owner removals, up to six source titles) and the rules.
+- `tag-apply --run ID --proposals FILE [--batch-digest D]` accepts `{schema: "ambulando.chief_of_staff.tag_proposals", topics: [{id, accurate, keywords, aliases_add, note}]}` only for the prepared batch, normalises (lowercase, 2 to 40 characters), enforces 4 to 10 keywords including the owner's, writes the changed rows, advances the cursor and writes the run summary into the job-status coverage (`coverage.tag_review`: run id, kind, topics reviewed, updated, unchanged, rejected, skipped, done). A run lives in the host's local index metadata, so a stopped run resumes at its cursor; a retag that repeats the same batch changes nothing.
+- `retag` tags every topic that has no keywords, once. `review` rechecks all topics (keep accurate words, drop noisy ones, add missing ones). `new` tags up to one batch of untagged topics at the end of every hourly run (pipeline revision 4); a failed first tagging is recorded as tried so the hourly run does not repeat it.
+- Corrections always win. An agent's list is stored pre-correction (`keywords`, each `agent_proposed`); owner `add_keyword`/`remove_keyword`/`add_alias`/`remove_alias` corrections replay on top at every publication (`owner_corrected`), and a removal is kept (`removed_keywords`, `removed_aliases`) so the agent cannot propose it back. Android replays the same kinds.
+- Before v5 is installed the hourly and weekly runs do nothing and the retag refuses (`keywords_not_installed`); after, the first batch also backfills the derived facts for every topic.
+
+Derived facts (no judgement): each evidence link records `source_author_kind` from the local source index: `human` for the owner and members the workspace lists as people, `agent` for the assigned agent and listed agents, `unknown` when the source has no author on record (threads, documents, files and most tasks; roughly 450 of 2,000 tasks have one). `source_author_owner` in the link body marks the owner's own writing. `last_human_activity_at` is the newest owner-authored active link's event time, then its first-ingest time, then the link's update time; a topic with no owner-authored source has none. `channel_name` is now filled from the source index.
+
+Manager commands (all `bun scripts/chief-of-staff/cli.mjs <command> --workspace W --owner OWNER --app APP --agent AGENT --tower URL`):
+
+- `retag-topics [--run ID] [--batch-size 20] [--no-start]` checks that v5 is installed, upserts one disabled Autopilot scheduled job for the retag and starts it; `retag-topics --status --run ID` reads the run's progress from this host. Run it only after the owner approves v5.
+- `reconcile-tag-review` registers or updates the weekly review: Sunday 02:00 Australia/Perth (`0 2 * * 0`), idempotent, bound to the assigned agent, disabled with the assignment. Its job name never starts with the hourly job's, so the hourly reconcile leaves it alone.
+- `correct --kind add_keyword --topic ID --keyword WORD --by NPUB` (and `remove_keyword`, `add_alias --alias`, `remove_alias`).
+
 ## Approval (owner, in the app)
 
 Approval happens on Manage Workspace > NStack Schema (see docs/app-schema-installation-profiles.md); the Chief of Staff screen (topics) shows a card that links there. The card shows "The topic index needs a one-time update" when the workspace's installed manifest is exactly the bundled base, Inbox v3 (`45e24eef…`). Only the workspace owner sees "Review the update"; every other member is told the owner must review. The review dialog shows the added tables, the unchanged ones, the owner and Chief of Staff permissions and the exact version 4 digest. One explicit tap runs `TypedChiefOfStaffApproval`, the same staged-then-approve flow as the Inbox v3 approval:

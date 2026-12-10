@@ -93,6 +93,11 @@ object ChiefOfStaffContract {
         "reject_evidence",
         "pin_evidence",
         "archive_topic",
+        // Manifest v5: the owner's keyword and alias edits (docs/chief-of-staff-tables.md, "Topic keywords").
+        "add_keyword",
+        "remove_keyword",
+        "add_alias",
+        "remove_alias",
     )
 
     private val ISO_RE = Regex("^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d(?:\\.\\d+)?(?:Z|[+-]\\d\\d:\\d\\d)$")
@@ -678,6 +683,37 @@ data class ChiefOfStaffTopic(
     val outcome: String = raw.string("outcome").orEmpty(),
     val boundaries: String = raw.string("boundaries").orEmpty(),
     val organisationRulesVersion: Int? = flexibleInt(raw["organisation_rules_version"]),
+)
+
+/** A word someone would use to ask about a topic; [ownerCorrected] words are the owner's and are never replaced by the agent. */
+data class TopicKeyword(val keyword: String, val ownerCorrected: Boolean)
+
+internal fun normalizeKeyword(value: String?): String? =
+    value?.lowercase()?.replace(Regex("\\s+"), " ")?.trim()?.takeIf { it.length in 2..40 }
+
+/** Keywords as written in the topic row (`[{keyword, provenance}]`, or bare words from an older writer); empty when the topic has none. */
+val ChiefOfStaffTopic.keywords: List<TopicKeyword>
+    get() = (raw["keywords"] as? JsonArray).orEmpty().mapNotNull { e ->
+        when (e) {
+            is JsonPrimitive -> if (e.isString) normalizeKeyword(e.content)?.let { TopicKeyword(it, false) } else null
+            is JsonObject -> normalizeKeyword(e.string("keyword"))?.let { TopicKeyword(it, e.string("provenance") == "owner_corrected") }
+            else -> null
+        }
+    }.distinctBy { it.keyword }
+
+private fun JsonArray?.orEmpty(): List<kotlinx.serialization.json.JsonElement> = this?.toList() ?: emptyList()
+
+private fun ChiefOfStaffTopic.withKeywords(keywords: List<TopicKeyword>, removed: List<String>, updatedAt: String): ChiefOfStaffTopic = copy(
+    raw = JsonObject(
+        raw + mapOf(
+            "keywords" to buildJsonArray {
+                keywords.forEach { add(buildJsonObject { put("keyword", it.keyword); put("provenance", if (it.ownerCorrected) "owner_corrected" else "agent_proposed") }) }
+            },
+            "removed_keywords" to buildJsonArray { removed.forEach { add(JsonPrimitive(it)) } },
+        ),
+    ),
+    sourceOrigin = "corrected",
+    updatedAt = updatedAt,
 )
 
 data class ChiefOfStaffEvidence(
@@ -1319,6 +1355,23 @@ object ChiefOfStaffOntologyLogic {
                             topicMap.remove(srcId)
                         }
                     }
+                }
+                "add_keyword", "remove_keyword" -> {
+                    val tid = c.topicId?.let(::resolveId) ?: continue
+                    val word = normalizeKeyword(c.raw?.string("keyword")) ?: continue
+                    val t = topicMap[tid] ?: continue
+                    val rest = t.keywords.filter { it.keyword != word }
+                    val removed = (t.raw["removed_keywords"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.content }.filter { it != word }
+                    // An owner edit is final: an addition is the owner's word, a removal leaves nothing for the agent to bring back.
+                    topicMap[tid] = if (c.kind == "add_keyword") t.withKeywords(rest + TopicKeyword(word, true), removed, c.createdAt)
+                    else t.withKeywords(rest, removed + word, c.createdAt)
+                }
+                "add_alias", "remove_alias" -> {
+                    val tid = c.topicId?.let(::resolveId) ?: continue
+                    val alias = c.raw?.string("alias")?.trim()?.take(100)?.takeIf { it.isNotEmpty() } ?: continue
+                    val t = topicMap[tid] ?: continue
+                    val next = if (c.kind == "add_alias") (t.aliases + alias).filter { it != t.name }.distinct() else t.aliases.filter { it != alias }
+                    topicMap[tid] = t.copy(aliases = next, sourceOrigin = "corrected", updatedAt = c.createdAt)
                 }
                 "archive_topic" -> {
                     val tid = c.topicId?.let(::resolveId) ?: continue

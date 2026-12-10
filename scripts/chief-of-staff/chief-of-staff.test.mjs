@@ -11,7 +11,9 @@ import * as T from './tables.mjs';
 import * as TS from './table-store.mjs';
 import * as Importer from './importer.mjs';
 import { failureResult } from './cli.mjs';
-import { DEFAULT_CRON_EXPRESSION, DEFAULT_PIPELINE_ID, reconcileSchedule, resolveBoundSubscription } from './scheduler.mjs';
+import { DEFAULT_CRON_EXPRESSION, DEFAULT_PIPELINE_ID, reconcileSchedule, reconcileTagJob, resolveBoundSubscription, TAG_PIPELINE_ID } from './scheduler.mjs';
+import * as Tags from './tags.mjs';
+import * as TagRuns from './tag-workflow.mjs';
 
 // Arbitrary synthetic fixture identifiers (zero production workspace/channel/group/actor/npub IDs).
 const WS_A = '10000000-0000-4000-8000-000000000001';
@@ -131,6 +133,7 @@ function createMockTower({ workspaceId = WS_A, ownerNpub = OWNER_NPUB, appNpub =
         [
           {
             id: MSG_COS_1_ID,
+            created_by_actor_npub: ownerNpub,
             workspace_id: workspaceId,
             channel_id: CH_PROJECT,
             thread_id: THREAD_COS_ID,
@@ -141,6 +144,7 @@ function createMockTower({ workspaceId = WS_A, ownerNpub = OWNER_NPUB, appNpub =
           },
           {
             id: MSG_COS_2_ID,
+            created_by_actor_npub: AGENT_A_NPUB,
             workspace_id: workspaceId,
             channel_id: CH_PROJECT,
             thread_id: THREAD_COS_ID,
@@ -1806,5 +1810,208 @@ describe('Chief of Staff topic index — tables only (rows, runs, failures) and 
     expect(failureResult(Object.assign(new Error('boom'), { code: 'concurrent_change', retryable: true }))).toEqual({ ok: false, error: 'boom', code: 'concurrent_change', retryable: true });
     expect(failureResult(Object.assign(new Error('429'), { status: 429, retryAfterMs: 4000 }))).toMatchObject({ ok: false, code: 'http_429', status: 429, retryable: true, retryAfterMs: 4000 });
     expect(failureResult(new Error('plain'))).toMatchObject({ ok: false, error: 'plain', retryable: false });
+  });
+});
+
+describe('Topic keywords: tagging runs, owner corrections, derived facts and the scheduled jobs', () => {
+  const cosId = M.stableTopicId('Chief of Staff');
+  const proposal = (topics) => ({ schema: Tags.TAG_PROPOSALS_SCHEMA, topics });
+  const words = (row) => JSON.parse(row.keywords_json).map((k) => `${k.keyword}:${k.provenance}`);
+
+  async function indexed(extra = {}) {
+    const tower = createMockTower(extra);
+    const owner = tower.clientAs(OWNER_NPUB);
+    await Sync.setupAssignmentChannel(owner, { workspaceId: WS_A, ownerNpub: OWNER_NPUB, appNpub: APP_NPUB, scopeId: SCOPE_HOME });
+    const assigned = await Sync.setAssignment(owner, { workspaceId: WS_A, ownerNpub: OWNER_NPUB, appNpub: APP_NPUB, agentNpub: AGENT_A_NPUB });
+    const epoch = assigned.assignment.assignment_revision;
+    const cohort = await Sync.setupCohortChannel(owner, { workspaceId: WS_A, ownerNpub: OWNER_NPUB, appNpub: APP_NPUB, agentNpub: AGENT_A_NPUB, scopeId: SCOPE_HOME, assignmentEpoch: epoch });
+    const ctx = { workspaceId: WS_A, ownerNpub: OWNER_NPUB, appNpub: APP_NPUB, agentNpub: AGENT_A_NPUB, assignmentEpoch: epoch };
+    const store = new LocalOntologyStore(':memory:');
+    const as = (npub) => tower.clientAs(npub);
+    const run = () => Sync.runIncrementalSync(as(AGENT_A_NPUB), store, { ...ctx, extractor: makeStructuredExtractor() });
+    const rows = (table) => tower.appData.rowsOf(table);
+    await run(); await run();
+    return { tower, ctx, store, as, run, rows, channelId: cohort.channel.id };
+  }
+  const good = ['running', 'exercise', 'race', 'marathon', 'fitness'];
+  async function tagAll(w, runId, kind, keywordsFor = () => good) {
+    let batch = await TagRuns.prepareTagBatch(w.as(AGENT_A_NPUB), w.store, w.ctx, { runId, kind, limit: 2 });
+    const applied = [];
+    while (!batch.done) {
+      applied.push(await TagRuns.applyTagBatch(w.as(AGENT_A_NPUB), w.store, w.ctx, { runId, expectedDigest: batch.batch_digest, proposals: proposal(batch.topics.map((t) => ({ id: t.id, keywords: keywordsFor(t), aliases_add: [`${t.name} misspelt`] }))) }));
+      batch = await TagRuns.prepareTagBatch(w.as(AGENT_A_NPUB), w.store, w.ctx, { runId, kind, limit: 2 });
+    }
+    return { applied, final: batch };
+  }
+
+  test('keywords normalise, stay within four to ten, and an owner edit is final against every later proposal', () => {
+    const raw = { id: 't', name: 'Gold Coast Marathon', aliases: [] };
+    const current = { ...raw, keywords: [{ keyword: 'ballot', provenance: 'owner_corrected' }], removed_keywords: ['entry'], removed_aliases: ['gcm'] };
+    const r = Tags.proposeTags(raw, current, { keywords: ['Running', ' EXERCISE ', 'race', 'ballot', 'entry', '??', 'running'], aliases: ['gold coat marathon', 'Gold Coast Marathon', 'GCM', 'gold coat marathon'] });
+    expect(r.ok).toBe(true);
+    expect(r.keywords.map((k) => k.keyword)).toEqual(['running', 'exercise', 'race']);
+    expect(r.keywords.every((k) => k.provenance === 'agent_proposed')).toBe(true);
+    expect(r.dropped.map((d) => d.reason).sort()).toEqual(['not_a_keyword', 'removed_by_owner']);
+    expect(r.aliases).toEqual(['gold coat marathon']);
+    expect(Tags.proposeTags(raw, { ...raw }, { keywords: ['one', 'two', 'three'] })).toMatchObject({ ok: false, reason: 'too_few_keywords' });
+    const many = Tags.proposeTags(raw, { ...raw }, { keywords: Array.from({ length: 14 }, (_, i) => `word ${i}`) });
+    expect(many.keywords).toHaveLength(10);
+  });
+
+  test('correction kinds add and remove keywords and aliases, and the owner edit survives the agent regenerating its own list', () => {
+    const topic = { id: 't', name: 'Gold Coast Marathon', kind: 'event', aliases: ['gcm'], keywords: [{ keyword: 'running', provenance: 'agent_proposed' }, { keyword: 'noise', provenance: 'agent_proposed' }] };
+    const c = (id, kind, extra, at) => ({ id, kind, topic_id: 't', created_by_npub: OWNER_NPUB, created_at: `2026-12-0${at}T00:00:00.000Z`, ...extra });
+    const corrections = [c('a', 'add_keyword', { keyword: 'Ballot' }, 1), c('b', 'remove_keyword', { keyword: 'noise' }, 2), c('c', 'add_alias', { alias: 'gold coat marathon' }, 3), c('d', 'remove_alias', { alias: 'gcm' }, 4)];
+    const { topics } = M.applyCorrections([topic], [], corrections);
+    expect(topics[0].keywords).toEqual([{ keyword: 'running', provenance: 'agent_proposed' }, { keyword: 'ballot', provenance: 'owner_corrected' }]);
+    expect(topics[0].aliases).toEqual(['gold coat marathon']);
+    expect(topics[0].removed_keywords).toEqual(['noise']); expect(topics[0].removed_aliases).toEqual(['gcm']);
+    // The agent regenerates and proposes the removed words again: the owner's removal and addition still win.
+    const regenerated = Tags.proposeTags(topic, topics[0], { keywords: ['noise', 'ballot', 'race', 'exercise', 'marathon'], aliases: ['gcm', 'gold coat marathon'] });
+    expect(regenerated.keywords.map((k) => k.keyword)).toEqual(['race', 'exercise', 'marathon']);
+    const again = M.applyCorrections([{ ...topic, keywords: regenerated.keywords, aliases: regenerated.aliases }], [], corrections).topics[0];
+    expect(again.keywords.map((k) => `${k.keyword}:${k.provenance}`)).toEqual(['race:agent_proposed', 'exercise:agent_proposed', 'marathon:agent_proposed', 'ballot:owner_corrected']);
+    expect(again.aliases).toEqual(['gold coat marathon']);
+  });
+
+  test('a retag run tags every topic once in resumable batches and records its summary beside the job status', async () => {
+    const w = await indexed();
+    const total = w.rows('cos_topics').filter((r) => r.visible).length;
+    expect(total).toBeGreaterThan(2);
+    const first = await TagRuns.prepareTagBatch(w.as(AGENT_A_NPUB), w.store, w.ctx, { runId: 'retag-test', kind: 'retag', limit: 2 });
+    expect(first.topics).toHaveLength(2);
+    // A stopped run resumes from the same place: preparing again returns the same batch until it is applied.
+    expect((await TagRuns.prepareTagBatch(w.as(AGENT_A_NPUB), w.store, w.ctx, { runId: 'retag-test', kind: 'retag', limit: 2 })).batch_digest).toBe(first.batch_digest);
+    const { applied, final } = await tagAll(w, 'retag-test', 'retag');
+    expect(final.done).toBe(true);
+    expect(applied.at(-1).done).toBe(true);
+    expect(applied.every((a) => a.ok)).toBe(true);
+    const topics = w.rows('cos_topics').filter((r) => r.visible);
+    for (const t of topics) { expect(words(t)).toEqual(good.map((k) => `${k}:agent_proposed`)); expect(JSON.parse(t.body_json).keywords.length).toBe(5); expect(JSON.parse(t.aliases_json).length).toBeGreaterThan(0); }
+    expect(applied.at(-1).run).toMatchObject({ topics_total: total, reviewed: total, updated: total, done: true });
+    const coverage = w.rows('cos_coverage').find((r) => r.section === 'summary');
+    expect(JSON.parse(coverage.payload_json).tag_review).toMatchObject({ run_id: 'retag-test', kind: 'retag', reviewed: total, done: true });
+    // A second run has nothing left to tag; a run id of another kind is refused.
+    expect((await TagRuns.prepareTagBatch(w.as(AGENT_A_NPUB), w.store, w.ctx, { runId: 'retag-again', kind: 'retag' })).done).toBe(true);
+    await expect(TagRuns.prepareTagBatch(w.as(AGENT_A_NPUB), w.store, w.ctx, { runId: 'retag-test', kind: 'review' })).rejects.toMatchObject({ code: 'run_kind_mismatch' });
+  });
+
+  test('the hourly run still keeps the weekly summary and the keywords it did not touch', async () => {
+    const w = await indexed();
+    await tagAll(w, 'retag-keep', 'retag');
+    const before = Object.fromEntries(w.rows('cos_topics').filter((r) => r.visible).map((r) => [r.topic_key, r.keywords_json]));
+    await w.run();
+    const after = Object.fromEntries(w.rows('cos_topics').filter((r) => r.visible).map((r) => [r.topic_key, r.keywords_json]));
+    expect(after).toEqual(before);
+    expect(JSON.parse(w.rows('cos_coverage').find((r) => r.section === 'summary').payload_json).tag_review.run_id).toBe('retag-keep');
+  });
+
+  test('the owner keeps the last word: a weekly review never overwrites or re-adds what the owner corrected', async () => {
+    const w = await indexed();
+    await tagAll(w, 'retag-owner', 'retag', () => ['running', 'exercise', 'race', 'noise', 'fitness']);
+    const owner = w.as(OWNER_NPUB);
+    const correct = (kind, extra) => Sync.appendCorrection(owner, { ...w.ctx, correction: { kind, topic_id: cosId, created_by_npub: OWNER_NPUB, ...extra } });
+    await correct('add_keyword', { keyword: 'Ballot' });
+    await correct('remove_keyword', { keyword: 'noise' });
+    await correct('remove_alias', { alias: `${w.rows('cos_topics').find((r) => r.topic_key === cosId) ? 'Chief of Staff' : ''} misspelt` });
+    await w.run();
+    let row = w.rows('cos_topics').find((r) => r.topic_key === cosId);
+    expect(words(row)).toEqual(['running:agent_proposed', 'exercise:agent_proposed', 'race:agent_proposed', 'fitness:agent_proposed', 'ballot:owner_corrected']);
+    const batch = await TagRuns.prepareTagBatch(w.as(AGENT_A_NPUB), w.store, w.ctx, { runId: 'review-owner', kind: 'review', limit: 40 });
+    const mine = batch.topics.find((t) => t.id === cosId);
+    expect(mine.owner_corrected_keywords).toEqual(['ballot']); expect(mine.removed_by_owner).toEqual(['noise']);
+    const applied = await TagRuns.applyTagBatch(w.as(AGENT_A_NPUB), w.store, w.ctx, { runId: 'review-owner', expectedDigest: batch.batch_digest, proposals: proposal(batch.topics.map((t) => ({ id: t.id, accurate: false, keywords: t.id === cosId ? ['noise', 'ballot', 'marathon', 'schedule', 'agenda', 'planning', 'chief of staff'] : good, aliases_add: [] }))) });
+    expect(applied.ok).toBe(true);
+    row = w.rows('cos_topics').find((r) => r.topic_key === cosId);
+    expect(words(row)).toEqual(['marathon:agent_proposed', 'schedule:agent_proposed', 'agenda:agent_proposed', 'planning:agent_proposed', 'chief of staff:agent_proposed', 'ballot:owner_corrected']);
+    expect(JSON.parse(row.aliases_json)).not.toContain('Chief of Staff misspelt');
+  });
+
+  test('keyword tagging needs manifest v5: the retag refuses on v4, the hourly and weekly runs do nothing', async () => {
+    const w = await indexed({ installedVersion: 4 });
+    await expect(TagRuns.prepareTagBatch(w.as(AGENT_A_NPUB), w.store, w.ctx, { runId: 'retag-v4', kind: 'retag' })).rejects.toMatchObject({ code: 'keywords_not_installed' });
+    expect(await TagRuns.prepareTagBatch(w.as(AGENT_A_NPUB), w.store, w.ctx, { runId: 'hourly-v4', kind: 'new' })).toMatchObject({ ok: true, done: true, skipped: 'keywords_not_installed' });
+    expect(await TagRuns.prepareTagBatch(w.as(AGENT_A_NPUB), w.store, w.ctx, { runId: 'weekly', kind: 'review' })).toMatchObject({ skipped: 'keywords_not_installed' });
+  });
+
+  test('proposals outside the prepared batch or of the wrong shape change nothing', async () => {
+    const w = await indexed();
+    const batch = await TagRuns.prepareTagBatch(w.as(AGENT_A_NPUB), w.store, w.ctx, { runId: 'retag-guard', kind: 'retag', limit: 2 });
+    await expect(TagRuns.applyTagBatch(w.as(AGENT_A_NPUB), w.store, w.ctx, { runId: 'retag-guard', expectedDigest: 'f'.repeat(64), proposals: proposal([]) })).rejects.toMatchObject({ code: 'batch_digest_mismatch' });
+    await expect(TagRuns.applyTagBatch(w.as(AGENT_A_NPUB), w.store, w.ctx, { runId: 'retag-guard', proposals: { topics: [] } })).rejects.toMatchObject({ code: 'bad_proposals' });
+    const outside = w.rows('cos_topics').find((r) => r.visible && !batch.topics.some((t) => t.id === r.topic_key));
+    const res = await TagRuns.applyTagBatch(w.as(AGENT_A_NPUB), w.store, w.ctx, { runId: 'retag-guard', proposals: proposal([{ id: outside.topic_key, keywords: good }, { id: batch.topics[0].id, keywords: ['only', 'two'] }]) });
+    expect(res.rejected.map((x) => x.reason).sort()).toEqual(['not_in_batch', 'too_few_keywords']);
+    expect(res.skipped).toEqual([batch.topics[1].id]);
+    expect(JSON.parse(w.rows('cos_topics').find((r) => r.topic_key === outside.topic_key).keywords_json)).toEqual([]);
+  });
+
+  test('last human activity is the owner\'s newest source time and each link records who wrote its source', async () => {
+    const w = await indexed();
+    await tagAll(w, 'retag-facts', 'retag');
+    const evidence = w.rows('cos_evidence').filter((r) => r.visible);
+    const kinds = Object.fromEntries(evidence.map((r) => [r.record_id, r.source_author_kind]));
+    expect(kinds[MSG_COS_1_ID]).toBe('human');
+    expect(Tags.authorKind(AGENT_A_NPUB, { ownerNpub: OWNER_NPUB, agentNpub: AGENT_A_NPUB })).toBe('agent');
+    expect(Tags.authorKind(MEMBER_NPUB, { ownerNpub: OWNER_NPUB, agentNpub: AGENT_A_NPUB, memberKinds: { [MEMBER_NPUB]: 'human' } })).toBe('human');
+    expect(Tags.authorKind(MEMBER_NPUB, { ownerNpub: OWNER_NPUB, agentNpub: AGENT_A_NPUB })).toBe('unknown');
+    expect(evidence.some((r) => r.source_author_kind === 'unknown')).toBe(true);
+    expect(JSON.parse(evidence.find((r) => r.record_id === MSG_COS_1_ID).body_json).source_author_owner).toBe(true);
+    const topic = w.rows('cos_topics').find((r) => r.topic_key === cosId);
+    expect(topic.last_human_activity_at).toBe('2026-11-28T01:00:00+00:00');
+    expect(w.rows('cos_topics').filter((r) => r.visible && r.last_human_activity_at === null).length).toBeGreaterThan(0);
+    // The prefix-free parent key and the channel name are written for every link and topic that has them.
+    expect(evidence.every((r) => r.channel_name)).toBe(true);
+  });
+
+  test('the weekly review and the one-off retag are idempotent scheduler jobs that never touch the hourly job', async () => {
+    const jobs = [];
+    const scheduler = {
+      listJobs: async () => jobs,
+      createJob: async (input) => { const job = { id: `job-${jobs.length + 1}`, userNpub: OWNER_NPUB, nextRunAt: '2026-12-13T18:00:00.000Z', ...input }; jobs.push(job); return job; },
+      updateJob: async (id, patch) => Object.assign(jobs.find((j) => j.id === id), patch),
+    };
+    const base = { workspaceId: WS_A, ownerNpub: OWNER_NPUB, appNpub: APP_NPUB, towerUrl: 'https://tower.test', assignedAgentNpub: AGENT_A_NPUB, subscriptionId: '55555555-5555-4555-8555-555555555555', workingDirectory: '/tmp', scriptPath: '/tmp/cli.mjs' };
+    jobs.push({ id: 'hourly', name: `Ambulando Chief of Staff Ontology [${WS_A}] (${AGENT_A_NPUB.slice(0, 14)})`, enabled: true, actionType: 'pipeline', pipelineDefinitionId: DEFAULT_PIPELINE_ID, botNpub: AGENT_A_NPUB, userNpub: OWNER_NPUB });
+    const weekly = await reconcileTagJob(scheduler, { ...base, kind: 'review' });
+    expect(weekly).toMatchObject({ schedule_state: 'scheduled', created: true, cron_expression: '0 2 * * 0', timezone: 'Australia/Perth', next_run_at: '2026-12-13T18:00:00.000Z' });
+    expect(jobs.find((j) => j.id === weekly.autopilot_job_id)).toMatchObject({ enabled: true, actionType: 'pipeline', pipelineDefinitionId: TAG_PIPELINE_ID, botNpub: AGENT_A_NPUB });
+    expect(JSON.parse(jobs.at(-1).pipelineInputJson)).toMatchObject({ run_kind: 'review', run_id: 'weekly', assigned_agent_npub: AGENT_A_NPUB });
+    expect(await reconcileTagJob(scheduler, { ...base, kind: 'review' })).toMatchObject({ created: false, updated: false, autopilot_job_id: weekly.autopilot_job_id });
+    const retag = await reconcileTagJob(scheduler, { ...base, kind: 'retag', runId: 'retag-2026-12-10' });
+    expect(retag).toMatchObject({ schedule_state: 'idle', created: true });
+    expect(jobs.find((j) => j.id === retag.autopilot_job_id).enabled).toBe(false);
+    expect(jobs.find((j) => j.id === 'hourly').enabled).toBe(true);
+    // Reassignment away disables the tag jobs and nothing else.
+    expect((await reconcileTagJob(scheduler, { ...base, kind: 'review', assignedAgentNpub: null })).schedule_state).toBe('disabled_stale');
+    expect(jobs.find((j) => j.id === 'hourly').enabled).toBe(true);
+  });
+
+  test('the weekly run id names the Perth ISO week so a stopped review resumes', () => {
+    expect(TagRuns.resolveRunId('weekly', 'review', new Date('2026-12-12T18:30:00.000Z'))).toBe('review-2026-W50');
+    expect(TagRuns.resolveRunId('weekly', 'review', new Date('2026-12-13T15:59:00.000Z'))).toBe('review-2026-W50');
+    expect(TagRuns.resolveRunId('weekly', 'review', new Date('2026-12-13T16:00:00.000Z'))).toBe('review-2026-W51');
+    expect(TagRuns.resolveRunId('weekly', 'review', new Date('2026-12-30T00:00:00.000Z'))).toBe('review-2026-W53');
+    expect(TagRuns.resolveRunId('retag-x', 'retag')).toBe('retag-x');
+  });
+
+  test('the tagging pipeline loops one agent step per batch, and hourly revision 4 only appends the tagging step to revision 3', () => {
+    const read = (name) => JSON.parse(readFileSync(path.join(import.meta.dir, name), 'utf8'));
+    const tags = read('chief-of-staff-topic-tags.v1.pipeline.json');
+    expect(tags.steps.map((s) => s.type)).toEqual(['agent', 'loop']);
+    const loop = tags.steps[1];
+    expect(loop.target).toBe(tags.steps[0].id);
+    expect(loop.when).toEqual({ path: '$.tagged.done', equals: false });
+    expect(tags.steps[0].assign).toBe('$.tagged');
+    for (const key of ['run_kind', 'run_id', 'batch_size', 'max_batches']) expect(tags.input).toHaveProperty(key);
+    expect(tags.steps[0].prompt).toContain('tag-prepare');
+    expect(tags.steps[0].prompt).toContain('tag-apply');
+    const v3 = read('chief-of-staff-ontology.v3.pipeline.json');
+    const v4 = read('chief-of-staff-ontology.v4.pipeline.json');
+    expect(v4.version).toBe(4);
+    expect(v4.steps.slice(0, v3.steps.length)).toEqual(v3.steps);
+    expect(v4.steps.slice(v3.steps.length).map((s) => s.id)).toEqual(['tag_new_topics']);
+    expect(v4.steps.at(-1).when).toEqual({ path: '$.prepared.ok', equals: true });
+    expect(DEFAULT_PIPELINE_ID).toBe('chief-of-staff-ontology.v4');
   });
 });

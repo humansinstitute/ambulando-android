@@ -2,6 +2,8 @@ package studio.otherstuff.ambulando.app
 
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextEquals
+import kotlinx.serialization.json.put
 import studio.otherstuff.ambulando.core.appdata.summary
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -250,6 +252,7 @@ class ChiefOfStaffUiTest {
             }
         }
         compose.onNodeWithTag("chiefOfStaff.topicDetail").assertIsDisplayed()
+        compose.onNodeWithTag("chiefOfStaff.topic.keywords").assertTextEquals("Keywords: release, ship it (yours)")
         compose.onNodeWithTag("chiefOfStaff.evidence.drill.$taskId").performScrollTo().performClick()
         compose.waitForIdle()
         assertEquals(taskId, openedEvidence?.recordId)
@@ -363,7 +366,12 @@ class ChiefOfStaffUiTest {
             cohortId = ChiefOfStaffContract.cohortId(ownerNpub, agentNpub, 2),
             assignmentEpoch = 2, agentNpub = agentNpub, snapshotRevision = 1, assignmentRevisionSeen = 2,
             generatedAt = "2026-11-28T01:00:00Z", coverage = ChiefOfStaffCoverage(),
-            topics = listOf(ChiefOfStaffTopic("t1", "Release Readiness", "project", listOf("Ship"), "Tracks release blockers")),
+            topics = listOf(ChiefOfStaffTopic("t1", "Release Readiness", "project", listOf("Ship"), "Tracks release blockers", raw = kotlinx.serialization.json.buildJsonObject {
+                put("keywords", kotlinx.serialization.json.buildJsonArray {
+                    add(kotlinx.serialization.json.buildJsonObject { put("keyword", "release"); put("provenance", "agent_proposed") })
+                    add(kotlinx.serialization.json.buildJsonObject { put("keyword", "ship it"); put("provenance", "owner_corrected") })
+                })
+            })),
             evidence = listOf(ChiefOfStaffEvidence("e1", "t1", "task", taskId, sourceTitle = "Checklist task", explanation = "Primary release checklist")),
         ),
         ontologyVersionId = "v1",

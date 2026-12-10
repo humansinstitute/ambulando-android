@@ -664,6 +664,34 @@ class ChiefOfStaffTest {
         assertTrue(applied.evidence.single().pinned)
     }
 
+    @Test fun keywordAndAliasCorrectionsReplayLikeTheNodePipelineAndTheOwnersWordsStayFinal() {
+        val raw = buildJsonObject {
+            put("keywords", buildJsonArray {
+                add(buildJsonObject { put("keyword", "running"); put("provenance", "agent_proposed") })
+                add(buildJsonObject { put("keyword", "noise"); put("provenance", "agent_proposed") })
+            })
+        }
+        val topic = ChiefOfStaffTopic("t1", "Gold Coast Marathon", "event", listOf("gcm"), "Race", raw = raw)
+        assertEquals(listOf(TopicKeyword("running", false), TopicKeyword("noise", false)), topic.keywords)
+        fun c(id: String, kind: String, at: String, vararg fields: Pair<String, String>) =
+            ChiefOfStaffCorrection(id, kind, ownerNpub, "2026-12-0${at}T00:00:00Z", topicId = "t1", raw = buildJsonObject {
+                put("id", id); put("kind", kind); put("created_by_npub", ownerNpub); put("created_at", "2026-12-0${at}T00:00:00Z"); put("topic_id", "t1")
+                fields.forEach { (k, v) -> put(k, v) }
+            })
+        val corrections = listOf(
+            c("a", "add_keyword", "1", "keyword" to " Ballot "), c("b", "remove_keyword", "2", "keyword" to "noise"),
+            c("c", "add_alias", "3", "alias" to "gold coat marathon"), c("d", "remove_alias", "4", "alias" to "gcm"),
+        )
+        val applied = ChiefOfStaffOntologyLogic.applyCorrections(listOf(topic), emptyList(), corrections).topics.single()
+        assertEquals(listOf(TopicKeyword("running", false), TopicKeyword("ballot", true)), applied.keywords)
+        assertEquals(listOf("gold coat marathon"), applied.aliases)
+        assertEquals("corrected", applied.sourceOrigin)
+        assertEquals(listOf("noise"), (applied.raw["removed_keywords"] as JsonArray).map { (it as JsonPrimitive).content })
+        // Unknown future correction kinds and a topic without keywords are tolerated.
+        assertTrue(ChiefOfStaffTopic("t2", "Plain", "x").keywords.isEmpty())
+        assertTrue(listOf("add_keyword", "remove_keyword", "add_alias", "remove_alias").all { it in ChiefOfStaffContract.CORRECTION_KINDS })
+    }
+
     @Test fun findViewerDirectMessageNeverOpensAnotherMembersOrSelfDm() {
         val dmScope = ScopeRecord(wsA, dmScopeId, "DMs", kind = "dm", updatedAt = "2026-11-28T00:00:00Z")
         val otherMembersDm = ChannelRecord(

@@ -3,6 +3,7 @@ import * as M from './model.mjs';
 import { buildExtractionBatch, mergeStructuredExtraction } from './extractor.mjs';
 import * as TS from './table-store.mjs';
 import * as T from './tables.mjs';
+import * as Tags from './tags.mjs';
 
 const TEXT_MIME_PREFIXES = ['text/', 'application/json', 'application/xml', 'application/javascript', 'application/markdown'];
 const EXCLUDED_SYSTEM_KEYS = new Set([
@@ -635,6 +636,8 @@ export async function syncSourcesAndPrepareBatch(
     listAll(client, `${root}/members`, 'members'),
     listAll(client, `${root}/groups`, 'groups'),
   ]);
+  // Who is a person and who an agent, for the author kind of each source (docs/chief-of-staff-tables.md, "Topic keywords").
+  store.setMeta('member_kinds', Object.fromEntries(members.map((m) => [M.memberNpub(m), m.kind ?? m.actor?.kind]).filter(([npub, kind]) => npub && (kind === 'human' || kind === 'agent'))));
   const channelAuthCache = new Map();
 
   async function isChannelDualAuthorized(ch) {
@@ -1112,7 +1115,14 @@ export async function applyExtractionAndPublish(
     classificationTopics: persistedBatch?.classification_topics || [],
     now,
   });
+  // Version 5 facts (author kind, last human activity) are derived from the local source index; nothing is sent to a version 4 install.
+  const keywordColumns = (client.cosStorage?.profile?.version ?? 0) >= T.KEYWORD_PROFILE_VERSION;
+  if (keywordColumns) {
+    merged.evidence = Tags.enrichEvidence(merged.evidence, store, { ownerNpub, agentNpub });
+    merged.topics = Tags.withLastHumanActivity(merged.topics, merged.evidence);
+  }
   const applied = M.applyCorrections(merged.topics, merged.evidence, latestCohort.corrections.document.corrections);
+  if (keywordColumns) applied.topics = Tags.withLastHumanActivity(applied.topics, applied.evidence);
   if (onBeforePublish) await onBeforePublish();
 
   // Guard 2: immediately before publishing (prevents stale worker publishing after reassignment/removal)
@@ -1127,14 +1137,15 @@ export async function applyExtractionAndPublish(
   }
 
   const syncState = store.getSyncState();
-  const finalCoverage = coverage || {
+  const tagReview = latestCohort.jobStatus.document.coverage?.tag_review;
+  const finalCoverage = { ...(coverage || {
     supported_types: ['message', 'thread', 'audio_note', 'task', 'doc', 'file'],
     scanned_counts: { message: 0, thread: 0, audio_note: 0, task: 0, doc: 0, file: 0 },
     unsupported_inputs: [],
     sync_complete: syncState.snapshot_complete,
     sync_phase: syncState.phase,
     snapshot_complete: syncState.snapshot_complete,
-  };
+  }), ...(tagReview ? { tag_review: tagReview } : {}) };
 
   const nextSnapshot = M.validateOntology(
     {

@@ -13,7 +13,8 @@ import * as Tables from './tables.mjs';
 import * as Importer from './importer.mjs';
 import * as M from './model.mjs';
 import * as Sync from './sync.mjs';
-import { DEFAULT_PIPELINE_ID, reconcileSchedule, resolveBoundSubscription } from './scheduler.mjs';
+import * as TagRuns from './tag-workflow.mjs';
+import { DEFAULT_PIPELINE_ID, reconcileSchedule, reconcileTagJob, resolveBoundSubscription } from './scheduler.mjs';
 
 function parseArgs(argv) {
   const [command, ...rest] = argv;
@@ -66,6 +67,7 @@ async function createAutopilotSchedulerClient(autopilotRepo, ownerNpub) {
     async listJobs() {const r=await requestJsonWithAuth(config,'GET',root);return Array.isArray(r) ? r : r.jobs || [];},
     async createJob(input) {const r=await requestJsonWithAuth(config,'POST',root,input);return r.job || r;},
     async updateJob(id,patch) {return requestJsonWithAuth(config,'PATCH',`${root}/${encodeURIComponent(id)}`,patch);},
+    async triggerJob(id) {return requestJsonWithAuth(config,'POST',`${root}/${encodeURIComponent(id)}/trigger`,{});},
   };
 }
 
@@ -73,7 +75,7 @@ async function main() {
   const { command, opts } = parseArgs(process.argv.slice(2));
   if (!command || command === '--help' || command === '-h') {
     console.log(
-      'Usage: bun cli.mjs <discover|setup-assignment|assign|remove|setup-cohort|prepare-batch|apply-extraction|lookup|fetch-source|correct|reconcile-schedule|status|storage-status|import-tables|cutover-tables> --workspace UUID --owner NPUB --app NPUB --tower URL [...]',
+      'Usage: bun cli.mjs <discover|setup-assignment|assign|remove|setup-cohort|prepare-batch|apply-extraction|lookup|fetch-source|correct|reconcile-schedule|status|storage-status|import-tables|cutover-tables|tag-prepare|tag-apply|tag-status|retag-topics|reconcile-tag-review> --workspace UUID --owner NPUB --app NPUB --tower URL [...]',
     );
     return;
   }
@@ -363,6 +365,8 @@ async function main() {
       ...(opts['target-topic'] ? { target_topic_id: opts['target-topic'] } : {}),
       ...(opts['source-type'] ? { source_type: opts['source-type'] } : {}),
       ...(opts['record-id'] ? { record_id: opts['record-id'] } : {}),
+      ...(opts.keyword ? { keyword: String(opts.keyword) } : {}),
+      ...(opts.alias ? { alias: String(opts.alias) } : {}),
     };
     const res = await Sync.appendCorrection(client, {
       workspaceId: opts.workspace,
@@ -391,6 +395,70 @@ async function main() {
       ? await Importer.importTables(client, ctx, { request, refresh: opts.refresh === true })
       : await Importer.cutoverTables(client, ctx, { request, acceptFrozenFiles: opts['accept-frozen-files-snapshot'] === true });
     console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+
+  if (['tag-prepare', 'tag-apply', 'tag-status'].includes(command)) {
+    need(opts, 'agent', 'run');
+    const assignment = await Sync.readAssignment(client, { workspaceId: opts.workspace, ownerNpub: opts.owner, appNpub: opts.app });
+    const epoch = opts.epoch ? Number(opts.epoch) : assignment.assignment?.assignment_revision;
+    if (!epoch) throw new Error('--epoch (or active assignment) is required');
+    const ctx = { workspaceId: opts.workspace, ownerNpub: opts.owner, appNpub: opts.app, agentNpub: opts.agent, assignmentEpoch: epoch };
+    const kind = opts.kind || 'retag';
+    const runId = TagRuns.resolveRunId(opts.run, kind);
+    const store = new LocalOntologyStore(opts.db || defaultDbPath(opts.workspace, opts.agent));
+    try {
+      let res;
+      if (command === 'tag-prepare') res = await TagRuns.prepareTagBatch(client, store, ctx, { runId, kind, all: opts.all === true, limit: opts.limit ? Number(opts.limit) : undefined });
+      else if (command === 'tag-status') res = { ok: true, run: TagRuns.tagRunStatus(store, runId) };
+      else {
+        need(opts, 'proposals');
+        res = await TagRuns.applyTagBatch(client, store, ctx, { runId, proposals: JSON.parse(await readFile(opts.proposals, 'utf8')), expectedDigest: opts['batch-digest'] || null, subscriptionId: opts.subscription || null });
+      }
+      console.log(JSON.stringify(res, null, 2));
+      if (!res.ok) process.exitCode = 2;
+    } finally {
+      store.close();
+    }
+    return;
+  }
+
+  if (command === 'retag-topics' || command === 'reconcile-tag-review') {
+    need(opts, 'agent');
+    const autopilot = process.env.AUTOPILOT_REPO || path.join(os.homedir(), 'code', 'wm', 'autopilot');
+    const assignment = await Sync.readAssignment(client, { workspaceId: opts.workspace, ownerNpub: opts.owner, appNpub: opts.app });
+    const assignedNpub = assignment.assignment?.assigned_npub ?? null;
+    const epoch = assignment.assignment?.assignment_revision || 1;
+    if (assignedNpub !== opts.agent) throw new Error('--agent is not the currently assigned Chief of Staff.');
+    const ctx = { workspaceId: opts.workspace, ownerNpub: opts.owner, appNpub: opts.app, agentNpub: assignedNpub, assignmentEpoch: epoch };
+    const retag = command === 'retag-topics';
+    const runId = TagRuns.resolveRunId(opts.run || (retag ? `retag-${new Date().toISOString().slice(0, 10)}` : 'weekly'), retag ? 'retag' : 'review');
+    if (retag && opts.status === true) {
+      const store = new LocalOntologyStore(opts.db || defaultDbPath(opts.workspace, assignedNpub));
+      try { console.log(JSON.stringify({ ok: true, run: TagRuns.tagRunStatus(store, runId) }, null, 2)); } finally { store.close(); }
+      return;
+    }
+    // The retag writes the version 5 columns, so it never starts, not even as a scheduled job, before the owner approved them.
+    if (retag) {
+      const decision = await Sync.requireCohortTables(client, ctx, { request: client.appDataRequest });
+      if ((client.cosStorage?.profile?.version ?? 0) < Tables.KEYWORD_PROFILE_VERSION) {
+        console.log(JSON.stringify({ ok: false, error: 'The topic keyword update (manifest v5) is not approved yet; approve it on Manage Workspace > NStack Schema first.', code: 'keywords_not_installed', mode: decision.mode, retryable: false }, null, 2));
+        process.exitCode = 2;
+        return;
+      }
+    }
+    const bound = resolveBoundSubscription(assignment.assignment, typeof opts.subscription === 'string' ? opts.subscription : null);
+    const schedulerClient = await createAutopilotSchedulerClient(autopilot, opts.owner);
+    const result = await reconcileTagJob(schedulerClient, {
+      kind: retag ? 'retag' : 'review', workspaceId: opts.workspace, ownerNpub: opts.owner, appNpub: opts.app, towerUrl: opts.tower, assignedAgentNpub: assignedNpub,
+      subscriptionId: bound.subscriptionId, workingDirectory: opts.cwd || process.cwd(), scriptPath: path.resolve(new URL('./cli.mjs', import.meta.url).pathname),
+      runId: retag ? runId : 'weekly', batchSize: opts['batch-size'] ? Number(opts['batch-size']) : 20, maxBatches: opts['max-batches'] ? Number(opts['max-batches']) : 80,
+      cronExpression: opts.cron || null, timezone: opts.timezone || 'Australia/Perth',
+    });
+    let started = null;
+    if (retag && result.autopilot_job_id && opts['no-start'] !== true) started = await schedulerClient.triggerJob(result.autopilot_job_id);
+    console.log(JSON.stringify({ ok: result.schedule_state !== 'error' && result.schedule_state !== 'pending', run_id: runId, ...result, ...(started ? { started } : {}) }, null, 2));
+    if (result.schedule_state === 'pending' || result.schedule_state === 'error') process.exitCode = 1;
     return;
   }
 

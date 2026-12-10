@@ -3,6 +3,7 @@ import { Database } from 'bun:sqlite';
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { sha256Hex } from './model.mjs';
+import { keywordEntries } from './tags.mjs';
 
 /**
  * Local SQLite + FTS5 ontology search index and workspace sync cursor store
@@ -445,7 +446,7 @@ export class LocalOntologyStore {
           JSON.stringify(organisationDefaults(t)),
         );
         if (!t.archived) {
-          insertFts.run(t.id, t.name, (t.aliases || []).join(' '), [t.description,t.purpose,t.outcome,t.boundaries].filter(Boolean).join(' '), [t.kind,t.role,...(t.facets?.platforms || [])].filter(Boolean).join(' '));
+          insertFts.run(t.id, t.name, [...(t.aliases || []), ...keywordEntries(t).map((k) => k.keyword)].join(' '), [t.description,t.purpose,t.outcome,t.boundaries].filter(Boolean).join(' '), [t.kind,t.role,...(t.facets?.platforms || [])].filter(Boolean).join(' '));
         }
       }
       for (const e of evidence) {

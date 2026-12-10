@@ -321,6 +321,7 @@ export function mergeStructuredExtraction(
         source_type: s.source_type,
         record_id: s.record_id,
         channel_id: s.channel_id ?? null,
+        channel_name: s.channel_name ?? null,
         thread_id: s.thread_id ?? null,
         source_revision: s.revision ?? null,
         source_title: s.title || `${s.source_type} ${s.record_id.slice(0, 8)}`,

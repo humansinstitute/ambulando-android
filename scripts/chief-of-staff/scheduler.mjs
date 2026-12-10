@@ -13,7 +13,7 @@
  *   active Autopilot subscription/bot identity or pipeline definition matches.
  */
 
-export const DEFAULT_PIPELINE_ID = 'chief-of-staff-ontology.v3';
+export const DEFAULT_PIPELINE_ID = 'chief-of-staff-ontology.v4';
 export const DEFAULT_CRON_EXPRESSION = '0 * * * *'; // 60-minute periodic cadence (configurable 15-60 min)
 
 export function jobNameFor(workspaceId, agentNpub) {
@@ -223,4 +223,61 @@ export async function reconcileSchedule(
       last_error: err instanceof Error ? err.message : String(err),
     };
   }
+}
+
+// --- Topic keyword tagging jobs (docs/chief-of-staff-tables.md, "Topic keywords") -------------------------------------------------
+
+export const TAG_PIPELINE_ID = 'chief-of-staff-topic-tags.v1';
+/** Sunday 02:00 Perth: late Saturday night for Pete, when the hourly job and the people using the index are quiet. */
+export const WEEKLY_REVIEW_CRON = '0 2 * * 0';
+export const WEEKLY_REVIEW_TIMEZONE = 'Australia/Perth';
+export const TAG_JOB_KINDS = { review: 'weekly review', retag: 'one-off retag' };
+
+/** These names never start with the hourly job's prefix, so the hourly reconcile can neither disable nor adopt them. */
+export function tagJobNameFor(kind, workspaceId, agentNpub) {
+  return `Ambulando Chief of Staff Topic Tags (${kind}) [${workspaceId}] (${agentNpub.slice(0, 14)})`;
+}
+const isTagJob = (job, kind, workspaceId) => String(job?.name || '').startsWith(`Ambulando Chief of Staff Topic Tags (${kind}) [${workspaceId}]`);
+
+export function buildTagPipelineInput(base, { kind, runId, batchSize = 20, maxBatches = 80 }) {
+  return { ...buildPipelineInput(base), run_kind: kind, run_id: runId, batch_size: batchSize, max_batches: maxBatches };
+}
+
+/**
+ * One Autopilot scheduled pipeline per workspace and kind for the tagging runs: the weekly review (enabled, Sunday 02:00 Perth) and
+ * the one-off retag (kept disabled; the manager starts it). Idempotent, bound to the assigned agent, and disabled when nobody is
+ * assigned. Returns the job id and the next run time Autopilot reports.
+ */
+export async function reconcileTagJob(schedulerClient, { kind, workspaceId, ownerNpub, appNpub, towerUrl, assignedAgentNpub, subscriptionId, workingDirectory, scriptPath, runId = null, batchSize = 20, maxBatches = 80, cronExpression = null, timezone = WEEKLY_REVIEW_TIMEZONE, pipelineAgent = 'codex' }) {
+  if (!TAG_JOB_KINDS[kind]) throw new Error(`Unknown tag job kind: ${kind}`);
+  const jobs = (await schedulerClient.listJobs()).filter((j) => isTagJob(j, kind, workspaceId));
+  const disabled = [];
+  const disable = async (job) => { if (job.enabled) { await schedulerClient.updateJob(job.id, { enabled: false }); disabled.push(job.id); } };
+  if (!assignedAgentNpub) {
+    for (const job of jobs) await disable(job);
+    return { schedule_state: disabled.length ? 'disabled_stale' : 'unconfigured', autopilot_job_id: null, disabled_job_ids: disabled, created: false, updated: false, last_error: null };
+  }
+  if (!subscriptionId) return { schedule_state: 'pending', autopilot_job_id: jobs[0]?.id ?? null, disabled_job_ids: disabled, created: false, updated: false, last_error: 'No active Autopilot workspace subscription is bound for the assigned agent yet.' };
+
+  const weekly = kind === 'review';
+  const inputJson = JSON.stringify(buildTagPipelineInput({ workspaceId, ownerNpub, appNpub, agentNpub: assignedAgentNpub, towerUrl, scriptPath, subscriptionId }, { kind, runId: runId ?? (weekly ? 'weekly' : 'retag'), batchSize, maxBatches }));
+  // The retag cron is the same text a disabled job always carries; it never fires because the job is not enabled.
+  const cron = cronExpression ?? (weekly ? WEEKLY_REVIEW_CRON : '0 0 1 1 *');
+  const matches = jobs.filter((j) => j.actionType === 'pipeline' && j.pipelineDefinitionId === TAG_PIPELINE_ID && j.botNpub === assignedAgentNpub && j.userNpub === ownerNpub);
+  for (const job of jobs.filter((j) => !matches.includes(j))) await disable(job);
+  const [primary, ...duplicates] = matches;
+  for (const dup of duplicates) await disable(dup);
+  if (primary) {
+    let updated = false;
+    if (primary.enabled !== weekly || primary.cronExpression !== cron || primary.timezone !== timezone || primary.pipelineInputJson !== inputJson) {
+      await schedulerClient.updateJob(primary.id, { enabled: weekly, cronExpression: cron, timezone, pipelineInputJson: inputJson });
+      updated = true;
+    }
+    return { schedule_state: weekly ? 'scheduled' : 'idle', autopilot_job_id: primary.id, pipeline_definition_id: TAG_PIPELINE_ID, disabled_job_ids: disabled, created: false, updated, cron_expression: cron, timezone, next_run_at: primary.nextRunAt ?? null, last_error: null };
+  }
+  const created = await schedulerClient.createJob({
+    name: tagJobNameFor(kind, workspaceId, assignedAgentNpub), botNpub: assignedAgentNpub, agent: pipelineAgent, workingDirectory, initialPrompt: '',
+    triggerType: 'cron', cronExpression: cron, timezone, actionType: 'pipeline', pipelineDefinitionId: TAG_PIPELINE_ID, pipelineInputJson: inputJson, pipelineAgent, enabled: weekly,
+  });
+  return { schedule_state: weekly ? 'scheduled' : 'idle', autopilot_job_id: created.id, pipeline_definition_id: TAG_PIPELINE_ID, disabled_job_ids: disabled, created: true, updated: false, cron_expression: cron, timezone, next_run_at: created.nextRunAt ?? null, last_error: null };
 }
