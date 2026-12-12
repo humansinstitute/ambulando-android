@@ -195,39 +195,8 @@ fun SidebarContent(state: SidebarState, actions: SidebarActions, modifier: Modif
                         ChannelRow(channel, state.labels[channel.id] ?: channel.name, true, state.context.channelId == channel.id,
                             "sidebar.unread", { actions.chooseChannel(channel.scopeId, channel.id) })
                     }
-                    for (group in scopeGroups) {
-                        val collapsed = group.id in state.collapsed
-                        item(key = "scope:${group.id}") {
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                Box(Modifier.size(48.dp).clickable { actions.toggleCollapsed(group.id) }
-                                    .semantics { contentDescription = "${if (collapsed) "Expand" else "Collapse"} ${group.scope.name} channels" }
-                                    .testTag("sidebar.collapse.${group.scope.name}"), contentAlignment = Alignment.Center) {
-                                    Icon(if (collapsed) Icons.Outlined.KeyboardArrowRight else Icons.Outlined.KeyboardArrowDown, null)
-                                }
-                                Text(group.scope.name, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                    style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).clickable { actions.chooseScope(group.id) }
-                                        .semantics { contentDescription = "Open ${group.scope.name} home"; selected = state.context.scopeId == group.id && state.context.channelId == null }
-                                        .testTag("sidebar.scope.${group.scope.name}").padding(vertical = 12.dp))
-                                if (group.id in state.canCreateChannelIn) Box(Modifier.size(48.dp).clickable { actions.newChannel(group.scope) }
-                                    .semantics { contentDescription = "Create channel in ${group.scope.name}" }.testTag("sidebar.addChannel.${group.scope.name}"), contentAlignment = Alignment.Center) {
-                                    Icon(Icons.Outlined.Add, null)
-                                }
-                            }
-                        }
-                        if (!collapsed) {
-                            if (group.channels.isEmpty()) item { Text("No channels visible", style = MaterialTheme.typography.labelSmall) }
-                            items(group.channels.filter { it.id !in dmIds }, key = { "channel:${it.id}" }) { channel ->
-                                val label = state.labels[channel.id] ?: channel.name
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Box(Modifier.weight(1f)) { ChannelRow(channel, label, channel.id in state.unread, state.context.channelId == channel.id,
-                                        "sidebar.channel", { actions.chooseChannel(channel.scopeId, channel.id) }) }
-                                    Box(Modifier.size(48.dp).clickable { actions.channelSettings(channel) }
-                                        .semantics { contentDescription = "Channel settings for $label" }.testTag("sidebar.channelSettings.$label"), contentAlignment = Alignment.Center) { Icon(Icons.Outlined.MoreHoriz, null) }
-                                }
-                            }
-                        }
-                    }
+                    scopeDirectory(scopeGroups, state.collapsed, dmIds, state.labels, state.unread, state.context, actions::toggleCollapsed,
+                        actions::chooseScope, actions::chooseChannel, state.canCreateChannelIn, actions::newChannel, actions::channelSettings)
                     item { HorizontalDivider(Modifier.padding(vertical = 8.dp)); SidebarHeading("DMs") }
                     val recent = SidebarNavigation.recentDirectMessages(state.groups, state.conversationActivity, now)
                     items(recent, key = { "recent:${it.id}" }) { channel ->
@@ -262,6 +231,47 @@ fun SidebarContent(state: SidebarState, actions: SidebarActions, modifier: Modif
     }
 }
 
+internal fun androidx.compose.foundation.lazy.LazyListScope.scopeDirectory(
+    scopeGroups: List<SidebarGroup>, collapsedScopes: Set<String>, dmIds: Set<String>, labels: Map<String, String>,
+    unread: Set<String>, context: WorkContext, toggleCollapsed: (String) -> Unit, chooseScope: (String) -> Unit,
+    chooseChannel: (String, String) -> Unit, canCreateChannelIn: Set<String> = emptySet(),
+    newChannel: ((NavScope) -> Unit)? = null, channelSettings: ((NavChannel) -> Unit)? = null,
+) {
+    for (group in scopeGroups) {
+        val collapsed = group.id in collapsedScopes
+        item(key = "scope:${group.id}") {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(48.dp).clickable { toggleCollapsed(group.id) }
+                    .semantics { contentDescription = "${if (collapsed) "Expand" else "Collapse"} ${group.scope.name} channels" }
+                    .testTag("sidebar.collapse.${group.scope.name}"), contentAlignment = Alignment.Center) {
+                    Icon(if (collapsed) Icons.Outlined.KeyboardArrowRight else Icons.Outlined.KeyboardArrowDown, null)
+                }
+                Text(group.scope.name, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).clickable { chooseScope(group.id) }
+                        .semantics { contentDescription = "Open ${group.scope.name} home"; selected = context.scopeId == group.id && context.channelId == null }
+                        .testTag("sidebar.scope.${group.scope.name}").padding(vertical = 12.dp))
+                if (group.id in canCreateChannelIn) Box(Modifier.size(48.dp).clickable { newChannel?.invoke(group.scope) }
+                    .semantics { contentDescription = "Create channel in ${group.scope.name}" }.testTag("sidebar.addChannel.${group.scope.name}"), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Outlined.Add, null)
+                }
+            }
+        }
+        if (!collapsed) {
+            if (group.channels.isEmpty()) item { Text("No channels visible", style = MaterialTheme.typography.labelSmall) }
+            items(group.channels.filter { it.id !in dmIds }, key = { "channel:${it.id}" }) { channel ->
+                val label = labels[channel.id] ?: channel.name
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f)) { ChannelRow(channel, label, channel.id in unread, context.channelId == channel.id,
+                        "sidebar.channel", { chooseChannel(channel.scopeId, channel.id) }) }
+                    if (channelSettings != null) Box(Modifier.size(48.dp).clickable { channelSettings(channel) }
+                        .semantics { contentDescription = "Channel settings for $label" }.testTag("sidebar.channelSettings.$label"), contentAlignment = Alignment.Center) { Icon(Icons.Outlined.MoreHoriz, null) }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun SoloRow(label: String, tag: String, description: String, icon: androidx.compose.ui.graphics.vector.ImageVector, enabled: Boolean, action: () -> Unit, compact: Boolean = false, unread: Boolean = false) {
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(enabled = enabled, onClick = action)
@@ -283,7 +293,7 @@ private fun SidebarHeading(text: String) {
 
 /** One channel in the sidebar (sol `.sidebar-scope-channel-row`): active rows are muted fill with bold primary text. */
 @Composable
-private fun ChannelRow(
+internal fun ChannelRow(
     channel: NavChannel, label: String, unread: Boolean, active: Boolean, tagPrefix: String, onClick: () -> Unit,
     /** Set on shared rows: the workspace this channel belongs to, kept in the label, description and a quiet suffix. */
     source: SidebarWorkspace? = null,
@@ -318,25 +328,32 @@ private fun ChannelRow(
 /** Quick workspace focus, with the enable/add chooser kept as a secondary action. */
 @Composable
 private fun WorkspaceFooter(state: SidebarState, actions: SidebarActions, compact: Boolean = false) {
+    WorkspaceFooter(state.workspaceLabel, state.boundaryId, state.stacked.size, compact) { expanded, dismiss ->
+        WorkspaceSwitchMenu(state, actions, expanded, dismiss)
+    }
+}
+
+@Composable internal fun WorkspaceFooter(label: String, boundaryId: String?, count: Int, compact: Boolean,
+    menu: @Composable (Boolean, () -> Unit) -> Unit) {
     val amb = Amb.colors
-    var switching by remember(state.boundaryId) { mutableStateOf(false) }
+    var switching by remember(boundaryId) { mutableStateOf(false) }
     Column {
         HorizontalDivider(thickness = 0.5.dp, color = amb.border)
         Box(Modifier.padding(12.dp)) {
             Row(
                 Modifier.fillMaxWidth().background(amb.muted, RoundedCornerShape(Amb.radiusControl)).clickable { switching = true }
-                    .semantics { contentDescription = "Switch workspace, current ${state.workspaceLabel}" + if (state.stacked.size > 1) ", ${state.stacked.size} enabled" else "" }
+                    .semantics { contentDescription = "Switch workspace, current ${label}" + if (count > 1) ", ${count} enabled" else "" }
                     .testTag("sidebar.workspace").padding(10.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                WorkspaceAvatar(state.workspaceLabel, 32.dp)
+                WorkspaceAvatar(label, 32.dp)
                 Column(Modifier.weight(1f)) {
-                    if (!compact) Text(if (state.stacked.size > 1) "Workspace · ${state.stacked.size} enabled" else "Workspace", style = MaterialTheme.typography.labelSmall, color = amb.secondaryForeground)
-                    Text(state.workspaceLabel, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = amb.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (!compact) Text(if (count > 1) "Workspace · ${count} enabled" else "Workspace", style = MaterialTheme.typography.labelSmall, color = amb.secondaryForeground)
+                    Text(label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = amb.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 Icon(Icons.Outlined.UnfoldMore, null, tint = amb.secondaryForeground, modifier = Modifier.size(18.dp))
             }
-            WorkspaceSwitchMenu(state, actions, switching) { switching = false }
+            menu(switching) { switching = false }
         }
     }
 }

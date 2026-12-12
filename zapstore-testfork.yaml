@@ -3,7 +3,7 @@ pubkey: npub1jss47s4fvv6usl7tn6yp5zamv2u60923ncgfea0e6thkza5p7c3q0afmzy
 name: Ambulando Test Fork
 summary: Test encrypted workspaces on the isolated Ambulando pilot
 description: |
-  A separate Android test app for invited pilot participants. Create or unlock an identity, open the encrypted test workspace and paste your private invitation. Read and write messages, tasks and documents. Pending encrypted edits can be retried after reconnecting. Files, images, audio, attachments and agent mentions are unavailable in the encrypted workspace. Use test data only.
+  A separate Android test app for invited pilot participants. Create or unlock an identity, choose Add a workspace and scan or paste your private invitation. Read and write messages, tasks and documents. Pending encrypted edits can be retried after reconnecting. Files, images, audio, attachments and agent mentions are unavailable in the encrypted workspace. Use test data only.
 license: MIT
 website: https://github.com/humansinstitute/ambulando-android
 icon: app/src/main/res/mipmap-xxxhdpi/ic_launcher.png

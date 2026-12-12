@@ -157,9 +157,10 @@ data class ShellChromeState(
     val workspaceTint: Color? = null,
     /** Stable workspace/boundary and context IDs, independent of live labels and records. */
     val navigationContext: Any? = null,
+    val workspaceTools: (@Composable () -> Unit)? = null,
 )
 
-interface ShellActions {
+interface ShellNavigation {
     fun select(section: AppSection)
     fun reselect(section: AppSection)
     fun openSidebar()
@@ -167,6 +168,9 @@ interface ShellActions {
     fun workspaceHome() = chooseHome()
     fun chooseHome()
     fun toggleViewLock()
+}
+
+interface ShellActions : ShellNavigation {
     fun search()
     fun notifications()
     fun showBrowser()
@@ -183,7 +187,7 @@ interface ShellActions {
 @Composable
 fun WorkspaceShell(
     chrome: ShellChromeState,
-    actions: ShellActions,
+    actions: ShellNavigation,
     stacks: SectionStacks,
     sidebar: @Composable () -> Unit,
     sectionRoot: @Composable (AppSection) -> Unit,
@@ -207,7 +211,11 @@ fun WorkspaceShell(
         var folded by rememberSaveable { mutableStateOf(false) }
         val sidebarShown = tablet && !folded && !focusedEditor
         val shellActions = remember(actions, tablet) {
-            if (!tablet) actions else object : ShellActions by actions { override fun openSidebar() { folded = !folded } }
+            when {
+                !tablet -> actions
+                actions is ShellActions -> object : ShellActions by actions { override fun openSidebar() { folded = !folded } }
+                else -> object : ShellNavigation by actions { override fun openSidebar() { folded = !folded } }
+            }
         }
         LaunchedEffect(tablet, chrome.sidebarOpen) { if (tablet && chrome.sidebarOpen) { actions.closeSidebar(); folded = false } }
         Row(Modifier.fillMaxSize()) {
@@ -286,7 +294,7 @@ val TabletMinWidth = 760.dp
  * channels content the drawer shows.
  */
 @Composable
-private fun TabletSidebar(chrome: ShellChromeState, actions: ShellActions, context: @Composable () -> Unit) {
+private fun TabletSidebar(chrome: ShellChromeState, actions: ShellNavigation, context: @Composable () -> Unit) {
     val amb = Amb.colors
     Column(Modifier.width(280.dp).fillMaxHeight().background(amb.card).statusBarsPadding().navigationBarsPadding().testTag("tablet.sidebar")) {
         Column(Modifier.padding(12.dp).testTag("section.bar").semantics { contentDescription = "Sections" }, verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -315,7 +323,7 @@ private fun TabletSidebar(chrome: ShellChromeState, actions: ShellActions, conte
 private fun SectionStackView(
     section: AppSection,
     chrome: ShellChromeState,
-    actions: ShellActions,
+    actions: ShellNavigation,
     stacks: SectionStacks,
     sectionRoot: @Composable (AppSection) -> Unit,
     routeScreen: @Composable (AppSection, WorkRoute) -> Unit,
@@ -341,7 +349,7 @@ private fun SectionStackView(
         Box(Modifier.weight(1f).fillMaxWidth()) {
             CompositionLocalProvider(LocalEditorNavigation provides editor, LocalEditorActive provides (chrome.section == section)) {
                 if (top == null) rootState.SaveableStateProvider(section.key) { sectionRoot(section) } else androidx.compose.runtime.key(stack.size, top) {
-                    CompositionLocalProvider(LocalRouteExit provides { stacks.pop(section) }, LocalCompactChatActions provides if (compactThread) actions else null) { routeScreen(section, top) }
+                    CompositionLocalProvider(LocalRouteExit provides { stacks.pop(section) }, LocalCompactChatActions provides if (compactThread) actions as? ShellActions else null) { routeScreen(section, top) }
                 }
             }
         }
@@ -351,7 +359,7 @@ private fun SectionStackView(
 }
 
 @Composable
-private fun TopBar(section: AppSection, chrome: ShellChromeState, actions: ShellActions, canGoBack: Boolean, route: WorkRoute?, pinControl: @Composable (WorkRoute?) -> Unit, onBack: () -> Unit) {
+private fun TopBar(section: AppSection, chrome: ShellChromeState, actions: ShellNavigation, canGoBack: Boolean, route: WorkRoute?, pinControl: @Composable (WorkRoute?) -> Unit, onBack: () -> Unit) {
     val amb = Amb.colors
     Column(Modifier.fillMaxWidth().background(amb.background)) {
         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -361,6 +369,11 @@ private fun TopBar(section: AppSection, chrome: ShellChromeState, actions: Shell
                 modifier = Modifier.weight(1f).padding(horizontal = 4.dp))
             if (chrome.syncing) Icon(Icons.Outlined.CloudSync, contentDescription = "Syncing", tint = amb.mutedForeground,
                 modifier = Modifier.padding(horizontal = 6.dp).size(18.dp).testTag("sync.indicator"))
+            chrome.workspaceTools?.let { tools ->
+                tools()
+                return@Row
+            }
+            if (actions !is ShellActions) return@Row
             IconButton(onClick = actions::search, modifier = Modifier.testTag("search")) { Icon(Icons.Outlined.Search, "Search") }
             Box(contentAlignment = Alignment.TopEnd) {
                 IconButton(onClick = actions::notifications, modifier = Modifier.semantics { contentDescription = chrome.notificationBadge?.let { "Notifications, $it unread" } ?: "Notifications" }.testTag("notifications.open")) {
@@ -387,7 +400,7 @@ private fun TopBar(section: AppSection, chrome: ShellChromeState, actions: Shell
 }
 
 @Composable
-private fun Banners(chrome: ShellChromeState, actions: ShellActions) {
+private fun Banners(chrome: ShellChromeState, actions: ShellNavigation) {
     val amb = Amb.colors
     chrome.syncError?.let { Text(it, Modifier.fillMaxWidth().background(amb.warningBackground).padding(8.dp).testTag("sync.error"), style = MaterialTheme.typography.labelSmall, color = amb.warning) }
     if (chrome.sample) Row(
@@ -397,7 +410,7 @@ private fun Banners(chrome: ShellChromeState, actions: ShellActions) {
         Icon(Icons.Outlined.Science, null, tint = amb.info, modifier = Modifier.size(14.dp))
         Text("Sample data on this device — nothing is sent to a Tower", style = MaterialTheme.typography.labelSmall, color = amb.info)
     }
-    if (chrome.identityLocked) Row(
+    if (chrome.identityLocked && actions is ShellActions) Row(
         Modifier.fillMaxWidth().background(amb.warningBackground).clickable(onClick = actions::unlock).padding(horizontal = 12.dp, vertical = 6.dp).testTag("identity.banner"),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {

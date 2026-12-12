@@ -100,15 +100,16 @@ internal fun TaskStatusRing(state: TaskState?, modifier: Modifier = Modifier, di
 @Composable
 internal fun TaskListBody(
     snapshot: LiveQueryState<TasksSnapshot>, sections: List<TaskSection>, group: TaskGroup, query: String, hideChannel: Boolean,
-    scope: ScreenScope, intents: TasksIntents, collapsed: Set<String>, onToggleGroup: (String) -> Unit, onAddIn: (TaskState) -> Unit,
+    scope: ScreenScope, intents: TasksIntents?, collapsed: Set<String>, onToggleGroup: (String) -> Unit, onAddIn: (TaskState) -> Unit,
     selected: Set<String>, selecting: Boolean, onToggleSelect: (String) -> Unit, onRowAction: (TaskRow, TaskRowAction) -> Unit,
+    openTask: ((TaskRow) -> Unit)? = null,
 ) {
     val amb = Amb.colors
     val value = snapshot.value
-    val services = LocalAppServices.current
+    val services = if (openTask == null) LocalAppServices.current else null
     if (snapshot.loaded && sections.isEmpty() && value.creating.isEmpty()) {
         if (query.isNotBlank()) EmptyNote("No matches", Icons.Outlined.Checklist, "No task matches “${query.trim()}”.")
-        else EmptyNote("No tasks", Icons.Outlined.Checklist, if (services.unlocked) "Tasks in this scope appear here. Tap + to add one." else "Unlock to load tasks.")
+        else EmptyNote("No tasks", Icons.Outlined.Checklist, if (services?.unlocked != false) "Tasks in this scope appear here. Tap + to add one." else "Unlock to load tasks.")
         return
     }
     LazyColumn(Modifier.fillMaxSize().background(amb.background).testTag("tasks.list")) {
@@ -117,7 +118,7 @@ internal fun TaskListBody(
             items(value.creating, key = { "creating." + it.id }) { item ->
                 Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(item.string("title") ?: "Task", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = amb.foreground)
-                    WriteStatusLine(item, "New task", intents)
+                    if (intents != null) WriteStatusLine(item, "New task", intents)
                 }
                 HorizontalDivider(Modifier.padding(start = 16.dp), thickness = 0.5.dp, color = amb.border)
             }
@@ -126,10 +127,10 @@ internal fun TaskListBody(
             val open = section.key !in collapsed
             item(key = "header." + section.key) {
                 GroupHeader(section.label, section.rows.size, if (group == TaskGroup.STATUS) section.state else null, open, section.key, { onToggleGroup(section.key) },
-                    section.state?.takeIf { group == TaskGroup.STATUS }?.let { s -> { onAddIn(s) } })
+                    section.state?.takeIf { group == TaskGroup.STATUS && intents != null }?.let { s -> { onAddIn(s) } })
             }
             if (open) items(section.rows, key = { it.id }) { row ->
-                TaskListRow(row, value, scope, intents, group, hideChannel, row.id in selected, selecting, onToggleSelect, onRowAction)
+                TaskListRow(row, value, scope, intents, group, hideChannel, row.id in selected, selecting, onToggleSelect, onRowAction, openTask)
                 HorizontalDivider(Modifier.padding(start = 16.dp), thickness = 0.5.dp, color = amb.border)
             }
         }
@@ -165,18 +166,19 @@ private fun GroupHeader(
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 private fun TaskListRow(
-    row: TaskRow, snapshot: TasksSnapshot, scope: ScreenScope, intents: TasksIntents, group: TaskGroup, hideChannel: Boolean,
+    row: TaskRow, snapshot: TasksSnapshot, scope: ScreenScope, intents: TasksIntents?, group: TaskGroup, hideChannel: Boolean,
     ticked: Boolean, selecting: Boolean, onToggleSelect: (String) -> Unit, onRowAction: (TaskRow, TaskRowAction) -> Unit,
+    openTask: ((TaskRow) -> Unit)?,
 ) {
     val amb = Amb.colors
-    val services = LocalAppServices.current
+    val services = if (openTask == null) LocalAppServices.current else null
     var menu by remember { mutableStateOf(false) }
     Box {
         Row(
             Modifier.fillMaxWidth().background(if (ticked) amb.selectedFill else amb.background)
                 .combinedClickable(
-                    onClick = { if (selecting) onToggleSelect(row.id) else services.open(WorkRoute.Task(scope.workspaceId, row.id)) },
-                    onLongClick = { if (selecting) onToggleSelect(row.id) else menu = true },
+                    onClick = { if (selecting) onToggleSelect(row.id) else if (openTask != null) openTask(row) else services?.open(WorkRoute.Task(scope.workspaceId, row.id)) },
+                    onLongClick = if (intents == null) null else { { if (selecting) onToggleSelect(row.id) else menu = true } },
                 )
                 .heightIn(min = Amb.touchTarget).padding(horizontal = 16.dp, vertical = 10.dp)
                 .semantics { if (selecting) selected = ticked }.testTag("task.${row.title}"),
@@ -214,8 +216,8 @@ private fun TaskListRow(
                 if (row.task.accessRemoved) AccessRemovedNote()
             }
         }
-        TaskRowMenu(row, snapshot.members, snapshot.names, scope.signerNpub, intents, menu, { menu = false }, { onRowAction(row, it) },
-            open = { services.open(WorkRoute.Task(scope.workspaceId, row.id)) })
+        if (intents != null) TaskRowMenu(row, snapshot.members, snapshot.names, scope.signerNpub, intents, menu, { menu = false }, { onRowAction(row, it) },
+            open = { services?.open(WorkRoute.Task(scope.workspaceId, row.id)) })
     }
 }
 

@@ -45,6 +45,7 @@ fun DiscoveryConnectScreen(model: AppModel, done: () -> Unit = {}, onCancel: (()
             } },
             connectInstanceQr = { envelope, mode -> model.connectInstanceQr(envelope, mode) },
             connectWorkspaceQr = { envelope, mode -> model.connectWorkspaceQr(envelope, mode); done() },
+            joinEncrypted = studio.otherstuff.ambulando.app.LocalEncryptedWorkspace.current?.join,
             onCancel = onCancel, resumeDrafts = drafts,
             foundForAccount = {
                 if (model.discoveredTowers.isNotEmpty()) {

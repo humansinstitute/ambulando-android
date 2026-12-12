@@ -89,9 +89,12 @@ fun TasksScreen(state: TasksScreenState, scope: ScreenScope, intents: TasksInten
     TasksContent(snapshot, state.context, scope, intents)
 }
 
+class TaskTextActions(val create: () -> Unit, val open: (TaskRow) -> Unit, val refresh: () -> Unit)
+
 @OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
-fun TasksContent(snapshot: LiveQueryState<TasksSnapshot>, context: WorkContext, scope: ScreenScope, intents: TasksIntents) {
+fun TasksContent(snapshot: LiveQueryState<TasksSnapshot>, context: WorkContext, scope: ScreenScope, intents: TasksIntents?, textActions: TaskTextActions? = null) {
+    require(intents != null || textActions != null)
     var board by rememberSaveable { mutableStateOf(false) }
     var creating by remember { mutableStateOf(false) }
     var createIn by remember { mutableStateOf<TaskState?>(null) }
@@ -133,7 +136,7 @@ fun TasksContent(snapshot: LiveQueryState<TasksSnapshot>, context: WorkContext, 
     Column(Modifier.fillMaxSize().background(amb.background)) {
         ListHeaderBar {
             FilterField(query, { query = it }, "Search tasks", Modifier.weight(1f), tag = "tasks.search")
-            IconButton(onClick = { createIn = null; creating = true }, modifier = Modifier.testTag("tasks.new").semantics { contentDescription = "New task" }) {
+            IconButton(onClick = textActions?.create ?: { createIn = null; creating = true }, modifier = Modifier.testTag("tasks.new").semantics { contentDescription = "New task" }) {
                 Icon(Icons.Filled.AddCircle, contentDescription = null, tint = amb.primary, modifier = Modifier.size(30.dp))
             }
         }
@@ -154,11 +157,11 @@ fun TasksContent(snapshot: LiveQueryState<TasksSnapshot>, context: WorkContext, 
                 modifier = Modifier.fillMaxWidth().background(amb.canvas).clickable { notice = null }.padding(horizontal = 16.dp, vertical = 8.dp).testTag("tasks.notice"))
         }
         var refreshing by remember { mutableStateOf(false) }
-        PullToRefreshBox(isRefreshing = refreshing, onRefresh = { intents.refresh(force = true) }, modifier = Modifier.weight(1f).fillMaxWidth()) {
-            if (board) TaskBoard(value.copy(rows = visible), scope, intents)
+        PullToRefreshBox(isRefreshing = refreshing, onRefresh = { if (textActions != null) textActions.refresh() else intents?.refresh(force = true) }, modifier = Modifier.weight(1f).fillMaxWidth()) {
+            if (board) TaskBoard(value.copy(rows = visible), scope, intents, textActions?.open)
             else TaskListBody(
                 snapshot, sections, group, query, hideChannel = context.channelId != null, scope = scope, intents = intents,
-                collapsed = folded, onToggleGroup = { key -> foldedKeys = (if (key in folded) folded - key else folded + key).joinToString("\n") },
+                openTask = textActions?.open, collapsed = folded, onToggleGroup = { key -> foldedKeys = (if (key in folded) folded - key else folded + key).joinToString("\n") },
                 onAddIn = { state -> createIn = state; creating = true },
                 selected = ticked, selecting = isSelecting,
                 onToggleSelect = { id -> selected = if (id in ticked) ticked - id else ticked + id; selecting = true },
@@ -171,7 +174,7 @@ fun TasksContent(snapshot: LiveQueryState<TasksSnapshot>, context: WorkContext, 
                 },
             )
         }
-        if (isSelecting && !board) TaskBulkBar(
+        if (isSelecting && !board && intents != null) TaskBulkBar(
             count = ticked.size, members = value.members,
             onStatus = { s -> bulk(editableTicked()) { if (it.taskState == s) null else intents.setState(it, s) } },
             onSize = { p -> bulk(editableTicked()) { if (it.priority == p.wire) null else intents.setPriority(it, p) } },
@@ -180,6 +183,7 @@ fun TasksContent(snapshot: LiveQueryState<TasksSnapshot>, context: WorkContext, 
             onClose = { selected = emptySet(); selecting = false },
         )
     }
+    if (intents == null) return
     if (creating) TaskCreateSheet(value.choice, value.members, context, intents, initialState = createIn, onDismiss = { creating = false })
     action?.let { (row, what) ->
         val current = byId[row.id] ?: row
@@ -235,9 +239,9 @@ private fun LayoutSegment(icon: ImageVector, label: String, active: Boolean, tag
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun TaskBoard(snapshot: TasksSnapshot, scope: ScreenScope, intents: TasksIntents) {
+private fun TaskBoard(snapshot: TasksSnapshot, scope: ScreenScope, intents: TasksIntents?, openTask: ((TaskRow) -> Unit)?) {
     val amb = Amb.colors
-    val services = LocalAppServices.current
+    val services = if (openTask == null) LocalAppServices.current else null
     Row(Modifier.fillMaxSize().horizontalScroll(rememberScrollState()).padding(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         snapshot.columns.forEach { (state, rows) ->
             Column(
@@ -252,10 +256,10 @@ private fun TaskBoard(snapshot: TasksSnapshot, scope: ScreenScope, intents: Task
                         Box {
                             Box(
                                 Modifier.fillMaxWidth().background(amb.card, RoundedCornerShape(Amb.radiusPanel))
-                                    .combinedClickable(onClick = { services.open(WorkRoute.Task(scope.workspaceId, row.id)) }, onLongClick = { menu = true })
+                                    .combinedClickable(onClick = { if (openTask == null) services?.open(WorkRoute.Task(scope.workspaceId, row.id)) else openTask(row) }, onLongClick = if (intents == null) null else { { menu = true } })
                                     .padding(10.dp).testTag("task.${row.title}"),
                             ) { TaskRowView(row, snapshot, scope.signerNpub) }
-                            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                            if (intents != null) DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                                 if (!row.task.accessRemoved) TaskState.board.filter { it.wire != row.state }.forEach { target ->
                                     DropdownMenuItem(text = { Text("Move to ${target.label}") }, onClick = { menu = false; intents.setState(row, target) })
                                 }

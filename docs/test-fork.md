@@ -2,9 +2,9 @@
 
 Build with `./gradlew -PtestFork=true :app:assembleDebug` or use the standard release wrapper with `-PtestFork=true`. The package is `studio.otherstuff.ambulando.android.testfork`. The ordinary build and its listing stay independent. Use `zapstore-testfork.yaml` for fork metadata. Keep Gradle builds in one checkout sequential.
 
-The fork adds **Open encrypted test workspace** after ordinary sign-in. Paste a private v2 link from the isolated pilot. Both account-bound and open invitations contain the inviter's pins. The acceptance request contains only signed events. The older interactive v1 flow is unsupported. Joining requires a connection. Reading a workspace does not grant write access.
+After signing in, open **Add a workspace**. Scan a QR code, choose a QR image or paste a raw v2 invitation or private link. Review the workspace identifier and confirm to join. Joining requires a connection. Both account-bound and open invitations carry inviter pins. Interactive v1 invites are unsupported.
 
-The pilot uses one invited workspace per local account and the hosted web pilot's application namespace. Its channel selector, tabs, editor and sync are separate from the ordinary workspace screens. The ordinary transport refuses direct connections to the pilot host. The E1 view only creates thread roots, tasks and documents and edits tasks and documents. It does not offer files, attachments, audio, images, agent instructions or rich document editing. Use the web editor for unsupported document formats and mentions.
+The fork restores one encrypted membership per local account. Select it from the workspace chooser or sidebar switcher. Use the channel directory to open conversations, reply in threads, and create or edit tasks and supported rich documents. The encrypted backend uses the hosted web pilot’s application namespace. Write access depends on the verified policy and server authorization. Files, attachments, audio, images and agent mentions are unsupported. The ordinary transport refuses direct connections to the pilot host.
 
 ## Local state
 
@@ -24,3 +24,5 @@ bun scripts/e1-synthetic-fixture.ts "$WEB_CHECKOUT" "$E1_SYNTHETIC_FIXTURE"
 ```
 
 The hosted and Android instrumentation checks are opt-in. Use dedicated test accounts, private disposable links and an isolated emulator. Never place links in command arguments or test reports. Discard the generated fixture after testing.
+
+On a disposable debug fork installation, place the synthetic history in the app’s no-backup directory as `synthetic-history.json`. Run `EncryptedWorkspaceJourneyTest#joinWriteReopenAndLock` against an empty account. Its in-process transport supplies signed web governance history and stores the Android client’s encrypted writes. The test covers confirmation, shared screens, an offline write, an access denial, retry, lock and switching between backends with identical workspace IDs. Force-stop the app and run `reopenCachedWorkspaceOffline` with instrumentation argument `verifyOfflineRestart=true` and networking disabled to verify cached reads in a new process. Hosted ACL enforcement, storage and device camera capture need separate validation.

@@ -136,16 +136,21 @@ private fun <T> ChipMenu(label: String, value: String, options: List<Pair<String
 fun TaskEditSheet(row: TaskRow, intents: TasksIntents, onDismiss: () -> Unit) {
     var title by rememberSaveable(row.id) { mutableStateOf(row.title) }
     var detail by rememberSaveable(row.id) { mutableStateOf(row.task.description ?: "") }
-    WorkSheet(
-        "Edit task", onDismiss, confirmLabel = "Save", confirmTag = "edittask.save", confirmEnabled = title.isNotBlank(),
-        onConfirm = { if (intents.edit(row, title, detail)) onDismiss() },
-    ) {
+    TaskTextSheet("Edit task", title, { title = it }, detail, { detail = it }, onDismiss, title.isNotBlank()) {
+        if (intents.edit(row, title, detail)) onDismiss()
+    }
+}
+
+@Composable
+internal fun TaskTextSheet(heading: String, title: String, setTitle: (String) -> Unit, detail: String,
+    setDetail: (String) -> Unit, onDismiss: () -> Unit, canSave: Boolean, onSave: () -> Unit) {
+    WorkSheet(heading, onDismiss, confirmLabel = "Save", confirmTag = "edittask.save", confirmEnabled = canSave, onConfirm = onSave) {
         Column(Modifier.verticalScroll(rememberScrollState())) {
             FormGroup(header = "Title") {
-                ContentTextEntry(title, { title = it }, "Title", Modifier.fillMaxWidth().padding(16.dp).testTag("edittask.title"), maxLines = 4)
+                ContentTextEntry(title, setTitle, "Title", Modifier.fillMaxWidth().padding(16.dp).testTag("edittask.title"), maxLines = 4)
             }
             FormGroup(header = "Description") {
-                ContentTextEntry(detail, { detail = it }, "Description",
+                ContentTextEntry(detail, setDetail, "Description",
                     Modifier.fillMaxWidth().heightIn(min = 160.dp).padding(16.dp).testTag("edittask.description"), minLines = 6, maxLines = 30)
             }
         }

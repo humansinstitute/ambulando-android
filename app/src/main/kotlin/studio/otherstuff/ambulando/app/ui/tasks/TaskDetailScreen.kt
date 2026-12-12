@@ -89,43 +89,45 @@ fun TaskDetailScreen(state: TaskDetailState, scope: ScreenScope, intents: TasksI
 }
 
 @Composable
-fun TaskDetailContent(snapshot: LiveQueryState<TaskDetailSnapshot>, taskId: String, scope: ScreenScope, intents: TasksIntents, syncError: String? = null) {
+fun TaskDetailContent(snapshot: LiveQueryState<TaskDetailSnapshot>, taskId: String, scope: ScreenScope, intents: TasksIntents?, syncError: String? = null, onEdit: (() -> Unit)? = null) {
     val amb = Amb.colors
-    val services = LocalAppServices.current
+    val services = if (intents == null) null else LocalAppServices.current
     val value = snapshot.value
     val row = value.row
-    val editable = row != null && !row.task.accessRemoved
+    val editable = row != null && !row.task.accessRemoved && (intents != null || onEdit != null)
     var editing by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().background(amb.background)) {
-        SampleLabel()
+        if (intents != null) SampleLabel()
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("Task", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = amb.foreground, modifier = Modifier.padding(start = 8.dp))
             Spacer(Modifier.weight(1f))
-            TextButton(onClick = { editing = true }, enabled = editable, modifier = Modifier.testTag("task.edit")) { Text("Edit") }
+            TextButton(onClick = onEdit ?: { editing = true }, enabled = editable, modifier = Modifier.testTag("task.edit")) { Text("Edit") }
         }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             if (row != null) {
                 Header(row, value, scope, intents, editable)
-                row.pending.forEach { WriteStatusLine(it, label(it), intents) }
+                if (intents != null) row.pending.forEach { WriteStatusLine(it, label(it), intents) }
                 row.task.description?.takeIf { it.isNotEmpty() }?.let {
                     Box(Modifier.fillMaxWidth().ambCard(amb)) {
-                        RichBlocks(DocumentRender.markdownBlocks(it), style = RichStyle.CHAT, muted = row.task.accessRemoved, actions = workRichActions())
+                        if (intents == null) Text(it) else RichBlocks(DocumentRender.markdownBlocks(it), style = RichStyle.CHAT, muted = row.task.accessRemoved, actions = workRichActions())
                     }
                 }
-                Hierarchy(row, value, intents, editable)
-                Comments(value, scope, intents)
+                if (intents != null) {
+                    Hierarchy(row, value, intents, editable)
+                    Comments(value, scope, intents)
+                }
             } else if (snapshot.loaded) {
-                SyncNote(if (services.unlocked) "Loading task…" else "This task is not saved on this $DEVICE_NAME yet. Unlock to load it.")
+                SyncNote(if (services?.unlocked != false) "Loading task…" else "This task is not saved on this $DEVICE_NAME yet. Unlock to load it.")
             }
             syncError?.let { SyncNote(it, NoticeTone.WARNING) }
         }
-        if (row == null || editable) CommentComposer(taskId, intents)
+        if (intents != null && (row == null || editable)) CommentComposer(taskId, intents)
     }
-    if (editing && row != null) TaskEditSheet(row, intents, onDismiss = { editing = false })
+    if (editing && row != null && intents != null) TaskEditSheet(row, intents, onDismiss = { editing = false })
 }
 
 @Composable
-private fun Header(row: TaskRow, value: TaskDetailSnapshot, scope: ScreenScope, intents: TasksIntents, editable: Boolean) {
+private fun Header(row: TaskRow, value: TaskDetailSnapshot, scope: ScreenScope, intents: TasksIntents?, editable: Boolean) {
     val amb = Amb.colors
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(row.title, style = EditorialStyle, color = amb.foreground, modifier = Modifier.testTag("task.title"))
@@ -134,6 +136,10 @@ private fun Header(row: TaskRow, value: TaskDetailSnapshot, scope: ScreenScope, 
                 style = MaterialTheme.typography.bodySmall, color = amb.mutedForeground)
         }
         if (row.task.accessRemoved) AccessRemovedNote()
+        if (intents == null) {
+            Text(listOf(row.state, row.priority).filter { it.isNotBlank() }.joinToString(" · "))
+            return@Column
+        }
         PropertyGrid(row, value, scope, intents, editable)
         AssigneeTypeahead(row.assignee, value.members, value.people, editable) { intents.assign(row, it) }
     }

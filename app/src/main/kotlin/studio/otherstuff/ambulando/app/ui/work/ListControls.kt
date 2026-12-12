@@ -53,9 +53,12 @@ object ListPrefs {
     }
 }
 
+internal val LocalPersistentListPreferences = androidx.compose.runtime.staticCompositionLocalOf { true }
+
 /** A remembered string setting: reads once, writes through on change. */
 @Composable
 fun rememberListPref(key: String, default: String): MutableState<String> {
+    if (!LocalPersistentListPreferences.current) return remember(key) { mutableStateOf(default) }
     val context = LocalContext.current.applicationContext
     val state = remember(key) { mutableStateOf(ListPrefs.get(context, key, default)) }
     return remember(key) {

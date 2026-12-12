@@ -14,6 +14,10 @@ internal fun decode32(value: String): ByteArray {
     }
 }
 
+/** Safe local review. Does not redeem, retain the token, or expose key material. */
+fun previewE1Workspace(input: String, expectedOrigin: String): String =
+    E1Invite.parse(input.trim(), expectedOrigin).use { it.workspace }
+
 private fun eventTemplate(label: String, fields: List<String>, now: Long) =
     NostrEventTemplate(9340, listOf(listOf("protocol", "$label-v1")),
         JsonArray((listOf(label, "1") + fields).map(::JsonPrimitive)).toString(), now)

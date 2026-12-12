@@ -45,6 +45,24 @@ class InstanceQrImageTest {
             }
         } finally { bitmap.recycle() }
     }
+    @Test fun encryptedRawAndLinkedInvitesSurviveImageAndCameraDecoding() {
+        val workspace = "00000000-0000-4000-8000-000000000009"
+        val fields = listOf("wm-e1-invite", "2", "", workspace, "1".repeat(64), "2".repeat(64),
+            "3".repeat(64), "A".repeat(43), "")
+        val raw = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(Json.encodeToString(fields).toByteArray())
+        for (value in listOf(raw, "https://example.org/#e1-invite=$raw")) {
+            val matrix = com.google.zxing.qrcode.QRCodeWriter().encode(value, com.google.zxing.BarcodeFormat.QR_CODE, 512, 512)
+            val pixels = IntArray(512 * 512) { if (matrix[it % 512, it / 512]) android.graphics.Color.BLACK else android.graphics.Color.WHITE }
+            val bitmap = android.graphics.Bitmap.createBitmap(pixels, 512, 512, android.graphics.Bitmap.Config.ARGB_8888)
+            try {
+                assertEquals(value, decodeConnectionQr(bitmap))
+                val frame = com.journeyapps.barcodescanner.SourceData(ByteArray(pixels.size) { pixels[it].toByte() },
+                    512, 512, android.graphics.ImageFormat.NV21, 0)
+                frame.cropRect = android.graphics.Rect(0, 0, 512, 512)
+                assertEquals(value, com.journeyapps.barcodescanner.Decoder(com.google.zxing.MultiFormatReader()).decode(frame.createSource())?.text)
+            } finally { bitmap.recycle() }
+        }
+    }
     @Test fun cameraOptionsAreQrOnlySingleShotNoImageRetention() {
         val intent = connectionScanOptions().createScanIntent(androidx.test.core.app.ApplicationProvider.getApplicationContext())
         assertEquals("QR_CODE", intent.getStringExtra("SCAN_FORMATS"))

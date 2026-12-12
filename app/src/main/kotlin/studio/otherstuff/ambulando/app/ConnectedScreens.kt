@@ -395,12 +395,7 @@ internal class ComposeOnly(val channelId: String, val unsent: String, val consum
         },
         messages = {
         if (composeOnly != null) Spacer(Modifier.fillMaxSize())
-        else if (feed == null) Box(Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.Center) {
-            Text("Loading conversation…", style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("chat.loading"))
-        } else if (posts.isEmpty() && pending.isEmpty()) Box(Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.Center) {
-            Text(if (threadId == null) "No messages yet" else "No replies yet", style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("chat.empty"))
-        } else Box(Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.TopCenter) {
-          LazyColumn(Modifier.readingWidth().fillMaxHeight().testTag("chat.messages"), state = listState, contentPadding = PaddingValues(vertical = 8.dp)) {
+        else ConversationMessages(feed != null, posts.isEmpty() && pending.isEmpty(), threadId != null, listState) {
             if (threadId != null && earlierCount > 0) item(key = "earlier-messages") {
                 TextButton(onClick = { visibleMessageLimit += 50 }, modifier = Modifier.fillMaxWidth().testTag("chat.loadEarlier")) {
                     Text("Load earlier messages ($earlierCount)")
@@ -495,7 +490,6 @@ internal class ComposeOnly(val channelId: String, val unsent: String, val consum
                 }
             }
 
-          }
         }
         },
         details = {
@@ -583,17 +577,10 @@ internal class ComposeOnly(val channelId: String, val unsent: String, val consum
             val channelName = labels[channel]
             Column(Modifier.weight(1f)) {
             ComposerRichInput(typing, { uri, release -> pasteUri(uri, release) }, { pasteClipboard() }) {
-            androidx.compose.foundation.text.BasicTextField(field.value, { value -> changeValue(value)
-            }, enabled = typing, maxLines = if (family) 3 else 8, visualTransformation = pills,
-                textStyle = androidx.compose.ui.text.TextStyle(color = amb.foreground, fontSize = AmbType.body),
-                cursorBrush = androidx.compose.ui.graphics.SolidColor(amb.primary),
-                decorationBox = { inner ->
-                    Box(Modifier.fillMaxWidth().heightIn(min = studio.otherstuff.ambulando.app.ui.chat.ComposerMinHeight).background(amb.muted, androidx.compose.foundation.shape.RoundedCornerShape(18.dp)).padding(horizontal = 12.dp, vertical = 10.dp), contentAlignment = androidx.compose.ui.Alignment.TopStart) {
-                        if (text.isEmpty()) Text(if (composeOnly != null) "Start a new thread…" else if (threadId == null) channelName?.let { "Message #$it" } ?: "Message" else "Reply", fontSize = AmbType.body, color = amb.mutedForeground)
-                        inner()
-                    }
-                },
-                modifier = Modifier.fillMaxWidth().then(Modifier.focusRequester(composerFocus)).testTag("chat.composer").composerImagePasteMenu(clipboard, typing) { pasteClipboard() }.contentReceiver(receiver))
+            ConversationInput(field.value, ::changeValue, typing, if (family) 3 else 8, pills,
+                if (composeOnly != null) "Start a new thread…" else if (threadId == null) channelName?.let { "Message #$it" } ?: "Message" else "Reply",
+                Modifier.focusRequester(composerFocus).composerImagePasteMenu(clipboard, typing) { pasteClipboard() }.contentReceiver(receiver))
+
             }
             if (PastedTextPolicy.showsCounter(text)) Text("${PastedTextPolicy.remaining(text)} characters left", fontSize = AmbType.caption, color = amb.mutedForeground, modifier = Modifier.padding(start = 12.dp, top = 2.dp).testTag("chat.counter"))
             }
@@ -837,6 +824,34 @@ internal fun uploadPhase(phase: ComposerUpload.Phase): String = when (phase) {
     }
 }
 
-@Composable private fun MessageSurface(thread: Boolean, own: Boolean, modifier: Modifier, content: @Composable BoxScope.() -> Unit) {
+@Composable internal fun MessageSurface(thread: Boolean, own: Boolean, modifier: Modifier, content: @Composable BoxScope.() -> Unit) {
     if (thread) ThreadReplySurface(own, modifier, content) else ConversationCard(modifier, content)
+}
+
+
+@Composable internal fun ConversationMessages(loaded: Boolean, empty: Boolean, thread: Boolean,
+    listState: androidx.compose.foundation.lazy.LazyListState, content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit) {
+    if (!loaded || empty) Box(Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.Center) {
+        Text(if (!loaded) "Loading conversation…" else if (thread) "No replies yet" else "No messages yet",
+            style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag(if (loaded) "chat.empty" else "chat.loading"))
+    } else Box(Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.TopCenter) {
+        LazyColumn(Modifier.readingWidth().fillMaxHeight().testTag("chat.messages"), state = listState,
+            contentPadding = PaddingValues(vertical = 8.dp), content = content)
+    }
+}
+
+@Composable internal fun ConversationInput(value: androidx.compose.ui.text.input.TextFieldValue,
+    change: (androidx.compose.ui.text.input.TextFieldValue) -> Unit, enabled: Boolean, lines: Int,
+    transformation: androidx.compose.ui.text.input.VisualTransformation, placeholder: String, modifier: Modifier = Modifier) {
+    val amb = studio.otherstuff.ambulando.app.ui.theme.Amb.colors
+    androidx.compose.foundation.text.BasicTextField(value, change, enabled = enabled, maxLines = lines, visualTransformation = transformation,
+        textStyle = androidx.compose.ui.text.TextStyle(color = amb.foreground, fontSize = AmbType.body),
+        cursorBrush = androidx.compose.ui.graphics.SolidColor(amb.primary), decorationBox = { inner ->
+            Box(Modifier.fillMaxWidth().heightIn(min = studio.otherstuff.ambulando.app.ui.chat.ComposerMinHeight)
+                .background(amb.muted, androidx.compose.foundation.shape.RoundedCornerShape(18.dp)).padding(horizontal = 12.dp, vertical = 10.dp),
+                contentAlignment = androidx.compose.ui.Alignment.TopStart) {
+                if (value.text.isEmpty()) Text(placeholder, fontSize = AmbType.body, color = amb.mutedForeground)
+                inner()
+            }
+        }, modifier = Modifier.fillMaxWidth().then(modifier).testTag("chat.composer"))
 }

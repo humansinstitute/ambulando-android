@@ -69,6 +69,7 @@ fun ConnectScreen(
     connectWorkspaceQr: (suspend (String, String) -> Unit)? = null,
     connectInstanceQr: (suspend (String, String) -> Unit)? = null,
     onCancel: (() -> Unit)? = null,
+    joinEncrypted: (suspend (String) -> Unit)? = null,
     resumeDrafts: List<studio.otherstuff.ambulando.core.store.CoreConnectionDraftSummary> = emptyList(),
     foundForAccount: @Composable ColumnScope.() -> Unit = {},
     otherWays: @Composable ColumnScope.() -> Unit = {},
@@ -76,10 +77,24 @@ fun ConnectScreen(
 ) {
     val family = studio.otherstuff.ambulando.app.BuildConfig.GRANDPARENT_CHAT
     val amb = Amb.colors
-    var origin by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
+    // Ordinary codes survive system consent. A private E1 invitation stays in account-scoped memory.
+    var ordinaryInput by androidx.compose.runtime.saveable.rememberSaveable(npub) { mutableStateOf("") }
+    var privateInput by remember(npub) { mutableStateOf<String?>(null) }
+    val origin by androidx.compose.runtime.rememberUpdatedState(privateInput ?: ordinaryInput)
     // null = the route the code prefers. Only an explicit tap sets another one.
     var chosenMode by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
-    val intake = remember(origin) { classifyConnectionInput(origin) }
+    val encrypted = privateInput != null
+    val workspace = remember(origin) {
+        if (encrypted && joinEncrypted != null) runCatching {
+            studio.otherstuff.ambulando.core.e1.previewE1Workspace(origin, studio.otherstuff.ambulando.app.E1_ORIGIN)
+        }.getOrNull() else null
+    }
+    val intake = remember(origin, workspace) {
+        if (encrypted) {
+            if (workspace != null) ConnectionIntake.Empty
+            else ConnectionIntake.Invalid("This encrypted invitation is invalid or unsupported in this app.")
+        } else classifyConnectionInput(origin)
+    }
     val mode = intake.preferred?.let { preferred -> chosenMode?.takeIf { it in intake.modes } ?: preferred }
     var descriptor by remember { mutableStateOf<DescriptorSummaryModel?>(null) }
     var checkError by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
@@ -91,21 +106,40 @@ fun ConnectScreen(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
-    fun accept(value: String) { origin = value; chosenMode = null; descriptor = null; checkError = null }
+    var steps by remember { mutableStateOf<List<String>>(emptyList()) }
+    fun accept(value: String) {
+        val candidate = value.trim()
+        val privateInvite = candidate.contains("#e1-invite=") || candidate.startsWith("WyJ3bS1lMS1pbnZpdGUi") ||
+            (joinEncrypted != null && candidate.length >= 128 && candidate.all { it.isLetterOrDigit() || it == '-' || it == '_' })
+        privateInput = if (privateInvite) candidate else null
+        ordinaryInput = if (privateInvite) "" else value
+        chosenMode = null
+        descriptor = null
+        checkError = null
+        steps = emptyList()
+    }
+    fun acceptScan(value: String) {
+        if (value.toByteArray().size > 8192) {
+            checkError = "Connection QR is too large."
+            return
+        }
+        accept(value)
+        if (privateInput == null && classifyConnectionInput(value) in listOf(ConnectionIntake.Empty, ConnectionIntake.Incomplete)) {
+            ordinaryInput = ""
+            checkError = "This QR does not contain a supported workspace invitation or NStack connection code."
+        }
+    }
     val camera = rememberLauncherForActivityResult(com.journeyapps.barcodescanner.ScanContract()) { result ->
         if (result.contents == null && result.originalIntent?.getBooleanExtra("MISSING_CAMERA_PERMISSION", false) == true) {
             checkError = "Camera permission denied. Choose a QR image or paste the connection code."
         }
-        result.contents?.let { value ->
-            if (value.toByteArray().size <= 8192) accept(value) else checkError = "Connection QR is too large."
-        }
+        result.contents?.let(::acceptScan)
     }
     val latestIdentity by androidx.compose.runtime.rememberUpdatedState(npub)
     var vpnReturn by remember { mutableStateOf<kotlinx.coroutines.CompletableDeferred<Boolean>?>(null) }
     var endpointReturn by remember { mutableStateOf<kotlinx.coroutines.CompletableDeferred<Unit>?>(null) }
     var attempt by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     // A checklist rather than a button chain: finished steps are ticked, the last one is running.
-    var steps by remember { mutableStateOf<List<String>>(emptyList()) }
     fun step(text: String) { steps = steps + text }
     val vpnConsent = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         vpnReturn?.complete(result.resultCode == android.app.Activity.RESULT_OK)
@@ -182,7 +216,7 @@ fun ConnectScreen(
                         decodeConnectionQr(bitmap)
                     } finally { bitmap.recycle() }
                 }
-                accept(value)
+                acceptScan(value)
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { checkError = "Could not read a connection QR from that image. Paste the connection code or choose a clearer image." }
             finally { working = false }
@@ -221,8 +255,8 @@ fun ConnectScreen(
         // A tap on an unfinished setup is the explicit choice to continue it; the same checks run as for a pasted address.
         if (autoContinue && intake is ConnectionIntake.Address) { autoContinue = false; continueConnecting() }
     }
-    fun cancelReview() { attempt?.cancel(); origin = ""; chosenMode = null; descriptor = null; checkError = null; working = false; steps = emptyList(); options = false; details = false }
-    androidx.activity.compose.BackHandler(enabled = intake.isCode || working) {
+    fun cancelReview() { attempt?.cancel(); accept(""); chosenMode = null; descriptor = null; checkError = null; working = false; steps = emptyList(); options = false; details = false }
+    androidx.activity.compose.BackHandler(enabled = intake.isCode || encrypted || working) {
         if (working) { attempt?.cancel(); working = false; steps = emptyList() } else cancelReview()
     }
     Column(
@@ -233,7 +267,7 @@ fun ConnectScreen(
         BrandHeader(npub?.let { "Signed in as ${shortNpub(it)}" })
         Column(Modifier.ambCard(amb), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(if (family) "Connect to your family" else "Add a workspace", style = EditorialStyle, color = amb.foreground)
-            if (!intake.isCode) {
+            if (!intake.isCode && !encrypted) {
                 Text(
                     if (family) "Enter the connection address your family gave you. We will check which family chats you can join." else "Paste a connection code or address. Ambulando shows the server it points to before anything connects.",
                     style = MaterialTheme.typography.bodySmall, color = amb.mutedForeground,
@@ -245,6 +279,35 @@ fun ConnectScreen(
                     keyboardActions = androidx.compose.foundation.text.KeyboardActions(onGo = { if (intake is ConnectionIntake.Address) continueConnecting() }),
                     modifier = Modifier.fillMaxWidth().testTag("connect.origin"),
                 )
+            }
+            if (encrypted) {
+                if (workspace != null && joinEncrypted != null) {
+                    Text("Join encrypted workspace", style = MaterialTheme.typography.titleMedium)
+                    Text("Workspace $workspace on ${studio.otherstuff.ambulando.app.E1_ORIGIN}. Continue to verify the invitation with your signed-in account.")
+                    PrimaryButton("Join workspace", enabled = !working, onClick = {
+                        val invitation = origin.trim()
+                        working = true
+                        checkError = null
+                        attempt = scope.launch {
+                            try {
+                                joinEncrypted(invitation)
+                                accept("")
+                                steps = listOf("Encrypted workspace joined")
+                            } catch (e: CancellationException) { throw e }
+                            catch (e: studio.otherstuff.ambulando.core.transport.TowerError.Http) {
+                                checkError = when (e.status) {
+                                    401, 403 -> "This account cannot redeem the invitation. Check the signed-in account with the inviter."
+                                    404, 410 -> "The invitation is no longer available. Ask the inviter for a fresh link."
+                                    else -> "The server could not accept the invitation. Check the link and try again."
+                                }
+                            }
+                            catch (_: java.io.IOException) { checkError = "Joining needs a connection. Reconnect and try again." }
+                            catch (_: Exception) { checkError = "Couldn’t verify this invitation. Check the account and link. Any existing join is preserved." }
+                            finally { working = false }
+                        }
+                    })
+                }
+                SecondaryButton("Clear invitation", enabled = !working, onClick = ::cancelReview)
             }
             (intake as? ConnectionIntake.Invalid)?.let { Notice(NoticeTone.ERROR, it.message, Modifier.testTag("connect.invalid")) }
             if (intake.isCode && mode != null) {

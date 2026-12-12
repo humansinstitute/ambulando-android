@@ -28,7 +28,28 @@ import studio.otherstuff.ambulando.core.store.*
 import studio.otherstuff.ambulando.core.sync.*
 import studio.otherstuff.ambulando.core.docs.DocumentRender
 
-@Composable fun AmbulandoApp(model: AppModel) {
+@Composable fun AmbulandoApp(model: AppModel, encryptedTransport: studio.otherstuff.ambulando.core.transport.HttpTransport? = null) {
+    if (BuildConfig.TEST_FORK) ProvideEncryptedWorkspace(model, encryptedTransport) { AppNavigation(model) }
+    else AppNavigation(model)
+}
+
+@Composable private fun AppNavigation(model: AppModel) {
+    val encrypted = LocalEncryptedWorkspace.current
+    if (encrypted?.chooser == true) {
+        studio.otherstuff.ambulando.app.ui.workspaces.WorkspaceChooser(model, openOrdinary = { entry ->
+            model.openWorkspace(entry)
+            encrypted.select(false)
+            encrypted.setChooser(false)
+        }) { encrypted.setChooser(false) }
+        return
+    }
+    if (encrypted?.active == true) {
+        EncryptedWorkspace(model, encrypted.session, openOrdinary = { entry ->
+            model.openWorkspace(entry)
+            encrypted.select(false)
+        }, exit = { encrypted.setChooser(true) })
+        return
+    }
     model.editorBoard?.let { (board, title) -> BoardEditor(model, board, title) { model.editorBoard = null }; return }
     model.editorDoc?.let { id -> DocumentEditor(model, id) { model.editorDoc = null }; return }
     when (val identity = model.identityState) {

@@ -15,48 +15,46 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 
-/** Focusing an enabled workspace never changes the enabled set or its sync/runtime ownership. */
+internal data class WorkspaceMenuEntry(val id: String, val label: String, val towerLabel: String,
+    val active: Boolean, val accessRemoved: Boolean, val open: () -> Unit)
+
 @Composable
 internal fun WorkspaceSwitchMenu(state: SidebarState, actions: SidebarActions, expanded: Boolean, dismiss: () -> Unit) {
+    val entries = if (state.stacked.isNotEmpty()) state.stacked.map { workspace ->
+        WorkspaceMenuEntry(workspace.id, workspace.label, workspace.towerLabel, workspace.active, workspace.accessRemoved) {
+            if (!workspace.active) actions.openIn(workspace.id, null, null)
+            actions.close()
+        }
+    } else listOfNotNull(state.boundaryId?.let { WorkspaceMenuEntry(it, state.workspaceLabel, "", true, false, actions::close) })
+    val encrypted = studio.otherstuff.ambulando.app.LocalEncryptedWorkspace.current
+    val extra = encrypted?.takeIf { it.available }?.let {
+        WorkspaceMenuEntry("encrypted", "Encrypted workspace", "", false, false) { actions.close(); it.open() }
+    }
+    WorkspaceSwitchMenu(entries + listOfNotNull(extra), expanded, dismiss, actions::chooseWorkspaces,
+        unlocked = !state.identityUnavailable, manage = state.boundaryId?.let { id -> { actions.manageWorkspace(id) } },
+        manageAllowed = state.stacked.none { it.active && it.accessRemoved })
+}
+
+@Composable
+internal fun WorkspaceSwitchMenu(entries: List<WorkspaceMenuEntry>, expanded: Boolean, dismiss: () -> Unit,
+    choose: () -> Unit, unlocked: Boolean = true, manage: (() -> Unit)? = null, manageAllowed: Boolean = true) {
     DropdownMenu(expanded = expanded, onDismissRequest = dismiss, modifier = Modifier.testTag("workspace.switch.menu")) {
-        if (state.stacked.isNotEmpty()) {
-            for (workspace in state.stacked) {
-                DropdownMenuItem(
-                    text = {
-                        Column {
-                            Text(workspace.label)
-                            if (state.stacked.count { it.label == workspace.label } > 1) {
-                                Text(workspace.towerLabel, style = MaterialTheme.typography.bodySmall)
-                            }
-                            if (workspace.accessRemoved) Text("No longer available to you", style = MaterialTheme.typography.bodySmall)
-                            else if (workspace.active) Text("Current workspace", style = MaterialTheme.typography.bodySmall)
-                        }
-                    },
-                    trailingIcon = { if (workspace.active) Icon(Icons.Outlined.Check, "Current workspace") },
-                    enabled = !workspace.accessRemoved && !state.identityUnavailable,
-                    onClick = {
-                        dismiss()
-                        if (!workspace.active) actions.openIn(workspace.id, null, null)
-                        actions.close()
-                    },
-                    modifier = Modifier.testTag("workspace.switch.${workspace.id}").semantics { selected = workspace.active },
-                )
-            }
-        } else {
-            // With one enabled workspace the existing sidebar projection omits its stacked representation.
-            state.boundaryId?.let { id ->
-                DropdownMenuItem(text = { Text(state.workspaceLabel) }, onClick = { dismiss(); actions.close() },
-                    trailingIcon = { Icon(Icons.Outlined.Check, "Current workspace") },
-                    modifier = Modifier.testTag("workspace.switch.$id").semantics { selected = true })
-            }
+        entries.forEach { entry ->
+            DropdownMenuItem(text = {
+                Column {
+                    Text(entry.label)
+                    if (entries.count { it.label == entry.label } > 1) Text(entry.towerLabel, style = MaterialTheme.typography.bodySmall)
+                    if (entry.accessRemoved) Text("No longer available to you", style = MaterialTheme.typography.bodySmall)
+                    else if (entry.active) Text("Current workspace", style = MaterialTheme.typography.bodySmall)
+                }
+            }, trailingIcon = { if (entry.active) Icon(Icons.Outlined.Check, "Current workspace") },
+                enabled = unlocked && !entry.accessRemoved, onClick = { dismiss(); entry.open() },
+                modifier = Modifier.testTag("workspace.switch.${entry.id}").semantics { selected = entry.active })
         }
         HorizontalDivider()
-        DropdownMenuItem(text = { Text("Choose workspaces…") },
-            onClick = { dismiss(); actions.chooseWorkspaces() }, modifier = Modifier.testTag("workspace.switch.choose"))
-        state.boundaryId?.let { id ->
-            DropdownMenuItem(text = { Text("Manage workspace") },
-                enabled = !state.identityUnavailable && state.stacked.none { it.id == id && it.accessRemoved },
-                onClick = { dismiss(); actions.manageWorkspace(id) }, modifier = Modifier.testTag("workspace.switch.manage"))
-        }
+        DropdownMenuItem(text = { Text("Choose workspaces…") }, onClick = { dismiss(); choose() },
+            modifier = Modifier.testTag("workspace.switch.choose"))
+        if (manage != null) DropdownMenuItem(text = { Text("Manage workspace") }, enabled = unlocked && manageAllowed,
+            onClick = { dismiss(); manage() }, modifier = Modifier.testTag("workspace.switch.manage"))
     }
 }

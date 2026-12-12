@@ -63,23 +63,38 @@ import studio.otherstuff.ambulando.core.transport.obj
     } }.collectAsState(emptySet())
     val channelNames = channelLabels(model)
     val actions = rememberWriteActions(model)
+    DocsListContent(w.id, rows, files, creating, drafts, channelNames, actions, filter, { filter = it },
+        typeFilter, { typeFilter = it }, true, services.unlocked,
+        openDoc = { services.open(WorkRoute.Doc(w.id, it.id)) }, openFile = { services.open(WorkRoute.File(w.id, it.id)) },
+        filePin = { RecordPin(model, PinRecord.ResourceType.FILE, it.id, enabled = !it.accessRemoved) }, create = {
+            CreateArtefact(model) { open, enabled -> IconButton(onClick = open, enabled = enabled, modifier = Modifier.testTag("artefacts.new")) {
+                Icon(Icons.Filled.AddCircle, "New artefact", Modifier.size(28.dp), tint = Amb.colors.primary)
+            } }
+        })
+}
+
+/** Both storage backends present documents through this list; the backend supplies the supported creation and row actions. */
+@Composable internal fun DocsListContent(preferenceKey: String, rows: List<DocRecord>?, files: List<studio.otherstuff.ambulando.core.transport.FileRecord>,
+    creating: List<WriteItem>, drafts: Set<String>, channelNames: Map<String, String>, actions: WriteActions?,
+    filter: String, setFilter: (String) -> Unit, typeFilter: String, setTypeFilter: (String) -> Unit,
+    includeArtefacts: Boolean, unlocked: Boolean, openDoc: (DocRecord) -> Unit,
+    openFile: (studio.otherstuff.ambulando.core.transport.FileRecord) -> Unit = {},
+    filePin: @Composable (studio.otherstuff.ambulando.core.transport.FileRecord) -> Unit = {}, create: @Composable () -> Unit) {
     val query = filter.trim()
     val visible = rows?.filter { (typeFilter == "all" || typeFilter == "document") && (query.isEmpty() || it.title.contains(query, ignoreCase = true)) } ?: emptyList()
     val artefacts = files.filter { val type = ArtefactType.of(it); type != null && !it.archived && (typeFilter == "all" || type.wire == typeFilter) && (query.isEmpty() || it.displayName.contains(query, true)) }
     GroupedSurface(Modifier.fillMaxSize()) {
         ListHeaderBar {
-            FilterField(filter, { filter = it }, "Search docs and artefacts", Modifier.weight(1f), tag = "docs.filter")
-            CreateArtefact(model) { open, enabled -> IconButton(onClick = open, enabled = enabled, modifier = Modifier.testTag("artefacts.new")) {
-                Icon(Icons.Filled.AddCircle, "New artefact", Modifier.size(28.dp), tint = Amb.colors.primary)
-            } }
+            FilterField(filter, setFilter, "Search docs and artefacts", Modifier.weight(1f), tag = "docs.filter")
+            create()
         }
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (includeArtefacts) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             listOf("all" to "All", "document" to "Docs", "excalidraw" to "Whiteboards", "html" to "HTML", "system-flow" to "Flows").forEach { (value, label) ->
-                androidx.compose.material3.FilterChip(typeFilter == value, { typeFilter = value }, label = { Text(label) }, modifier = Modifier.testTag("artefacts.filter.$value"))
+                androidx.compose.material3.FilterChip(typeFilter == value, { setTypeFilter(value) }, label = { Text(label) }, modifier = Modifier.testTag("artefacts.filter.$value"))
             }
         }
-        var sortWire by rememberListPref(ListPrefs.key(w.id, "docs", "sort"), DocSort.UPDATED.wire)
-        var groupWire by rememberListPref(ListPrefs.key(w.id, "docs", "group"), DocGroup.NONE.wire)
+        var sortWire by rememberListPref(ListPrefs.key(preferenceKey, "docs", "sort"), DocSort.UPDATED.wire)
+        var groupWire by rememberListPref(ListPrefs.key(preferenceKey, "docs", "group"), DocGroup.NONE.wire)
         val sort = DocSort.from(sortWire)
         val group = DocGroup.from(groupWire)
         val sections = remember(visible, artefacts, sort, group, channelNames) {
@@ -95,7 +110,7 @@ import studio.otherstuff.ambulando.core.transport.obj
                 GroupedRow(first, last) {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(item.string("title") ?: item.string("display_name") ?: "Artefact", fontSize = AmbType.subheadline, fontWeight = FontWeight.SemiBold, color = Amb.colors.foreground)
-                        WriteStatusLine(item, if (item.kind == WriteKind.DOC_CREATE) "New document" else "New artefact", actions)
+                        if (actions != null) WriteStatusLine(item, if (item.kind == WriteKind.DOC_CREATE) "New document" else "New artefact", actions)
                     }
                 }
             }
@@ -103,15 +118,15 @@ import studio.otherstuff.ambulando.core.transport.obj
             sections.forEach { section ->
                 groupedSection(section.header, section.entries, key = { it.id }) { entry, first, last ->
                     when (entry) {
-                        is ArtefactEntry.Document -> DocRow(entry.doc, channelNames[entry.doc.channelId], entry.doc.id in drafts, first, last) { services.open(WorkRoute.Doc(w.id, entry.doc.id)) }
+                        is ArtefactEntry.Document -> DocRow(entry.doc, channelNames[entry.doc.channelId], entry.doc.id in drafts, first, last) { openDoc(entry.doc) }
                         is ArtefactEntry.Artefact -> { val file = entry.file
-                            GroupedRow(first, last, onClick = { services.open(WorkRoute.File(w.id, file.id)) }, chevron = true, tag = "artefacts.row") {
+                            GroupedRow(first, last, onClick = { openFile(file) }, chevron = true, tag = "artefacts.row") {
                                 Column(Modifier.weight(1f)) {
                                     Text(file.displayName, fontSize = AmbType.subheadline, fontWeight = FontWeight.SemiBold)
                                     Text(listOfNotNull(ArtefactType.of(file)?.label, channelNames[file.channelId]?.let { "#$it" }, ChatTime.label(file.updatedAt).takeIf { it.isNotBlank() }).joinToString(" · "), fontSize = AmbType.caption)
                                     if (file.accessRemoved) AccessRemovedNote()
                                 }
-                                RecordPin(model, PinRecord.ResourceType.FILE, file.id, enabled = !file.accessRemoved)
+                                filePin(file)
                             }
                         }
                     }
@@ -119,13 +134,13 @@ import studio.otherstuff.ambulando.core.transport.obj
             }
             if (rows != null && visible.isEmpty() && artefacts.isEmpty() && creating.isEmpty()) item(key = "empty") {
                 EmptyNote(if (query.isEmpty()) "No artefacts" else "No matches", Icons.Outlined.Description,
-                    if (query.isNotEmpty()) "No artefact title contains “$query”." else if (services.unlocked) "Artefacts in this scope appear here." else "Unlock to load artefacts.")
+                    if (query.isNotEmpty()) "No artefact title contains “$query”." else if (unlocked) "Artefacts in this scope appear here." else "Unlock to load artefacts.")
             }
         }
     }
 }
 
-@Composable private fun DocRow(doc: DocRecord, channel: String?, unsaved: Boolean, first: Boolean, last: Boolean, onOpen: () -> Unit) {
+@Composable internal fun DocRow(doc: DocRecord, channel: String?, unsaved: Boolean, first: Boolean, last: Boolean, onOpen: () -> Unit) {
     val amb = Amb.colors
     GroupedRow(first, last, onClick = onOpen, chevron = true, tag = "docs.row") {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {

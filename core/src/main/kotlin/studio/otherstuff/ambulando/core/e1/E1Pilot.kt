@@ -27,8 +27,14 @@ enum class PilotSection(internal val family: String, internal val route: String)
 
 class PilotItem internal constructor(
     val id: String, val title: String, val body: String, internal val revision: String,
-    internal val version: String, internal val payload: JsonObject, internal val channel: String
-)
+    val version: String, internal val payload: JsonObject, internal val channel: String,
+    val threadId: String?, val threadMode: String, val authorNpub: String, val updatedAt: String,
+    val state: String, val priority: String
+) {
+    val document: DocumentBody? get() = if (payload.text("family") == "document")
+        DocumentBody(payload.text("body").toByteArray(), null) else null
+    val supportsEditing: Boolean get() = payload["mentions"]?.jsonArray.isNullOrEmpty() && document?.isEditable != false
+}
 
 interface PilotVault {
     fun read(): ByteArray?
@@ -38,9 +44,10 @@ interface PilotVault {
 /** One account and one invited workspace per pilot vault. No ordinary row store or attachment client. */
 class E1Pilot(
     private val identity: IdentityService, private val actor: String, origin: String,
-    private val app: String, private val vault: PilotVault, directory: File
+    private val app: String, private val vault: PilotVault, directory: File,
+    transport: HttpTransport = OkHttpTransport()
 ) : AutoCloseable {
-    private val client = TowerClient(TowerOrigin(origin), OkHttpTransport(), identity)
+    private val client = TowerClient(TowerOrigin(origin), transport, identity)
     private val api = TowerAPI(client)
     private val boundary = listOf(client.origin.url, actor, app)
     private val root = File(directory, digest(Json.encodeToString(boundary).toByteArray()))
@@ -104,13 +111,32 @@ class E1Pilot(
             val joined = invite.verifyJoin(Json.parseToJsonElement(result.decodeToString()).jsonObject, actor, now(), null, identity)
             try {
                 authorized()
-                save(joined)
-                attach(invite.workspace, joined)
+                synchronized(this@E1Pilot) {
+                    check(!closed && keys == null)
+                    save(joined)
+                    attach(invite.workspace, joined)
+                }
             } catch (e: Throwable) { joined.close(); throw e }
         }
     }
 
     private val governanceLock = Mutex()
+    private fun denied(channel: String? = null) = File(cache, channel?.let { "$it.access-denied" } ?: "access-denied")
+
+    private fun workspaceReadDenied() = denied().exists() || denied("governance").exists() || denied("governance-grants").exists()
+
+    private suspend fun <T> guardedRead(channel: String? = null, request: suspend () -> T): T {
+        val marker = denied(channel)
+        try {
+            val result = request()
+            authorized()
+            if (marker.exists()) check(marker.delete())
+            return result
+        } catch (e: TowerError.Http) {
+            if (e.status == 401 || e.status == 403 || e.status == 404) AtomicFiles.write(marker, byteArrayOf(1))
+            throw e
+        }
+    }
 
     suspend fun catchUp() = withContext(io) {
         governanceLock.withLock {
@@ -120,8 +146,8 @@ class E1Pilot(
                 val bytes = client.request(path = "$base/encryption/$path", query = query, appNpub = app)
                 return Json.parseToJsonElement(bytes.decodeToString()).jsonObject
             }
-            val next = current.advance(fetch("state"), actor, {
-                fetch("grants", listOf("role" to "recipient")).getValue("grants").jsonArray
+            val next = current.advance(guardedRead("governance") { fetch("state") }, actor, {
+                guardedRead("governance-grants") { fetch("grants", listOf("role" to "recipient")).getValue("grants").jsonArray }
             }) { peer, text -> identity.nip44(actor, peer, text, true) }
             if (next !== current) {
                 try {
@@ -137,19 +163,34 @@ class E1Pilot(
         }
     }
 
+    @Volatile var scopeNames: Map<String, String> = emptyMap()
+        private set
+
     suspend fun channels(local: Boolean): List<ChannelRecord> = withContext(io) {
         authorized()
         check(keys != null)
         val path = File(cache, "channels")
         if (local) {
-            if (!path.exists()) return@withContext emptyList()
-            return@withContext Json.decodeFromString<List<List<String>>>(path.readText()).map {
+            if (workspaceReadDenied() || !path.exists()) return@withContext emptyList()
+            val cached = Json.decodeFromString<List<List<String>>>(path.readText())
+            scopeNames = cached.associate { it[1] to (it.getOrNull(3) ?: "Scope") }
+            return@withContext cached.map {
                 ChannelRecord(workspace, it[0], it[1], it[2], updatedAt = "")
             }
         }
-        val result = api.scopes(workspace, app).flatMap { api.channels(workspace, it.id, app) }
-        require(result.all { it.workspaceId == workspace && uuid4.matches(it.id) && uuid4.matches(it.scopeId) })
-        AtomicFiles.write(path, Json.encodeToString(result.map { listOf(it.id, it.scopeId, it.name) }).toByteArray())
+        val (names, result) = guardedRead {
+            val scopes = api.scopes(workspace, app)
+            require(scopes.all { it.workspaceId == workspace && uuid4.matches(it.id) })
+            val names = scopes.associate { it.id to it.name }
+            val result = scopes.flatMap { scope ->
+                api.channels(workspace, scope.id, app).also { list -> require(list.all { it.scopeId == scope.id }) }
+            }
+            require(result.all { it.workspaceId == workspace && uuid4.matches(it.id) && uuid4.matches(it.scopeId) })
+            names to result
+        }
+        authorized()
+        scopeNames = names
+        AtomicFiles.write(path, Json.encodeToString(result.map { listOf(it.id, it.scopeId, it.name, names.getValue(it.scopeId)) }).toByteArray())
         result
     }
 
@@ -202,18 +243,21 @@ class E1Pilot(
         val body = payload.text(if (section == PilotSection.Tasks) "description" else "body")
         val display = if (section == PilotSection.Documents) DocumentBody(body.toByteArray(), null).markdown else body
         return PilotItem(record, payload.text("title"), display,
-            revision, row.text("row_version"), payload, channel.id)
+            revision, row.text("row_version"), payload, channel.id, thread.ifEmpty { null }, mode,
+            requireNotNull(NostrKeys.npub(event.pubkey)), row.text("updated_at"), row.text("state"), payload.text("priority"))
     }
 
-    suspend fun read(channel: ChannelRecord, section: PilotSection, local: Boolean): List<PilotItem> = withContext(io) {
+    suspend fun read(channel: ChannelRecord, section: PilotSection, local: Boolean, threadId: String? = null): List<PilotItem> = withContext(io) {
         authorized()
         require(channel.workspaceId == workspace && uuid4.matches(channel.id))
-        val path = File(cache, channel.id + "." + section.route)
+        require(threadId == null || (section == PilotSection.Chat && uuid4.matches(threadId)))
+        val path = File(cache, channel.id + "." + section.route + threadId?.let { ".$it" }.orEmpty())
         val rows = if (local) {
-            if (!path.exists()) return@withContext emptyList()
+            if (workspaceReadDenied() || denied(channel.id + "." + section.route).exists() || !path.exists()) return@withContext emptyList()
             Json.parseToJsonElement(path.readText()).jsonArray
         } else {
-            JsonArray(api.pages("$base/channels/${channel.id}/${section.route}", app, section.route))
+            JsonArray(guardedRead(channel.id + "." + section.route) { api.pages("$base/channels/${channel.id}/${section.route}", app, section.route,
+                threadId?.let { listOf("thread_id" to it) }.orEmpty()) })
         }
         val safe = mutableListOf<JsonObject>()
         val items = mutableListOf<PilotItem>()
@@ -221,8 +265,9 @@ class E1Pilot(
             val row = raw.jsonObject
             if (row.text("record_state") == "deleted") continue
             val item = project(channel, section, row, local)
+            require(threadId == null || item.threadId == threadId)
             items.add(item)
-            val fields = setOf("workspace_id","channel_id","id","thread_source_message_id","thread_id","owning_thread_id","row_version")
+            val fields = setOf("workspace_id","channel_id","id","thread_source_message_id","thread_id","owning_thread_id","row_version","updated_at","state")
             val envelope = row.getValue("metadata").jsonObject.getValue("e1").jsonObject
             val e1 = JsonObject(envelope.filterKeys { it in setOf("m_event","storage_object_id","container_b64url","revision_write_uuid","content_digest") })
             safe.add(JsonObject(row.filterKeys { it in fields } + ("metadata" to buildJsonObject { put("e1", e1) })))
@@ -235,13 +280,15 @@ class E1Pilot(
     private val writes = Mutex()
     private val queue get() = File(cache, "outbox")
 
-    suspend fun enqueue(channel: ChannelRecord, section: PilotSection, title: String, body: String, original: PilotItem?) =
+    suspend fun enqueue(channel: ChannelRecord, section: PilotSection, title: String, body: String, original: PilotItem?, replyTo: String? = null, documentSnapshot: String? = null) =
         withContext(io) {
             authorized()
             require(channel.workspaceId == workspace && uuid4.matches(channel.id))
+            check(!workspaceReadDenied() && !denied(channel.id + "." + section.route).exists())
             require(original == null || (original.channel == channel.id && original.payload.text("family") == section.family))
             val chat = section == PilotSection.Chat
             require(if (chat) original == null && body.isNotBlank() else title.isNotBlank())
+            require(replyTo == null || (chat && uuid4.matches(replyTo)))
             val prior = original?.payload
             require(prior?.get("mentions")?.jsonArray.isNullOrEmpty())
             val payload = buildJsonObject {
@@ -254,6 +301,14 @@ class E1Pilot(
                     PilotSection.Documents -> {
                         val raw = prior?.text("body")
                         val content = when {
+                            documentSnapshot != null -> {
+                                val source = raw?.toByteArray() ?: DocumentBody.newDocument("").bytes
+                                val decoded = DocumentBody(source, null)
+                                val encoded = if (decoded.editing == DocumentBody.Editing.ProseMirror) {
+                                    decoded.encoded(requireNotNull(studio.otherstuff.ambulando.core.docs.JsonValue.parseOrNull(documentSnapshot.toByteArray())))
+                                } else decoded.encoded(documentSnapshot)
+                                encoded.bytes.decodeToString()
+                            }
                             raw == null -> DocumentBody.newDocument(body).bytes.decodeToString()
                             original.body == body -> raw
                             else -> DocumentBody(raw.toByteArray(), null).encoded(body).bytes.decodeToString()
@@ -265,7 +320,7 @@ class E1Pilot(
                 put("metadata", prior?.get("metadata") ?: JsonObject(emptyMap()))
             }
             val context = E1Revision(workspace, section.family, original?.id ?: id(), id(), actor, channel.id, channel.scopeId,
-                if (chat) id() else "", if (chat) "root" else "none", original?.revision.orEmpty(), original?.version.orEmpty())
+                if (chat) replyTo ?: id() else "", if (replyTo != null) "reply" else if (chat) "root" else "none", original?.revision.orEmpty(), original?.version.orEmpty())
             val plain = payload.toString().toByteArray()
             val (event, bytes) = try { context.seal(checkNotNull(keys), plain, identity) } finally { plain.fill(0) }
             authorized()
@@ -276,7 +331,11 @@ class E1Pilot(
             AtomicFiles.write(File(queue, event.id), pending.toString().toByteArray())
         }
 
-    suspend fun pending() = withContext(io) { queue.listFiles()?.count { hex64.matches(it.name) } ?: 0 }
+    suspend fun pending() = withContext(io) {
+        authorized()
+        check(keys != null)
+        queue.listFiles()?.count { hex64.matches(it.name) } ?: 0
+    }
 
     suspend fun flush() = withContext(io) {
         writes.withLock {
@@ -309,7 +368,13 @@ class E1Pilot(
                         }
                     }
                     val request = buildJsonObject {
-                        if (section == PilotSection.Chat) put("create_thread", true)
+                        if (section == PilotSection.Chat) {
+                            when (h[19]) {
+                                "root" -> put("create_thread", true)
+                                "reply" -> { require(uuid4.matches(h[13])); put("thread_id", h[13]) }
+                                else -> error("Unsupported message routing")
+                            }
+                        }
                         if (section == PilotSection.Tasks && !update) put("state", "new")
                         if (lease != null) put("lease_token", lease.token)
                         put("expected_policy_generation", h[11].toLong())

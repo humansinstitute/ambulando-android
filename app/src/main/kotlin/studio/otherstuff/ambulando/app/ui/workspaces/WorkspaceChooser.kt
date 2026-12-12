@@ -54,7 +54,7 @@ import studio.otherstuff.ambulando.core.workspaces.WorkspaceColour
  * workspace's colour and an entry for adding another Tower with the same unlocked identity.
  */
 @Composable
-fun WorkspaceChooser(model: AppModel, done: () -> Unit) {
+fun WorkspaceChooser(model: AppModel, openOrdinary: ((WorkspaceEntry) -> Unit)? = null, done: () -> Unit) {
     val amb = Amb.colors
     var adding by remember { mutableStateOf(false) }
     if (adding) { AddTower(model) { adding = false }; return }
@@ -71,13 +71,16 @@ fun WorkspaceChooser(model: AppModel, done: () -> Unit) {
                 "Checked workspaces keep syncing. Open one to view its navigation. Uncheck a workspace to pause its network activity; its saved content and drafts stay on this device.",
                 style = MaterialTheme.typography.bodyMedium, color = amb.mutedForeground,
             )
-            if (towers.isEmpty()) Text("No workspaces have been listed yet.", color = amb.mutedForeground)
+            if (towers.isEmpty() && studio.otherstuff.ambulando.app.LocalEncryptedWorkspace.current?.available != true) Text("No workspaces have been listed yet.", color = amb.mutedForeground)
+            studio.otherstuff.ambulando.app.LocalEncryptedWorkspace.current?.takeIf { it.available }?.let { encrypted ->
+                OutlinedButton(onClick = encrypted::open, modifier = Modifier.testTag("workspace.open.encrypted")) { Text("Open encrypted workspace") }
+            }
             for (tower in towers) {
                 Text(tower.removePrefix("https://"), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = amb.mutedForeground,
                     modifier = Modifier.padding(top = 8.dp).testTag("workspace.tower.$tower"))
                 val listed = model.entries.filter { it.connection.origin == tower }
                 if (listed.isEmpty()) Text("No workspaces listed yet. Refresh the workspace lists to retry.", style = MaterialTheme.typography.bodySmall, color = amb.mutedForeground)
-                for (entry in listed) EntryRow(model, entry, done)
+                for (entry in listed) EntryRow(model, entry, openOrdinary, done)
             }
             OutlinedButton(onClick = { model.retryConnection() }, enabled = model.identityState is IdentityState.Unlocked && model.connections.isNotEmpty(), modifier = Modifier.fillMaxWidth().testTag("workspace.retryLists")) { Text("Refresh workspace lists") }
             HorizontalDivider(color = amb.border)
@@ -90,7 +93,7 @@ fun WorkspaceChooser(model: AppModel, done: () -> Unit) {
 }
 
 @Composable
-private fun EntryRow(model: AppModel, entry: WorkspaceEntry, done: () -> Unit) {
+private fun EntryRow(model: AppModel, entry: WorkspaceEntry, openOrdinary: ((WorkspaceEntry) -> Unit)?, done: () -> Unit) {
     val amb = Amb.colors
     val dark = isSystemInDarkTheme()
     val label = entry.workspace.label
@@ -111,7 +114,7 @@ private fun EntryRow(model: AppModel, entry: WorkspaceEntry, done: () -> Unit) {
         }
         TextButton(
             enabled = entry.enabled && !entry.workspace.accessRemoved && model.identityState is IdentityState.Unlocked,
-            onClick = { model.openWorkspace(entry); done() },
+            onClick = { if (openOrdinary != null) openOrdinary(entry) else { model.openWorkspace(entry); done() } },
             modifier = Modifier.testTag("workspace.open.$label").semantics { contentDescription = "Open $label workspace" },
         ) { Text(if (entry.id == model.activeBoundaryId) "Open current workspace" else "Open workspace") }
         model.privateIndexMessages[entry.id]?.let { Text(it,style = MaterialTheme.typography.bodySmall,color = amb.mutedForeground) }
