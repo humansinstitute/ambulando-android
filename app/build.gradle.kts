@@ -9,7 +9,9 @@ plugins {
 // Only actual operator-provided public Android config enables Firebase. Missing config builds truthfully unavailable.
 val isolatedArtefactTest = providers.gradleProperty("isolatedArtefactTest").orNull == "true"
 val isolatedWatchTest = providers.gradleProperty("isolatedWatchTest").orNull == "true"
-if (!isolatedWatchTest && !isolatedArtefactTest && file("google-services.json").isFile) apply(plugin = "com.google.gms.google-services")
+val testFork = providers.gradleProperty("testFork").map { it.toBooleanStrict() }.getOrElse(false)
+require(!testFork || !(isolatedWatchTest || isolatedArtefactTest))
+if (!testFork && !isolatedWatchTest && !isolatedArtefactTest && file("google-services.json").isFile) apply(plugin = "com.google.gms.google-services")
 
 android {
     namespace = "studio.otherstuff.ambulando.app"
@@ -19,12 +21,13 @@ android {
     }
 
     defaultConfig {
-        applicationId = "studio.otherstuff.ambulando.android"
+        applicationId = "studio.otherstuff.ambulando.android" + if (testFork) ".testfork" else ""
         minSdk = 29
         targetSdk = 36
-        versionCode = 161
-        versionName = "0.9.133"
+        versionCode = if (testFork) 162 else 161
+        versionName = if (testFork) "0.9.134-testfork" else "0.9.133"
         buildConfigField("boolean", "GRANDPARENT_CHAT", "false")
+        buildConfigField("boolean", "TEST_FORK", testFork.toString())
         // Exact HOSTING_STRIPE_RETURN_URLS member for invited-onboarding card checkout. Empty keeps card checkout visibly switched off.
         buildConfigField("String", "ONBOARDING_RETURN_URL", "\"${(project.findProperty("ambulandoOnboardingReturnUrl") as String?).orEmpty()}\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -49,6 +52,9 @@ android {
         }
     }
 
+    if (testFork) {
+        listOf("debug", "release").forEach { sourceSets.getByName(it).res.srcDir("src/testFork/res") }
+    }
     buildTypes {
         debug { if (isolatedWatchTest) applicationIdSuffix = ".watchtest" else if (isolatedArtefactTest) applicationIdSuffix = ".artefacttest" }
         release {
