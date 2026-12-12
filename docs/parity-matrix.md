@@ -383,3 +383,10 @@ Android Solo → Note to self opens the existing singleton-viewer channel in Dec
 ## Unified Apps destination
 
 Android source combines the existing personal web/agent launchers and native Napplets in adaptive cards under Apps after Routines, before Solo. Deck welcome launcher stacks are removed without deleting records. Setup remains under Manage apps; existing native/browser policy and saved toolbox routes are preserved. See [Apps](apps-hub.md). Device, release and other-platform status are recorded on the feature task; source alone is not delivery proof.
+
+## Account-owned agents across machines
+
+Android and Mac have [private draft encoding](owned-agent-edits.md) in core only. The shared roster, pending edits, host reconciliation and acknowledgement remain open on both platforms.
+
+- Web parity remains open. Verify encrypted draft interoperability, owner partitioning and offline recovery before enabling editing.
+- iPhone parity remains open. The shared Swift library alone does not expose remote agents or editing in the iPhone Agents view.
