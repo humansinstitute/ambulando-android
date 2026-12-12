@@ -33,7 +33,7 @@ class SidebarLayoutTest {
         override fun chooseHome() {}
         override fun destination(workspaceId: String?, name: String) { events += "destination:$workspaceId:$name" }
         override fun chooseScope(scopeId: String) { events += "scope:$scopeId" }
-        override fun chooseChannel(scopeId: String, channelId: String) { events += "channel:$channelId" }
+        override fun chooseChannel(scopeId: String, channelId: String) { events += "channel:$scopeId:$channelId" }
         override fun toggleCollapsed(scopeId: String) {
             val s = state.value
             state.value = s.copy(collapsed = SidebarNavigation.collapsedScopes(s.groups, scopeId.takeIf { it in s.collapsed }))
@@ -100,6 +100,34 @@ class SidebarLayoutTest {
         compose.onNodeWithContentDescription("Apps in Studio").performClick()
         assertEquals(listOf("destination:account:workspace1:apps"), events)
     }
+    @Config(qualifiers = "w360dp-h1200dp")
+    @Test fun unreadDmUsesPeerLabelAndConversationRouteAboveScopesUntilReadOrWorkspaceChange() {
+        state.value = state.value.copy(labels = mapOf("dm0" to "Rae"), context = WorkContext("d", "dm0"))
+        show(height = 1150)
+        val heading = compose.onNodeWithText("Unread & Active")
+        val peer = compose.onNodeWithTag("sidebar.unread.Rae")
+        val channel = compose.onNodeWithTag("sidebar.unread.Channel 1")
+        val scopesHeading = compose.onNodeWithText("Scopes")
+        assertTrue(heading.fetchSemanticsNode().boundsInRoot.bottom <= channel.fetchSemanticsNode().boundsInRoot.top)
+        assertTrue(peer.fetchSemanticsNode().boundsInRoot.bottom <= scopesHeading.fetchSemanticsNode().boundsInRoot.top)
+        peer.assertIsSelected().assertContentDescriptionEquals("Rae, unread").performClick()
+        assertEquals(listOf("channel:d:dm0"), events)
+
+        compose.runOnIdle { state.value = state.value.copy(groups = listOf(dms), unread = setOf("dm0")) }
+        channel.assertDoesNotExist()
+        peer.assertIsDisplayed()
+        compose.runOnIdle { state.value = state.value.copy(unread = emptySet()) }
+        heading.assertDoesNotExist()
+        peer.assertDoesNotExist()
+        compose.onNodeWithTag("sidebar.recent.Rae").assertIsDisplayed()
+        compose.runOnIdle { state.value = state.value.copy(unread = setOf("dm0")) }
+        peer.assertIsDisplayed()
+        compose.runOnIdle { state.value = state.value.copy(boundaryId = "account:workspace2", groups = scopes) }
+        peer.assertDoesNotExist()
+        heading.assertDoesNotExist()
+        scopesHeading.assertIsDisplayed()
+    }
+
     @Test fun accordionCanCloseAndNeverClosesDmDirectoryAndBoundaryResetsIt() {
         show()
         compose.onNodeWithTag("sidebar.channel.Channel 0").assertDoesNotExist()

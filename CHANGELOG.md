@@ -1,3 +1,7 @@
+## 0.9.142 (170)
+
+- Unread & Active now appears above Scopes and includes unread direct messages. Tap a peer’s name to open the conversation. Recent and All DMs remain available below the scopes.
+
 ## 0.9.141 (169)
 
 - Open Settings › Managed Tinfoil › AI Usage & Billing to see personal credit, daily and monthly spending, token use by agent and model, and older charges and adjustments.

@@ -17,8 +17,10 @@ Solo has three independent rows:
 - Topics opens the existing native Chief of Staff topic/status screen. Its existing owner/assigned-agent access,
   unavailable, unassigned and setup states still apply; a shortcut grants no permissions.
 
-Only the scope/channel and DM lists scroll. Unread/attention channels appear above the scope directory, using the
-existing unread preferences. Scopes start collapsed. One scope can be open at a time, including none, and new scopes
+Only the scope/channel and DM lists scroll. When there is unread or attention activity, Unread & Active appears
+above the Scopes heading. It lists each qualifying channel or DM once in sidebar order, using the current
+workspace’s unread preferences. DM shortcuts use the same peer labels and destinations as All DMs.
+Marking a conversation read removes its shortcut when no attention remains. Scopes start collapsed. One scope can be open at a time, including none, and new scopes
 stay collapsed on sync. The separate All DMs directory is unaffected by scope toggles. Its state and list scroll
 position reset across account/Tower/workspace boundaries.
 

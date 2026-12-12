@@ -188,13 +188,13 @@ fun SidebarContent(state: SidebarState, actions: SidebarActions, modifier: Modif
                 val dmIds = dms.map { it.id }.toSet()
                 LazyColumn(Modifier.weight(1f).padding(horizontal = 12.dp).testTag("sidebar.scroll")) {
                     item { NavigationStatus(state.loadState, compact = true, identityUnavailable = state.identityUnavailable, onRetry = actions::retry) }
-                    item { SidebarHeading("Scopes") }
-                    val unread = SidebarNavigation.unreadChannels(scopeGroups, state.unread).filter { it.id !in dmIds }
+                    val unread = SidebarNavigation.unreadChannels(state.groups, state.unread)
                     if (unread.isNotEmpty()) item { SidebarHeading("Unread & Active") }
                     items(unread, key = { "unread:${it.id}" }) { channel ->
                         ChannelRow(channel, state.labels[channel.id] ?: channel.name, true, state.context.channelId == channel.id,
                             "sidebar.unread", { actions.chooseChannel(channel.scopeId, channel.id) })
                     }
+                    item { SidebarHeading("Scopes") }
                     scopeDirectory(scopeGroups, state.collapsed, dmIds, state.labels, state.unread, state.context, actions::toggleCollapsed,
                         actions::chooseScope, actions::chooseChannel, state.canCreateChannelIn, actions::newChannel, actions::channelSettings)
                     item { HorizontalDivider(Modifier.padding(vertical = 8.dp)); SidebarHeading("DMs") }

@@ -95,6 +95,24 @@ class WorkContextTests {
         assertEquals(emptyList<String>(), ScopeOrdering.decode("oops"))
     }
 
+    @Test fun unreadShortcutsIncludeDirectMessagesAndFollowTheCurrentWorkspaceAndReadState() {
+        val dm = channel(dmChannel, dmScope, "DM", kind = "dm", participants = listOf(TestKeys.npub, other))
+        val project = channel(Ids.channel1, Ids.scopeA, "Project")
+        val groups = SidebarNavigation.groups(
+            listOf(NavScope(dmScope, "DMs", "dm"), NavScope(Ids.scopeA, "Alpha", "project")),
+            listOf(dm, project), emptyList(),
+        )
+        val mixed = setOf(dmChannel, project.id)
+        assertEquals(listOf(dm, project), SidebarNavigation.unreadChannels(groups + groups, mixed))
+        val only = SidebarNavigation.unreadChannels(groups.take(1), mixed).single()
+        assertEquals(dmScope to dmChannel, only.scopeId to only.id)
+        assertEquals("Rae", SidebarNavigation.label(only, TestKeys.npub, mapOf(other to "Rae")))
+        assertEquals(listOf(project), SidebarNavigation.unreadChannels(groups, mixed - dmChannel))
+        assertTrue(SidebarNavigation.unreadChannels(groups, emptySet()).isEmpty())
+        val switched = SidebarNavigation.groups(listOf(NavScope(Ids.scopeB, "Beta", "project")), emptyList(), emptyList())
+        assertTrue(SidebarNavigation.unreadChannels(switched, mixed).isEmpty())
+    }
+
     @Test fun dmLabelsResolveCachedNonMemberKindZeroDisplayNameBeforeName() {
         val dm = channel(dmChannel, dmScope, "DM: $other", kind = "dm", participants = listOf(TestKeys.npub, other))
         fun names(display: String?, name: String?) = studio.otherstuff.ambulando.core.profiles.PeopleDirectory(
