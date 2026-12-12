@@ -41,6 +41,7 @@ class ChatVisibilityTest {
             compose.onNodeWithTag("chat.inbox").assertExists()
             fun toggle() {
                 compose.onNodeWithTag("settings").performClick()
+                compose.onNodeWithTag("settings.page.Navigation").performScrollTo().performClick()
                 compose.onNodeWithTag("settings.sections.chat").performScrollTo().performClick()
                 compose.onNodeWithTag("settings.done").performClick()
             }

@@ -68,12 +68,23 @@ class AccountAgentsDeviceTest {
             fun mailbox() = AgentMailbox(root, "https://example.invalid", owner, identity, transport) { true }
             val account = AccountAgents(mailbox(), engine)
             runBlocking { account.box.sync(); transport.offline = true; account.reload() }
-            compose.setContent { AmbulandoTheme { AccountAgentList(account) } }
+            val selected = androidx.compose.runtime.mutableStateOf<String?>(null)
+            compose.setContent {
+                AmbulandoTheme {
+                    PreferencePanes(selected.value != null, { selected.value = null }, index = {
+                        AccountAgentList(account, "", selected.value) { selected.value = it }
+                    }) {
+                        AccountAgentDetail(account, account.rows!!.single { it.selectionId == selected.value })
+                    }
+                }
+            }
             compose.onNodeWithText("Offline").assertIsDisplayed()
             compose.onNodeWithTag("agents.owned").performClick()
+            compose.onNodeWithText("Review or edit profile").performClick()
             compose.onNodeWithText("Old").performScrollTo().performTextReplacement("Edited instructions")
             compose.onNodeWithText("Save edit").performClick()
             compose.waitUntil(10000) { account.rows?.singleOrNull()?.queued == true }
+            compose.runOnIdle { selected.value = null }
             compose.onNodeWithText("Offline · Pending (saved here)").assertIsDisplayed()
             runBlocking {
                 engine.waitUntilIdle()

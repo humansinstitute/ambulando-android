@@ -8,4 +8,4 @@ The scroll state belongs to workspace boundary, scope/channel IDs, section and r
 
 Validation includes JVM Compose selection tests and `NavigationStripTest` on an isolated sample-data emulator. Sample data is debug-only; release upgrade and installed/store acceptance must be reported separately.
 
-Chat and Agents are visible by default. Context starts hidden. Each device-local choice in Settings › Sections persists across restarts and compatible upgrades. Hiding a button does not change the current section, conversation stacks, drafts or explicit thread/message/notification entry; Deck keeps its name and routing.
+Chat and Agents are visible by default. Context starts hidden. Each device-local choice in Settings › Navigation persists across restarts and compatible upgrades. Hiding a button does not change the current section, conversation stacks, drafts or explicit thread/message/notification entry; Deck keeps its name and routing.

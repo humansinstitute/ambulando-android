@@ -61,6 +61,7 @@ class AttentionTypesFlowTest {
             compose.waitUntil(20_000) { runBlocking { store.reader.attentionPreference(c.id, SampleIds.STUDIO).let { it.pending == null && listOf("task", "file", "other").all(it.types::includes) } } }
             val before = runBlocking { store.reader.viewStates(SampleIds.STUDIO) }
             scenario.onActivity { activity -> activity.setContentView(ComposeView(activity).apply { setContent { MaterialTheme { NativeSettings(model) {} } } }) }
+            compose.onNodeWithTag("settings.page.Attention").performScrollTo().performClick()
             listOf("task", "file", "other").forEach { kind ->
                 compose.onNodeWithTag("settings.attentionTypes.$kind").performScrollTo().assertIsEnabled().performClick()
             }

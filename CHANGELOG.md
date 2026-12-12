@@ -1,3 +1,8 @@
+## 0.9.143 (171)
+
+- Search Settings by topic, preview your theme and open one group at a time.
+- Find agents by name, review access and see reported activity. On wide screens, switch agents alongside their details.
+
 ## 0.9.142 (170)
 
 - Unread & Active now appears above Scopes and includes unread direct messages. Tap a peer’s name to open the conversation. Recent and All DMs remain available below the scopes.

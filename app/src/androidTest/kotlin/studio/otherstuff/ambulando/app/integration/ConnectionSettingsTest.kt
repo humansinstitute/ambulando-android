@@ -29,6 +29,9 @@ class ConnectionSettingsTest {
                     setContent { MaterialTheme { NativeSettings(model) {} } }
                 })
             }
+            compose.onNodeWithTag("settings.search").performTextInput("diagnostics")
+            compose.onNodeWithTag("settings.page.Appearance").assertDoesNotExist()
+            compose.onNodeWithTag("settings.page.Connection").performScrollTo().performClick()
             compose.onNodeWithTag("settings.status").performScrollTo().assertIsDisplayed()
             compose.onNode(hasText("Connected") and hasAnyAncestor(hasTestTag("settings.status")), useUnmergedTree = true).assertIsDisplayed()
             compose.onNodeWithText("Retry", useUnmergedTree = true).assertIsEnabled().performClick()

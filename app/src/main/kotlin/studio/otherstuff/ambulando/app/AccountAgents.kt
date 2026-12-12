@@ -70,25 +70,28 @@ internal class AccountAgents(val box: AgentMailbox, private val engine: studio.o
     return account
 }
 
-@Composable internal fun AccountAgentList(account: AccountAgents) {
-    val rows = account.rows.orEmpty()
+internal val AgentRow.selectionId get() = "account:$host:$agent"
+
+@Composable internal fun AccountAgentList(account: AccountAgents, query: String, selected: String?, select: (String) -> Unit) {
+    val rows = account.rows.orEmpty().filter {
+        listOf(it.profile.name, it.profile.displayName, it.machine, it.agent, it.host).any { field -> field.contains(query, true) }
+    }
     val colors = Amb.colors
-    var selected by remember(account) { mutableStateOf<AgentRow?>(null) }
     Column {
         GroupedHeader("My agents across machines")
         if (account.unavailable || rows.isEmpty()) {
             Text(when {
                 account.unavailable -> "Sync unavailable. Saved edits stay on this device until reconnect."
                 account.rows == null -> "Loading agents…"
-                else -> "No linked agents found."
+                else -> if (query.isBlank()) "No linked agents found." else "No matching linked agents."
             }, Modifier.padding(horizontal = 32.dp, vertical = 8.dp), color = colors.mutedForeground, fontSize = AmbType.footnote)
         }
         var now by remember { mutableStateOf(Instant.now()) }
         LaunchedEffect(Unit) { while (isActive) { delay(5000); now = Instant.now() } }
         rows.forEachIndexed { i, row ->
-            GroupedRow(i == 0, i == rows.lastIndex, onClick = { selected = row }, chevron = true, tag = "agents.owned") {
+            GroupedRow(i == 0, i == rows.lastIndex, onClick = { select(row.selectionId) }, chevron = true, tag = "agents.owned") {
                 Column {
-                    Text(row.profile.run { displayName.ifBlank { name } }, color = colors.foreground)
+                    Text(row.profile.run { displayName.ifBlank { name } }, color = if (selected == row.selectionId) colors.primaryText else colors.foreground)
                     Text("${row.machine.ifBlank { "Host" }} · ${row.host.take(10)}", color = colors.mutedForeground)
                     val state = if (row.offline(now)) "Offline" else "Online"
                     val edit = if (row.status in listOf("offline", "online")) "" else " · ${row.status.replaceFirstChar { it.uppercase() }}"
@@ -99,7 +102,31 @@ internal class AccountAgents(val box: AgentMailbox, private val engine: studio.o
             }
         }
     }
-    selected?.let { AgentEditor(account, it) { selected = null } }
+}
+
+@Composable internal fun AccountAgentDetail(account: AccountAgents, row: AgentRow) {
+    var editing by remember { mutableStateOf<AgentRow?>(null) }
+    Column(Modifier.verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(row.profile.run { displayName.ifBlank { name } }, style = MaterialTheme.typography.headlineSmall)
+        var now by remember { mutableStateOf(Instant.now()) }
+        LaunchedEffect(Unit) { while (isActive) { delay(5000); now = Instant.now() } }
+        Text(row.machine.ifBlank { "Linked host" } + if (row.offline(now)) " · Offline" else " · Online")
+        if (row.status !in listOf("offline", "online")) Text(row.status.replaceFirstChar { it.uppercase() })
+        Text("Last seen " + DateFormat.getDateTimeInstance().format(Date.from(row.lastSeen)))
+        Button(onClick = { editing = row }) { Text("Review or edit profile") }
+        Text("Overview", style = MaterialTheme.typography.titleMedium)
+        Text(row.profile.about.ifBlank { "No description provided." })
+        Text("Access", style = MaterialTheme.typography.titleMedium)
+        Text("Manage inbox updates from the agent’s workspace entry where available.")
+        var expanded by remember { mutableStateOf(false) }
+        TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "Hide advanced details" else "Advanced details") }
+        if (expanded) {
+            Text("Host · " + row.host)
+            Text("Agent · " + row.agent)
+            Text(row.profile.instructions)
+        }
+    }
+    editing?.let { AgentEditor(account, it) { editing = null } }
 }
 
 @Composable private fun AgentEditor(account: AccountAgents, row: AgentRow, close: () -> Unit) {

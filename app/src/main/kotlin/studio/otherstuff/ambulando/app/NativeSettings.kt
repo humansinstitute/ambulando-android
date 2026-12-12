@@ -61,106 +61,182 @@ import studio.otherstuff.ambulando.core.sync.setNotificationInbox
         }
         return
     }
+    var page by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<PreferencePage?>(null) }
+    var query by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
+    val available = PreferencePage.entries.filter {
+        when (it) {
+            PreferencePage.Manage -> onManage != null && w != null && c != null
+            PreferencePage.Attention -> w != null && c != null
+            PreferencePage.Connection -> c != null
+            PreferencePage.Hosted -> !BuildConfig.GRANDPARENT_CHAT
+            PreferencePage.Credit -> !BuildConfig.GRANDPARENT_CHAT && model.identityState is IdentityState.Unlocked && npub != null
+            else -> true
+        }
+    }
+    val selected = page?.takeIf { it in available }
+    androidx.activity.compose.BackHandler(onBack = done)
+    val scroll = rememberScrollState()
     Column(Modifier.fillMaxSize().background(amb.canvas).safeDrawingPadding()) {
         Row(Modifier.fillMaxWidth().background(amb.background).padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
             Text("Settings", style = MaterialTheme.typography.titleMedium, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold, modifier = Modifier.weight(1f))
             TextButton(onClick = done, modifier = Modifier.testTag("settings.done")) { Text("Done", fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold) }
         }
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
-            if (npub != null) {
-                val me = people?.person(npub)
-                FormGroup("Profile") {
-                    Row(Modifier.padding(16.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        if (me != null) studio.otherstuff.ambulando.app.ui.nav.PersonAvatar(me, 52.dp)
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(me?.name ?: "You", fontSize = AmbType.body, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold, color = amb.foreground)
-                            Text(nameSourceLine(me), fontSize = AmbType.caption, color = amb.mutedForeground)
-                            Text(shortNpub(npub), fontSize = AmbType.caption, color = amb.mutedForeground, fontFamily = studio.otherstuff.ambulando.app.ui.theme.GeistMono)
+        PreferencePanes(selected != null, { page = null }, index = {
+            Column(Modifier.verticalScroll(scroll).padding(bottom = 24.dp)) {
+                OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().padding(16.dp).testTag("settings.search"),
+                    singleLine = true, label = { Text("Search settings") })
+                val results = available.filter { it.matches(query) }
+                if (results.isEmpty()) Text("No matching settings", Modifier.padding(16.dp))
+                results.groupBy { it.group }.forEach { (group, pages) ->
+                    studio.otherstuff.ambulando.app.ui.work.GroupedHeader(group)
+                    pages.forEachIndexed { i, item ->
+                        studio.otherstuff.ambulando.app.ui.work.GroupedRow(i == 0, i == pages.lastIndex,
+                            onClick = { page = item }, chevron = true, tag = "settings.page.$item") {
+                            studio.otherstuff.ambulando.app.ui.work.RowGlyph(item.icon, amb.primaryText)
+                            Column {
+                                Text(item.title, color = if (selected == item) amb.primaryText else amb.foreground,
+                                    style = MaterialTheme.typography.titleSmall)
+                                Text(item.hint, color = amb.mutedForeground, fontSize = AmbType.caption)
+                            }
                         }
                     }
                 }
             }
-            if (onManage != null && w != null && c != null) FormGroup("Workspace") {
-                SettingsAction("Manage Workspace", tag = "settings.manage", onClick = onManage)
-                FormDivider()
-                Text(w.label, fontSize = AmbType.caption, color = amb.mutedForeground, modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp))
-            }
-            FormGroup("Identity") {
-                SettingsValue("Public key", npub?.let(::shortNpub) ?: "None")
-                if (model.identityState is studio.otherstuff.ambulando.core.crypto.IdentityState.Unlocked) { FormDivider(); SettingsAction("Lock now", tag = "settings.lock") { model.lock(); done() } }
-                if (npub != null) { FormDivider(); SettingsAction("Remove identity from this device", destructive = true, tag = "settings.remove") { remove = true } }
-            }
-            if (c != null) FormGroup("Connection") {
-                SettingsValue("NStack", c.origin)
-                FormDivider(); SettingsValue("Transport", connectionTransportLabel(c.origin))
-                FormDivider(); SettingsValue("Workspaces", "${model.workspaces.size}")
-                FormDivider(); SettingsValue("Status", studio.otherstuff.ambulando.core.sync.connectionStatus(failing, syncStatus), tag = "settings.status")
-                FormDivider(); SettingsAction("Retry", tag = "settings.retry") { model.retryConnection() }
-                FormDivider(); SettingsAction("Disconnect and remove downloaded history", destructive = true, tag = "settings.disconnect") { confirm = true }
-            }
-            if (!BuildConfig.GRANDPARENT_CHAT) FormGroup("Hosted workspace", "Set up a workspace on an NStack with an invitation, using the identity on this device. Payment is confirmed by the NStack itself, never by returning to the app.") {
-                SettingsAction("Set up with an invitation", tag = "settings.hosted") { hosted = true }
-                FormDivider(); SettingsAction("Add credit to your hosted account", tag = "settings.topup") { topup = true }
-            }
-            if (!BuildConfig.GRANDPARENT_CHAT && model.identityState is IdentityState.Unlocked && npub != null) {
-                key(npub) { ManagedAiCreditSettings(model, npub) { billing = true } }
-            }
-            FormGroup("Ambulando Voice") { Column(Modifier.padding(16.dp)) { studio.otherstuff.ambulando.app.garmin.GarminSetup(model) } }
-            FormGroup("Diagnostics", "Diagnostics stay on this device until you choose to share. The newest 300 entries are kept in private app storage until replaced or cleared. No keys, tokens, message text or user identifiers are included.") {
-                SettingsAction("Export diagnostics", tag = "settings.diagnostics.export") { model.exportDiagnostics() }
-                FormDivider(); SettingsAction("Clear diagnostics", tag = "settings.diagnostics.clear") { model.clearDiagnostics() }
-            }
-            FormGroup("Notifications") { Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
-                studio.otherstuff.ambulando.app.push.PushSettings(model)
-                NativeNotificationSettings(model)
-            } }
-            FormGroup("Nostr profiles", "Names and pictures from people's public Nostr profiles are saved on this device and shown offline. Profiles are read from relay.primal.net, nos.lol and purplepag.es, as in the web app, and each picture is fetched from the address in the profile, which sees this device's network address. Nothing is signed or sent with them. Turning this off stops all of these requests; saved names and pictures stay until you disconnect.") {
-                SettingsToggle("Public Nostr profiles", profiles, "settings.profiles.toggle") { on -> profiles = on; model.setPublicProfiles(on) }
-            }
-            FormGroup("Background", "Optional background reads use a GET-only credential. Android decides when refresh can run. Lock now revokes it.") {
-                SettingsToggle("Refresh while locked", background, "settings.backgroundRefresh") { on -> model.act {
-                    val conn = model.connection ?: return@act
-                    if (on) {
-                        model.identity.enableBackgroundRead(studio.otherstuff.ambulando.core.transport.TowerOrigin(conn.origin), model.workspaces.filter { !it.accessRemoved }.map { it.id })
-                        if (!model.environment.isSample) BackgroundScheduler.scheduleRefresh(context)
-                    } else { model.identity.disableBackgroundRead(); BackgroundScheduler.cancelRefresh(context) }
-                    background = on
-                } }
-            }
-            FormGroup("Sections", "Chat and Agents are visible by default. Turn on Context to show it in navigation. Conversations still open from Deck and notifications.") {
-                SettingsToggle("Show Chat in navigation", model.showChat, "settings.sections.chat") { model.showChat = it; model.act { model.catalog.writer.setState("settings.chat", it.toString()) } }
-                FormDivider()
-                SettingsToggle("Agents", model.showAgents, "settings.sections.agents") { model.showAgents = it; model.act { model.catalog.writer.setState("settings.agents", it.toString()) } }
-                FormDivider()
-                SettingsToggle("Context", model.showContext, "settings.sections.context") { model.showContext = it; model.act { model.catalog.writer.setState("settings.context", it.toString()) } }
-            }
-            NativeAttentionSettings(model)
-            FormGroup("Documents", "Choose how existing documents open. You can still switch between View and Edit inside a document.") {
-                Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(horizontal = 16.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                    Text("Open documents in", Modifier.weight(1f), color = amb.foreground)
-                    listOf(false to "View", true to "Edit").forEach { (edit, label) ->
-                        FilterChip(model.documentOpensInEdit == edit, { model.documentOpensInEdit = edit; model.act { model.catalog.writer.setState("settings.documentOpening", if (edit) "edit" else "view") } },
-                            { Text(label) }, Modifier.padding(start = 8.dp).testTag("settings.documentOpening.$label"))
+        }) {
+            key(selected) {
+                Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+                    if (selected == PreferencePage.Profile) {
+                        if (npub != null) {
+                            val me = people?.person(npub)
+                            FormGroup("Profile") {
+                                Row(Modifier.padding(16.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    if (me != null) studio.otherstuff.ambulando.app.ui.nav.PersonAvatar(me, 52.dp)
+                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(me?.name ?: "You", fontSize = AmbType.body, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold, color = amb.foreground)
+                                        Text(nameSourceLine(me), fontSize = AmbType.caption, color = amb.mutedForeground)
+                                        Text(shortNpub(npub), fontSize = AmbType.caption, color = amb.mutedForeground, fontFamily = studio.otherstuff.ambulando.app.ui.theme.GeistMono)
+                                    }
+                                }
+                            }
+                        }
+                        FormGroup("Nostr profiles", "Names and pictures from people's public Nostr profiles are saved on this device and shown offline. Profiles are read from relay.primal.net, nos.lol and purplepag.es, as in the web app, and each picture is fetched from the address in the profile, which sees this device's network address. Nothing is signed or sent with them. Turning this off stops all of these requests; saved names and pictures stay until you disconnect.") {
+                            SettingsToggle("Public Nostr profiles", profiles, "settings.profiles.toggle") { on -> profiles = on; model.setPublicProfiles(on) }
+                        }
                     }
-                }
-            }
-            FormGroup("Appearance") {
-                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(12.dp)) {
-                    AppearancePreference.entries.forEachIndexed { index, value ->
-                        SegmentedButton(selected = model.appearance == value, onClick = { model.appearance = value; model.act { model.catalog.writer.setState("settings.appearance", value.name) } },
-                            shape = SegmentedButtonDefaults.itemShape(index, AppearancePreference.entries.size), modifier = Modifier.testTag("settings.appearance.${value.name}")) {
-                            Text(value.name.lowercase().replaceFirstChar { it.uppercase() })
+                    if (selected == PreferencePage.Appearance) {
+                        FormGroup("Appearance") {
+                            Column(Modifier.fillMaxWidth().padding(16.dp).background(amb.canvas).padding(16.dp)) {
+                                Text("Preview", color = amb.primaryText, style = MaterialTheme.typography.labelLarge)
+                                Text("Ambulando", color = amb.foreground, style = MaterialTheme.typography.headlineSmall)
+                                Text("Your theme applies immediately.", color = amb.mutedForeground)
+                            }
+                            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(12.dp)) {
+                                AppearancePreference.entries.forEachIndexed { index, value ->
+                                    SegmentedButton(selected = model.appearance == value, onClick = { model.appearance = value; model.act { model.catalog.writer.setState("settings.appearance", value.name) } },
+                                        shape = SegmentedButtonDefaults.itemShape(index, AppearancePreference.entries.size), modifier = Modifier.testTag("settings.appearance.${value.name}")) {
+                                        Text(value.name.lowercase().replaceFirstChar { it.uppercase() })
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (selected == PreferencePage.Navigation) {
+                        FormGroup("Sections", "Chat and Agents are visible by default. Turn on Context to show it in navigation. Conversations still open from Deck and notifications.") {
+                            SettingsToggle("Show Chat in navigation", model.showChat, "settings.sections.chat") { model.showChat = it; model.act { model.catalog.writer.setState("settings.chat", it.toString()) } }
+                            FormDivider()
+                            SettingsToggle("Agents", model.showAgents, "settings.sections.agents") { model.showAgents = it; model.act { model.catalog.writer.setState("settings.agents", it.toString()) } }
+                            FormDivider()
+                            SettingsToggle("Context", model.showContext, "settings.sections.context") { model.showContext = it; model.act { model.catalog.writer.setState("settings.context", it.toString()) } }
+                        }
+                    }
+                    if (selected == PreferencePage.Notifications) {
+                        FormGroup("Notifications") { Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                            studio.otherstuff.ambulando.app.push.PushSettings(model)
+                            NativeNotificationSettings(model)
+                        } }
+                    }
+                    if (selected == PreferencePage.Documents) {
+                        FormGroup("Documents", "Choose how existing documents open. You can still switch between View and Edit inside a document.") {
+                            Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(horizontal = 16.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                                Text("Open documents in", Modifier.weight(1f), color = amb.foreground)
+                                listOf(false to "View", true to "Edit").forEach { (edit, label) ->
+                                    FilterChip(model.documentOpensInEdit == edit, { model.documentOpensInEdit = edit; model.act { model.catalog.writer.setState("settings.documentOpening", if (edit) "edit" else "view") } },
+                                        { Text(label) }, Modifier.padding(start = 8.dp).testTag("settings.documentOpening.$label"))
+                                }
+                            }
+                        }
+                    }
+                    if (selected == PreferencePage.Identity) {
+                        FormGroup("Identity") {
+                            SettingsValue("Public key", npub?.let(::shortNpub) ?: "None")
+                            if (model.identityState is studio.otherstuff.ambulando.core.crypto.IdentityState.Unlocked) { FormDivider(); SettingsAction("Lock now", tag = "settings.lock") { model.lock(); done() } }
+                            if (npub != null) { FormDivider(); SettingsAction("Remove identity from this device", destructive = true, tag = "settings.remove") { remove = true } }
+                        }
+                    }
+                    if (selected == PreferencePage.Manage) {
+                        if (onManage != null && w != null && c != null) FormGroup("Workspace") {
+                            SettingsAction("Manage Workspace", tag = "settings.manage", onClick = onManage)
+                            FormDivider()
+                            Text(w.label, fontSize = AmbType.caption, color = amb.mutedForeground, modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp))
+                        }
+                    }
+                    if (selected == PreferencePage.Connection) {
+                        if (c != null) FormGroup("Connection") {
+                            SettingsValue("NStack", c.origin)
+                            FormDivider(); SettingsValue("Transport", connectionTransportLabel(c.origin))
+                            FormDivider(); SettingsValue("Workspaces", "${model.workspaces.size}")
+                            FormDivider(); SettingsValue("Status", studio.otherstuff.ambulando.core.sync.connectionStatus(failing, syncStatus), tag = "settings.status")
+                            FormDivider(); SettingsAction("Retry", tag = "settings.retry") { model.retryConnection() }
+                            FormDivider(); SettingsAction("Disconnect and remove downloaded history", destructive = true, tag = "settings.disconnect") { confirm = true }
+                        }
+                        FormGroup("Diagnostics", "Diagnostics stay on this device until you choose to share. The newest 300 entries are kept in private app storage until replaced or cleared. No keys, tokens, message text or user identifiers are included.") {
+                            SettingsAction("Export diagnostics", tag = "settings.diagnostics.export") { model.exportDiagnostics() }
+                            FormDivider(); SettingsAction("Clear diagnostics", tag = "settings.diagnostics.clear") { model.clearDiagnostics() }
+                        }
+                    }
+                    if (selected == PreferencePage.Hosted) {
+                        if (!BuildConfig.GRANDPARENT_CHAT) FormGroup("Hosted workspace", "Set up a workspace on an NStack with an invitation, using the identity on this device. Payment is confirmed by the NStack itself, never by returning to the app.") {
+                            SettingsAction("Set up with an invitation", tag = "settings.hosted") { hosted = true }
+                            FormDivider(); SettingsAction("Add credit to your hosted account", tag = "settings.topup") { topup = true }
+                        }
+                    }
+                    if (selected == PreferencePage.Credit) {
+                        if (!BuildConfig.GRANDPARENT_CHAT && model.identityState is IdentityState.Unlocked && npub != null) {
+                            key(npub) { ManagedAiCreditSettings(model, npub) { billing = true } }
+                        }
+                    }
+                    if (selected == PreferencePage.Voice) {
+                        FormGroup("Ambulando Voice") { Column(Modifier.padding(16.dp)) { studio.otherstuff.ambulando.app.garmin.GarminSetup(model) } }
+                    }
+                    if (selected == PreferencePage.Background) {
+                        FormGroup("Background", "Optional background reads use a GET-only credential. Android decides when refresh can run. Lock now revokes it.") {
+                            SettingsToggle("Refresh while locked", background, "settings.backgroundRefresh") { on -> model.act {
+                                val conn = model.connection ?: return@act
+                                if (on) {
+                                    model.identity.enableBackgroundRead(studio.otherstuff.ambulando.core.transport.TowerOrigin(conn.origin), model.workspaces.filter { !it.accessRemoved }.map { it.id })
+                                    if (!model.environment.isSample) BackgroundScheduler.scheduleRefresh(context)
+                                } else { model.identity.disableBackgroundRead(); BackgroundScheduler.cancelRefresh(context) }
+                                background = on
+                            } }
+                        }
+                    }
+                    if (selected == PreferencePage.Attention) {
+                        NativeAttentionSettings(model)
+                    }
+                    if (selected == PreferencePage.About) {
+                        FormGroup("About") {
+                            SettingsValue("Version", BuildConfig.VERSION_NAME, "settings.version")
+                            FormDivider(); SettingsValue("Build", "${BuildConfig.VERSION_CODE}", "settings.build")
+                            FormDivider(); SettingsValue("Platform", "Android", "settings.platform")
+                        }
+                    }
+                    if (selected == PreferencePage.Advanced) {
+                        FormGroup("Advanced") {
+                            studio.otherstuff.ambulando.app.fips.BundledFipsControls()
+                            Text("FIPS can use Ambulando’s bundled VPN or the explicitly selected enrolled Nostr Browser provider, with native peer approval. Notifications are read from NStack's inbox.", fontSize = AmbType.caption, color = amb.mutedForeground, modifier = Modifier.padding(16.dp))
                         }
                     }
                 }
-            }
-            FormGroup("About") {
-                SettingsValue("Version", BuildConfig.VERSION_NAME, "settings.version")
-                FormDivider(); SettingsValue("Build", "${BuildConfig.VERSION_CODE}", "settings.build")
-                FormDivider(); SettingsValue("Platform", "Android", "settings.platform")
-                FormDivider()
-                studio.otherstuff.ambulando.app.fips.BundledFipsControls()
-                Text("FIPS can use Ambulando’s bundled VPN or the explicitly selected enrolled Nostr Browser provider, with native peer approval. Notifications are read from NStack's inbox.", fontSize = AmbType.caption, color = amb.mutedForeground, modifier = Modifier.padding(16.dp))
             }
         }
     }

@@ -73,6 +73,10 @@ import studio.otherstuff.ambulando.core.docs.DocumentRender
 
 @Composable private fun ConnectedApp(model: AppModel) {
     val accountAgents = rememberAccountAgents(model)
+    // Keep the directory selection when Settings or a thread temporarily replaces the shell.
+    val agentSelection = key(model.activeBoundaryId, model.workspace?.id, accountAgents?.box?.id) {
+        androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
+    }
     val coroutineScope = rememberCoroutineScope()
     val androidContext = LocalContext.current
     val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
@@ -116,7 +120,7 @@ import studio.otherstuff.ambulando.core.docs.DocumentRender
         }
     }
     var sidebar by remember { mutableStateOf(false) }
-    var settings by remember { mutableStateOf(false) }
+    var settings by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     var management by remember { mutableStateOf<ManagementTarget?>(null) }
     var search by remember { mutableStateOf(false) }
     var notifications by remember { mutableStateOf(false) }
@@ -488,7 +492,7 @@ import studio.otherstuff.ambulando.core.docs.DocumentRender
                     }
                 }
                 AppSection.TOOLBOX -> ConnectedToolbox(model)
-                AppSection.AGENTS -> ConnectedAgents(model, accountAgents)
+                AppSection.AGENTS -> ConnectedAgents(model, accountAgents, agentSelection)
                 AppSection.CONTEXT -> ConnectedContext(model)
             }
         }, routeScreen = { _, route ->

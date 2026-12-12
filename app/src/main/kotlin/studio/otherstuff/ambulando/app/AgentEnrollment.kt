@@ -98,12 +98,14 @@ import studio.otherstuff.ambulando.core.transport.*
                     !result!!.serviceEnabled->"The connection is saved. Its watcher is currently disabled."
                     result!!.serviceRunning->"The watcher is running and waiting for new authorized mentions. No agent task has been started."
                     else->"The connection is saved. Autopilot has not confirmed that the watcher is running."})
-                if(fixedChannel==null) Text("Inbox delivery is a separate permission in the agent list.")
+                if(fixedChannel==null) Text("Inbox delivery is a separate permission under Access in the agent’s details.")
             } else if(review!=null) {
+                Text("3 · Check the details before approving", style = MaterialTheme.typography.titleSmall)
                 val approved=review!!
                 AgentEnrollmentSummary(approved.channelName,approved.profileLabel,approved.botNpub,approved.hostOrigin,approved.addsMember,approved.addsEditing)
                 if(retry) Text("This approved request is saved. Retrying reuses its exact plan; it does not undo changes already applied.")
             } else {
+                Text("1 · Find your Autopilot host", style = MaterialTheme.typography.titleSmall)
                 OutlinedTextField(endpoint,onValueChange={endpoint=it;targets=null;selectedProfile=null},label={Text("Autopilot endpoint")},placeholder={Text("https://autopilot.example")},singleLine=true,enabled=!busy,modifier=Modifier.testTag("agents.enrollment.endpoint"))
                 Text("Use the configured HTTPS or shared FIPS endpoint. Discovery makes no changes.")
                 TextButton(enabled=!busy && endpoint.isNotBlank(),onClick={perform {
@@ -117,6 +119,7 @@ import studio.otherstuff.ambulando.core.transport.*
                     else if(owned.isEmpty()) error="No channel owned by this identity is available."
                 }},modifier=Modifier.testTag("agents.enrollment.discover")) {Text("Load agents and owned channels")}
                 if(targets!=null) {
+                    Text("2 · Choose an agent and access", style = MaterialTheme.typography.titleSmall)
                     Box {
                         OutlinedButton(enabled=!busy,onClick={profileMenu=true}) {Text(selectedProfile?.label ?: "Choose agent")}
                         DropdownMenu(profileMenu,onDismissRequest={profileMenu=false}) {targets!!.profiles.forEach {profile->

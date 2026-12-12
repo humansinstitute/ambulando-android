@@ -226,7 +226,7 @@ import studio.otherstuff.ambulando.core.transport.obj
 }
 
 /** Agents: who is installed and whether they are working, then activity grouped Working now / Not responding / Recently finished (iOS `AgentsView`). */
-@Composable internal fun ConnectedAgents(model: AppModel, account: AccountAgents?) {
+@Composable internal fun ConnectedAgents(model: AppModel, account: AccountAgents?, selection: MutableState<String?>) {
     val w = model.workspace ?: return
     val c = model.connection ?: return
     val store = model.store
@@ -264,55 +264,113 @@ import studio.otherstuff.ambulando.core.transport.obj
         ?: studio.otherstuff.ambulando.core.profiles.PersonDisplay.unknown(npub)
     fun agentName(npub: String) = agentPerson(npub, rows?.firstOrNull { it.agentNpub == npub }?.displayName).name
     val open: (AgentActivityRecord) -> Unit = { item -> item.threadId?.let { services.open(WorkRoute.Thread(w.id, item.channelId, it)) } }
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    var query by androidx.compose.runtime.saveable.rememberSaveable(boundary, w.id) { mutableStateOf("") }
+    var selected by selection
+    val select: (String) -> Unit = { selected = it }
+    fun matches(id: String, name: String) = name.contains(query.trim(), true) || id.contains(query.trim(), true)
+    val owned = account?.rows?.find { it.selectionId == selected }
+    val installation = rows?.find { "installation:${it.id}" == selected }
+    val member = enrolled.find { "member:${it.npub}" == selected }
+    val npub = installation?.agentNpub ?: member?.npub
     GroupedSurface(Modifier.fillMaxSize()) {
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
-            if (account != null) item(key = "owned:${account.box.id}") { AccountAgentList(account) }
-            item(key = "h:agents") { GroupedHeader("Agents in this workspace") }
-            item(key = "agent-connect") {AgentEnrollment(model)}
-            val agents = rows
-            if (agents.isNullOrEmpty() && enrolled.isEmpty()) item(key = "agents-empty") {
-                Text(if (agents == null) "Loading…" else "No agents are installed in this workspace.", fontSize = AmbType.footnote, color = amb.mutedForeground,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 8.dp))
-            } else agents.orEmpty().forEachIndexed { index, agent ->
-                item(key = "agent:${agent.id}") {
-                    GroupedRow(index == 0, index == agents.orEmpty().lastIndex && enrolled.isEmpty(), tag = "agents.row") {
-                        ChatProfileAvatar(agentPerson(agent.agentNpub, agent.displayName), "$boundary:${w.id}",
-                            profiles[agent.agentNpub], openUrl = services.openUrl)
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(agentName(agent.agentNpub), fontSize = AmbType.subheadline, fontWeight = FontWeight.SemiBold, color = amb.foreground)
-                            Text((listOf(agent.agentNpub.take(12) + "…") + agent.capabilities.take(3)).joinToString(" · "), fontSize = AmbType.caption, color = amb.mutedForeground, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        PreferencePanes(selected != null, { selected = null }, index = {
+            LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(bottom = 24.dp)) {
+                item(key = "search") {
+                    androidx.compose.material3.OutlinedTextField(query, { query = it },
+                        Modifier.fillMaxWidth().padding(16.dp).testTag("agents.search"),
+                        singleLine = true, label = { Text("Find agent") })
+                }
+                if (account != null) item(key = "owned:${account.box.id}") { AccountAgentList(account, query.trim(), selected, select) }
+                item(key = "h:agents") { GroupedHeader("Agents in this workspace") }
+                item(key = "agent-connect") {AgentEnrollment(model)}
+                val agents = rows?.filter { matches(it.agentNpub, agentName(it.agentNpub)) }
+                val members = enrolled.filter { matches(it.npub, agentPerson(it.npub, it.label).name) }
+                if (agents.isNullOrEmpty() && members.isEmpty()) item(key = "agents-empty") {
+                    Text(if (agents == null) "Loading…" else if (query.isNotBlank()) "No matching workspace agents." else "No agents are installed in this workspace.", fontSize = AmbType.footnote, color = amb.mutedForeground,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 8.dp))
+                } else agents.orEmpty().forEachIndexed { index, agent ->
+                    item(key = "agent:${agent.id}") {
+                        GroupedRow(index == 0, index == agents.orEmpty().lastIndex && members.isEmpty(), onClick = { select("installation:${agent.id}") }, tag = "agents.row") {
+                            ChatProfileAvatar(agentPerson(agent.agentNpub, agent.displayName), "$boundary:${w.id}",
+                                profiles[agent.agentNpub], openUrl = services.openUrl)
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(agentName(agent.agentNpub), fontSize = AmbType.subheadline, fontWeight = FontWeight.SemiBold, color = if (selected == "installation:${agent.id}") amb.primaryText else amb.foreground)
+                                val busy = agent.agentNpub in working
+                                Text(if (busy) "Working" else "Status unknown", fontSize = AmbType.caption,
+                                    color = if (busy) amb.primaryText else amb.mutedForeground)
+                            }
                         }
-                        AgentInboxPermission(model,agent,ids)
-                        val busy = agent.agentNpub in working
-                        Text(if (busy) "Working" else "Status unknown", fontSize = AmbType.caption, fontWeight = FontWeight.SemiBold, color = if (busy) amb.primaryText else amb.mutedForeground)
+                    }
+                }
+                members.forEachIndexed { index, member ->
+                    item(key = "agent-member:${member.npub}") {
+                        val person = agentPerson(member.npub, member.label)
+                        val busy = member.npub in working
+                        GroupedRow(agents.isNullOrEmpty() && index == 0, index == members.lastIndex, onClick = { select("member:${member.npub}") }, tag = "agents.row") {
+                            ChatProfileAvatar(person, "$boundary:${w.id}", profiles[member.npub], openUrl = services.openUrl)
+                            Column(Modifier.weight(1f)) {
+                                Text(person.name, fontSize = AmbType.subheadline, fontWeight = FontWeight.SemiBold, color = if (selected == "member:${member.npub}") amb.primaryText else amb.foreground)
+                                Text(if (busy) "Working" else "Status unknown", fontSize = AmbType.caption,
+                                    color = if (busy) amb.primaryText else amb.mutedForeground)
+                            }
+                        }
+                    }
+                }
+                activityGroup("Working now", live, null, ::agentName, channelNames, open) { it.progressStatus(activityNow) }
+                activityGroup("Not responding", stale, "These agents stopped reporting before finishing.", ::agentName, channelNames, open) {
+                    if (it.id !in current) "Earlier · status unconfirmed" else it.progressStatus(activityNow)
+                }
+                activityGroup("Recently finished", recent, null, ::agentName, channelNames, open)
+                item(key = "h:unavailable") { GroupedHeader("Not available on this device") }
+                item(key = "unavailable") {
+                    GroupedRow(first = true, last = true) {
+                        Icon(Icons.Outlined.AltRoute, null, Modifier.size(18.dp), tint = amb.mutedForeground)
+                        Text("Pipeline runs and session control need their supported runtime interfaces. Agent connections use explicit owner approval over HTTPS or shared FIPS.", fontSize = AmbType.footnote, color = amb.mutedForeground)
                     }
                 }
             }
-            enrolled.forEachIndexed { index, member ->
-                item(key = "agent-member:${member.npub}") {
-                    val person = agentPerson(member.npub, member.label)
-                    val busy = member.npub in working
-                    GroupedRow(agents.isNullOrEmpty() && index == 0, index == enrolled.lastIndex, tag = "agents.row") {
-                        ChatProfileAvatar(person, "$boundary:${w.id}", profiles[member.npub], openUrl = services.openUrl)
-                        Column(Modifier.weight(1f)) {
-                            Text(person.name, fontSize = AmbType.subheadline, fontWeight = FontWeight.SemiBold, color = amb.foreground)
-                            Text("Mention in a shared channel", fontSize = AmbType.caption, color = amb.mutedForeground)
+        }) {
+            key(selected) {
+                if (owned != null && account != null) AccountAgentDetail(account, owned)
+                else if (npub == null) Text(if (roster == null) "Loading…" else "Agent unavailable", Modifier.padding(24.dp))
+                else LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+                    item {
+                        val person = agentPerson(npub, installation?.displayName ?: member?.label)
+                        Row(Modifier.padding(20.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            ChatProfileAvatar(person, "$boundary:${w.id}", profiles[npub], openUrl = services.openUrl)
+                            Column {
+                                Text(person.name, style = androidx.compose.material3.MaterialTheme.typography.titleLarge)
+                                Text(if (npub in working) "Working" else "Status unknown", color = amb.primaryText)
+                            }
                         }
-                        Text(if (busy) "Working" else "Status unknown", fontSize = AmbType.caption,
-                            color = if (busy) amb.primaryText else amb.mutedForeground)
+                        GroupedHeader("Overview")
+                        GroupedRow(true, true) {
+                            Text(installation?.capabilities?.joinToString(" · ")?.takeIf { it.isNotBlank() }
+                                ?: "Mention this agent in a shared channel.")
+                        }
+                        GroupedHeader("Access")
+                        GroupedRow(true, true) {
+                            if (installation != null && model.active?.freshDocumentBegin != null) {
+                                Text("Allow inbox updates", Modifier.weight(1f))
+                                AgentInboxPermission(model, installation, ids)
+                            } else Text(if (member != null) "Workspace member · ${w.label}" else "Workspace agent · ${w.label}")
+                        }
                     }
-                }
-            }
-            activityGroup("Working now", live, null, ::agentName, channelNames, open) { it.progressStatus(activityNow) }
-            activityGroup("Not responding", stale, "These agents stopped reporting before finishing.", ::agentName, channelNames, open) {
-                if (it.id !in current) "Earlier · status unconfirmed" else it.progressStatus(activityNow)
-            }
-            activityGroup("Recently finished", recent, null, ::agentName, channelNames, open)
-            item(key = "h:unavailable") { GroupedHeader("Not available on this device") }
-            item(key = "unavailable") {
-                GroupedRow(first = true, last = true) {
-                    Icon(Icons.Outlined.AltRoute, null, Modifier.size(18.dp), tint = amb.mutedForeground)
-                    Text("Pipeline runs and session control need their supported runtime interfaces. Agent connections use explicit owner approval over HTTPS or shared FIPS.", fontSize = AmbType.footnote, color = amb.mutedForeground)
+                    val history = activity.filter { it.agentNpub == npub }
+                    if (history.isNotEmpty()) item { GroupedHeader("Activity") }
+                    activityGroup("Working now", live.filter { it.agentNpub == npub }, null, ::agentName, channelNames, open) { it.progressStatus(activityNow) }
+                    activityGroup("Not responding", stale.filter { it.agentNpub == npub }, "These agents stopped reporting before finishing.", ::agentName, channelNames, open) {
+                        if (it.id !in current) "Earlier · status unconfirmed" else it.progressStatus(activityNow)
+                    }
+                    activityGroup("Recently finished", history.filter { it.isTerminal }.take(30), null, ::agentName, channelNames, open)
+                    item {
+                        var expanded by remember { mutableStateOf(false) }
+                        GroupedHeader("Advanced")
+                        GroupedRow(true, true, onClick = { expanded = !expanded }) {
+                            Text(if (expanded) npub else "Show public key")
+                        }
+                    }
                 }
             }
         }
@@ -322,16 +380,15 @@ import studio.otherstuff.ambulando.core.transport.obj
 private fun androidx.compose.foundation.lazy.LazyListScope.activityGroup(
     header: String, items: List<AgentActivityRecord>, footer: String?, name: (String) -> String, channels: Map<String, String>, open: (AgentActivityRecord) -> Unit,
     status: (AgentActivityRecord) -> String = ::activityState,
-) = groupedSection(header, items, key = { "activity:${it.id}" }, footer = footer) { item, first, last ->
+) = groupedSection(header, items, key = { "activity:${it.id}" }, footer = footer?.takeIf { items.isNotEmpty() }) { item, first, last ->
     val amb = Amb.colors
     GroupedRow(first, last, onClick = if (item.threadId != null) ({ open(item) }) else null, tag = "agents.activity") {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(name(item.agentNpub), fontSize = AmbType.subheadline, fontWeight = FontWeight.SemiBold, color = amb.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                Text(status(item), fontSize = AmbType.caption, fontWeight = FontWeight.SemiBold, color = activityColor(item))
-                Spacer(Modifier.weight(1f))
+                Text(name(item.agentNpub), fontSize = AmbType.subheadline, fontWeight = FontWeight.SemiBold, color = amb.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = true))
                 Text(ChatTime.label(item.updatedAt), fontSize = AmbType.caption, color = amb.mutedForeground, maxLines = 1)
             }
+            Text(status(item), fontSize = AmbType.caption, fontWeight = FontWeight.SemiBold, color = activityColor(item))
             Text(item.label ?: item.summary ?: "Agent activity", fontSize = AmbType.footnote, color = amb.foreground, maxLines = 3, overflow = TextOverflow.Ellipsis)
             Text("#" + (channels[item.channelId] ?: "channel"), fontSize = AmbType.caption, color = amb.mutedForeground)
         }
