@@ -1,3 +1,8 @@
+## 0.9.135 (163)
+
+- Tap a mention or image above the message editor to check who you tagged or preview the image before sending. Swipe sideways to see more.
+- Start typing as soon as you tap + after switching scopes. If channels are still loading, your text stays in the editor until a destination is available.
+
 ## 0.9.134 (162)
 
 - Agents shows enrolled workspace agents, their current public profiles and reported turn activity. Use a mention in a shared channel to send a request.
