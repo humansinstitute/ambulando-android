@@ -22,6 +22,12 @@ import studio.otherstuff.ambulando.app.ui.theme.AmbType
 import studio.otherstuff.ambulando.app.ui.theme.AppearancePreference
 import studio.otherstuff.ambulando.app.ui.work.FormDivider
 import studio.otherstuff.ambulando.app.ui.work.FormGroup
+import kotlinx.coroutines.CancellationException
+import studio.otherstuff.ambulando.core.crypto.IdentityState
+import studio.otherstuff.ambulando.core.managedai.ManagedAiCredit
+import studio.otherstuff.ambulando.core.managedai.ManagedAiCreditError
+import studio.otherstuff.ambulando.core.managedai.ManagedAiCreditReader
+import studio.otherstuff.ambulando.core.nostr.NostrKeys
 import studio.otherstuff.ambulando.core.store.*
 import studio.otherstuff.ambulando.core.sync.loadNotificationPreferences
 import studio.otherstuff.ambulando.core.sync.NotificationPreferenceResult
@@ -85,6 +91,9 @@ import studio.otherstuff.ambulando.core.sync.setNotificationInbox
             if (!BuildConfig.GRANDPARENT_CHAT) FormGroup("Hosted workspace", "Set up a workspace on an NStack with an invitation, using the identity on this device. Payment is confirmed by the NStack itself, never by returning to the app.") {
                 SettingsAction("Set up with an invitation", tag = "settings.hosted") { hosted = true }
                 FormDivider(); SettingsAction("Add credit to your hosted account", tag = "settings.topup") { topup = true }
+            }
+            if (!BuildConfig.GRANDPARENT_CHAT && model.identityState is IdentityState.Unlocked && npub != null) {
+                key(npub) { ManagedAiCreditSettings(model, npub) }
             }
             FormGroup("Ambulando Voice") { Column(Modifier.padding(16.dp)) { studio.otherstuff.ambulando.app.garmin.GarminSetup(model) } }
             FormGroup("Diagnostics", "Diagnostics stay on this device until you choose to share. The newest 300 entries are kept in private app storage until replaced or cleared. No keys, tokens, message text or user identifiers are included.") {
@@ -259,3 +268,48 @@ private fun nameSourceLine(me: studio.otherstuff.ambulando.core.profiles.PersonD
 internal fun connectionTransportLabel(origin: String): String = try {
     if (studio.otherstuff.ambulando.core.transport.TowerOrigin(origin).isFips) "Shared FIPS + NIP-98" else "HTTPS + NIP-98"
 } catch (_: Exception) { "Invalid connection endpoint" }
+
+@Composable private fun ManagedAiCreditSettings(model: AppModel, npub: String) {
+    var request by remember { mutableIntStateOf(0) }
+    var loading by remember { mutableStateOf(false) }
+    var balance by remember { mutableStateOf<ManagedAiCredit?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(request) {
+        if (request == 0) return@LaunchedEffect
+        try {
+            val publicKey = requireNotNull(NostrKeys.publicKeyHex(npub))
+            balance = model.sharedEngine.perform("managed-ai-credit:$npub") {
+                ManagedAiCreditReader(model.transport).read(npub) { model.identity.signUnlockedFor(publicKey, it) }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: ManagedAiCreditError) {
+            error = e.message
+        } catch (_: Exception) {
+            error = "Could not check managed AI credit. Try again."
+        } finally {
+            loading = false
+        }
+    }
+    FormGroup("Managed Tinfoil", "Available credit for managed inference on your account.") {
+        balance?.let {
+            SettingsValue("Available credit", it.available, "settings.managedAi.balance")
+            when (it.admission) {
+                ManagedAiCredit.Admission.READY -> Unit
+                ManagedAiCredit.Admission.INSUFFICIENT_CREDIT -> SettingsValue("Model access", "Insufficient credit")
+                ManagedAiCredit.Admission.DEBT -> SettingsValue("Model access", "Account balance due")
+            }
+        }
+        error?.let { Text(it, modifier = Modifier.padding(horizontal = 16.dp)) }
+        TextButton(
+            enabled = !loading,
+            onClick = {
+                loading = true
+                balance = null
+                error = null
+                request++
+            },
+            modifier = Modifier.padding(horizontal = 4.dp).testTag("settings.managedAi.check"),
+        ) { Text(if (loading) "Checking credit…" else "Check credit") }
+    }
+}

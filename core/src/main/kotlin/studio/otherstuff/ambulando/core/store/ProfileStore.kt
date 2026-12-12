@@ -36,13 +36,13 @@ suspend fun StoreWriter.recordProfileCheck(
     val stamp = at.epochSeconds()
     var changed = false
     val stored = HashSet<String>()
-    db.prepare("SELECT event_id, event_created_at, status FROM profiles WHERE connection_id = ? AND pubkey = ?").use { read ->
+    db.prepare("SELECT event_id, event_created_at, status, about FROM profiles WHERE connection_id = ? AND pubkey = ?").use { read ->
         db.prepare(
-            """INSERT INTO profiles(connection_id, pubkey, npub, display_name, name, picture, nip05, event_id, event_created_at, status, checked_at)
-               VALUES(?,?,?,?,?,?,?,?,?,?,?)
+            """INSERT INTO profiles(connection_id, pubkey, npub, display_name, name, picture, nip05, event_id, event_created_at, status, checked_at, about)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
                ON CONFLICT(connection_id, pubkey) DO UPDATE SET npub=excluded.npub, display_name=excluded.display_name, name=excluded.name,
                  picture=excluded.picture, nip05=excluded.nip05, event_id=excluded.event_id, event_created_at=excluded.event_created_at,
-                 status=excluded.status, checked_at=excluded.checked_at""",
+                 status=excluded.status, checked_at=excluded.checked_at, about=excluded.about""",
         ).use { upsert ->
             db.prepare("UPDATE profiles SET checked_at = ? WHERE connection_id = ? AND pubkey = ?").use { touch ->
                 for (record in found) {
@@ -50,15 +50,18 @@ suspend fun StoreWriter.recordProfileCheck(
                     val existing = read.query(connectionId, record.pubkey) {
                         ProfileRecord(record.pubkey, record.npub, eventId = it.text(0), eventCreatedAt = if (it.isNull(1)) null else it.long(1),
                             status = if (it.text(2) == ProfileRecord.Status.FOUND.wire) ProfileRecord.Status.FOUND else ProfileRecord.Status.MISSING,
-                            checkedAt = at)
+                            checkedAt = at, about = it.text(3))
                     }.firstOrNull()
                     stored.add(record.pubkey)
-                    if (existing != null && existing.status == ProfileRecord.Status.FOUND && !record.isNewer(existing)) {
+                    // Re-reading the same verified event fills the bio for caches predating schema 14.
+                    val backfillsBio = existing?.eventId != null && existing.eventId == record.eventId &&
+                        existing.about == null && record.about != null
+                    if (existing != null && existing.status == ProfileRecord.Status.FOUND && !record.isNewer(existing) && !backfillsBio) {
                         touch.run(stamp, connectionId, record.pubkey)
                         continue
                     }
                     upsert.run(connectionId, record.pubkey, record.npub, record.displayName, record.name, record.picture, record.nip05, record.eventId,
-                        record.eventCreatedAt, ProfileRecord.Status.FOUND.wire, stamp)
+                        record.eventCreatedAt, ProfileRecord.Status.FOUND.wire, stamp, record.about)
                     changed = true
                 }
             }
@@ -105,7 +108,7 @@ suspend fun StoreWriter.clearProfiles(connectionId: String) = write {
 // MARK: Reader
 
 private fun SqlConnection.profileRows(connectionId: String, limit: Int): List<ProfileRecord> = query(
-    """SELECT pubkey, npub, display_name, name, picture, nip05, event_id, event_created_at, status, checked_at
+    """SELECT pubkey, npub, display_name, name, picture, nip05, event_id, event_created_at, status, checked_at, about
        FROM profiles WHERE connection_id = ? ORDER BY checked_at DESC LIMIT ?""",
     connectionId, limit,
 ) {
@@ -113,7 +116,7 @@ private fun SqlConnection.profileRows(connectionId: String, limit: Int): List<Pr
         pubkey = it.text(0)!!, npub = it.text(1)!!, displayName = it.text(2), name = it.text(3), picture = it.text(4), nip05 = it.text(5),
         eventId = it.text(6), eventCreatedAt = if (it.isNull(7)) null else it.long(7),
         status = if (it.text(8) == ProfileRecord.Status.FOUND.wire) ProfileRecord.Status.FOUND else ProfileRecord.Status.MISSING,
-        checkedAt = instantOf(it.double(9)),
+        checkedAt = instantOf(it.double(9)), about = it.text(10),
     )
 }
 

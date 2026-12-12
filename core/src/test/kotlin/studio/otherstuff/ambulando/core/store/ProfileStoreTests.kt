@@ -64,6 +64,30 @@ class ProfileStoreTests {
         }
     }
 
+    @Test fun enrolledAgentUsesTheCurrentKindZeroNameAndBioWithoutChangingItsAddress() = runBlocking {
+        val (store, c) = connectedStore()
+        store.use {
+            store.writer.replaceMembers(W, listOf(MemberRecord(W, "agent", ana, "agent", "Old setup name")))
+            val first = record(ana, "Socrates", 100)
+            val checked = mapOf(anaHex to ana)
+            val now = Instant.now()
+            store.writer.recordProfileCheck(c.id, listOf(first), checked, now)
+            store.writer.recordProfileCheck(c.id, listOf(first.copy(about = "Research companion")), checked, now)
+            assertEquals("Research companion", store.reader.profiles(c.id).single().about)
+            val mention = store.reader.mentionCandidates(W, "agent:Socrates").single().mention
+            assertEquals(ana, mention.npub)
+            assertEquals("Socrates", mention.label)
+            assertEquals(studio.otherstuff.ambulando.core.chat.MentionType.AGENT, mention.type)
+            assertTrue(store.reader.mentionCandidates(W, "agent:Old setup name").isEmpty())
+
+            val newer = record(ana, "Plato", 101, id = "2".repeat(64))
+            store.writer.recordProfileCheck(c.id, listOf(newer), checked, now)
+            store.writer.recordProfileCheck(c.id, listOf(first.copy(about = "Stale biography")), checked, now)
+            assertEquals(null, store.reader.profiles(c.id).single().about)
+            assertEquals(ana, store.reader.mentionCandidates(W, "agent:Plato").single().mention.npub)
+        }
+    }
+
     @Test fun turningProfilesOffDuringARoundStoresNothing() = runBlocking {
         val (store, c) = connectedStore()
         store.use {

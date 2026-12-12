@@ -28,7 +28,7 @@ class ChatProfileAvatarTest {
     @Test fun everyIdentityOpensItsOwnCardCopiesExactNpubAndOpensItsProfile() {
         var opened = ""
         val profile = ProfileRecord("11".repeat(32), human, "Alice Profile", "alice", nip05 = "alice@example.com",
-            status = ProfileRecord.Status.FOUND, checkedAt = Instant.now())
+            status = ProfileRecord.Status.FOUND, checkedAt = Instant.now(), about = "Profile biography")
         val directory = PeopleDirectory(listOf(DirectoryMember(human, "Alice")), mapOf(agent to PeopleDirectory.AgentInfo("Helper", null)), listOf(profile))
         compose.setContent { AmbulandoTheme { Column {
             listOf(human, agent, fallback).forEach { id -> ChatProfileAvatar(directory.person(id), "channel", profile) { opened = it } }
@@ -36,8 +36,13 @@ class ChatProfileAvatarTest {
         for (id in listOf(human, agent, fallback)) {
             compose.onNodeWithTag("chat.avatar.$id").performClick()
             compose.onNodeWithTag("chat.profile.npub").assertTextEquals(id)
-            if (id == human) compose.onNodeWithText("alice@example.com").assertIsDisplayed()
-            else compose.onNodeWithText("alice@example.com").assertDoesNotExist()
+            if (id == human) {
+                compose.onNodeWithText("alice@example.com").assertIsDisplayed()
+                compose.onNodeWithText("Profile biography").assertIsDisplayed()
+            } else {
+                compose.onNodeWithText("alice@example.com").assertDoesNotExist()
+                compose.onNodeWithText("Profile biography").assertDoesNotExist()
+            }
             compose.onNodeWithTag("chat.profile.copy").performClick()
             compose.runOnIdle {
                 val clipboard = ApplicationProvider.getApplicationContext<Context>().getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager

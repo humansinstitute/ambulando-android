@@ -27,6 +27,7 @@ data class ProfileRecord(
     val eventCreatedAt: Long? = null,
     val status: Status,
     val checkedAt: Instant,
+    val about: String? = null,
 ) {
     enum class Status(val wire: String) { FOUND("found"), MISSING("missing") }
 
@@ -49,7 +50,7 @@ data class ProfileRecord(
             val npub = NostrKeys.npub(event.pubkey) ?: return null
             val fields = NostrProfileContent.parse(event.content)
             return ProfileRecord(event.pubkey, npub, fields.displayName, fields.name, fields.picture?.toString(), fields.nip05,
-                event.id, event.createdAt, Status.FOUND, checkedAt)
+                event.id, event.createdAt, Status.FOUND, checkedAt, fields.about)
         }
     }
 }
@@ -59,12 +60,14 @@ object NostrProfileContent {
     const val MAX_CONTENT_BYTES = 64 * 1024
     const val MAX_NAME_LENGTH = 120
     internal const val MAX_NIP05_LENGTH = 256
+    internal const val MAX_ABOUT_LENGTH = 1000
 
     data class Fields(
         val displayName: String? = null,
         val name: String? = null,
         val picture: URI? = null,
         val nip05: String? = null,
+        val about: String? = null,
     )
 
     fun parse(content: String): Fields {
@@ -79,6 +82,7 @@ object NostrProfileContent {
             name = text(listOf("name", "username"), MAX_NAME_LENGTH),
             picture = picture,
             nip05 = text(listOf("nip05"), MAX_NIP05_LENGTH),
+            about = text(listOf("about"), MAX_ABOUT_LENGTH),
         )
     }
 
@@ -193,7 +197,7 @@ data class DirectoryMember(val npub: String, val displayName: String?)
  * already sees, never adds one. Name order follows the web's sender naming: the public profile (`display_name`, then
  * `name`), then the workspace's own name for the member (Tower `display_name`), the agent's name, the name Tower
  * attached to the message, then a neutral unknown-person label. Tower names that are setup placeholders or just a key are skipped
- * ([PersonNamePolicy]). Avatar: an agent's Tower `avatar_url`, then the profile picture, else initials.
+ * ([PersonNamePolicy]). Avatar: the profile picture, then the agent's Tower `avatar_url`, else initials.
  */
 class PeopleDirectory private constructor(
     private val resolved: Map<String, PersonDisplay>,
@@ -242,7 +246,7 @@ class PeopleDirectory private constructor(
             for (npub in everyone) {
                 val profile = profileByNpub[npub]
                 val agent = agents[npub]
-                val avatar = agent?.avatarURL?.let(AvatarURLPolicy::validate) ?: profile?.picture?.let(AvatarURLPolicy::validate)
+                val avatar = profile?.picture?.let(AvatarURLPolicy::validate) ?: agent?.avatarURL?.let(AvatarURLPolicy::validate)
                 val profileName = profile?.preferredName?.let(PersonNamePolicy::usable)
                 val agentName = agent?.let { PersonNamePolicy.usable(it.name) }
                 val (name, source) = when {

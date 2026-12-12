@@ -61,6 +61,14 @@ class ProfileContentTest {
         assertNull(NostrProfileContent.parse(huge).name)
     }
 
+    @Test fun biographyIsTrimmedAndBounded() {
+        val fields = NostrProfileContent.parse("""{"about":"  Research companion  "}""")
+        assertEquals("Research companion", fields.about)
+        val longBio = "x".repeat(1100)
+        assertEquals(1000, NostrProfileContent.parse("""{"about":"$longBio"}""").about?.length)
+        assertNull(NostrProfileContent.parse("""{"about":42}""").about)
+    }
+
     @Test fun pictureKeysAndUrlPolicy() {
         assertEquals("https://img.example.com/a.png", NostrProfileContent.parse("""{"image":"https://img.example.com/a.png"}""").picture.toString())
         assertEquals("cdn.example.com", NostrProfileContent.parse("""{"picture":"http://img.example.com/a.png","image":"https://cdn.example.com/b.png"}""").picture?.host)
@@ -108,7 +116,7 @@ class PeopleDirectoryTest {
         assertEquals("https://img.example.com/ana.png", directory.person(ana).avatarURL.toString())
         assertEquals("a message label never hides the public name", "Ana Nostr", directory.person(ana, "Old label").name)
         assertEquals("Helper Nostr", directory.person(agent).name)
-        assertEquals("Tower agent avatar before the profile", "https://agents.example.com/helper.png", directory.person(agent).avatarURL.toString())
+        assertEquals("The current signed profile picture takes precedence", "https://img.example.com/helper-public.png", directory.person(agent).avatarURL.toString())
         assertEquals("Tower has no name: the public profile names the member", "bea", directory.person(bea).name)
         assertEquals("bea", directory.names[bea])
         assertEquals("Cal Tower", directory.person(cal).name)

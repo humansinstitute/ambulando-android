@@ -23,11 +23,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import studio.otherstuff.ambulando.app.ui.chat.ChatTime
+import studio.otherstuff.ambulando.app.ui.chat.ChatProfileAvatar
 import studio.otherstuff.ambulando.app.ui.nav.LocalAppServices
 import studio.otherstuff.ambulando.app.ui.nav.WorkRoute
 import studio.otherstuff.ambulando.app.ui.theme.Amb
 import studio.otherstuff.ambulando.app.ui.theme.AmbType
 import studio.otherstuff.ambulando.app.ui.work.*
+import studio.otherstuff.ambulando.core.chat.refreshDirectory
 import studio.otherstuff.ambulando.core.deck.refreshPersonalAgentLaunchers
 import studio.otherstuff.ambulando.core.sync.refreshFiles
 import studio.otherstuff.ambulando.core.store.*
@@ -211,12 +213,29 @@ import studio.otherstuff.ambulando.core.transport.obj
 /** Agents: who is installed and whether they are working, then activity grouped Working now / Not responding / Recently finished (iOS `AgentsView`). */
 @Composable internal fun ConnectedAgents(model: AppModel) {
     val w = model.workspace ?: return
+    val c = model.connection ?: return
+    val store = model.store
+    val boundary = model.activeBoundaryId
     val services = LocalAppServices.current
     val amb = Amb.colors
     val ids = model.channels.filter { model.context.scopeId == null || it.scopeId == model.context.scopeId }.filter { model.context.channelId == null || it.id == model.context.channelId }.map { it.id }
-    val rows by remember(w.id) { model.store.liveQuery({ it.workspaceId == w.id }) { model.store.reader.workspaceAgents(w.id) } }.collectAsState(null)
-    val activity by remember(w.id, model.context) { model.store.liveQuery({ it.workspaceId == w.id }) { model.store.reader.agentActivities(w.id, ids) } }.collectAsState(emptyList())
-    LaunchedEffect(w.id, model.context) { model.sync.refreshAgents(model.connection!!, w, ids) }
+    val roster by remember(store, boundary, w.id) {
+        store.liveQuery(ScreenInvalidation.people(w.id)) {
+            Triple(store.reader.workspaceAgents(w.id), store.reader.members(w.id).filter { it.isAgent },
+                store.reader.profiles(c.id).associateBy { it.npub })
+        }
+    }.collectAsState(null)
+    val rows = roster?.first
+    val enrolled = roster?.second.orEmpty().filter { member -> rows.orEmpty().none { it.agentNpub == member.npub } }
+    val profiles = roster?.third.orEmpty()
+    val activity by remember(store, boundary, w.id, ids) {
+        store.liveQuery(ScreenInvalidation.agents(w.id)) { store.reader.agentActivities(w.id, ids) }
+    }.collectAsState(emptyList())
+    LaunchedEffect(boundary, w.id) {
+        model.sync.refreshDirectory(c, w)
+        if (!model.environment.isSample) model.active?.profileSync?.refresh(c, w.id)
+    }
+    LaunchedEffect(boundary, w.id, ids) { model.sync.refreshAgents(c, w, ids) }
     val channelNames = channelLabels(model)
     var activityNow by remember(w.id) { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(w.id) { while (true) { kotlinx.coroutines.delay(1000); activityNow = System.currentTimeMillis() } }
@@ -226,28 +245,45 @@ import studio.otherstuff.ambulando.core.transport.obj
     val recent = activity.filter { it.isTerminal }.take(30)
     val working = live.map { it.agentNpub }.toSet()
     val directory = peopleDirectory(model)
-    fun agentName(npub: String) = studio.otherstuff.ambulando.core.profiles.PersonNamePolicy.usable(rows?.firstOrNull { it.agentNpub == npub }?.displayName)
-        ?: directory?.name(npub) ?: "Unknown person"
+    fun agentPerson(npub: String, label: String? = null) = directory?.person(npub, label)
+        ?: studio.otherstuff.ambulando.core.profiles.PersonDisplay.unknown(npub)
+    fun agentName(npub: String) = agentPerson(npub, rows?.firstOrNull { it.agentNpub == npub }?.displayName).name
     val open: (AgentActivityRecord) -> Unit = { item -> item.threadId?.let { services.open(WorkRoute.Thread(w.id, item.channelId, it)) } }
     GroupedSurface(Modifier.fillMaxSize()) {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
             item(key = "h:agents") { GroupedHeader("Agents in this workspace") }
             item(key = "agent-connect") {AgentEnrollment(model)}
             val agents = rows
-            if (agents.isNullOrEmpty()) item(key = "agents-empty") {
+            if (agents.isNullOrEmpty() && enrolled.isEmpty()) item(key = "agents-empty") {
                 Text(if (agents == null) "Loading…" else "No agents are installed in this workspace.", fontSize = AmbType.footnote, color = amb.mutedForeground,
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 8.dp))
-            } else agents.forEachIndexed { index, agent ->
+            } else agents.orEmpty().forEachIndexed { index, agent ->
                 item(key = "agent:${agent.id}") {
-                    GroupedRow(index == 0, index == agents.lastIndex, tag = "agents.row") {
-                        Box(Modifier.width(24.dp), contentAlignment = Alignment.Center) { Icon(Icons.Outlined.AutoAwesome, null, Modifier.size(20.dp), tint = amb.mutedForeground) }
+                    GroupedRow(index == 0, index == agents.orEmpty().lastIndex && enrolled.isEmpty(), tag = "agents.row") {
+                        ChatProfileAvatar(agentPerson(agent.agentNpub, agent.displayName), "$boundary:${w.id}",
+                            profiles[agent.agentNpub], openUrl = services.openUrl)
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(agentName(agent.agentNpub), fontSize = AmbType.subheadline, fontWeight = FontWeight.SemiBold, color = amb.foreground)
                             Text((listOf(agent.agentNpub.take(12) + "…") + agent.capabilities.take(3)).joinToString(" · "), fontSize = AmbType.caption, color = amb.mutedForeground, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         AgentInboxPermission(model,agent,ids)
                         val busy = agent.agentNpub in working
-                        Text(if (busy) "Working" else "Idle", fontSize = AmbType.caption, fontWeight = FontWeight.SemiBold, color = if (busy) amb.primaryText else amb.mutedForeground)
+                        Text(if (busy) "Working" else "Status unknown", fontSize = AmbType.caption, fontWeight = FontWeight.SemiBold, color = if (busy) amb.primaryText else amb.mutedForeground)
+                    }
+                }
+            }
+            enrolled.forEachIndexed { index, member ->
+                item(key = "agent-member:${member.npub}") {
+                    val person = agentPerson(member.npub, member.label)
+                    val busy = member.npub in working
+                    GroupedRow(agents.isNullOrEmpty() && index == 0, index == enrolled.lastIndex, tag = "agents.row") {
+                        ChatProfileAvatar(person, "$boundary:${w.id}", profiles[member.npub], openUrl = services.openUrl)
+                        Column(Modifier.weight(1f)) {
+                            Text(person.name, fontSize = AmbType.subheadline, fontWeight = FontWeight.SemiBold, color = amb.foreground)
+                            Text("Mention in a shared channel", fontSize = AmbType.caption, color = amb.mutedForeground)
+                        }
+                        Text(if (busy) "Working" else "Status unknown", fontSize = AmbType.caption,
+                            color = if (busy) amb.primaryText else amb.mutedForeground)
                     }
                 }
             }

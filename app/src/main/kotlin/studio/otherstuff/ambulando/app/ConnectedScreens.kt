@@ -167,8 +167,9 @@ internal class ComposeOnly(val channelId: String, val onEnqueued: (String) -> Un
     val profiles by remember(c.id, w.id) { model.store.liveQuery({ it.table == StoreTable.PROFILES }) {
         model.store.reader.profiles(c.id)
     } }.collectAsState(emptyList())
-    fun progressAgentName(npub: String): String = agentDirectory.firstOrNull { it.agentNpub == npub }?.displayName
-        ?: people?.person(npub)?.takeIf { it.nameSource != studio.otherstuff.ambulando.core.profiles.PersonDisplay.NameSource.NPUB }?.name ?: "Agent"
+    fun progressAgentName(npub: String): String = people?.person(npub)
+        ?.takeIf { it.nameSource != studio.otherstuff.ambulando.core.profiles.PersonDisplay.NameSource.NPUB }?.name
+        ?: agentDirectory.firstOrNull { it.agentNpub == npub }?.displayName ?: "Agent"
     val dayStarts = remember(posts) { studio.otherstuff.ambulando.app.ui.chat.ChatDay.breaks(posts, { it.id }, { it.message.createdAt }).first }
     val pending by remember(target) { model.store.liveQuery({ it.table == StoreTable.OUTBOX }) { model.store.reader.outbox(target) } }.collectAsState(emptyList())
     val field = remember(target) { ComposerField() }
