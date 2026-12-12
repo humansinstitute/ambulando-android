@@ -8,10 +8,15 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import java.io.File
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import studio.otherstuff.ambulando.core.transport.HttpTransport
+import studio.otherstuff.ambulando.core.transport.HttpRequest
+import studio.otherstuff.ambulando.core.transport.TowerError
 import kotlinx.coroutines.*
 import studio.otherstuff.ambulando.app.security.*
 import studio.otherstuff.ambulando.core.crypto.IdentityState
@@ -22,6 +27,15 @@ import studio.otherstuff.ambulando.core.transport.ChannelRecord
 // Public routing for the isolated pilot. The application npub is the web pilot's namespace.
 private const val ORIGIN = "https://mild-jam-gate.rick.runwingman.com"
 private const val APP = "npub1dkpn5rdxj54ns7jnml8yqrhwu43z6q8qmazr66zl0s0c9jz3638s9ujwwg"
+
+/** Ordinary onboarding must never connect directly to the encrypted pilot. */
+internal class OrdinaryForkTransport(private val delegate: HttpTransport) : HttpTransport {
+    override suspend fun send(request: HttpRequest): studio.otherstuff.ambulando.core.transport.HttpResponse {
+        if (request.url.startsWith("https:", true) &&
+            request.url.toHttpUrl().host.trimEnd('.') == ORIGIN.toHttpUrl().host) throw TowerError.UnsafePath
+        return delegate.send(request)
+    }
+}
 
 @Composable internal fun TestFork(model: AppModel) {
     val identity = model.identityState as? IdentityState.Unlocked
@@ -95,11 +109,11 @@ internal fun pilot(model: AppModel, npub: String): E1Pilot {
         try {
             queued = session.pending()
             if (channels.isEmpty()) select(session.channels(true))
-            session.catchUp()
             select(session.channels(false))
             if (queued > 0) {
                 session.flush()
                 queued = session.pending()
+                status = ""
                 refresh++
             }
         } catch (e: CancellationException) { throw e }
@@ -108,9 +122,11 @@ internal fun pilot(model: AppModel, npub: String): E1Pilot {
     LaunchedEffect(channel, section, refresh) {
         val selected = channel ?: return@LaunchedEffect
         try {
-            rows = session.read(selected, section, true)
+            val local = session.read(selected, section, true)
+            rows = local
             session.catchUp()
-            rows = session.read(selected, section, false)
+            val fresh = session.read(selected, section, false)
+            rows = fresh
         } catch (e: CancellationException) { throw e }
         catch (_: Exception) { status = "Couldn’t verify the latest content. Showing available local data." }
     }
@@ -128,7 +144,7 @@ internal fun pilot(model: AppModel, npub: String): E1Pilot {
                 null -> if (status.isEmpty()) LinearProgressIndicator()
                 false -> {
                     OutlinedTextField(link, { link = it }, label = { Text("Paste private invitation link") },
-                        visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
+                        visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth().testTag("pilot.link"))
                     Button(enabled = !busy && link.isNotBlank(), onClick = {
                         val input = link
                         link = ""

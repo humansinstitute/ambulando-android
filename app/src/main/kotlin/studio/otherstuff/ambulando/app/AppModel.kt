@@ -158,7 +158,7 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
     private val sampleRouter = if (sample != null && secondSample != null) studio.otherstuff.ambulando.core.sample.SampleTowerRouter(listOf(sample, secondSample)) else null
     private val sharedFips = studio.otherstuff.ambulando.app.fips.FipsTransport(androidContext) { (identityState as? IdentityState.Unlocked)?.npub }
     private val sessionTransport = dependencies?.transport ?: sampleRouter ?: sharedFips
-    val transport = ObservedTransport(if (BuildConfig.GRANDPARENT_CHAT) FamilyGuardTransport(sessionTransport, catalog, identity) else sessionTransport, diagnostics)
+    val transport = ObservedTransport(if (BuildConfig.GRANDPARENT_CHAT) FamilyGuardTransport(sessionTransport, catalog, identity) else if (BuildConfig.TEST_FORK) OrdinaryForkTransport(sessionTransport) else sessionTransport, diagnostics)
     internal val secondSampleTower: SampleTower? get() = secondSample
     /** The in-process synthetic Tower of sample-data mode (null otherwise); connected tests move its documents as "someone else". */
     internal val sampleTower: SampleTower? get() = sample

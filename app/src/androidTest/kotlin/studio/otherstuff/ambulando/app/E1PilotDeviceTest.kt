@@ -53,6 +53,14 @@ class E1PilotDeviceTest {
                         check(rows.isNotEmpty())
                         if (section != PilotSection.Chat) check(rows.all { it.title.isNotBlank() })
                         println("E1 $section verified ${rows.size} in ${android.os.SystemClock.elapsedRealtime()-start}ms")
+                        if (args.getString("web") == "yes" && section != PilotSection.Chat) {
+                            val target = rows.single { it.body.contains("Synthetic web edit") }
+                            if (args.getString("queue") == "yes") {
+                                check(local)
+                                session.enqueue(channel, section, "Android offline edit", target.body, target)
+                            }
+                            if (args.getString("confirm") == "yes") check(target.title == "Android offline edit")
+                        }
                         if (args.getString("verify") == "yes") {
                             val target = rows.single { it.body.contains("Synthetic Android revision") }
                             if (section != PilotSection.Chat) check(target.title == "Android interop test")
