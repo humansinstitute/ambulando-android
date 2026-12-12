@@ -57,8 +57,8 @@ data class WorkNavigation(
     /** Channels of a context: Home → every channel; a scope → its channels; a channel → that channel. */
     fun channels(context: WorkContext = this.context): List<NavChannel> {
         val scopeId = context.scopeId ?: return groups.flatMap { it.channels }
-        context.channelId?.let { id -> return groups.flatMap { it.channels }.filter { it.id == id } }
-        return groups.firstOrNull { it.id == scopeId }?.channels ?: emptyList()
+        val scoped = groups.firstOrNull { it.id == scopeId }?.channels.orEmpty().filter { it.scopeId == scopeId }
+        return scoped.filter { context.channelId == null || it.id == context.channelId }
     }
 
     /** Header label of the current context (Deck's Hello card). */

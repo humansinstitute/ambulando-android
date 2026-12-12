@@ -211,6 +211,13 @@ class ComposerUploads(
         _items.value = _items.value.map { if (it.id == id) change(it) else it }
     }
 
+    /** Resolve only the current draft's staged image, never a provider URI or display name. */
+    fun stagedImage(target: ChatTarget, id: String): File? {
+        val upload = item(id) ?: return null
+        if (upload.target != target || upload.kind != UploadToken.Kind.IMAGE || !isUUID(id)) return null
+        return File(staging, "paste-$id.png")
+    }
+
     private fun item(id: String): ComposerUpload? = _items.value.firstOrNull { it.id == id }
 
     // MARK: Paste

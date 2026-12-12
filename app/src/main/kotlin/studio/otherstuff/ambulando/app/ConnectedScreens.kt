@@ -59,7 +59,7 @@ import studio.otherstuff.ambulando.core.deck.DeckActivity
  * Deck's New thread: the channel's own composer with no conversation above it (iOS `DeckThreadComposer` reuses `Composer`). The
  * channel is the one the member chose, not the current context; [onEnqueued] gets the request id of exactly the send made here.
  */
-internal class ComposeOnly(val channelId: String, val onEnqueued: (String) -> Unit)
+internal class ComposeOnly(val channelId: String, val unsent: String, val consumed: () -> Unit, val onEnqueued: (String) -> Unit)
 
 /** Only local database reads occur in these native surfaces. */
 @Composable internal fun ConnectedChat(model: AppModel, threadId: String?, composeOnly: ComposeOnly? = null, family: Boolean = false, writeAllowed: Boolean = true, channelOverride: String? = null, hitMessageId: String? = null) {
@@ -216,7 +216,8 @@ internal class ComposeOnly(val channelId: String, val onEnqueued: (String) -> Un
         text = decoded.text; mentions = decoded.mentions
     }
     val uploadRows by uploads.items.collectAsState()
-    val uploadHost = remember(target) { object : studio.otherstuff.ambulando.core.chat.UploadTokenHost {
+    var preview by remember(target, editSession) { mutableStateOf<String?>(null) }
+    val uploadHost = remember(target, editSession) { object : studio.otherstuff.ambulando.core.chat.UploadTokenHost {
         override val uploadTarget = target
         override val uploadText get() = text
         override fun replaceUploadToken(token: String, replacement: String): Boolean {
@@ -231,6 +232,7 @@ internal class ComposeOnly(val channelId: String, val onEnqueued: (String) -> Un
                 replyValue = reply.copy(text = changed.text, selection = changed.selection?.let { androidx.compose.ui.text.TextRange(it.location, it.end) } ?: reply.selection)
                 model.saveDraft(target, changed.text, replyMentions); return true
             }
+            if (preview == token) preview = replacement.takeIf { it.isNotEmpty() }
             field.value = current.copy(text = edit.text, selection = edit.selection?.let { androidx.compose.ui.text.TextRange(it.location, it.end) } ?: current.selection)
             persistComposer(); return true
         }
@@ -302,7 +304,16 @@ internal class ComposeOnly(val channelId: String, val onEnqueued: (String) -> Un
     }
     val receiver = ReceiveContentListener { content -> content.consume { item -> item.uri?.let { pasteUri(it) } ?: false } }
     DisposableEffect(target) { onDispose { editUploads.toList().forEach { uploads.remove(it) } } }
-    LaunchedEffect(target) { val saved = model.store.reader.draft(target); text = saved?.text ?: ""; mentions = saved?.mentions ?: emptyList(); ready = true
+    LaunchedEffect(target) {
+        val saved = if (composeOnly == null) model.store.reader.draft(target) else model.settledDraft(target)
+        mentions = saved?.mentions.orEmpty()
+        text = saved?.text.orEmpty()
+        if (composeOnly != null && composeOnly.unsent.isNotEmpty()) {
+            text = if (text.isEmpty()) composeOnly.unsent else text + "\n" + composeOnly.unsent
+            persistComposer()
+            composeOnly.consumed()
+        }
+        ready = true
         if (threadId != null) model.sync.refreshThread(c, w, channel, threadId) else model.sync.catchUpChannel(c, w, channel)
     }
     LaunchedEffect(sent) { if (sent > 0) windowEndOffset = 0 }
@@ -310,7 +321,7 @@ internal class ComposeOnly(val channelId: String, val onEnqueued: (String) -> Un
     LaunchedEffect(target, ids) { if (threadId != null) model.markViewed(ViewStateRecord.ResourceType.THREAD, threadId); if (!w.accessRemoved && model.channels.firstOrNull { it.id == channel }?.accessRemoved != true) model.sync.refreshReactions(c, w, threadId ?: channel, ids) }
     val outboxActivity = model.active?.writeActivity
     val outboxGate = outboxActivity?.state?.collectAsState()
-    val removed = !writeAllowed || threadRemoved || w.accessRemoved || model.channels.firstOrNull { it.id == channel }?.accessRemoved == true
+    val removed = (composeOnly != null && !model.canStartThread(target)) || !writeAllowed || threadRemoved || w.accessRemoved || model.channels.firstOrNull { it.id == channel }?.accessRemoved == true
     val richActions = storedRichActions(model, !removed)
     // Editing and delete confirmation belong to the screen, independently of recycled message rows.
     var deleting by remember(target) { mutableStateOf<MessageRecord?>(null) }
@@ -489,7 +500,7 @@ internal class ComposeOnly(val channelId: String, val onEnqueued: (String) -> Un
         },
         details = {
         if (removed) Text("No longer available to you", Modifier.padding(12.dp))
-        uploadRows.filter { it.target == target && it.markdown == null && (editing == null || it.id in editUploads) }.forEach { upload ->
+        uploadRows.filter { it.kind != UploadToken.Kind.IMAGE && it.target == target && it.markdown == null && (editing == null || it.id in editUploads) }.forEach { upload ->
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                 Text(upload.filename + " · " + uploadPhase(upload.phase), style = MaterialTheme.typography.labelSmall, maxLines = 1, modifier = Modifier.weight(1f).testTag("chat.upload.${upload.id}"))
                 if (upload.retryable) TextButton(onClick = { uploads.retry(upload.id) }) { Text("Retry") }
@@ -561,6 +572,11 @@ internal class ComposeOnly(val channelId: String, val onEnqueued: (String) -> Un
             TextButton(onClick = { finishEdit() }, modifier = Modifier.testTag("chat.edit.cancel")) { Text("Cancel") }
         } }
         HorizontalDivider(thickness = 1.dp, color = amb.border)
+        if (!removed) key(target, editSession) {
+            ComposerPills(model, target, text, mentions, uploadRows, preview, { preview = it }) { token ->
+                uploadHost.replaceUploadToken(token, "")
+            }
+        }
         Row(Modifier.readingWidth().align(androidx.compose.ui.Alignment.CenterHorizontally).clickable(enabled = typing) { composerFocus.requestFocus(); keyboard?.show() }.testTag("chat.composer.area").padding(start = 6.dp, end = 10.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = androidx.compose.ui.Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             if (family) TextButton(onClick = { pickerOwner = target to editSession; picker.launch(arrayOf("image/*")) }, enabled = typing) { Text("Photo") }
             else studio.otherstuff.ambulando.app.ui.chat.ComposerControls(typing, onRecord = { voiceAction?.record?.invoke() }, recordEnabled = editing == null && voiceAction?.available == true, onPick = { pickerOwner = target to editSession; picker.launch(arrayOf("image/*", "*/*")) }, onPaste = { pasteClipboard() }, onMention = { composerFocus.requestFocus(); keyboard?.show(); field.value = studio.otherstuff.ambulando.app.ui.chat.ComposerInsert.at(field.value); persistComposer() })
@@ -582,7 +598,8 @@ internal class ComposeOnly(val channelId: String, val onEnqueued: (String) -> Un
             if (PastedTextPolicy.showsCounter(text)) Text("${PastedTextPolicy.remaining(text)} characters left", fontSize = AmbType.caption, color = amb.mutedForeground, modifier = Modifier.padding(start = 12.dp, top = 2.dp).testTag("chat.counter"))
             }
             val sendEnabled = composing && (text.isNotBlank() || (editing == null && draftAttachments.isNotEmpty())) && !UploadToken.containsAny(text)
-            val sendAction = {
+            val sendAction = send@{
+                if (composeOnly != null && !model.canStartThread(target)) return@send
                 val body = text
                 val message = editing
                 if (message != null) {

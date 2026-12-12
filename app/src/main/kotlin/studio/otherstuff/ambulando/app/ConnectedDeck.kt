@@ -91,8 +91,8 @@ import studio.otherstuff.ambulando.core.workspaces.featureEnabled
         onChannelOptions = inboxChannel?.let { channel -> { onChannelOptions(channel.id) } },
         newThread = { opened, current, close ->
             val gate = model.active?.writeActivity?.state?.collectAsState()
-            DeckNewThread(model.store, opened, current, navigation, close, canSend = gate?.value?.open == true, onRetry = model::retrySavedSend, onRemove = model::removeSavedSend, onCreated = { channelId, threadId -> intents.openInChat(channelId, threadId) },
-                composer = { channelId, onEnqueued -> ConnectedChat(model, null, ComposeOnly(channelId, onEnqueued)) })
+            DeckNewThread(model.store, opened, current, navigation, close, canSend = gate?.value?.open == true, channelError = channelLoadFailed(model, w.id), onRetry = model::retrySavedSend, onRemove = model::removeSavedSend, onCreated = { channelId, threadId -> intents.openInChat(channelId, threadId) },
+                composer = { channelId, unsent, consumed, onEnqueued -> ConnectedChat(model, null, ComposeOnly(channelId, unsent, consumed, onEnqueued)) })
         })
 }
 
@@ -155,4 +155,22 @@ internal fun AppModel.filePreviewShown(displayed: studio.otherstuff.ambulando.co
     if (current.rowVersion != displayed.rowVersion || current.sha256 != displayed.sha256 || current.accessRemoved) return@act
     val state = store.reader.viewState(w.id, ViewStateRecord.ResourceType.FILE, displayed.id) ?: return@act
     if (state.supportsInbox && (state.activityVersion > state.viewedActivityVersion || state.inboxUnreadActivityVersion != null)) markViewed(listOf(state))
+}
+
+@Composable
+internal fun channelLoadFailed(model: AppModel, workspace: String): Boolean {
+    val status by model.engine.status.collectAsState()
+    val scope = model.context.scopeId
+    return status.errors.keys.any {
+        it.endsWith(WorkspaceSync.scopesKey(workspace)) ||
+            (scope != null && it.endsWith(WorkspaceSync.channelsKey(workspace, scope)))
+    }
+}
+
+internal fun AppModel.canStartThread(target: ChatTarget): Boolean {
+    if (connection?.id != target.connectionId || workspace?.id != target.workspaceId || workspace?.accessRemoved != false) return false
+    val row = channels.firstOrNull { it.id == target.channelId && !it.accessRemoved } ?: return false
+    return scopes.any { it.id == row.scopeId && !it.accessRemoved } &&
+        (context.scopeId == null || context.scopeId == row.scopeId) &&
+        (context.channelId == null || context.channelId == row.id)
 }

@@ -8,6 +8,13 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.graphics.asAndroidBitmap
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.content.ClipData
+import android.content.ClipboardManager
+import androidx.core.content.FileProvider
+import java.io.File
 import androidx.test.core.app.ActivityScenario
 import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -32,7 +39,7 @@ class ComposerMenuFlowTest {
     private val context get() = instrumentation.targetContext
     private fun shell(command: String) = android.os.ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(command)).use { it.readBytes().toString(Charsets.UTF_8) }
     private fun capture(name: String) { shell("screencap -p /sdcard/Download/composer-$name.png") }
-    private fun launch(block: (AppModel) -> Unit) {
+    private fun launch(deck: Boolean = false, block: (AppModel) -> Unit) {
         val intent = Intent(context, MainActivity::class.java).putExtra(AppEnvironment.SAMPLE_EXTRA, true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         ActivityScenario.launch<MainActivity>(intent).use {
             val app = context.applicationContext as AmbulandoApplication
@@ -42,8 +49,13 @@ class ComposerMenuFlowTest {
             compose.waitUntil(20_000) { model.channels.any { it.id == SampleIds.GENERAL } }
             compose.runOnIdle {
                 model.selectContext(SampleIds.SCOPE_AMBULANDO, SampleIds.GENERAL)
-                model.section = AppSection.CHAT
+                model.section = if (deck) AppSection.DECK else AppSection.CHAT
                 model.voice.cancel()
+            }
+            if (deck) {
+                compose.waitUntil(20_000) { compose.onAllNodesWithTag("deck.fab.new").fetchSemanticsNodes().isNotEmpty() }
+                block(model)
+                return@use
             }
             compose.waitUntil(20_000) { compose.onAllNodes(hasTestTag("chat.inbox.rows")).fetchSemanticsNodes().isNotEmpty() }
             compose.onAllNodes(SemanticsMatcher("conversation row") {
@@ -129,6 +141,73 @@ class ComposerMenuFlowTest {
         assertCollapsed()
         compose.onNodeWithTag("chat.composer").assertTextContains("Reply draft", substring = true)
     }
+    @Test fun scopePlusKeepsEarlyTextAndSendsMentionOnlyToChosenChannel() = launch(deck = true) { model ->
+        val mark = "early ${System.nanoTime()}"
+        compose.runOnIdle {
+            model.section = AppSection.DECK
+            model.selectContext(SampleIds.SCOPE_OPS, null)
+        }
+        compose.waitUntil(20_000) { compose.onAllNodesWithTag("deck.fab.new").fetchSemanticsNodes().isNotEmpty() }
+        compose.runOnIdle { model.selectContext(SampleIds.SCOPE_AMBULANDO, null) }
+        compose.onNodeWithTag("deck.fab.new").performClick()
+        compose.onNodeWithTag("chat.composer").assertIsDisplayed().performTextInput(mark)
+        compose.onNodeWithTag("chat.send").assertDoesNotExist()
+        Espresso.closeSoftKeyboard()
+        compose.onNodeWithTag("deck.compose.option.${SampleIds.DESIGN}").performScrollTo().performClick()
+        compose.waitUntil(20_000) { compose.onAllNodes(hasTestTag("chat.attach") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("chat.composer").assertTextContains(mark, substring = true)
+        compose.onNodeWithTag("chat.mention").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        compose.onNodeWithTag("chat.composer").assertTextContains("@", substring = true)
+        Espresso.closeSoftKeyboard()
+        val candidate = "chat.mention.person.${SampleIds.ANA}"
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag(candidate, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag(candidate, useUnmergedTree = true).performScrollTo().performClick()
+        compose.onNodeWithTag("chat.person.${SampleIds.ANA}").performClick()
+        compose.onNodeWithText(SampleIds.ANA, substring = true).assertIsDisplayed()
+        Espresso.pressBack()
+        compose.onNodeWithTag("chat.send").performClick()
+        fun bodies(channel: String) = runBlocking {
+            model.store.reader.channelFeed(SampleIds.STUDIO, channel, 300).map { it.message.body }.filter { mark in it }
+        }
+        compose.waitUntil(20_000) { bodies(SampleIds.DESIGN).isNotEmpty() }
+        assertTrue(bodies(SampleIds.DESIGN).single().contains("mention:person:${SampleIds.ANA}"))
+        assertTrue(bodies(SampleIds.GENERAL).isEmpty())
+    }
+
+    @Test fun twoClipboardImagesOpenTheExactSecondImageAndRemoveIndependently() = launch {
+        val dir = File(context.cacheDir, "AmbulandoFiles/pills-${System.nanoTime()}").apply { mkdirs() }
+        val clipboard = context.getSystemService(ClipboardManager::class.java)
+        try {
+            val uris = listOf(Color.RED, Color.BLUE).mapIndexed { index, color ->
+                val file = File(dir, "$index.png")
+                val bitmap = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888).apply { eraseColor(color) }
+                file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                FileProvider.getUriForFile(context, "${context.packageName}.files", file)
+            }
+            compose.runOnIdle {
+                clipboard.setPrimaryClip(ClipData.newUri(context.contentResolver, "images", uris.first()).apply {
+                    addItem(ClipData.Item(uris.last()))
+                })
+            }
+            openMenu()
+            compose.onNodeWithTag("chat.attach.paste").performClick()
+            compose.waitUntil(20_000) { compose.onAllNodesWithText("Image 2", substring = true).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText("Image 2", substring = true).performScrollTo().performClick()
+            compose.waitUntil(20_000) { compose.onAllNodesWithTag("image.lightbox.image").fetchSemanticsNodes().isNotEmpty() }
+            val image = compose.onNodeWithTag("image.lightbox.image").captureToImage().asAndroidBitmap()
+            val pixel = image.getPixel(image.width / 2, image.height / 2)
+            assertTrue(Color.blue(pixel) > Color.red(pixel))
+            compose.onNodeWithTag("image.lightbox.close").performClick()
+            compose.onNodeWithContentDescription("Remove Image 2", substring = true).performScrollTo().performClick()
+            compose.onNodeWithText("Image 2", substring = true).assertDoesNotExist()
+            compose.onNodeWithText("Image 1", substring = true).assertExists()
+            compose.onNodeWithContentDescription("Remove Image 1", substring = true).performClick()
+        } finally {
+            clipboard.clearPrimaryClip()
+            dir.deleteRecursively()
+        }
+    }
+
     @Test fun newThreadKeepsMentionOutsideTheMenuAndCapturesChannel() = launch { model ->
         compose.runOnIdle { model.section = AppSection.DECK }
         compose.waitUntil(20_000) { compose.onAllNodesWithTag("deck.page.inbox").fetchSemanticsNodes().isNotEmpty() }

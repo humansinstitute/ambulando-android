@@ -70,7 +70,7 @@ import studio.otherstuff.ambulando.core.store.*
             ConversationFilter.entries.forEach { item ->
                 FilterChip(filter == item, { filter = item }, label = { Text(item.name.lowercase().replaceFirstChar { it.uppercase() }) }, modifier = Modifier.testTag("chat.inbox.${item.name.lowercase()}"))
             }
-            TextButton(onClick = { composing = true }, enabled = channels.isNotEmpty(), modifier = Modifier.testTag("chat.inbox.new")) { Text("New thread") }
+            TextButton(onClick = { composing = true }, enabled = !w.accessRemoved, modifier = Modifier.testTag("chat.inbox.new")) { Text("New thread") }
         }
         Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
             Text("Search downloaded history · " + if (historyError) "download failed" else if (coverage.first < ids.size) "incomplete" else "cached",
@@ -115,9 +115,9 @@ import studio.otherstuff.ambulando.core.store.*
             SidebarNavigation.isDirectMessageScope(NavScope(s.id, s.name, s.kind))) }, labels, model.context)
         val gate = model.active?.writeActivity?.state?.collectAsState()
         DeckNewThread(store, c.id to w.id, ScreenScope(c.id, w.id, w.appNpub, c.signerNpub, model.context.scopeId, model.context.channelId), navigation,
-            onClose = { composing = false }, canSend = gate?.value?.open == true, onRetry = model::retrySavedSend, onRemove = model::removeSavedSend,
+            onClose = { composing = false }, canSend = gate?.value?.open == true, channelError = channelLoadFailed(model, w.id), onRetry = model::retrySavedSend, onRemove = model::removeSavedSend,
             onCreated = { channel, thread -> services.open(WorkRoute.Thread(w.id, channel, thread)) },
-            composer = { channel, enqueued -> ConnectedChat(model, null, ComposeOnly(channel, enqueued)) })
+            composer = { channel, unsent, consumed, enqueued -> ConnectedChat(model, null, ComposeOnly(channel, unsent, consumed, enqueued)) })
     }
 }
 

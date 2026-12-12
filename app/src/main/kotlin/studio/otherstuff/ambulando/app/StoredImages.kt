@@ -58,7 +58,7 @@ import studio.otherstuff.ambulando.core.sync.*
     return bitmap.takeIf { readable }
 }
 
-private fun decodeSampled(file: java.io.File, maxSide: Int): ImageBitmap? {
+internal fun decodeSampled(file: java.io.File, maxSide: Int): ImageBitmap? {
     val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
     android.graphics.BitmapFactory.decodeFile(file.path, bounds)
     var sample = 1

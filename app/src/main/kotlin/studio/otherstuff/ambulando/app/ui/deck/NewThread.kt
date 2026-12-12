@@ -77,17 +77,20 @@ internal fun DeckNewThread(
     navigation: WorkNavigation,
     onClose: () -> Unit,
     canSend: Boolean,
+    channelError: Boolean,
     onRetry: suspend (OutboxItem) -> Unit,
     onRemove: suspend (OutboxItem, restoreDraft: Boolean) -> OutboxRemoval.Removed?,
     onCreated: (channelId: String, threadId: String) -> Unit,
-    composer: @Composable (channelId: String, onEnqueued: (String) -> Unit) -> Unit,
+    composer: @Composable (channelId: String, unsent: String, consumed: () -> Unit, onEnqueued: (String) -> Unit) -> Unit,
 ) {
     val amb = Amb.colors
     val actionScope = rememberCoroutineScope()
     val bound = opened.first == current.connectionId && opened.second == current.workspaceId
     if (!bound) { LaunchedEffect(Unit) { onClose() }; return }
+    var unsent by rememberSaveable(opened, navigation.context.scopeId) { mutableStateOf("") }
     val openedContext = remember { navigation.context }
-    val eligible = navigation.channels().map { it.id }
+    val channels = navigation.channels()
+    val eligible = channels.map { it.id }
     // Saved across a rotation or window resize (the activity is recreated): a started thread is still followed afterwards.
     var channelId by rememberSaveable { mutableStateOf(DeckCompose.initialChannel(navigation.context, eligible)) }
     // Asked for only when no channel is known on entry; once true it stays, so the choice can be changed.
@@ -99,7 +102,10 @@ internal fun DeckNewThread(
     // A scope change while open asks again; a chosen channel within the same scope is kept. Nothing moves once a send is saved.
     LaunchedEffect(navigation.context, eligible) {
         if (requestId == null) channelId = DeckCompose.reconcile(channelId, from, navigation.context, eligible)
-        if (channelId == null) needsDestination = true
+        if (channelId == null) {
+            needsDestination = true
+            choosing = false
+        }
         from = navigation.context
     }
     val workspaceId = opened.second
@@ -125,7 +131,6 @@ internal fun DeckNewThread(
     Column(
         Modifier.fillMaxSize().background(amb.background).clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}.testTag("deck.compose"),
     ) {
-        val channels = navigation.channels()
         val selected = channels.firstOrNull { it.id == channelId }
         Row(Modifier.fillMaxWidth().background(amb.card).padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
@@ -143,7 +148,7 @@ internal fun DeckNewThread(
             if (needsDestination) {
                 Row(
                     Modifier.padding(horizontal = 16.dp).heightIn(min = Amb.touchTarget)
-                        .clickable(enabled = requestId == null) { choosing = true }
+                        .clickable(enabled = requestId == null) { choosing = selected != null }
                         .semantics { contentDescription = "Channel" }.testTag("deck.compose.channel"),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
@@ -153,22 +158,27 @@ internal fun DeckNewThread(
                 }
                 HorizontalDivider(thickness = 0.5.dp, color = amb.border)
             }
-            val id = channelId
+            // Never mount a stale target in the frame before reconciliation runs.
+            val id = if (requestId != null) channelId else selected?.id?.takeIf { from.scopeId == navigation.context.scopeId }
             if (id != null && !choosing) {
                 if (requestId == null) {
                     Text("Write the first message to start a thread.", Modifier.padding(horizontal = 16.dp, vertical = 12.dp), fontSize = AmbType.subheadline, color = amb.mutedForeground)
                 }
                 val request = requestId
                 if (request == null) {
-                    recoverable.forEach { saved ->
-                        TextButton(onClick = { requestId = saved.id }, modifier = Modifier.testTag("deck.compose.recover")) {
-                            val preview = remember(saved.body) { MentionCodec.decode(saved.body).text.lineSequence().firstOrNull()?.take(60).orEmpty() }
-                            val label = preview.ifBlank { saved.attachments.firstOrNull()?.filename.orEmpty() }
-                            Text(if (label.isBlank()) "Review saved send" else "Review saved send · $label", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    val previous = recoverable.filter { it.target == ChatTarget(opened.first, workspaceId, id) }
+                    // Bound recovery actions so an offline backlog cannot crowd the editor off screen.
+                    if (previous.isNotEmpty()) LazyColumn(Modifier.heightIn(max = 96.dp)) {
+                        items(previous, key = { it.id }) { saved ->
+                            TextButton(onClick = { requestId = saved.id }, modifier = Modifier.testTag("deck.compose.recover")) {
+                                val preview = remember(saved.body) { MentionCodec.decode(saved.body).text.lineSequence().firstOrNull()?.take(60).orEmpty() }
+                                val label = preview.ifBlank { saved.attachments.firstOrNull()?.filename.orEmpty() }
+                                Text(if (label.isBlank()) "Review saved send" else "Review saved send · $label", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
                         }
                     }
                 }
-                if (request == null) Box(Modifier.weight(1f).fillMaxWidth()) { key(id) { composer(id) { requestId = it } } }
+                if (request == null) Box(Modifier.weight(1f).fillMaxWidth()) { key(id) { composer(id, unsent, { unsent = "" }) { requestId = it } } }
                 else Column {
                     val item = pending?.takeIf { it.id == request && it.target == ChatTarget(opened.first, workspaceId, id) }
                     if (item != null) {
@@ -195,9 +205,20 @@ internal fun DeckNewThread(
                 }
             } else {
                 Text(
-                    if (channels.isEmpty()) "No channels in this context." else "Choose a channel here to start your thread.",
+                    when {
+                        channels.isNotEmpty() -> "Choose a channel here to start your thread."
+                        channelError -> "Channels couldn’t load. You can draft here until they’re available."
+                        else -> "No channel available yet. You can draft here while you wait."
+                    },
                     Modifier.padding(horizontal = 16.dp, vertical = 8.dp), fontSize = AmbType.subheadline, color = amb.mutedForeground,
                 )
+                if (id == null) {
+                    androidx.compose.material3.OutlinedTextField(
+                        value = unsent, onValueChange = { unsent = it }, maxLines = 4,
+                        placeholder = { Text("Start a new thread…") },
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).testTag("chat.composer"),
+                    )
+                }
                 LazyColumn(Modifier.weight(1f)) {
                     items(channels, key = { it.id }) { channel ->
                         Text(
