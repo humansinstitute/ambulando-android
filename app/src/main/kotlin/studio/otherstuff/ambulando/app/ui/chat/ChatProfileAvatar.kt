@@ -1,6 +1,8 @@
 package studio.otherstuff.ambulando.app.ui.chat
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
@@ -32,13 +34,14 @@ fun ChatProfileAvatar(person: PersonDisplay, scope: String, profile: ProfileReco
         onDismissRequest = { showing = false },
         title = { Text(person.name) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 PersonAvatar(person, 56.dp)
                 // A cached record may decorate only its own identity. No profile fetch happens on render or tap.
                 profile?.takeIf { it.npub == canonical }?.let { cached ->
                     cached.displayName?.let { Text(it) }
                     cached.name?.let { Text("@$it") }
                     cached.nip05?.let { Text(it) }
+                    cached.about?.let { Text(it) }
                 }
                 if (canonical != null) SelectionContainer { Text(canonical, Modifier.testTag("chat.profile.npub")) }
                 else Text("Nostr identity unavailable")

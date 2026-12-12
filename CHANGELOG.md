@@ -1,3 +1,14 @@
+## 0.9.135 (163)
+
+- Tap a mention or image above the message editor to check who you tagged or preview the image before sending. Swipe sideways to see more.
+- Start typing as soon as you tap + after switching scopes. If channels are still loading, your text stays in the editor until a destination is available.
+
+## 0.9.134 (162)
+
+- Agents shows enrolled workspace agents, their current public profiles and reported turn activity. Use a mention in a shared channel to send a request.
+- Agent profile cards show the public bio, and the mention picker matches the current profile name.
+- Settings can check the signed-in account’s managed Tinfoil credit.
+
 ## 0.9.133 (161)
 
 - Topic keywords: the Chief of Staff can tag each topic with the words someone would use to ask about it (for example running, exercise and race for the Gold Coast Marathon) and the likely misspellings of its name. A topic's detail shows its keywords, with your own marked "(yours)". Words you add or remove are final: a regeneration or the weekly review never overwrites them.

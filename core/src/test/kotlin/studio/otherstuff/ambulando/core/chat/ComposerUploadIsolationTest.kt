@@ -10,6 +10,25 @@ import studio.otherstuff.ambulando.core.support.tempDir
 /** Late, non-cooperative IO must not reach the reply or a different message after edit cancellation. */
 @OptIn(ExperimentalCoroutinesApi::class)
 class ComposerUploadIsolationTest {
+    @Test fun previewUsesExactStagedBytesAndRejectsOtherDrafts() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val store = LocalStore(tempDir())
+        val target = ChatTarget("c", "w", "ch")
+        val uploads = ComposerUploads(store, tempDir(), dispatcher, dispatcher) { awaitCancellation() }
+        try {
+            uploads.paste(listOf(1, 2).map { value ->
+                PastedItem(UploadToken.Kind.IMAGE, suggestedName = "same.png", read = { byteArrayOf(value.toByte()) })
+            }, target, "app", "message")
+            runCurrent()
+            val (first, second) = uploads.items.value
+            assertArrayEquals(byteArrayOf(2), uploads.stagedImage(target, second.id)!!.readBytes())
+            assertNull(uploads.stagedImage(target.copy(channelId = "other"), second.id))
+            uploads.remove(second.id)
+            assertNull(uploads.stagedImage(target, second.id))
+            assertArrayEquals(byteArrayOf(1), uploads.stagedImage(target, first.id)!!.readBytes())
+        } finally { uploads.close(); store.close() }
+    }
+
     @Test fun cancelledReadReleasesPermissionAndCannotChangeRestoredDraft() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val store = LocalStore(tempDir())

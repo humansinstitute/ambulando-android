@@ -305,8 +305,11 @@ class IdentityService(
         r.sign(template)
     }
 
-    /** Browser signing binds the approved account inside the vault mutex and excludes background credentials. */
-    suspend fun signForBrowser(expectedPublicKey: String, template: NostrEventTemplate): NostrEvent = locked {
+    suspend fun signForBrowser(expectedPublicKey: String, template: NostrEventTemplate): NostrEvent =
+        signUnlockedFor(expectedPublicKey, template)
+
+    /** Binds the approved account inside the vault mutex and excludes background credentials. */
+    suspend fun signUnlockedFor(expectedPublicKey: String, template: NostrEventTemplate): NostrEvent = locked {
         if (!vault.isUnlocked) throw IdentityError.Locked
         if (vault.publicKeyHex != expectedPublicKey) throw IdentityError.SignerMismatch
         vault.sign(template)

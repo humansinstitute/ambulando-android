@@ -3,7 +3,7 @@ package studio.otherstuff.ambulando.app
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.*
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Rule
@@ -51,6 +51,32 @@ class DeckInboxNavigationHydrationTest {
         override fun refreshLaunchers(force: Boolean) {}
         override fun launchApp(url: String) {}
         override fun showToolbox() {}
+    }
+
+    @Test fun composerAcceptsTextDuringMissingAndFailedNavigationAndOnlyBindsInsideScope() {
+        val old = SidebarGroup(NavScope("old", "Previous"), listOf(NavChannel("stale", "old", "previous")), false)
+        val nav = mutableStateOf(WorkNavigation(listOf(old), context = WorkContext(s, "stale")))
+        val failed = mutableStateOf(false)
+        val screen = ScreenScope("conn", w, "app", "me", s, null)
+        compose.setContent {
+            AmbulandoTheme {
+                DeckNewThread(store, "conn" to w, screen, nav.value, {}, true, failed.value,
+                    onRetry = {}, onRemove = { _, _ -> null }, onCreated = { _, _ -> }) { channel, seed, _, _ ->
+                    androidx.compose.material3.Text("bound $channel $seed")
+                }
+            }
+        }
+        compose.onNodeWithTag("chat.composer").assertIsDisplayed().performTextInput("early")
+        compose.onNodeWithText("bound stale", substring = true).assertDoesNotExist()
+        failed.value = true
+        compose.onNodeWithText("Channels couldn’t load", substring = true).assertExists()
+        compose.onNodeWithTag("chat.composer").assertTextContains("early")
+        compose.onNodeWithTag("chat.send").assertDoesNotExist()
+        nav.value = hydratedNavigation
+        compose.onNodeWithText("bound $c early").assertExists()
+        nav.value = WorkNavigation(listOf(old), context = WorkContext(s))
+        compose.onNodeWithText("bound $c early").assertDoesNotExist()
+        compose.onNodeWithTag("chat.composer").assertIsDisplayed()
     }
 
     @Test fun channelsKnownAtFirstReadShowTheScopedInbox() {

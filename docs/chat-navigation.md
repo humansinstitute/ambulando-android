@@ -11,6 +11,18 @@ Inbox search and type filters survive that transition. Context/workspace changes
 Chat-list entry continues to use Chat's stack. Notifications/direct destinations use Chat with its root as the
 fallback; no synthetic Deck route is inserted. Saved per-workspace route stacks also preserve a Deck parent.
 
+## Starting a thread
+
+Deck and the Chat inbox show an editable first message even when local channel rows are missing or a
+channel refresh fails. Until a destination is available, text belongs to the open sheet and its scope.
+There is no send action in this state. Cancel discards unassigned text. When a channel resolves or the
+person chooses one, the editor appends that text to any existing channel draft and retains its mentions
+and attachments. A scope change resets the unassigned text. Each bound draft stays with its own channel.
+
+The composer shows a single scrolling row for tagged people, agents and images. The identity shown on
+tap comes from the structured mention. A pending image opens from its own staged upload, then from its
+storage object after upload. The editor retains the editable mentions and image placeholders or Markdown.
+
 ## Compact mobile conversation header
 
 Below the 760dp tablet breakpoint, a conversation opened from Chat, Deck or Home owns the only top bar.

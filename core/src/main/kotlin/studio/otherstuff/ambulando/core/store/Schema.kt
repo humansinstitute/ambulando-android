@@ -80,6 +80,10 @@ object Schema {
             "CREATE INDEX thread_message_member_message ON thread_message_members(workspace_id, message_id)",
         )),
         Migration(13, personalInboxTables()),
+        Migration(14, listOf(
+            "ALTER TABLE profiles ADD COLUMN about TEXT",
+            "UPDATE profiles SET checked_at = 0 WHERE status = 'found'",
+        )),
     )
 
     private fun conversationIndex(): List<String> = buildList {
