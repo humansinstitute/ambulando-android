@@ -226,7 +226,7 @@ import studio.otherstuff.ambulando.core.transport.obj
 }
 
 /** Agents: who is installed and whether they are working, then activity grouped Working now / Not responding / Recently finished (iOS `AgentsView`). */
-@Composable internal fun ConnectedAgents(model: AppModel) {
+@Composable internal fun ConnectedAgents(model: AppModel, account: AccountAgents?) {
     val w = model.workspace ?: return
     val c = model.connection ?: return
     val store = model.store
@@ -266,6 +266,7 @@ import studio.otherstuff.ambulando.core.transport.obj
     val open: (AgentActivityRecord) -> Unit = { item -> item.threadId?.let { services.open(WorkRoute.Thread(w.id, item.channelId, it)) } }
     GroupedSurface(Modifier.fillMaxSize()) {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+            if (account != null) item(key = "owned:${account.box.id}") { AccountAgentList(account) }
             item(key = "h:agents") { GroupedHeader("Agents in this workspace") }
             item(key = "agent-connect") {AgentEnrollment(model)}
             val agents = rows

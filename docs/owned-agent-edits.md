@@ -1,27 +1,21 @@
-# Private agent drafts
+# Account agents on Android
 
-The Android and Swift core libraries can seal and reopen an edit with the unlocked account. The Agents screens do not yet consume these drafts. A draft conveys no host authority by itself.
+Agents shows **My agents across machines** above the workspace directory. Only a validated snapshot supplies an editable target. Directory entries, profile metadata and workspace roles never create links. The host must independently establish ownership or require explicit linking there. Android has no host adoption or permission API.
 
-## Encoding
+## Account boundary
 
-The signed envelope uses the existing event serialization and BIP-340 verifier with an internal domain number of `0x414d42` and exactly one tag, `[["protocol","org.ambulando.agent-edit.v1"]]`. The number is outside the range of relay event kinds. Never send this envelope as a relay event.
+The selected connection's canonical NStack origin and unlocked direct signer identify the account. The mailbox is shared across that account's workspaces at that origin. Switching the active boundary disposes the editor and cancels the keyed SyncEngine work. The mailbox checks the session before signing, before transport and after responses. It uses the ordinary transport, including the existing FIPS policy where applicable. No workspace signature, app grant, background signer or alternate service is used.
 
-Content is NIP-44 v2 ciphertext addressed to the signing account itself. Plaintext is a JSON array of exactly eight strings in order.
+The namespace is `ambulando-agents-v1`. Read `/api/v4/user/private/ambulando-agents-v1` from the first page, following every `next_after` with a newly signed exact URL. The host owns `s_` snapshots and the editor writes `e_` requests. Both suffixes are the first 60 lowercase hex characters of SHA-256 of the concatenated host and agent hex strings. Each encrypted JSON object binds version 1, owner, key, decimal revision, host, agent, machine label, config hash, request ID and status to the four editable fields. Build 166's signed array draft is a separate fixture format and never goes on this wire.
 
-1. `org.ambulando.agent-edit.v1`
-2. Opaque host identifier
-3. Agent public key
-4. Host revision token
-5. Name
-6. Display name
-7. About
-8. Instructions
+## Offline and conflict behaviour
 
-Fields 2 through 4 use 64 lowercase hexadecimal characters each. The last four fields have UTF-8 limits of 2048, 2048, 4096 and 16384 bytes respectively, subject to the NIP-44 limit on the whole encoded message. Keep credentials out of free text. There is no field for an avatar URL, credentials, grants, folders, model or provider. Preserve those settings on the host.
+- The app keeps an atomic ciphertext cache and one sealed local outbox file per edit slot in no-backup storage partitioned by origin, owner and namespace. No decrypted profile or editor state is saved to the Android instance bundle.
+- Opening Agents schedules a foreground scan. While connected and foregrounded, the client checks every 15 seconds while Agents is open or a queued edit needs delivery. Unavailable routes leave queued edits local. A host normally sends snapshots every 60 seconds. Explicit offline or a last-seen time more than 180 seconds ago shows Offline.
+- Save changes only name, display name, about and instructions. It preserves the base hash and uses a fresh UUID and the next edit revision. The form warns against secrets and rejects common credential patterns. Free text cannot reliably identify every secret. Never enter credentials.
+- PUT signs the exact JSON body containing only expected revision and ciphertext. A transport receipt leaves the edit pending. After lost responses or conflicts the client reads the slots again. It never bumps an old draft to a newly observed revision automatically. If another device won the same slot, discard the conflicting local draft to reveal that device's edit.
+- A changed base blocks stale delivery. Review the current host values before creating a replacement edit. The host must compare its live configuration under its own write lock, preserve grants and credentials, and acknowledge durable application, rejection or conflict by echoing the request ID. Android cannot verify a host's local write independently.
 
-## Integration requirements
+## Verification
 
-- Resolve owner, host, agent and current revision independently. Workspace membership, possession of a computer and permission to instruct an agent do not prove ownership.
-- Persist only sealed drafts in an account-partitioned queue. Clear decrypted views and cancel outstanding work on account changes.
-- A host must validate the owner binding and compare the exact revision atomically with the local mutation. Rotate the token on every accepted change, including local edits and reversions. Keep a durable receipt keyed by signed edit ID for retries. Transport receipts cannot mark an edit applied.
-- Require a verified shared write and read path before connecting the queue. Workspace read positions and personal launcher URLs have unrelated semantics.
+Run `:core:test --tests '*AgentMailboxTest' --tests '*OwnedAgentEditTest'` with Gradle. The optional live test uses `AMBULANDO_AGENT_TEST_ORIGIN` and creates two encrypted synthetic slots under a random disposable account on that origin. Private records have no delete operation. The Android instrumentation class `AccountAgentsDeviceTest` exercises the cached offline profile editor using an isolated store.

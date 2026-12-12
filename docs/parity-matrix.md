@@ -386,7 +386,7 @@ Android source combines the existing personal web/agent launchers and native Nap
 
 ## Account-owned agents across machines
 
-Android and Mac have [private draft encoding](owned-agent-edits.md) in core only. The shared roster, pending edits, host reconciliation and acknowledgement remain open on both platforms.
+Android build 167 adds an [account roster and encrypted offline editor](owned-agent-edits.md) to Agents. Mac host ownership, local validation, the 60-second heartbeat and durable acknowledgements require separate Mac verification. A simulated acknowledgement does not establish Mac delivery.
 
 - Web parity remains open. Verify encrypted draft interoperability, owner partitioning and offline recovery before enabling editing.
 - iPhone parity remains open. The shared Swift library alone does not expose remote agents or editing in the iPhone Agents view.

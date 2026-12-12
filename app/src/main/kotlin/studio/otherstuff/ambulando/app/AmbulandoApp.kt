@@ -72,6 +72,7 @@ import studio.otherstuff.ambulando.core.docs.DocumentRender
 }
 
 @Composable private fun ConnectedApp(model: AppModel) {
+    val accountAgents = rememberAccountAgents(model)
     val coroutineScope = rememberCoroutineScope()
     val androidContext = LocalContext.current
     val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
@@ -480,7 +481,7 @@ import studio.otherstuff.ambulando.core.docs.DocumentRender
                     }
                 }
                 AppSection.TOOLBOX -> ConnectedToolbox(model)
-                AppSection.AGENTS -> ConnectedAgents(model)
+                AppSection.AGENTS -> ConnectedAgents(model, accountAgents)
                 AppSection.CONTEXT -> ConnectedContext(model)
             }
         }, routeScreen = { _, route ->
