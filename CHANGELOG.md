@@ -1,3 +1,7 @@
+## 0.9.140 (168)
+
+- Open Agents from the phone drawer or tablet sidebar. If you previously turned Agents off, it stays hidden until you enable it in Settings › Sections.
+
 ## 0.9.135 (163)
 
 - Tap a mention or image above the message editor to check who you tagged or preview the image before sending. Swipe sideways to see more.

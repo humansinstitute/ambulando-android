@@ -68,7 +68,7 @@ enum class AppSection(val title: String, val icon: ImageVector, val contextBound
     val key: String get() = name.lowercase()
 
     companion object {
-        /** Chat, Agents and Context are optional (Settings › Sections), off by default. */
+        /** Chat, Agents and Context are optional (Settings › Sections). Only Context starts hidden. */
         fun visible(showAgents: Boolean, showContext: Boolean, showChat: Boolean = true): List<AppSection> =
             entries.filter { it != HOME && it != TOOLBOX && (it != CHAT || showChat) && (it != AGENTS || showAgents) && (it != CONTEXT || showContext) }
 

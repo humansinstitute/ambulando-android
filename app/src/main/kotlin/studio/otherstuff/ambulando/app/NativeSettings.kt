@@ -117,7 +117,7 @@ import studio.otherstuff.ambulando.core.sync.setNotificationInbox
                     background = on
                 } }
             }
-            FormGroup("Sections", "Chat, Agents and Context are hidden from navigation unless you turn them on. Conversations still open from Deck and notifications.") {
+            FormGroup("Sections", "Chat and Agents are visible by default. Turn on Context to show it in navigation. Conversations still open from Deck and notifications.") {
                 SettingsToggle("Show Chat in navigation", model.showChat, "settings.sections.chat") { model.showChat = it; model.act { model.catalog.writer.setState("settings.chat", it.toString()) } }
                 FormDivider()
                 SettingsToggle("Agents", model.showAgents, "settings.sections.agents") { model.showAgents = it; model.act { model.catalog.writer.setState("settings.agents", it.toString()) } }

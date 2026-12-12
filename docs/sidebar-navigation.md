@@ -1,8 +1,10 @@
 # Sidebar navigation
 
-The sidebar belongs to the selected account, Tower and workspace. Home, Goals, Reminders, Routines and Apps stay fixed
+The sidebar belongs to the selected account, Tower and workspace. Home, Inbox, Goals, Reminders, Routines and Apps stay fixed
 above Solo. Routines retains the existing `loops` route and remains a preview; this label change schedules no work.
-Apps follows Routines and precedes Solo. On short screens or at large text sizes, the five shortcuts use a compact two-column layout with text-first shortcuts and reduced Solo padding. Their full labels remain available to
+The phone drawer shows Agents after Apps by default. Tablets already list Agents in the section list above these shortcuts. Both open the same Agents screen, including My agents across machines for eligible signed-in accounts. Settings › Sections › Agents hides both the left navigation entry and the strip button. An upgrade preserves an explicit off choice.
+
+On short screens or at large text sizes, the shortcuts use a compact two-column layout with text-first shortcuts and reduced Solo padding. Their full labels remain available to
 accessibility services. Navigation rows have at least 48 dp touch targets.
 
 Solo has three independent rows:

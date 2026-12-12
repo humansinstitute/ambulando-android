@@ -358,7 +358,7 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
     /** Sidebar intent survives the workspace-keyed shell being recreated. Bound to one exact runtime. */
     internal var sidebarDestination by mutableStateOf<Pair<String, String>?>(null)
     var showChat by mutableStateOf(true)
-    var showAgents by mutableStateOf(false)
+    var showAgents by mutableStateOf(true)
     /** Debug sample opt-in only; ordinary production cold startup opens Home. */
     var restoreNavigation = false
     private var hasActivatedWorkspace = false
@@ -1035,7 +1035,7 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
 
     private suspend fun restore() {
         showChat = catalog.reader.state("settings.chat") != "false"
-        showAgents = catalog.reader.state("settings.agents") == "true"
+        showAgents = catalog.reader.state("settings.agents") != "false"
         showContext = catalog.reader.state("settings.context") == "true"
         documentOpensInEdit = catalog.reader.state("settings.documentOpening") == "edit"
         appearance = runCatching { studio.otherstuff.ambulando.app.ui.theme.AppearancePreference.valueOf(catalog.reader.state("settings.appearance") ?: "SYSTEM") }.getOrDefault(studio.otherstuff.ambulando.app.ui.theme.AppearancePreference.SYSTEM)

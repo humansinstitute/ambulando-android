@@ -102,7 +102,7 @@ data class SidebarState(
     val conversationActivity: Map<String, Long> = emptyMap(),
     val now: () -> Long = System::currentTimeMillis,
     val chiefOfStaffUnread: Boolean = false,
-
+    val showAgentsShortcut: Boolean = false,
 )
 
 /** One enabled workspace in the stacked column; actions carry its [id] (the full-boundary id), never "the current workspace". */
@@ -403,7 +403,10 @@ private fun StatusMessage(fg: Color, bg: Color, text: String, tag: String, retry
 }
 
 @Composable private fun WorkspaceDestinations(state: SidebarState, id: String?, label: String, active: Boolean, actions: SidebarActions, compact: Boolean = false) {
-    val names = listOf("home", "inbox", "goals", "reminders", "loops", "apps")
+    val names = buildList {
+        addAll(listOf("home", "inbox", "goals", "reminders", "loops", "apps"))
+        if (state.showAgentsShortcut) add("agents")
+    }
     Column {
         for (chunk in names.chunked(if (compact) 2 else 1)) Row {
             for (name in chunk) {
@@ -415,7 +418,7 @@ private fun StatusMessage(fg: Color, bg: Color, text: String, tag: String, retry
                     .semantics { contentDescription = "$title in $label"; selected = chosen }
                     .testTag("sidebar.$name").padding(horizontal = if (compact) 4.dp else 10.dp, vertical = if (compact) 0.dp else 8.dp), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (!compact) Icon(when (name) { "home" -> Icons.Outlined.Home; "inbox" -> Icons.Outlined.Inbox; "goals" -> Icons.Outlined.Flag; "reminders" -> Icons.Outlined.Notifications; "apps" -> Icons.Outlined.Widgets; else -> Icons.Outlined.Refresh }, null, Modifier.size(20.dp))
+                    if (!compact) Icon(when (name) { "home" -> Icons.Outlined.Home; "inbox" -> Icons.Outlined.Inbox; "goals" -> Icons.Outlined.Flag; "reminders" -> Icons.Outlined.Notifications; "apps" -> Icons.Outlined.Widgets; "agents" -> AppSection.AGENTS.icon; else -> Icons.Outlined.Refresh }, null, Modifier.size(20.dp))
                     Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = if (chosen) FontWeight.Bold else FontWeight.SemiBold,
                         style = MaterialTheme.typography.bodyMedium)
                 }

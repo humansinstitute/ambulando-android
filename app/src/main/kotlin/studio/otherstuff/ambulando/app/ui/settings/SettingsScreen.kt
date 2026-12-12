@@ -155,7 +155,7 @@ fun SettingsScreen(state: SettingsState, actions: SettingsActions) {
                     style = MaterialTheme.typography.labelSmall, color = amb.destructive, modifier = Modifier.padding(12.dp),
                 )
             }
-            Section("Sections", footer = "Chat, Agents and Context are hidden from navigation unless you turn them on. Conversations still open from Deck and notifications.") {
+            Section("Sections", footer = "Chat and Agents are visible by default. Turn on Context to show it in navigation. Conversations still open from Deck and notifications.") {
                 Toggle("Show Chat in navigation", state.showChat, "settings.sections.chat") { actions.setShowChat(it) }
                 Toggle("Agents", state.showAgents, "settings.sections.agents") { actions.setShowAgents(it) }
                 Toggle("Context", state.showContext, "settings.sections.context") { actions.setShowContext(it) }

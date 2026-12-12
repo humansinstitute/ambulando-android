@@ -287,6 +287,11 @@ import studio.otherstuff.ambulando.core.docs.DocumentRender
                     services.open(WorkRoute.PersonalInbox(entry.workspace.id))
                     sidebar = false
                 }
+                "agents" -> {
+                    stacks.popToRoot(AppSection.AGENTS)
+                    model.section = AppSection.AGENTS
+                    sidebar = false
+                }
                 "apps" -> { stacks.popToRoot(AppSection.TOOLBOX); model.section = AppSection.TOOLBOX; sidebar = false }
                 "goals", "loops" -> {
                     model.selectContext(null, null); model.section = AppSection.HOME
@@ -401,8 +406,10 @@ import studio.otherstuff.ambulando.core.docs.DocumentRender
                     is WorkRoute.Goals, is WorkRoute.Goal -> "goals"
                     is WorkRoute.Loops -> "loops"
                     is WorkRoute.Reminders -> "reminders"
-                    else -> if (model.section == AppSection.TOOLBOX) "apps" else if (model.section == AppSection.HOME && model.context.isHome) "home" else if (model.section == AppSection.TASKS && model.context.channelId?.let { id -> model.channels.firstOrNull { it.id == id }?.let { studio.otherstuff.ambulando.core.transport.Reminders.isSelf(it, w?.id ?: "", c.signerNpub) } } == true) "reminders" else ""
+                    else -> if (model.section == AppSection.AGENTS) "agents" else if (model.section == AppSection.TOOLBOX) "apps" else if (model.section == AppSection.HOME && model.context.isHome) "home" else if (model.section == AppSection.TASKS && model.context.channelId?.let { id -> model.channels.firstOrNull { it.id == id }?.let { studio.otherstuff.ambulando.core.transport.Reminders.isSelf(it, w?.id ?: "", c.signerNpub) } } == true) "reminders" else ""
                 }, boundaryId = model.activeBoundaryId,
+                // The permanent tablet sidebar already renders chrome.sections.
+                showAgentsShortcut = model.showAgents && androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp < TabletMinWidth,
                 conversationActivity = model.activeEntry?.nav?.conversationActivity ?: emptyMap(),
                 chiefOfStaffUnread = model.chiefOfStaffAssignment?.takeIf { it.isAssigned && it.workspaceId == w?.id && it.appNpub == w.appNpub && !w.accessRemoved }?.assignedNpub?.let { agent ->
                     studio.otherstuff.ambulando.core.chiefofstaff.ChiefOfStaffOntologyLogic.hasUnreadDeckChannel(
