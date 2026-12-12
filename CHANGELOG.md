@@ -1,3 +1,7 @@
+## 0.9.141 (169)
+
+- Open Settings › Managed Tinfoil › AI Usage & Billing to see personal credit, daily and monthly spending, token use by agent and model, and older charges and adjustments.
+
 ## 0.9.140 (168)
 
 - Open Agents from the phone drawer or tablet sidebar. If you previously turned Agents off, it stays hidden until you enable it in Settings › Sections.

@@ -51,6 +51,16 @@ import studio.otherstuff.ambulando.core.sync.setNotificationInbox
     val w = model.workspace
     val people by remember(c?.id, w?.id) { model.store.liveQuery({ it.workspaceId == w?.id || it.table == StoreTable.PROFILES }) { if (c != null && w != null) model.store.reader.people(c.id, w.id) else null } }.collectAsState(null)
     val npub = model.identityState?.npub
+    var billing by remember(npub, model.identityState) { mutableStateOf(false) }
+    if (billing && npub != null && model.identityState is IdentityState.Unlocked) {
+        BillingScreen(npub, close = { billing = false }) { before ->
+            val publicKey = requireNotNull(NostrKeys.publicKeyHex(npub))
+            model.sharedEngine.perform("managed-ai-usage:$npub:$before") {
+                ManagedAiCreditReader(model.transport).usage(npub, { model.identity.signUnlockedFor(publicKey, it) }, before)
+            }
+        }
+        return
+    }
     Column(Modifier.fillMaxSize().background(amb.canvas).safeDrawingPadding()) {
         Row(Modifier.fillMaxWidth().background(amb.background).padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
             Text("Settings", style = MaterialTheme.typography.titleMedium, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold, modifier = Modifier.weight(1f))
@@ -93,7 +103,7 @@ import studio.otherstuff.ambulando.core.sync.setNotificationInbox
                 FormDivider(); SettingsAction("Add credit to your hosted account", tag = "settings.topup") { topup = true }
             }
             if (!BuildConfig.GRANDPARENT_CHAT && model.identityState is IdentityState.Unlocked && npub != null) {
-                key(npub) { ManagedAiCreditSettings(model, npub) }
+                key(npub) { ManagedAiCreditSettings(model, npub) { billing = true } }
             }
             FormGroup("Ambulando Voice") { Column(Modifier.padding(16.dp)) { studio.otherstuff.ambulando.app.garmin.GarminSetup(model) } }
             FormGroup("Diagnostics", "Diagnostics stay on this device until you choose to share. The newest 300 entries are kept in private app storage until replaced or cleared. No keys, tokens, message text or user identifiers are included.") {
@@ -269,7 +279,7 @@ internal fun connectionTransportLabel(origin: String): String = try {
     if (studio.otherstuff.ambulando.core.transport.TowerOrigin(origin).isFips) "Shared FIPS + NIP-98" else "HTTPS + NIP-98"
 } catch (_: Exception) { "Invalid connection endpoint" }
 
-@Composable private fun ManagedAiCreditSettings(model: AppModel, npub: String) {
+@Composable private fun ManagedAiCreditSettings(model: AppModel, npub: String, open: () -> Unit) {
     var request by remember { mutableIntStateOf(0) }
     var loading by remember { mutableStateOf(false) }
     var balance by remember { mutableStateOf<ManagedAiCredit?>(null) }
@@ -292,6 +302,8 @@ internal fun connectionTransportLabel(origin: String): String = try {
         }
     }
     FormGroup("Managed Tinfoil", "Available credit for managed inference on your account.") {
+        SettingsAction("AI Usage & Billing", tag = "settings.billing", onClick = open)
+        FormDivider()
         balance?.let {
             SettingsValue("Available credit", it.available, "settings.managedAi.balance")
             when (it.admission) {

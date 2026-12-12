@@ -22,15 +22,8 @@ data class ManagedAiCredit(val available: String, val admission: Admission) {
 /** Only the canonical self account can be read. No workspace account selector or write route. */
 class ManagedAiCreditReader(private val transport: HttpTransport) {
     suspend fun read(npub: String, signer: EventSigner): ManagedAiCredit {
-        val authorization = NIP98.authorization(ACCOUNT_URL, "GET", null) { template ->
-            val event = signer.sign(template.copy(tags = template.tags + listOf(listOf("nonce", UUID.randomUUID().toString().replace("-", "")))))
-            check(NostrKeys.npub(event.pubkey) == npub) { "The signed-in identity changed." }
-            event
-        }
-        currentCoroutineContext().ensureActive()
-        val response = transport.send(HttpRequest("GET", ACCOUNT_URL, mapOf("Authorization" to authorization, "Accept" to "application/json")))
-        if (response.status != 200) throw ManagedAiCreditError("Managed AI credit is unavailable (HTTP ${response.status}).")
-        val projection = parseJsonObjectOrNull(response.body)
+        val body = get(ACCOUNT_URL, npub, signer)
+        val projection = parseJsonObjectOrNull(body)
         val owner = projection?.obj("owner")
         val amount = projection?.obj("available")?.string("display")
         val admission = when (projection?.obj("admission")?.string("state")) {
@@ -44,6 +37,26 @@ class ManagedAiCreditReader(private val transport: HttpTransport) {
             amount == null || !USD_DISPLAY.matches(amount) || admission == null
         ) throw ManagedAiCreditError("The managed AI service returned an unexpected balance.")
         return ManagedAiCredit(amount, admission)
+    }
+
+    suspend fun usage(npub: String, signer: EventSigner, before: String? = null): AiUsage {
+        val url = "$ACCOUNT_URL/usage?limit=25" + (before?.let {
+            require(validLedgerId(it))
+            "&before=$it"
+        } ?: "")
+        return decodeUsage(get(url, npub, signer), npub, before)
+    }
+
+    private suspend fun get(url: String, npub: String, signer: EventSigner): ByteArray {
+        val authorization = NIP98.authorization(url, "GET", null) { template ->
+            val event = signer.sign(template.copy(tags = template.tags + listOf(listOf("nonce", UUID.randomUUID().toString().replace("-", "")))))
+            check(NostrKeys.npub(event.pubkey) == npub) { "The signed-in identity changed." }
+            event
+        }
+        currentCoroutineContext().ensureActive()
+        val response = transport.send(HttpRequest("GET", url, mapOf("Authorization" to authorization, "Accept" to "application/json")))
+        if (response.status != 200) throw ManagedAiCreditError("Managed AI credit is unavailable (HTTP ${response.status}).")
+        return response.body
     }
 
     companion object {
