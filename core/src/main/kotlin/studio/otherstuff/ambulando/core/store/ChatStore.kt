@@ -307,8 +307,7 @@ suspend fun StoreWriter.updateOutboxAttachments(id: String, attachments: List<Pe
     Unit
 }
 
-/**
- * Stores the signed request bytes exactly once and moves the row to `QUEUED`. A row that is already frozen keeps its
+/** Stores the signed request bytes exactly once and moves the row to `QUEUED`. A row that is already frozen keeps its
  * original request, so every retry resends identical bytes under the same client_request_id.
  */
 suspend fun StoreWriter.freezeOutbox(id: String, request: ByteArray): Boolean = write {
@@ -316,6 +315,14 @@ suspend fun StoreWriter.freezeOutbox(id: String, request: ByteArray): Boolean = 
         request, OutboxState.QUEUED.wire, StoreTime.now(), id) > 0
     db.outboxWorkspace(id)?.let { emit(StoreTable.OUTBOX, it) }
     frozen
+}
+
+/** Replaces a frozen outbox request only when the prior request matches [original] (used after a definite E1 stale-epoch rejection). */
+suspend fun StoreWriter.replaceOutboxRequest(id: String, original: ByteArray, replacement: ByteArray): Boolean = write {
+    val changed = db.run("UPDATE outbox SET request = ?, state = ?, updated_at = ? WHERE id = ? AND request = ?",
+        replacement, OutboxState.QUEUED.wire, StoreTime.now(), id, original) > 0
+    if (changed) db.outboxWorkspace(id)?.let { emit(StoreTable.OUTBOX, it) }
+    changed
 }
 
 /** Sets a row's state and last outcome; `countAttempt` adds one attempt. */

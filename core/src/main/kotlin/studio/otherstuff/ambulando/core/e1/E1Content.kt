@@ -63,6 +63,35 @@ internal object E1Content {
 
     class Sealed(val header: List<String>, val bytes: ByteArray)
 
+    /** Parses and validates the authenticated container header structure without decrypting (for egress validation). */
+    fun inspectHeader(bytes: ByteArray, purpose: String): List<String> {
+        val h = if (purpose == "record") {
+            require(bytes.size <= 4096 + 8 + (INLINE + 18) / 3 * 4)
+            val text = bytes.decodeToString(throwOnInvalidSequence = true)
+            val outer = Json.parseToJsonElement(text).jsonArray
+            require(outer.size == 2)
+            val headerArray = outer[0].jsonArray
+            val fields = headerArray.map { it.jsonPrimitive.also { p -> require(p.isString) }.content }
+            val validated = header(fields)
+            require(fields[8] == "record")
+            val ct = decode(outer[1].jsonPrimitive.also { p -> require(p.isString) }.content)
+            require(ct.size in 16..(INLINE + 16) && MessageDigest.isEqual(pack(validated, ct), bytes))
+            fields
+        } else {
+            require(purpose == "doc-body" && bytes.size in 28..(DOCUMENT + 4096 + 28))
+            require(MessageDigest.isEqual(bytes.copyOfRange(0, 8), magic))
+            val len = ByteBuffer.wrap(bytes, 8, 4).int
+            require(len in 1..4096 && bytes.size >= 12 + len + 16 && bytes.size <= 12 + len + 16 + DOCUMENT)
+            val rawHeader = bytes.copyOfRange(12, 12 + len).decodeToString(throwOnInvalidSequence = true)
+            val headerArray = Json.parseToJsonElement(rawHeader).jsonArray
+            val fields = headerArray.map { it.jsonPrimitive.also { p -> require(p.isString) }.content }
+            val validated = header(fields)
+            require(fields[8] == "doc-body" && validated.toString() == rawHeader)
+            fields
+        }
+        return h
+    }
+
     suspend fun seal(epoch: ByteArray, context: List<String>, plaintext: ByteArray) = withContext(workers) {
         require(context.size == 20 && plaintext.size <= maximum(context))
         val fields = context.toMutableList()

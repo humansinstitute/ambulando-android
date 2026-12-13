@@ -15,6 +15,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.put
 import studio.otherstuff.ambulando.core.chat.BodySegment
 import studio.otherstuff.ambulando.core.chat.ComposerUploadError
 import studio.otherstuff.ambulando.core.chat.ComposerUploadException
@@ -45,6 +46,7 @@ import studio.otherstuff.ambulando.core.store.acknowledgeWrite
 import studio.otherstuff.ambulando.core.store.enqueueWrite
 import studio.otherstuff.ambulando.core.store.finishWrite
 import studio.otherstuff.ambulando.core.store.freezeWrite
+import studio.otherstuff.ambulando.core.store.replaceWriteRequest
 import studio.otherstuff.ambulando.core.store.revertInboxLocally
 import studio.otherstuff.ambulando.core.store.markWrite
 import studio.otherstuff.ambulando.core.store.message
@@ -75,6 +77,8 @@ import studio.otherstuff.ambulando.core.transport.TowerError
 import studio.otherstuff.ambulando.core.transport.TowerOrigin
 import studio.otherstuff.ambulando.core.transport.ViewStateRecord
 import studio.otherstuff.ambulando.core.transport.WorkspaceRecord
+import studio.otherstuff.ambulando.core.transport.acquireLease
+import studio.otherstuff.ambulando.core.transport.releaseLease
 import studio.otherstuff.ambulando.core.transport.bool
 import studio.otherstuff.ambulando.core.transport.channelDocs
 import studio.otherstuff.ambulando.core.transport.doc
@@ -133,6 +137,8 @@ class WriteSender(
     private val appData: studio.otherstuff.ambulando.core.appdata.AppDataCapabilities? = null,
     private val inboxInstallation: studio.otherstuff.ambulando.core.appdata.InboxInstallation = studio.otherstuff.ambulando.core.appdata.InboxInstallation(),
     private val beginDocumentUpload: (suspend (studio.otherstuff.ambulando.core.appdata.FreshCoreDocumentContext, WriteItem) -> Unit)? = null,
+    /** Optional E1 encryption codec for encrypted workspaces (null for ordinary workspaces). */
+    private val e1: studio.otherstuff.ambulando.core.e1.E1WriteCodec? = null,
 ) {
     private val genericWrites = GenericPersonalWrites(store)
     private val genericInboxWrites = GenericInboxWrites(store, inboxInstallation)
@@ -174,6 +180,7 @@ class WriteSender(
         }
 
         fun classify(error: Throwable, attempts: Int): WriteOutcome = when (error) {
+            is studio.otherstuff.ambulando.core.e1.E1WriteRefused -> WriteOutcome.Permanent(null, "e1_unsupported", error.userMessage)
             is TowerError.Http -> classify(error.status, jsonBody(JsonObject(mapOf("code" to JsonPrimitive(error.code ?: "")))), attempts, "make this change")
             is LeaseError, is LeaseException, is FileTransferError, is DocumentEditError ->
                 WriteOutcome.Permanent(null, null, error.message ?: "Not saved.")
@@ -190,6 +197,7 @@ class WriteSender(
         if (workspace.id.isEmpty() || connection.id.isEmpty()) throw TowerError.UnsafePath
         // A screen that kept its own workspace across a switch must never queue the change in the workspace now in front.
         boundary?.requireOwns(connection, workspace)
+        e1?.unsupportedWriteReason(intent.kind)?.let { throw studio.otherstuff.ambulando.core.e1.E1WriteRefused(it) }
         if (UploadToken.containsAny(intent.payload.toString())) throw ComposerUploadException(ComposerUploadError.UNRESOLVED)
         val item = store.writer.enqueueWrite(connection, workspace.id, workspace.appNpub, intent, id)
         kick(connection)
@@ -344,6 +352,7 @@ class WriteSender(
     private fun permanent(message: String) = WriteOutcome.Permanent(null, null, message)
 
     internal suspend fun perform(item: WriteItem, api: TowerAPI, client: TowerClient): WriteOutcome {
+        e1?.let { codec -> return performE1(item, api, client, codec) }
         val p = item.payloadObject
         val w = item.workspaceId
         val app = item.appNpub
@@ -697,6 +706,268 @@ class WriteSender(
             store.writer.updateWritePayload(item.id, mapOf("expected_row_version" to JsonPrimitive(expected), "mutation_id" to JsonPrimitive(mutation)))
         }
         return WriteOutcome.Conflict("Your pin changed on another device; tap Retry to apply this change.")
+    }
+
+    private suspend fun performE1(
+        item: WriteItem,
+        api: TowerAPI,
+        client: TowerClient,
+        codec: studio.otherstuff.ambulando.core.e1.E1WriteCodec,
+    ): WriteOutcome {
+        val p = item.payloadObject
+        val w = item.workspaceId
+        val app = item.appNpub
+        val base = TowerAPI.base(w)
+        val attempts = item.attempts + 1
+        fun ok(r: Exchange) = r.status in 200..299
+        codec.unsupportedWriteReason(item.kind)?.let { return WriteOutcome.Permanent(null, "e1_unsupported", it) }
+
+        return when (item.kind) {
+            WriteKind.TASK_CREATE -> {
+                val channel = p.string("channel_id") ?: return permanent("Missing channel.")
+                var frozen = item.request
+                if (frozen == null) {
+                    val built = codec.sealTaskCreate(item)
+                    store.writer.freezeWrite(item.id, built)
+                    frozen = store.reader.writeItem(item.id)?.request ?: built
+                }
+                val path = base + "/channels/" + TowerAPI.uuid(channel) + "/tasks"
+                var r = client.exchange("POST", path, app, frozen)
+                if (codec.isStaleEpochRejection(r.status, r.body)) {
+                    val refreshed = codec.sealTaskCreate(item, refreshGovernance = true)
+                    if (store.writer.replaceWriteRequest(item.id, frozen, refreshed)) {
+                        r = client.exchange("POST", path, app, refreshed)
+                    }
+                }
+                if (ok(r)) record(r.body, "task", TaskRecord::parse)?.let { return WriteOutcome.Done(WriteAcknowledgement(tasks = listOf(it))) }
+                if (r.status == 409) return WriteOutcome.Conflict("The server rejected this encrypted task revision. Refresh and retry.")
+                classify(r.status, r.body, attempts, "create tasks in this channel")
+            }
+
+            WriteKind.TASK_STATE -> {
+                val taskId = item.targetId
+                val state = p.string("state")
+                if (taskId == null || state == null) return permanent("Missing task.")
+                val current = api.task(w, app, taskId)
+                if (current.state == state) return WriteOutcome.Done(WriteAcknowledgement(tasks = listOf(current)))
+                val path = base + "/tasks/" + TowerAPI.uuid(taskId)
+                var body = codec.sealTaskUpdate(current, current.title, current.description.orEmpty(), current.priority, newState = state)
+                var r = client.exchange("PATCH", path, app, body)
+                if (codec.isStaleEpochRejection(r.status, r.body)) {
+                    val fresh = api.task(w, app, taskId)
+                    if (fresh.state == state) return WriteOutcome.Done(WriteAcknowledgement(tasks = listOf(fresh)))
+                    body = codec.sealTaskUpdate(fresh, fresh.title, fresh.description.orEmpty(), fresh.priority, newState = state, refreshGovernance = true)
+                    r = client.exchange("PATCH", path, app, body)
+                }
+                if (ok(r)) record(r.body, "task", TaskRecord::parse)?.let { return WriteOutcome.Done(WriteAcknowledgement(tasks = listOf(it))) }
+                if (r.status == 409) return WriteOutcome.Conflict("This task changed on another device. Refresh and try again.")
+                classify(r.status, r.body, attempts, "change this task")
+            }
+
+            WriteKind.TASK_PATCH -> {
+                val taskId = item.targetId ?: return permanent("Missing task.")
+                val path = base + "/tasks/" + TowerAPI.uuid(taskId)
+                if (p.bool("e1_migrated_frozen") == true && item.request != null) {
+                    val r = client.exchange("PATCH", path, app, item.request)
+                    if (ok(r)) record(r.body, "task", TaskRecord::parse)?.let { return WriteOutcome.Done(WriteAcknowledgement(tasks = listOf(it))) }
+                    if (r.status == 409) return WriteOutcome.Conflict("This migrated encrypted task edit conflicts with a newer revision.")
+                    return classify(r.status, r.body, attempts, "edit this task")
+                }
+                val patch = p.obj("patch")
+                val baseValues = p.obj("base")
+                val baseVersion = p.int("base_row_version")
+                if (patch == null || baseValues == null || baseVersion == null) return permanent("Missing task edit.")
+                val current = api.task(w, app, taskId)
+                val currentValues = mapOf("title" to current.title, "description" to (current.description ?: ""), "priority" to current.priority)
+                val wanted = patch.mapValues { it.value.stringOrNull() ?: "" }
+                if (wanted.all { currentValues[it.key] == it.value }) return WriteOutcome.Done(WriteAcknowledgement(tasks = listOf(current)))
+                if (current.rowVersion != baseVersion && p.bool("force") != true) {
+                    val changed = wanted.keys.filter { currentValues[it] != (baseValues.string(it) ?: "") }
+                    if (changed.isNotEmpty()) {
+                        return WriteOutcome.Conflict("Someone else changed the ${changed.sorted().joinToString(" and ")} while you were editing. Your text is kept.")
+                    }
+                }
+                val nextTitle = wanted["title"] ?: current.title
+                val nextDescription = wanted["description"] ?: current.description.orEmpty()
+                val nextPriority = wanted["priority"] ?: current.priority
+                var body = codec.sealTaskUpdate(current, nextTitle, nextDescription, nextPriority)
+                var r = client.exchange("PATCH", path, app, body)
+                if (codec.isStaleEpochRejection(r.status, r.body)) {
+                    val fresh = api.task(w, app, taskId)
+                    body = codec.sealTaskUpdate(fresh, nextTitle, nextDescription, nextPriority, refreshGovernance = true)
+                    r = client.exchange("PATCH", path, app, body)
+                }
+                if (ok(r)) record(r.body, "task", TaskRecord::parse)?.let { return WriteOutcome.Done(WriteAcknowledgement(tasks = listOf(it))) }
+                if (r.status == 409) return WriteOutcome.Conflict("Someone else changed this task while you were editing. Your text is kept.")
+                classify(r.status, r.body, attempts, "edit this task")
+            }
+
+            WriteKind.DOC_CREATE -> {
+                if (p.bool("e1_migrated_frozen") == true && item.request != null) {
+                    return performMigratedE1Document(item, api, client, attempts)
+                }
+                val channel = p.string("channel_id") ?: return permanent("Missing channel.")
+                val staged = p.string("staged") ?: return permanent("Missing document.")
+                val title = p.string("title") ?: "Untitled document"
+                val file = stagedFile(staged)?.takeIf { it.isFile } ?: return permanent("The document to upload is no longer on this device.")
+                val plainBytes = file.readBytes()
+                val meta = p.obj("metadata") ?: JsonObject(emptyMap())
+
+                suspend fun sealAndUpload(refreshGovernance: Boolean): Pair<JsonObject, String> {
+                    val sealed = codec.sealDocCreate(item.id, channel, title, plainBytes, meta, refreshGovernance)
+                    val blobEntry = kotlinx.serialization.json.buildJsonObject {
+                        put("m_event", sealed.mEvent.toJsonObject())
+                        put("container_b64url", java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(sealed.containerBytes))
+                        put("expected_policy_generation", sealed.policyGeneration)
+                    }.toString().toByteArray(Charsets.UTF_8)
+                    val existingFrozen = store.reader.writeItem(item.id)?.request
+                    if (existingFrozen == null) store.writer.freezeWrite(item.id, blobEntry)
+                    else if (refreshGovernance) store.writer.replaceWriteRequest(item.id, existingFrozen, blobEntry)
+                    val previous = if (refreshGovernance) null else p.string("prepared_object_id")?.let { id -> p.string("prepared_upload_url")?.let { PreparedObject(id, it) } }
+                    val objectId = api.store(
+                        w, app, sealed.containerBytes,
+                        studio.otherstuff.ambulando.core.e1.E1RequestGate.NEUTRAL_CONTENT_TYPE,
+                        studio.otherstuff.ambulando.core.e1.E1RequestGate.NEUTRAL_FILE_NAME,
+                        previous,
+                    ) { fresh ->
+                        store.writer.updateWritePayload(item.id, mapOf(
+                            "prepared_object_id" to JsonPrimitive(fresh.objectId),
+                            "prepared_upload_url" to JsonPrimitive(fresh.uploadURL),
+                        ))
+                    }
+                    store.writer.updateWritePayload(item.id, mapOf("e1_storage_object_id" to JsonPrimitive(objectId)))
+                    return sealed.createRequestBody(objectId) to objectId
+                }
+
+                // Reuse an already-frozen sealed container across retries (and skip upload if already completed).
+                val frozenJson = item.request?.let(::parseJsonObjectOrNull)
+                val (reqBody, _) = if (frozenJson != null) {
+                    val b64 = frozenJson.string("container_b64url") ?: return permanent("Missing encrypted document container.")
+                    val containerBytes = java.util.Base64.getUrlDecoder().decode(b64)
+                    val existingObjectId = p.string("e1_storage_object_id")?.takeIf { it.isNotBlank() }
+                    val objectId = existingObjectId ?: run {
+                        val previous = p.string("prepared_object_id")?.let { id -> p.string("prepared_upload_url")?.let { PreparedObject(id, it) } }
+                        api.store(
+                            w, app, containerBytes,
+                            studio.otherstuff.ambulando.core.e1.E1RequestGate.NEUTRAL_CONTENT_TYPE,
+                            studio.otherstuff.ambulando.core.e1.E1RequestGate.NEUTRAL_FILE_NAME,
+                            previous,
+                        ) { fresh ->
+                            store.writer.updateWritePayload(item.id, mapOf(
+                                "prepared_object_id" to JsonPrimitive(fresh.objectId),
+                                "prepared_upload_url" to JsonPrimitive(fresh.uploadURL),
+                            ))
+                        }.also { id -> store.writer.updateWritePayload(item.id, mapOf("e1_storage_object_id" to JsonPrimitive(id))) }
+                    }
+                    val gen = frozenJson["expected_policy_generation"] ?: JsonPrimitive(1)
+                    val mEvent = frozenJson["m_event"] ?: return permanent("Missing encrypted manifest.")
+                    kotlinx.serialization.json.buildJsonObject {
+                        put("expected_policy_generation", gen)
+                        put("e1", kotlinx.serialization.json.buildJsonObject {
+                            put("m_event", mEvent)
+                            put("storage_object_id", objectId)
+                        })
+                    } to objectId
+                } else {
+                    sealAndUpload(refreshGovernance = false)
+                }
+
+                currentCoroutineContext().ensureActive()
+                val path = base + "/channels/" + TowerAPI.uuid(channel) + "/docs"
+                var r = client.exchange("POST", path, app, jsonBody(reqBody))
+                if (codec.isStaleEpochRejection(r.status, r.body)) {
+                    val (refreshedBody, _) = sealAndUpload(refreshGovernance = true)
+                    r = client.exchange("POST", path, app, jsonBody(refreshedBody))
+                }
+                if (ok(r)) record(r.body, "doc", DocRecord::parse)?.let { return WriteOutcome.Done(WriteAcknowledgement(docs = listOf(it))) }
+                if (r.status == 409) return WriteOutcome.Conflict("The server rejected this encrypted document revision.")
+                classify(r.status, r.body, attempts, "create documents in this channel")
+            }
+
+            WriteKind.VIEW_MARK -> {
+                val resources = p.objects("resources") ?: emptyList()
+                if (resources.isEmpty()) return WriteOutcome.Done(WriteAcknowledgement())
+                val single = resources.singleOrNull()
+                val type = single?.string("resource_type")
+                val id = single?.string("resource_id")
+                val version = single?.int("viewed_activity_version")
+                val r = if (type != null && id != null && version != null && type in setOf("thread", "task", "document")) {
+                    client.exchange("PUT", base + "/resource-view-states/" + type + "/" + TowerAPI.uuid(id), app, jsonBody(body("viewed_activity_version" to JsonPrimitive(version))))
+                } else {
+                    val list = resources.take(500).mapNotNull { o ->
+                        val t = o.string("resource_type")?.takeIf { it in setOf("thread", "task", "document") } ?: return@mapNotNull null
+                        val i = o.string("resource_id") ?: return@mapNotNull null
+                        body("resource_type" to JsonPrimitive(t), "resource_id" to JsonPrimitive(i))
+                    }
+                    if (list.isEmpty()) return WriteOutcome.Done(WriteAcknowledgement())
+                    client.exchange("POST", "$base/resource-view-states/mark-viewed", app, jsonBody(body("resources" to JsonArray(list))))
+                }
+                if (ok(r)) {
+                    val singleState = record(r.body, "state", ViewStateRecord::parse)
+                    val states = singleState?.let(::listOf) ?: (reply(r.body).objects("states") ?: emptyList()).mapNotNull { runCatching { ViewStateRecord.parse(it) }.getOrNull() }
+                    return WriteOutcome.Done(WriteAcknowledgement(viewStates = states))
+                }
+                if (r.status == 404 || r.status == 409) return WriteOutcome.Done(WriteAcknowledgement())
+                classify(r.status, r.body, attempts, "mark this read")
+            }
+
+            WriteKind.INBOX_STATE, WriteKind.NOTIFICATION_STATE, WriteKind.NOTIFICATION_BULK ->
+                WriteOutcome.Permanent(null, "e1_unsupported", "Not supported in encrypted workspaces.")
+
+            else -> WriteOutcome.Permanent(null, "e1_unsupported", "This action is not supported in encrypted workspaces yet.")
+        }
+    }
+
+    private suspend fun performMigratedE1Document(item: WriteItem, api: TowerAPI, client: TowerClient, attempts: Int): WriteOutcome {
+        val p = item.payloadObject
+        val w = item.workspaceId
+        val app = item.appNpub
+        val base = TowerAPI.base(w)
+        val frozen = item.request?.let(::parseJsonObjectOrNull) ?: return permanent("Missing migrated encrypted document.")
+        val mEvent = frozen["m_event"] ?: return permanent("Missing migrated manifest.")
+        val b64 = frozen.string("container_b64url") ?: return permanent("Missing migrated container.")
+        val containerBytes = java.util.Base64.getUrlDecoder().decode(b64)
+        val gen = frozen["expected_policy_generation"] ?: JsonPrimitive(1)
+        val recordId = frozen.string("record_id") ?: return permanent("Missing migrated record id.")
+        val channelId = frozen.string("channel_id") ?: return permanent("Missing migrated channel id.")
+        val isUpdate = frozen.string("operation") == "update"
+        val existingObjId = p.string("e1_storage_object_id")?.takeIf { it.isNotBlank() } ?: frozen.string("storage_object_id")?.takeIf { it.isNotBlank() }
+        val objectId = existingObjId ?: run {
+            val previous = p.string("prepared_object_id")?.let { id -> p.string("prepared_upload_url")?.let { PreparedObject(id, it) } }
+            api.store(
+                w, app, containerBytes,
+                studio.otherstuff.ambulando.core.e1.E1RequestGate.NEUTRAL_CONTENT_TYPE,
+                studio.otherstuff.ambulando.core.e1.E1RequestGate.NEUTRAL_FILE_NAME,
+                previous,
+            ) { fresh ->
+                store.writer.updateWritePayload(item.id, mapOf(
+                    "prepared_object_id" to JsonPrimitive(fresh.objectId),
+                    "prepared_upload_url" to JsonPrimitive(fresh.uploadURL),
+                ))
+            }.also { id -> store.writer.updateWritePayload(item.id, mapOf("e1_storage_object_id" to JsonPrimitive(id))) }
+        }
+        val lease = if (isUpdate) api.acquireLease(w, app, "document", recordId) else null
+        try {
+            val wire = kotlinx.serialization.json.buildJsonObject {
+                if (lease != null) put("lease_token", lease.token)
+                put("expected_policy_generation", gen)
+                put("e1", kotlinx.serialization.json.buildJsonObject {
+                    put("m_event", mEvent)
+                    put("storage_object_id", objectId)
+                })
+            }
+            val method = if (isUpdate) "PATCH" else "POST"
+            val path = if (isUpdate) base + "/docs/" + TowerAPI.uuid(recordId) else base + "/channels/" + TowerAPI.uuid(channelId) + "/docs"
+            val r = client.exchange(method, path, app, jsonBody(wire))
+            if (r.status in 200..299) {
+                record(r.body, "doc", DocRecord::parse)?.let { return WriteOutcome.Done(WriteAcknowledgement(docs = listOf(it))) }
+                return WriteOutcome.Done(WriteAcknowledgement())
+            }
+            if (r.status == 409) return WriteOutcome.Conflict("This migrated encrypted document edit conflicts with a newer revision.")
+            return classify(r.status, r.body, attempts, "save this document")
+        } finally {
+            if (lease != null) runCatching { api.releaseLease(w, app, lease) }
+        }
     }
 
     private suspend fun deletedLocal(workspaceId: String, id: String): List<MessageRecord> =

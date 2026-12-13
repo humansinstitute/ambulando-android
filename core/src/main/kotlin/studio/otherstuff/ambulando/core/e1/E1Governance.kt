@@ -31,11 +31,18 @@ private fun checkProof(key: ByteArray, purpose: String, workspace: String, epoch
 }
 
 /** Only for initial joining. A prior head must never be replaced by a new invitation. */
-internal class E1JoinedKeys(val policy: NostrEvent, val keys: Map<Long, ByteArray>, val keyIds: Map<Long, String>) : AutoCloseable {
+class E1JoinedKeys internal constructor(val policy: NostrEvent, internal val keys: Map<Long, ByteArray>, val keyIds: Map<Long, String>) : AutoCloseable {
+    private val policyFields: List<String> = Json.decodeFromString(policy.content)
+    val workspaceId: String get() = policyFields[2]
+    val policyGeneration: Long get() = policyFields[3].toLong()
+    val activeEpoch: Long get() = policyFields[6].toLong()
+    val activeKeyId: String get() = policyFields[7]
+    fun epochNumbers(): Set<Long> = keys.keys.toSet()
+    internal fun copyOfKey(epoch: Long): ByteArray? = keys[epoch]?.copyOf()
     override fun close() = keys.values.forEach { it.fill(0) }
 }
 
-internal suspend fun E1Invite.verifyJoin(response: JsonObject, actor: String, now: Long, priorHead: String?,
+suspend fun E1Invite.verifyJoin(response: JsonObject, actor: String, now: Long, priorHead: String?,
                                          identity: IdentityService? = null) = withContext(governance) {
     require(priorHead == null)
     val keys = linkedMapOf<Long, ByteArray>()

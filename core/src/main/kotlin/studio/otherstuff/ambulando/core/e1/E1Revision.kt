@@ -63,4 +63,65 @@ internal class E1Revision(
         require(event.content == manifest(h, bytes, m[8].jsonPrimitive.content, m[10].jsonArray.map { it.jsonPrimitive.content }))
         E1Content.open(keys.keys.getValue(h[9].toLong()), h, bytes)
     }
+
+    companion object {
+        /** Verified structural fields extracted from a signed kind 9338 `nstack-write-v1` manifest. */
+        internal data class VerifiedManifest(
+            val event: NostrEvent,
+            val header: List<String>,
+            val contentDigest: String,
+            val authorPubkey: String,
+            val previousRevision: String,
+            val baseRowVersion: String,
+            val operation: String,
+            val operationUuid: String,
+            val notifyPubkeys: List<String>,
+        ) {
+            val workspaceId: String get() = header[3]
+            val family: String get() = header[5]
+            val recordId: String get() = header[6]
+            val revisionUuid: String get() = header[7]
+            val purpose: String get() = header[8]
+            val epoch: Long get() = header[9].toLong()
+            val keyId: String get() = header[10]
+            val policyGeneration: Long get() = header[11].toLong()
+            val channelId: String get() = header[12]
+            val threadId: String get() = header[13]
+            val scopeId: String get() = header[16]
+            val threadMode: String get() = header[19]
+        }
+
+        internal fun verifyManifest(event: NostrEvent): VerifiedManifest {
+            require(event.content.length <= 65536 && event.kind == 9338 && event.createdAt > 0)
+            require(event.tags == listOf(listOf("protocol", "nstack-write-v1")) && hex64.matches(event.id) && hex64.matches(event.pubkey))
+            require(SignatureVerifier.verify(event))
+            val m = Json.parseToJsonElement(event.content).jsonArray
+            require(m.size == 11 && m[0].jsonPrimitive.content == "nstack-write" && m[1].jsonPrimitive.content == "1")
+            val headerArray = m[2].jsonArray
+            require(headerArray.size == 20)
+            val h = headerArray.map { it.jsonPrimitive.also { p -> require(p.isString) }.content }
+            val digest = m[3].jsonPrimitive.also { require(it.isString) }.content
+            val author = m[4].jsonPrimitive.also { require(it.isString) }.content
+            val previous = m[5].jsonPrimitive.also { require(it.isString) }.content
+            val baseVersion = m[6].jsonPrimitive.also { require(it.isString) }.content
+            val operation = m[7].jsonPrimitive.also { require(it.isString) }.content
+            val operationUuid = m[8].jsonPrimitive.also { require(it.isString) }.content
+            val attachments = m[9].jsonArray
+            val notify = m[10].jsonArray.map { it.jsonPrimitive.also { p -> require(p.isString) }.content }
+            require(hex64.matches(digest) && author == event.pubkey && attachments.isEmpty())
+            require(uuid4.matches(operationUuid) && notify.all(hex64::matches) && notify == notify.distinct().sorted())
+            if (operation == "create") require(previous.isEmpty() && baseVersion.isEmpty())
+            else {
+                require(operation == "update" && uuid4.matches(previous))
+                require(baseVersion.toLong() > 0 && baseVersion.toLong().toString() == baseVersion)
+            }
+            val canonical = buildJsonArray {
+                add("nstack-write"); add("1"); add(JsonArray(h.map(::JsonPrimitive)))
+                add(digest); add(author); add(previous); add(baseVersion)
+                add(operation); add(operationUuid); add(JsonArray(emptyList())); add(JsonArray(notify.map(::JsonPrimitive)))
+            }.toString()
+            require(event.content == canonical)
+            return VerifiedManifest(event, h, digest, author, previous, baseVersion, operation, operationUuid, notify)
+        }
+    }
 }

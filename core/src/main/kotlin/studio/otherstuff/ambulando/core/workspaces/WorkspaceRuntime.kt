@@ -194,6 +194,8 @@ class RuntimeEnvironment(
     val fileCacheRoot: File? = null,
     val inboxInstallation: studio.otherstuff.ambulando.core.appdata.InboxInstallation = studio.otherstuff.ambulando.core.appdata.InboxInstallation(),
     val applicationRuntime: suspend (ConnectionRecord, WorkspaceRecord, LocalStore) -> WorkspaceApplicationRuntime? = { _, _, _ -> null },
+    /** Optional per-boundary E1 encrypted workspace session (Test Fork only; null for ordinary workspaces). */
+    val e1Runtime: suspend (ConnectionRecord, WorkspaceRecord, LocalStore) -> studio.otherstuff.ambulando.core.e1.E1WorkspaceSession? = { _, _, _ -> null },
     val applicationDiscovery: (suspend (ConnectionRecord) -> List<WorkspaceRecord>?)? = null,
     /** Merges verified core workspaces of a backend that also serves typed ones into the typed listing; never removes a typed workspace. */
     val combinedDiscovery: (suspend (ConnectionRecord, List<WorkspaceRecord>) -> List<WorkspaceRecord>)? = null,
@@ -217,6 +219,7 @@ class WorkspaceRuntime(
     val store: LocalStore,
     private val env: RuntimeEnvironment,
     private val application: WorkspaceApplicationRuntime? = null,
+    val e1Session: studio.otherstuff.ambulando.core.e1.E1WorkspaceSession? = null,
 ) {
     @Volatile var workspace: WorkspaceRecord = workspace
         private set
@@ -225,8 +228,13 @@ class WorkspaceRuntime(
     val writeActivity = WorkspaceActivity(enabled = false)
     val engine = ScopedSyncScheduler(env.engine, boundary.id, boundary.connectionNamespace, activity)
 
+    private val e1Transport: studio.otherstuff.ambulando.core.e1.E1WorkspaceTransport? =
+        e1Session?.let { studio.otherstuff.ambulando.core.e1.E1WorkspaceTransport(application?.transport ?: env.transport, boundary, it, store) }
+    val e1Codec: studio.otherstuff.ambulando.core.e1.E1WriteCodec? =
+        e1Session?.let { studio.otherstuff.ambulando.core.e1.E1WriteCodec(boundary, it, store) }
+
     /** Reads and everything signed for this boundary only; closed while the workspace is paused. */
-    val readTransport: HttpTransport = WorkspaceHttpTransport(BoundaryGuardTransport(RetainedFileAccessTransport(application?.transport ?: env.transport, store, workspace.id), boundary), activity)
+    val readTransport: HttpTransport = WorkspaceHttpTransport(BoundaryGuardTransport(RetainedFileAccessTransport(e1Transport ?: application?.transport ?: env.transport, store, workspace.id), boundary), activity)
     /** Queue senders: also closed until access is revalidated; a closed gate cancels (the queued row waits). */
     private val writeTransport: HttpTransport = WorkspaceHttpTransport(readTransport, writeActivity)
     /** Direct writes from screens (canvas, board, scopes, task tree): same gates, but a closed one is a visible failure. */
@@ -236,7 +244,7 @@ class WorkspaceRuntime(
         override suspend fun send(request: HttpRequest): HttpResponse =
             if (AccessConfirmation.isRead(request)) readTransport.send(request) else directWriteTransport.send(request)
     }
-    private val transfers: ObjectTransfers? = env.transfers?.let { BoundaryTransfers(it, boundary) }
+    private val transfers: ObjectTransfers? = if (e1Session != null) null else env.transfers?.let { BoundaryTransfers(it, boundary) }
 
     /**
      * Which of this boundary's families NStack App Data serves. Typed until the Tower advertises App Data and this exact
@@ -249,13 +257,13 @@ class WorkspaceRuntime(
 
     val sync = WorkspaceSync(store, engine, env.identity, readTransport, transfers = transfers, discoveryHook = env.discovery, appData = appData, inboxInstallation = env.inboxInstallation)
     val stream = LiveStream(sync, WorkspaceEventStreamTransport(BoundaryGuardEventTransport(env.events, boundary), activity))
-    val outbox = OutboxSender(store, engine, env.identity, writeTransport, env.attachmentsStaging, transfers, boundary = boundary)
+    val outbox = OutboxSender(store, engine, env.identity, writeTransport, env.attachmentsStaging, transfers, boundary = boundary, e1 = e1Codec)
     val writes = WriteSender(store, engine, env.identity, writeTransport, env.uploadsStaging, transfers, boundary = boundary, appData = appData, inboxInstallation = env.inboxInstallation,
-        beginDocumentUpload = application?.let { app -> { context, item -> app.beginDocumentUpload(context, item) } })
+        beginDocumentUpload = application?.let { app -> { context, item -> app.beginDocumentUpload(context, item) } }, e1 = e1Codec)
     val freshDocumentBegin: studio.otherstuff.ambulando.core.appdata.FreshCoreDocumentBegin? = application?.let { app ->
         { context, channel, name, type, metadata -> app.beginDocument(context,channel,name,type,metadata) }
     }
-    val documents = DocumentSaveRunner(store, engine, env.identity, writeTransport, transfers, freshBoundary = if(application != null) boundary else null)
+    val documents = DocumentSaveRunner(store, engine, env.identity, writeTransport, transfers, freshBoundary = if(application != null) boundary else null, e1 = e1Codec)
     init {
         env.afterWikiCreate?.let { hook -> writes.afterWikiCreate = { c, item, created -> hook(this, c, item, created) } }
     }
@@ -328,6 +336,9 @@ class WorkspaceRuntime(
                     // confirmation at once and re-verifies in the background; it never outlives a revocation signal (see closeAccess).
                     val remembered = !validated && !everStarted && rememberedConfirmation()
                     everStarted = true
+                    if (e1Session != null) {
+                        runCatching { e1Session.load() }.onFailure { if (it is CancellationException) throw it }
+                    }
                     if (remembered) {
                         synchronized(gate) { if (!activity.isCurrent(lease)) return@validation; validated = true }
                         openWrites(lease)
@@ -346,8 +357,25 @@ class WorkspaceRuntime(
                                 env.discovery.discover(connection, SyncPriority.BACKGROUND, true)
                                 return@validation
                             }
+                            if (e1Session != null) {
+                                val hasKeys = engine.perform("e1-governance", SyncPriority.VISIBLE) {
+                                    e1Session.load()
+                                    if (e1Session.hasKeys) e1Session.catchUp()
+                                    e1Session.hasKeys
+                                }
+                                activity.check(lease)
+                                if (!hasKeys) {
+                                    // Fail closed: without verified E1 keys for this boundary, never open writes.
+                                    forgetConfirmation()
+                                    synchronized(gate) { if (activity.isCurrent(lease)) { validated = false; writeActivity.pause() } }
+                                    if (activity.isCurrent(lease)) {
+                                        _validationIssue.value = "Join this encrypted workspace with an invitation to read and write on this device."
+                                    }
+                                    return@validation
+                                }
+                            }
                             // Routes are settled before the first read or send, so no personal write is ever sent to the wrong transport.
-                            if (application == null) engine.perform("app-data-routes", SyncPriority.VISIBLE) { appData.resolve(sync.api(connection), force = true) }
+                            if (application == null && e1Session == null) engine.perform("app-data-routes", SyncPriority.VISIBLE) { appData.resolve(sync.api(connection), force = true) }
                             activity.check(lease)
                             sync.refreshWorkspace(connection, workspace, SyncPriority.VISIBLE)
                             val caught = LocalStages.trace(Stage.CATCH_UP) {
@@ -611,12 +639,14 @@ class WorkspaceRuntime(
         cancelApplicationWrites()
         stream.stop()
         documents.forgetAll()
+        e1Session?.unload()
     }
 
     /** Releases everything for good (Disconnect or process teardown). Does not delete data; the pool retires files. */
     suspend fun close() {
         synchronized(gate) { closed = true; writeActivity.pause(); activity.pause(); validated = false }
         pause()
+        e1Session?.close()
         applicationPoll?.cancel(); applicationPoll = null
         stream.close()
         scope.coroutineContext[Job]?.cancel()

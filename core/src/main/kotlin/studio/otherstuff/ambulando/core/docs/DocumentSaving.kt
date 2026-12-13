@@ -135,9 +135,10 @@ class DocumentSaveRunner(
     private val transport: HttpTransport,
     private val transfers: ObjectTransfers? = null,
     private val freshBoundary: studio.otherstuff.ambulando.core.workspaces.WorkspaceBoundary? = null,
+    private val e1: studio.otherstuff.ambulando.core.e1.E1WriteCodec? = null,
 ) {
     /** The saver (the screen also uses it for `hasLease` and `forgetAll`). */
-    val saver: DocumentSaver = DocumentSaver(store.writer.docDraftStore(store.reader), ::api)
+    val saver: DocumentSaver = DocumentSaver(store.writer.docDraftStore(store.reader), ::api, e1 = e1)
 
     private suspend fun api(target: DocSaveTarget): DocumentSaveApi {
         val connection = store.reader.connections().firstOrNull { it.id == target.connectionId } ?: throw DocumentSaveLocked()

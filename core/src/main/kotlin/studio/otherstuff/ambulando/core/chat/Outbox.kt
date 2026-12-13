@@ -36,6 +36,7 @@ import studio.otherstuff.ambulando.core.store.markOutbox
 import studio.otherstuff.ambulando.core.store.outbox
 import studio.otherstuff.ambulando.core.store.outboxItem
 import studio.otherstuff.ambulando.core.store.recoverRejectedAudioRequest
+import studio.otherstuff.ambulando.core.store.replaceOutboxRequest
 import studio.otherstuff.ambulando.core.store.retryOutbox
 import studio.otherstuff.ambulando.core.store.thread
 import studio.otherstuff.ambulando.core.store.updateOutboxAttachments
@@ -153,6 +154,8 @@ class OutboxSender(
     private val random: () -> Double = { Math.random() },
     /** The one workspace this outbox belongs to (a runtime's): a message for another is refused instead of queued here. */
     private val boundary: studio.otherstuff.ambulando.core.workspaces.WorkspaceBoundary? = null,
+    /** Optional E1 encryption codec for encrypted workspaces (null for ordinary workspaces). */
+    private val e1: studio.otherstuff.ambulando.core.e1.E1WriteCodec? = null,
 ) {
     companion object {
         fun key(connection: ConnectionRecord): String = "outbox:${connection.id}"
@@ -282,6 +285,7 @@ class OutboxSender(
     ): OutboxItem? {
         if (target.connectionId != connection.id || target.workspaceId != workspace.id) throw TowerError.UnsafePath
         boundary?.requireOwns(connection, workspace)
+        e1?.validateMessageSend(mentions, attachments, artefactContext)
         val encoded = MentionCodec.encode(text, mentions)
         val body = OutboxRequest.normalizedBody(encoded.body)
         if (body.isEmpty() && attachments.isEmpty()) return null
@@ -417,39 +421,58 @@ class OutboxSender(
             var request = item.request
             if (request == null) {
                 identity.requireSigner(item.signerNpub)
-                val ready = try {
-                    uploadAttachments(item, TowerAPI(client, transfers))
-                } catch (e: Throwable) {
-                    if (e is CancellationException || !currentCoroutineContext().isActive) throw cancellation(e)
-                    val http = e as? TowerError.Http
-                    // A signed storage request denied by Tower needs user Retry, just like a denied message POST.
-                    // An unsigned object-provider upload can also return 403 (for example on an expired URL).
-                    val permanent = e is FileTransferError || (http?.status == 403 && http.stage != "upload")
-                    store.writer.markOutbox(
-                        item.id, if (permanent) OutboxState.FAILED else OutboxState.RETRYING,
-                        status = http?.status, code = http?.code?.takeIf { it.matches(Regex("[a-z][a-z0-9_]{0,63}")) },
-                        error = "Attachment upload: " + networkMessage(e), countAttempt = true,
-                    )
-                    if (!permanent) {
-                        blocked.add(conversation)
-                        scheduleRetry(item.attempts + 1)
+                if (e1 != null) {
+                    val built = try {
+                        e1.sealMessage(item)
+                    } catch (e: Throwable) {
+                        if (e is CancellationException || !currentCoroutineContext().isActive) throw cancellation(e)
+                        val permanent = e is studio.otherstuff.ambulando.core.e1.E1WriteRefused
+                        store.writer.markOutbox(
+                            item.id, if (permanent) OutboxState.FAILED else OutboxState.RETRYING,
+                            error = (e as? studio.otherstuff.ambulando.core.docs.UserFacingError)?.userMessage ?: networkMessage(e),
+                            countAttempt = true,
+                        )
+                        if (!permanent) { blocked.add(conversation); scheduleRetry(item.attempts + 1) }
+                        continue
                     }
-                    continue
+                    store.writer.freezeOutbox(item.id, built)
+                    request = store.reader.outboxItem(item.id)?.request
+                } else {
+                    val ready = try {
+                        uploadAttachments(item, TowerAPI(client, transfers))
+                    } catch (e: Throwable) {
+                        if (e is CancellationException || !currentCoroutineContext().isActive) throw cancellation(e)
+                        val http = e as? TowerError.Http
+                        // A signed storage request denied by Tower needs user Retry, just like a denied message POST.
+                        // An unsigned object-provider upload can also return 403 (for example on an expired URL).
+                        val permanent = e is FileTransferError || (http?.status == 403 && http.stage != "upload")
+                        store.writer.markOutbox(
+                            item.id, if (permanent) OutboxState.FAILED else OutboxState.RETRYING,
+                            status = http?.status, code = http?.code?.takeIf { it.matches(Regex("[a-z][a-z0-9_]{0,63}")) },
+                            error = "Attachment upload: " + networkMessage(e), countAttempt = true,
+                        )
+                        if (!permanent) {
+                            blocked.add(conversation)
+                            scheduleRetry(item.attempts + 1)
+                        }
+                        continue
+                    }
+                    val inherited = ready.threadId?.let { store.reader.thread(ready.workspaceId, it)?.raw?.obj("metadata")?.string("inherited_agent_recipient_npub") }
+                    val built = OutboxRequest.build(ready, identity, inherited)
+                    store.writer.freezeOutbox(item.id, built)
+                    request = store.reader.outboxItem(item.id)?.request
                 }
-                val inherited = ready.threadId?.let { store.reader.thread(ready.workspaceId, it)?.raw?.obj("metadata")?.string("inherited_agent_recipient_npub") }
-                val built = OutboxRequest.build(ready, identity, inherited)
-                store.writer.freezeOutbox(item.id, built)
-                request = store.reader.outboxItem(item.id)?.request
             }
             if (request == null) continue
             currentCoroutineContext().ensureActive()
             var claimed = false
-            val reply = try {
+            var activeRequest = request
+            var reply = try {
                 // Keep the result of an atomic claim even if the workspace stops during the write.
-                withContext(NonCancellable) { claimed = store.writer.claimOutboxSend(item.id, request) }
+                withContext(NonCancellable) { claimed = store.writer.claimOutboxSend(item.id, activeRequest) }
                 if (!claimed) continue
                 currentCoroutineContext().ensureActive()
-                client.exchange("POST", TowerAPI.base(item.workspaceId) + "/channels/" + TowerAPI.uuid(item.channelId) + "/messages", item.appNpub, request)
+                client.exchange("POST", TowerAPI.base(item.workspaceId) + "/channels/" + TowerAPI.uuid(item.channelId) + "/messages", item.appNpub, activeRequest)
             } catch (e: Throwable) {
                 if (e is CancellationException || !currentCoroutineContext().isActive) {
                     // Interrupted (lock, workspace removal, app suspension): the request may have arrived; replay is safe.
@@ -459,10 +482,27 @@ class OutboxSender(
                     throw cancellation(e)
                 }
                 if (!claimed) throw e
-                store.writer.markOutbox(item.id, OutboxState.RETRYING, error = networkMessage(e), countAttempt = true)
-                blocked.add(conversation)
-                scheduleRetry(item.attempts + 1)
+                val permanent = e is studio.otherstuff.ambulando.core.e1.E1WriteRefused
+                store.writer.markOutbox(item.id, if (permanent) OutboxState.FAILED else OutboxState.RETRYING, error = (e as? studio.otherstuff.ambulando.core.docs.UserFacingError)?.userMessage ?: networkMessage(e), countAttempt = true)
+                if (!permanent) {
+                    blocked.add(conversation)
+                    scheduleRetry(item.attempts + 1)
+                }
                 continue
+            }
+            // Definite E1 stale-epoch rejection: server did not commit; catch up verified keys and re-seal keeping the same record/thread ids.
+            if (e1 != null && e1.isStaleEpochRejection(reply.status, reply.body)) {
+                val replayed = try {
+                    val refreshed = e1.sealMessage(item, refreshGovernance = true)
+                    if (store.writer.replaceOutboxRequest(item.id, activeRequest, refreshed)) {
+                        activeRequest = refreshed
+                        client.exchange("POST", TowerAPI.base(item.workspaceId) + "/channels/" + TowerAPI.uuid(item.channelId) + "/messages", item.appNpub, activeRequest)
+                    } else null
+                } catch (e: Throwable) {
+                    if (e is CancellationException || !currentCoroutineContext().isActive) throw cancellation(e)
+                    null
+                }
+                if (replayed != null) reply = replayed
             }
             when (val outcome = OutboxRequest.classify(reply.status, reply.body, item.attempts + 1)) {
                 is SendOutcome.Accepted -> {

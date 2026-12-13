@@ -14,6 +14,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import studio.otherstuff.ambulando.app.AppModel
+import studio.otherstuff.ambulando.app.joinEncryptedInvite
 
 /**
  * Add a workspace. One screen: a field for a connection code or address with scan and image import beside it, any NStacks
@@ -45,7 +46,11 @@ fun DiscoveryConnectScreen(model: AppModel, done: () -> Unit = {}, onCancel: (()
             } },
             connectInstanceQr = { envelope, mode -> model.connectInstanceQr(envelope, mode) },
             connectWorkspaceQr = { envelope, mode -> model.connectWorkspaceQr(envelope, mode); done() },
-            joinEncrypted = studio.otherstuff.ambulando.app.LocalEncryptedWorkspace.current?.join,
+            joinEncrypted = if (studio.otherstuff.ambulando.app.BuildConfig.TEST_FORK) { invitation, origin ->
+                model.joinEncryptedInvite(invitation, origin)
+                done()
+            } else null,
+            knownOriginForWorkspace = { wsId -> model.entries.firstOrNull { it.workspace.id == wsId }?.connection?.origin },
             onCancel = onCancel, resumeDrafts = drafts,
             foundForAccount = {
                 if (model.discoveredTowers.isNotEmpty()) {

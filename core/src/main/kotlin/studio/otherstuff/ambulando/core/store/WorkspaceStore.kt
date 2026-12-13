@@ -273,3 +273,9 @@ suspend fun StoreReader.messageCount(workspaceId: String): Int = read {
 }
 
 suspend fun StoreReader.state(key: String): String? = read { textValue("SELECT value FROM app_state WHERE key = ?", key) }
+
+suspend fun StoreReader.statesWithPrefix(prefix: String): Map<String, String> = read {
+    query("SELECT key, value FROM app_state WHERE substr(key, 1, ?) = ?", prefix.length, prefix) {
+        (it.text(0) ?: "") to (it.text(1) ?: "")
+    }.toMap()
+}

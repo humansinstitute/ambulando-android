@@ -1,9 +1,9 @@
 repository: https://github.com/humansinstitute/ambulando-android
 pubkey: npub1jss47s4fvv6usl7tn6yp5zamv2u60923ncgfea0e6thkza5p7c3q0afmzy
 name: Ambulando Test Fork
-summary: Test encrypted workspaces on the isolated Ambulando pilot
+summary: Test transparent encrypted workspaces alongside ordinary workspaces in Ambulando
 description: |
-  A separate Android test app for invited pilot participants. Create or unlock an identity, choose Add a workspace and scan or paste your private invitation. Read and write messages, tasks and documents. Pending encrypted edits can be retried after reconnecting. Files, images, audio, attachments and agent mentions are unavailable in the encrypted workspace. Use test data only.
+  A separate Android test app for invited encrypted-workspace testing. Sign in, connect your NStack or join an encrypted workspace with a named or open-code v2 invitation, and switch freely between ordinary and encrypted workspaces in the standard Ambulando UI. Read and write encrypted messages, tasks, and rich documents with offline drafts and retry across reconnects and key rotation. Unsupported encrypted actions (files, attachments, comments, reactions, pins, task assignment, and agent mentions) fail closed. Use test data only.
 license: MIT
 website: https://github.com/humansinstitute/ambulando-android
 icon: app/src/main/res/mipmap-xxxhdpi/ic_launcher.png

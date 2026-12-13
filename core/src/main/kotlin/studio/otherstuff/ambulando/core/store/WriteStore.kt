@@ -192,6 +192,11 @@ suspend fun StoreWriter.freezeWrite(id: String, request: ByteArray): Boolean = w
     db.run("UPDATE writes SET request = ?, updated_at = ? WHERE id = ? AND request IS NULL", request, StoreTime.now(), id) > 0
 }
 
+/** Replaces a frozen write request only when it still matches [original] (e.g. re-sealing after a definite E1 stale-epoch rejection). */
+suspend fun StoreWriter.replaceWriteRequest(id: String, original: ByteArray, replacement: ByteArray): Boolean = write {
+    db.run("UPDATE writes SET request = ?, updated_at = ? WHERE id = ? AND request = ?", replacement, StoreTime.now(), id, original) > 0
+}
+
 /** Tower accepted the write: store what it returned and retire the row together. */
 suspend fun StoreWriter.acknowledgeWrite(id: String, workspaceId: String, ack: WriteAcknowledgement) {
     write {

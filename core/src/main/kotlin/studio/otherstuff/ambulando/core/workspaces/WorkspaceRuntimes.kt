@@ -53,7 +53,7 @@ class WorkspaceRuntimes(
             if (connection.id in disconnecting) throw kotlinx.coroutines.CancellationException("Connection is being disconnected")
             all[boundary.id] ?: run {
                 val store = pool.store(connection, workspace)
-                WorkspaceRuntime(boundary, connection, workspace, store, env, env.applicationRuntime(connection, workspace, store))
+                WorkspaceRuntime(boundary, connection, workspace, store, env, env.applicationRuntime(connection, workspace, store), env.e1Runtime(connection, workspace, store))
             }.also {
                 all[boundary.id] = it; _runtimes.value = all.toMap()
             }

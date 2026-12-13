@@ -26,11 +26,7 @@ internal fun WorkspaceSwitchMenu(state: SidebarState, actions: SidebarActions, e
             actions.close()
         }
     } else listOfNotNull(state.boundaryId?.let { WorkspaceMenuEntry(it, state.workspaceLabel, "", true, false, actions::close) })
-    val encrypted = studio.otherstuff.ambulando.app.LocalEncryptedWorkspace.current
-    val extra = encrypted?.takeIf { it.available }?.let {
-        WorkspaceMenuEntry("encrypted", "Encrypted workspace", "", false, false) { actions.close(); it.open() }
-    }
-    WorkspaceSwitchMenu(entries + listOfNotNull(extra), expanded, dismiss, actions::chooseWorkspaces,
+    WorkspaceSwitchMenu(entries, expanded, dismiss, actions::chooseWorkspaces,
         unlocked = !state.identityUnavailable, manage = state.boundaryId?.let { id -> { actions.manageWorkspace(id) } },
         manageAllowed = state.stacked.none { it.active && it.accessRemoved })
 }

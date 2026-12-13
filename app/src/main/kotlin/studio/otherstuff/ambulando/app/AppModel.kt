@@ -21,7 +21,7 @@ import kotlinx.coroutines.sync.withLock
 import java.io.File
 
 /** Retained session owner. UI observes SQLite; all requests use the bounded sync engine. */
-class AppModel(val environment: AppEnvironment, private val androidContext: android.content.Context, private val dependencies: AppSessionDependencies? = null, private val restoreInteractiveIdentity: Boolean = true) : studio.otherstuff.ambulando.app.background.BackgroundEntryPoint {
+class AppModel(val environment: AppEnvironment, private val androidContext: android.content.Context, internal val dependencies: AppSessionDependencies? = null, private val restoreInteractiveIdentity: Boolean = true) : studio.otherstuff.ambulando.app.background.BackgroundEntryPoint {
     internal val androidPush get() = if (BuildConfig.GRANDPARENT_CHAT) null else (androidContext.applicationContext as? AmbulandoApplication)?.push
     internal var pendingPushTap by mutableStateOf<Triple<String, String, Long>?>(null)
     /** Boundary id whose Manage Workspace > NStack Schema screen was asked for by the load pop-up or an Inbox / Chief of Staff card. */
@@ -158,7 +158,7 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
     private val sampleRouter = if (sample != null && secondSample != null) studio.otherstuff.ambulando.core.sample.SampleTowerRouter(listOf(sample, secondSample)) else null
     private val sharedFips = studio.otherstuff.ambulando.app.fips.FipsTransport(androidContext) { (identityState as? IdentityState.Unlocked)?.npub }
     private val sessionTransport = dependencies?.transport ?: sampleRouter ?: sharedFips
-    val transport = ObservedTransport(if (BuildConfig.GRANDPARENT_CHAT) FamilyGuardTransport(sessionTransport, catalog, identity) else if (BuildConfig.TEST_FORK) OrdinaryForkTransport(sessionTransport) else sessionTransport, diagnostics)
+    val transport = ObservedTransport(if (BuildConfig.GRANDPARENT_CHAT) FamilyGuardTransport(sessionTransport, catalog, identity) else sessionTransport, diagnostics)
     internal val secondSampleTower: SampleTower? get() = secondSample
     /** The in-process synthetic Tower of sample-data mode (null otherwise); connected tests move its documents as "someone else". */
     internal val sampleTower: SampleTower? get() = sample
@@ -177,6 +177,7 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
             afterWikiCreate = { runtime, c, item, created -> bindCreatedWikiPage(runtime, c, item, created) },
             fileCacheRoot = File(androidContext.cacheDir, "AmbulandoFiles"),
             applicationRuntime = { connection, workspace, store -> coreApplicationRuntime(connection, workspace, store) },
+            e1Runtime = { connection, workspace, store -> e1WorkspaceSession(connection, workspace, store) },
             applicationDiscovery = { connection -> coreApplicationDiscovery(connection) },
             combinedDiscovery = { connection, typed -> combinedHostListing(connection, typed) },
             inboxInstallation = (dependencies?.inboxInstallation ?: studio.otherstuff.ambulando.core.appdata.InboxInstallation()).copy(cardNow = { if (environment.isSample) studio.otherstuff.ambulando.core.sample.SampleClock.NOW_MILLIS else System.currentTimeMillis() }),
@@ -947,6 +948,7 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
         browser.reset()
         runtimes.pauseAll(); sharedEngine.cancelAll(); wikiContextEpoch++
         for (c in catalog.reader.connections()) clearConnection(c)
+        clearAllE1State()
         withContext(Dispatchers.IO) {
             File(environment.storeFile.parentFile!!, "Workspaces").deleteRecursively()
             // Unsaved drawings of this identity (the flat folder of earlier builds and every boundary's own folder).
@@ -1003,6 +1005,7 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
         runtimeMap.values.filter { it.connection.id == c.id }.forEach { rt -> rt.uploads.items.value.forEach { rt.uploads.remove(it.id) } }
         androidx.work.WorkManager.getInstance(androidContext).cancelAllWorkByTag("ambulando.transfers")
         runtimes.removeConnection(c)
+        clearE1ForConnection(c, listed)
         textEdits.removeConnection(c.id)
         val boundaries = listed.map { WorkspaceBoundary.of(c, it) }
         for (boundary in boundaries) {
@@ -1040,6 +1043,9 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
         documentOpensInEdit = catalog.reader.state("settings.documentOpening") == "edit"
         appearance = runCatching { studio.otherstuff.ambulando.app.ui.theme.AppearancePreference.valueOf(catalog.reader.state("settings.appearance") ?: "SYSTEM") }.getOrDefault(studio.otherstuff.ambulando.app.ui.theme.AppearancePreference.SYSTEM)
         val signer = identityState?.npub
+        if (BuildConfig.TEST_FORK && signer != null && identityState is IdentityState.Unlocked) {
+            runCatching { migrateLegacy165E1(signer) }.onFailure { if (it is CancellationException) throw it }
+        }
         studio.otherstuff.ambulando.app.fips.FipsRouteSelection.preserveExisting(androidContext, catalog.reader.connections().map { it.origin })
         connections = catalog.reader.connections().filter { it.signerNpub == signer }
         if (connections.isNotEmpty()) {
@@ -1417,6 +1423,22 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
         rt.store.writer.markViewedLocally(w.id, listOf(studio.otherstuff.ambulando.core.store.ViewedResource(type, id, state.activityVersion)))
         rt.store.writer.clearInboxUnreadLocally(w.id, listOf(studio.otherstuff.ambulando.core.store.ViewedResource(type, id, state.activityVersion)))
     }
+    internal suspend fun openPartitionForMigration(connection: ConnectionRecord, workspace: WorkspaceRecord): LocalStore? =
+        runCatching { storePool.store(connection, workspace) }.getOrNull()
+
+    internal suspend fun openJoinedEncryptedBoundary(connection: ConnectionRecord, workspace: WorkspaceRecord) {
+        connections = connections.filterNot { it.id == connection.id } + connection
+        startCatalogObserver()
+        applyListings()
+        val entry = entries.single { it.connection.id == connection.id && it.workspace.id == workspace.id && it.workspace.appNpub == workspace.appNpub }
+        if (!entry.enabled) {
+            entry.enabled = true
+            preferences = preferences.withEnabled(entry.id, true)
+            WorkspaceCatalog.save(catalog, preferences)
+        }
+        activate(entry)
+    }
+
     fun submit(intent: WriteIntent): Boolean {
         val rt = active ?: return false; val w = workspace ?: return false
         if (identityState !is IdentityState.Unlocked || w.accessRemoved) return false
@@ -1433,4 +1455,6 @@ data class AppSessionDependencies(
     val identity: IdentityService, val transport: HttpTransport, val streams: EventStreamTransport,
     val indexRelay: studio.otherstuff.ambulando.core.discovery.PrivateIndexRelay = studio.otherstuff.ambulando.core.discovery.PrivateIndexRelay { _, _ -> emptyList() },
     val inboxInstallation: studio.otherstuff.ambulando.core.appdata.InboxInstallation = studio.otherstuff.ambulando.core.appdata.InboxInstallation(),
+    val e1Vault: ((WorkspaceBoundary) -> studio.otherstuff.ambulando.core.e1.E1Vault)? = null,
+    val legacy165VaultReader: ((File, String) -> ByteArray?)? = null,
 )

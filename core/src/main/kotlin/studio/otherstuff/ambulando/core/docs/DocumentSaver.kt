@@ -246,6 +246,7 @@ class DocumentSaver(
     private val api: suspend (DocSaveTarget) -> DocumentSaveApi,
     private val now: () -> Instant = Instant::now,
     private val newSessionId: () -> String = { java.util.UUID.randomUUID().toString().lowercase() },
+    private val e1: studio.otherstuff.ambulando.core.e1.E1WriteCodec? = null,
 ) {
     private val mutex = Mutex()
     private val leases = mutableMapOf<String, EditLease>()
@@ -440,6 +441,9 @@ class DocumentSaver(
             return DocSaveResult.NotSaved("This draft belongs to another workspace.")
         }
         if (UploadToken.containsAny(draft.body.toString(Charsets.UTF_8))) return DocSaveResult.NotSaved(ComposerUploadError.UNRESOLVED.message)
+        if (e1 != null && asRecovery) {
+            return DocSaveResult.NotSaved("Recovery versions are not supported in encrypted workspaces yet.")
+        }
         if (!mutex.withLock { saving.add(draft.key) }) {
             return DocSaveResult.NotSaved("A save is already in progress. Your latest edits stay on this device.")
         }
@@ -451,10 +455,12 @@ class DocumentSaver(
             if (!claimed) return DocSaveResult.NotSaved("Your draft changed before this save. Save again to sync the latest edits.")
             val api = api(target)
             val sha = Sha256Hex.of(draft.body)
+            var latestHead: DocHead? = null
             if (!asRecovery) {
                 // Verify current content before upload as well as Tower's atomic compare-and-set at commit. An uncertain
                 // successful response can be acknowledged without submitting a duplicate version.
                 val fresh = latest(target, draft.docId)
+                latestHead = fresh
                 if (fresh != null) {
                     if (fresh.doc.title == draft.title && fresh.body.sha256 == sha) {
                         val saved = savedBody(fresh.body, target)
@@ -479,6 +485,20 @@ class DocumentSaver(
             }
             val body = DocumentBody(draft.body, draft.contentType)
             val summary = body.markdown
+            if (e1 != null) {
+                val headDoc = latestHead?.doc
+                    ?: throw studio.otherstuff.ambulando.core.e1.E1WriteRefused("Refresh this document before saving. Your draft stays on this device.")
+                var sealed = e1.sealDocUpdate(draft, headDoc)
+                var objectId = uploadedE1Object(api, target, draft, sealed)
+                var reply = api.patchDocument(target.workspaceId, target.appNpub, draft.docId, sealed.updateRequestBody(objectId, lease?.token))
+                if (e1.isStaleEpochRejection(reply.status, reply.body)) {
+                    store.setReceipt(uploadKey(draft), null)
+                    sealed = e1.sealDocUpdate(draft, headDoc, refreshGovernance = true)
+                    objectId = uploadedE1Object(api, target, draft, sealed)
+                    reply = api.patchDocument(target.workspaceId, target.appNpub, draft.docId, sealed.updateRequestBody(objectId, lease?.token))
+                }
+                return handleReply(reply, draft, submitted, target, objectId, summary, editorSessionId)
+            }
             val objectId = uploadedObject(api, target, draft, sha)
             val request = buildJsonObject {
                 put("row_version", draft.baseRowVersion)
@@ -520,6 +540,25 @@ class DocumentSaver(
         return id
     }
 
+    private suspend fun uploadedE1Object(
+        api: DocumentSaveApi,
+        target: DocSaveTarget,
+        draft: DocDraft,
+        sealed: studio.otherstuff.ambulando.core.e1.SealedE1Document,
+    ): String {
+        val id = api.storeObject(
+            target.workspaceId, target.appNpub, sealed.containerBytes,
+            studio.otherstuff.ambulando.core.e1.E1RequestGate.NEUTRAL_CONTENT_TYPE,
+            studio.otherstuff.ambulando.core.e1.E1RequestGate.NEUTRAL_FILE_NAME,
+        )
+        store.setReceipt(uploadKey(draft), buildJsonObject {
+            put("sha256", sealed.ciphertextSha256)
+            put("content_type", studio.otherstuff.ambulando.core.e1.E1RequestGate.NEUTRAL_CONTENT_TYPE)
+            put("object_id", id)
+        }.toString())
+        return id
+    }
+
     private fun savedBody(body: DocBodyRecord, target: DocSaveTarget) = SavedDocBody(target.workspaceId, body.docId, body.storageObjectId, body.sha256,
         body.contentType, body.docRowVersion.toInt(), body.bytes, body.fetchedAt)
 
@@ -534,7 +573,7 @@ class DocumentSaver(
                 val saved = doc!!
                 val sha = Sha256Hex.of(draft.body)
                 val canonical = ((obj?.get("canonical_version") as? JsonObject)?.string("body_sha256_hex"))?.lowercase()
-                val body = SavedDocBody(target.workspaceId, saved.id, objectId, canonical ?: sha, draft.contentType, saved.rowVersion,
+                val body = SavedDocBody(target.workspaceId, saved.id, objectId, if (e1 != null) sha else (canonical ?: sha), draft.contentType, saved.rowVersion,
                     draft.body, now().toString())
                 store.saveDocBody(body, saved, summary)
                 store.finishSave(submitted, body)

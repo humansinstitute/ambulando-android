@@ -69,7 +69,8 @@ fun ConnectScreen(
     connectWorkspaceQr: (suspend (String, String) -> Unit)? = null,
     connectInstanceQr: (suspend (String, String) -> Unit)? = null,
     onCancel: (() -> Unit)? = null,
-    joinEncrypted: (suspend (String) -> Unit)? = null,
+    joinEncrypted: (suspend (invitation: String, origin: String?) -> Unit)? = null,
+    knownOriginForWorkspace: ((workspaceId: String) -> String?)? = null,
     resumeDrafts: List<studio.otherstuff.ambulando.core.store.CoreConnectionDraftSummary> = emptyList(),
     foundForAccount: @Composable ColumnScope.() -> Unit = {},
     otherWays: @Composable ColumnScope.() -> Unit = {},
@@ -80,18 +81,26 @@ fun ConnectScreen(
     // Ordinary codes survive system consent. A private E1 invitation stays in account-scoped memory.
     var ordinaryInput by androidx.compose.runtime.saveable.rememberSaveable(npub) { mutableStateOf("") }
     var privateInput by remember(npub) { mutableStateOf<String?>(null) }
+    var encryptedOriginInput by remember(npub) { mutableStateOf("") }
     val origin by androidx.compose.runtime.rememberUpdatedState(privateInput ?: ordinaryInput)
     // null = the route the code prefers. Only an explicit tap sets another one.
     var chosenMode by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
     val encrypted = privateInput != null
-    val workspace = remember(origin) {
+    val encryptedPreview = remember(origin) {
         if (encrypted && joinEncrypted != null) runCatching {
-            studio.otherstuff.ambulando.core.e1.previewE1Workspace(origin, studio.otherstuff.ambulando.app.E1_ORIGIN)
+            studio.otherstuff.ambulando.core.e1.previewE1Invite(origin)
         }.getOrNull() else null
     }
-    val intake = remember(origin, workspace) {
+    val resolvedEncryptedOrigin = remember(encryptedPreview, encryptedOriginInput) {
+        val fromInvite = encryptedPreview?.origin
+            ?: encryptedPreview?.workspaceId?.let { knownOriginForWorkspace?.invoke(it) }
+        fromInvite ?: encryptedOriginInput.trim().takeIf { it.isNotEmpty() }?.let { raw ->
+            runCatching { studio.otherstuff.ambulando.core.transport.TowerOrigin(if ("://" in raw) raw else "https://$raw").url }.getOrNull()
+        }
+    }
+    val intake = remember(origin, encryptedPreview) {
         if (encrypted) {
-            if (workspace != null) ConnectionIntake.Empty
+            if (encryptedPreview != null) ConnectionIntake.Empty
             else ConnectionIntake.Invalid("This encrypted invitation is invalid or unsupported in this app.")
         } else classifyConnectionInput(origin)
     }
@@ -112,6 +121,7 @@ fun ConnectScreen(
         val privateInvite = candidate.contains("#e1-invite=") || candidate.startsWith("WyJ3bS1lMS1pbnZpdGUi") ||
             (joinEncrypted != null && candidate.length >= 128 && candidate.all { it.isLetterOrDigit() || it == '-' || it == '_' })
         privateInput = if (privateInvite) candidate else null
+        if (!privateInvite) encryptedOriginInput = ""
         ordinaryInput = if (privateInvite) "" else value
         chosenMode = null
         descriptor = null
@@ -281,16 +291,31 @@ fun ConnectScreen(
                 )
             }
             if (encrypted) {
-                if (workspace != null && joinEncrypted != null) {
+                if (encryptedPreview != null && joinEncrypted != null) {
+                    val hostFromInviteOrConn = encryptedPreview.origin ?: knownOriginForWorkspace?.invoke(encryptedPreview.workspaceId)
                     Text("Join encrypted workspace", style = MaterialTheme.typography.titleMedium)
-                    Text("Workspace $workspace on ${studio.otherstuff.ambulando.app.E1_ORIGIN}. Continue to verify the invitation with your signed-in account.")
-                    PrimaryButton("Join workspace", enabled = !working, onClick = {
+                    if (hostFromInviteOrConn != null) {
+                        Text("Workspace ${encryptedPreview.workspaceId} on $hostFromInviteOrConn. Continue to verify the invitation with your signed-in account.")
+                    } else {
+                        Text("Workspace ${encryptedPreview.workspaceId}. Enter the NStack HTTPS address for this invitation, then continue to verify with your signed-in account.")
+                        OutlinedTextField(
+                            value = encryptedOriginInput,
+                            enabled = !working,
+                            singleLine = true,
+                            label = { Text("NStack server address") },
+                            onValueChange = { encryptedOriginInput = it; checkError = null },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
+                            modifier = Modifier.fillMaxWidth().testTag("connect.e1.origin"),
+                        )
+                    }
+                    PrimaryButton("Join workspace", enabled = !working && resolvedEncryptedOrigin != null, onClick = {
                         val invitation = origin.trim()
+                        val targetOrigin = resolvedEncryptedOrigin
                         working = true
                         checkError = null
                         attempt = scope.launch {
                             try {
-                                joinEncrypted(invitation)
+                                joinEncrypted(invitation, targetOrigin)
                                 accept("")
                                 steps = listOf("Encrypted workspace joined")
                             } catch (e: CancellationException) { throw e }

@@ -57,14 +57,15 @@ class AddWorkspaceConnectUiTest {
 
     @Test fun encryptedInvitationRequiresConfirmationAndDoesNotEnterSavedState() {
         val restore = StateRestorationTester(compose)
-        val calls = mutableListOf<String>()
+        val calls = mutableListOf<Pair<String, String?>>()
         val fields = listOf("wm-e1-invite", "2", "", "00000000-0000-4000-8000-000000000009",
             "1".repeat(64), "2".repeat(64), "3".repeat(64), "A".repeat(43), "")
         val token = java.util.Base64.getUrlEncoder().withoutPadding()
             .encodeToString(kotlinx.serialization.json.Json.encodeToString(fields).toByteArray())
-        restore.setContent { AmbulandoTheme { ConnectScreen(null, null, joinEncrypted = { calls += it }) { error("Unexpected address connection") } } }
+        restore.setContent { AmbulandoTheme { ConnectScreen(null, null, joinEncrypted = { inv, origin -> calls += inv to origin }) { error("Unexpected address connection") } } }
         compose.onNodeWithTag("connect.origin").performTextInput("https://example.org/#e1-invite=$token")
         compose.onNodeWithText("Join encrypted workspace").assertExists()
+        compose.onNodeWithText("https://example.org", substring = true).assertExists()
         restore.emulateSavedInstanceStateRestore()
         compose.onNodeWithText("Join encrypted workspace").assertDoesNotExist()
         compose.onNodeWithTag("connect.origin").performTextInput("#e1-invite=broken")
@@ -72,9 +73,10 @@ class AddWorkspaceConnectUiTest {
         compose.onNodeWithText("Clear invitation").performScrollTo().performClick()
         compose.onNodeWithTag("connect.origin").performTextInput(token)
         compose.runOnIdle { assertTrue(calls.isEmpty()) }
+        compose.onNodeWithTag("connect.e1.origin").performTextInput("https://custom-host.example")
         compose.onNodeWithText("Join workspace").performScrollTo().performClick()
         compose.waitForIdle()
-        compose.runOnIdle { assertTrue(calls.single() == token) }
+        compose.runOnIdle { assertEquals(listOf(token to "https://custom-host.example"), calls) }
     }
     @Test fun instanceCodeAndWorkspaceCodeGoToTheirOwnConnectCalls() {
         val calls = mutableListOf<String>()
