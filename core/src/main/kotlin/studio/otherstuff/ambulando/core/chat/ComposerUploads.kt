@@ -5,6 +5,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -18,6 +19,7 @@ import studio.otherstuff.ambulando.core.crypto.IdentityService
 import studio.otherstuff.ambulando.core.crypto.IdentityState
 import studio.otherstuff.ambulando.core.nostr.Sha256Hex
 import studio.otherstuff.ambulando.core.store.ChatTarget
+import studio.otherstuff.ambulando.core.store.draft
 import studio.otherstuff.ambulando.core.store.ConnectionRecord
 import studio.otherstuff.ambulando.core.store.LocalStore
 import studio.otherstuff.ambulando.core.store.replaceDraftToken
@@ -105,6 +107,7 @@ class PastedItem(
     val read: suspend () -> ByteArray,
     /** Releases an IME permission even if staging is cancelled before the read starts. */
     val release: () -> Unit = {},
+    val stream:(()->java.io.InputStream)?=null,
 )
 
 /** What an upload needs to reach Tower: staged bytes, the captured target and a prepared object to reuse. */
@@ -130,20 +133,24 @@ class ComposerUploadTransfer(
     private val identity: IdentityService,
     private val transport: HttpTransport,
     private val transfers: ObjectTransfers? = null,
+    private val largeTransfers:studio.otherstuff.ambulando.core.appdata.WorkspaceTransfers? = null,
 ) {
     suspend fun upload(job: ComposerUploadJob, connection: ConnectionRecord, cacheUploaded: suspend (String, ByteArray) -> Unit = { _, _ -> }): String {
         if (connection.id != job.target.connectionId) throw ComposerUploadException(ComposerUploadError.OTHER_CONNECTION)
         return engine.perform("paste:${connection.id}:${job.id}", SyncPriority.USER) {
             val state = identity.state()
             if (state !is IdentityState.Unlocked || state.npub != connection.signerNpub) throw ComposerUploadException(ComposerUploadError.LOCKED)
-            val bytes = job.staged.readBytes()
-            if (Sha256Hex.of(bytes) != job.sha256) throw FileTransferError.Integrity
+
             val client = TowerClient(TowerOrigin(connection.origin), transport, identity)
             // Bind inside the scheduled job: SyncScheduler runs work in its own scope, so caller context is not inherited.
             val context = studio.otherstuff.ambulando.core.appdata.FreshCoreMessagingContext(
                 studio.otherstuff.ambulando.core.workspaces.WorkspaceBoundary(connection.origin, connection.signerNpub, job.appNpub, job.target.workspaceId),
                 job.target.channelId, job.id,
             )
+            if(largeTransfers!=null && job.prepared==null && job.staged.length()>8_388_608) return@perform withContext(context) { largeTransfers.uploadChat(job) }
+            require(job.staged.length()<=32L*1024*1024)
+            val bytes=job.staged.readBytes()
+            if(Sha256Hex.of(bytes)!=job.sha256) throw FileTransferError.Integrity
             val objectId = withContext(context) {
                 TowerAPI(client, transfers).store(job.target.workspaceId, job.appNpub, bytes, job.mimeType, job.filename, job.prepared, job.onPrepared)
             }
@@ -158,7 +165,7 @@ class ComposerUploadTransfer(
  * Pasted images and files of every composer (the web's chat paste handling).
  *
  * - A paste returns one placeholder per item at once (to insert at the caret); reading and staging run off the
- *   coordinator's thread, and one upload runs at a time.
+ *   coordinator's thread, and up to three large files can transfer together.
  * - Each upload keeps the target captured at paste. Its Markdown replaces the placeholder in that target's live
  *   composer, or in that target's stored draft when the user has moved on (the store's replace-draft-token step),
  *   never anywhere else.
@@ -177,6 +184,7 @@ class ComposerUploads(
 ) {
     companion object {
         /** At most this many items per paste (as the photo picker). */
+        private val stagingSlots=kotlinx.coroutines.sync.Semaphore(3)
         const val MAX_ITEMS_PER_PASTE = ComposerUploadText.MAX_ITEMS_PER_PASTE
         /** The same per-file limit as Files uploads. */
         const val MAX_BYTES: Long = MAX_DOWNLOAD_BYTES.toLong()
@@ -200,7 +208,36 @@ class ComposerUploads(
     val notices: StateFlow<Map<String, String>> = _notices.asStateFlow()
 
     private val hosts = HashMap<String, WeakReference<UploadTokenHost>>()
-    private var running: Pair<String, Job>? = null
+    private val running=mutableMapOf<String,Job>()
+    private val transient=mutableSetOf<String>()
+    private var scanning=false
+
+    /** Only resume attachment records still referenced by the originating durable draft. */
+    fun resumeLarge(connection:String, workspace:String, app:String) {
+        scope.launch {
+            if(scanning) return@launch
+            scanning=true
+            try {
+                transient.toList().forEach { retry(it) }
+                val records=withContext(io) {
+                    staging.listFiles().orEmpty().filter { it.name.startsWith("paste-") && it.extension=="json" }
+                        .mapNotNull { readRecord(it.nameWithoutExtension.removePrefix("paste-")) }
+                        .filter { it.sizeBytes>8_388_608 && it.appNpub==app && it.target.connectionId==connection &&
+                            it.target.workspaceId==workspace && it.kind==UploadToken.Kind.FILE.raw && it.objectId==null }
+                }
+                for(record in records) {
+                    val target=record.target.chat()
+                    if(item(record.id)!=null) continue
+                    val token=UploadToken.make(UploadToken.Kind.FILE,record.id)
+                    val text=store.reader.draft(target)?.text ?: continue
+                    if(token !in text || item(record.id)!=null || hosts[target.draftKey]?.get()!=null) continue
+                    _items.value=_items.value+ComposerUpload(record.id,target,app,UploadToken.Kind.FILE,record.filename,record.mimeType,
+                        ComposerUpload.Phase.Waiting,retryable=true,sizeBytes=record.sizeBytes,sha256=record.sha256)
+                }
+                pump()
+            } finally { scanning=false }
+        }
+    }
     private val loads = HashMap<String, Job>()
 
     fun uploads(target: ChatTarget): List<ComposerUpload> = _items.value.filter { it.target == target && it.markdown == null }
@@ -245,7 +282,7 @@ class ComposerUploads(
             tokens.add(item.token)
             loads[id] = scope.launch {
                 try {
-                    val staged = withContext(io) { stage(p, id) }
+                    val staged = withContext(io) { stagingSlots.withPermit { stage(p, id) } }
                     staged(id, staged)
                 } catch (e: CancellationException) {
                     // A provider may finish a blocking read after Remove. The IO result can then be
@@ -264,6 +301,12 @@ class ComposerUploads(
 
     /** Reads and writes one pasted item into the staging directory (off the coordinator's thread). */
     private suspend fun stage(p: PastedItem, id: String): Result<Staged> = try {
+        if(p.stream!=null) {
+            staging.mkdirs()
+            val file=File(staging,"paste-$id")
+            val sha=p.stream.invoke().use { studio.otherstuff.ambulando.core.appdata.stageTransfer(it,file) }
+            Result.success(Staged(file.name,file.length(),sha))
+        } else {
         if ((p.sizeBytes ?: 0) > MAX_BYTES) throw ComposerUploadException(ComposerUploadError.TOO_LARGE)
         staging.mkdirs()
         val bytes = try { p.read() } catch (e: CancellationException) { throw e } catch (e: Exception) { throw ComposerUploadException(ComposerUploadError.UNREADABLE) }
@@ -272,8 +315,10 @@ class ComposerUploads(
         val name = "paste-$id$ext"
         try { AtomicFiles.write(File(staging, name), bytes) } catch (e: IOException) { throw ComposerUploadException(ComposerUploadError.UNREADABLE) }
         Result.success(Staged(name, bytes.size.toLong(), Sha256Hex.of(bytes)))
-    } catch (e: ComposerUploadException) {
-        Result.failure(e)
+        }
+    } catch (e: CancellationException) { throw e }
+    catch (e: Exception) {
+        Result.failure(e as? ComposerUploadException ?: ComposerUploadException(ComposerUploadError.UNREADABLE))
     }
 
     private fun staged(id: String, result: Result<Staged>) {
@@ -307,7 +352,8 @@ class ComposerUploads(
     fun remove(id: String) {
         val current = item(id) ?: return
         loads.remove(id)?.cancel()
-        if (running?.first == id) { running?.second?.cancel(); running = null }
+        running.remove(id)?.cancel()
+        transient.remove(id)
         _items.value = _items.value.filter { it.id != id }
         deliver(current.token, "", current.target, completing = null)
         discardFiles(id)
@@ -315,8 +361,9 @@ class ComposerUploads(
     }
 
     private fun pump() {
-        if (running != null) return
+        if (running.size>=3) return
         val next = _items.value.firstOrNull { it.phase == ComposerUpload.Phase.Waiting } ?: return
+        if(running.isNotEmpty() && (next.sizeBytes<=8_388_608 || running.keys.any { (item(it)?.sizeBytes ?: 0)<=8_388_608 })) return
         val sha = next.sha256
         val record = readRecord(next.id)
         if (sha == null || record == null) {
@@ -336,8 +383,10 @@ class ComposerUploads(
             }
             finished(id, result)
         }
-        running = id to task
+        transient.remove(id)
+        running[id]=task
         task.start()
+        pump()
     }
 
     private fun prepared(id: String, fresh: PreparedObject) {
@@ -347,7 +396,7 @@ class ComposerUploads(
     }
 
     private fun finished(id: String, result: Result<String>) {
-        if (running?.first == id) running = null
+        running.remove(id)
         val current = item(id) ?: return pump()   // removed
         result.fold(
             onSuccess = { objectId ->
@@ -359,7 +408,19 @@ class ComposerUploads(
                 update(id) { done }
                 done.markdown?.let { deliver(done.token, it, done.target, completing = id) }
             },
-            onFailure = { e -> update(id) { it.copy(phase = ComposerUpload.Phase.Failed(message(e))) } },
+            onFailure = { e ->
+                if(e is studio.otherstuff.ambulando.core.appdata.TransferCancelled) remove(id)
+                else {
+                    if(current.sizeBytes>8_388_608 && (e is IOException || e is studio.otherstuff.ambulando.core.transport.TowerError.Http && e.status>=500)) {
+                        transient.add(id)
+                        scope.launch {
+                            kotlinx.coroutines.delay(30_000)
+                            if(id in transient) retry(id)
+                        }
+                    }
+                    update(id) { it.copy(phase = ComposerUpload.Phase.Failed(message(e))) }
+                }
+            },
         )
         pump()
     }
@@ -422,10 +483,12 @@ class ComposerUploads(
             } else {
                 val present = File(staging, record.staged).isFile
                 restored = restored.copy(retryable = present)
+                if(present && record.sizeBytes>8_388_608) restored=restored.copy(phase=ComposerUpload.Phase.Waiting)
                 if (!present) restored = restored.copy(phase = ComposerUpload.Phase.Failed("This pasted item is no longer on this device."))
             }
             _items.value = _items.value + restored
         }
+        pump()
     }
 
     fun detach(host: UploadTokenHost) {

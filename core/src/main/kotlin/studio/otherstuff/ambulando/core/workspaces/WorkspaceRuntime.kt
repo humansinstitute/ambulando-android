@@ -163,6 +163,7 @@ class BoundaryTransfers(private val base: ObjectTransfers, private val boundary:
 /** An explicitly installed app supplies its transport and durable catch-up; legacy runtimes use none. */
 interface WorkspaceApplicationRuntime {
     val transport: HttpTransport
+    val largeTransfers: studio.otherstuff.ambulando.core.appdata.WorkspaceTransfers? get() = null
     suspend fun catchUp()
     /** Fresh app create allocation, called inside the durable write's explicit coroutine context. */
     suspend fun beginDocumentUpload(context: studio.otherstuff.ambulando.core.appdata.FreshCoreDocumentContext, item: studio.otherstuff.ambulando.core.store.WriteItem) {}
@@ -199,6 +200,7 @@ class RuntimeEnvironment(
     val combinedDiscovery: (suspend (ConnectionRecord, List<WorkspaceRecord>) -> List<WorkspaceRecord>)? = null,
     /** Wall clock (epoch milliseconds) for the lifetime of a remembered access confirmation. */
     val clock: () -> Long = System::currentTimeMillis,
+    val configureTransfers: ((WorkspaceBoundary,studio.otherstuff.ambulando.core.appdata.TransferPanel)->Unit)?=null,
 )
 
 /**
@@ -247,10 +249,18 @@ class WorkspaceRuntime(
         override suspend fun save(value: String) { store.writer.setState(StoreStateKeys.appDataRoutes(boundary.workspaceId), value) }
     })
 
-    val sync = WorkspaceSync(store, engine, env.identity, readTransport, transfers = transfers, discoveryHook = env.discovery, appData = appData, inboxInstallation = env.inboxInstallation)
+    val largeTransfers = (if(application!=null) application.largeTransfers else env.configureTransfers?.let {
+        studio.otherstuff.ambulando.core.appdata.WorkspaceTransfers(boundary,
+            TowerClient(TowerOrigin(boundary.origin),directTransport,env.identity)) {
+            env.identity.requireSigner(boundary.signerNpub)
+            check(activity.isOpen && !workspace.accessRemoved)
+        }
+    })?.also { env.configureTransfers?.invoke(boundary,it.panel) }
+    val sync = WorkspaceSync(store, engine, env.identity, readTransport, transfers = transfers, discoveryHook = env.discovery, appData = appData, inboxInstallation = env.inboxInstallation, largeTransfers = largeTransfers)
     val stream = LiveStream(sync, WorkspaceEventStreamTransport(BoundaryGuardEventTransport(env.events, boundary), activity))
     val outbox = OutboxSender(store, engine, env.identity, writeTransport, env.attachmentsStaging, transfers, boundary = boundary)
     val writes = WriteSender(store, engine, env.identity, writeTransport, env.uploadsStaging, transfers, boundary = boundary, appData = appData, inboxInstallation = env.inboxInstallation,
+        largeTransfers = largeTransfers,
         beginDocumentUpload = application?.let { app -> { context, item -> app.beginDocumentUpload(context, item) } })
     val freshDocumentBegin: studio.otherstuff.ambulando.core.appdata.FreshCoreDocumentBegin? = application?.let { app ->
         { context, channel, name, type, metadata -> app.beginDocument(context,channel,name,type,metadata) }
@@ -260,7 +270,7 @@ class WorkspaceRuntime(
         env.afterWikiCreate?.let { hook -> writes.afterWikiCreate = { c, item, created -> hook(this, c, item, created) } }
     }
     val profileSync: ProfileSync? = env.profileSource?.let { ProfileSync(store, engine, it) }
-    private val uploadTransfer = ComposerUploadTransfer(engine, env.identity, writeTransport, transfers)
+    private val uploadTransfer = ComposerUploadTransfer(engine, env.identity, writeTransport, transfers,largeTransfers)
     val fileCache = env.fileCacheRoot?.let { studio.otherstuff.ambulando.core.sync.FileCache(File(it, boundary.id)) }
     val uploads = ComposerUploads(store, env.composerStaging, env.mainDispatcher) { job ->
         require(job.target.workspaceId == boundary.workspaceId && job.appNpub == boundary.appNpub) { "Upload belongs to another workspace or application." }
@@ -268,6 +278,12 @@ class WorkspaceRuntime(
             fileCache?.let { cache ->
                 cache.storeAttachment(boundary.workspaceId, objectId, bytes)
                 store.writer.touch(setOf(studio.otherstuff.ambulando.core.store.ChangeKey(studio.otherstuff.ambulando.core.store.StoreTable.FILES, boundary.workspaceId)))
+            }
+        }.also { objectId ->
+            if(largeTransfers?.typed==true && job.staged.length()>8_388_608) {
+                val attachment=studio.otherstuff.ambulando.core.transport.MessageAttachment("file",objectId,job.filename,
+                    job.mimeType,job.staged.length(),job.sha256)
+                store.writer.setState("transfer:${boundary.id}:${job.target.channelId}:$objectId",attachment.requestObject.toString())
             }
         }
     }
@@ -485,6 +501,7 @@ class WorkspaceRuntime(
 
     suspend fun kickSenders() {
         if (!writeActivity.isOpen) return
+        if(largeTransfers!=null) uploads.resumeLarge(connection.id,boundary.workspaceId,boundary.appNpub)
         outbox.kick(connection)
         writes.kick(connection)
         kickApplicationWrites()

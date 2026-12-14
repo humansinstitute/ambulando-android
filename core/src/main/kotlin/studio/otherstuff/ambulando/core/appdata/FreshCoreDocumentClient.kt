@@ -13,17 +13,17 @@ import java.util.UUID
  * No lease is simulated by this client. A canonical document edit needs an actual fenced backend session.
  */
 class FreshCoreDocumentClient(
-    private val client: TowerClient,
+    internal val client: TowerClient,
     val boundary: WorkspaceBoundary,
-    private val backend: CoreBackendApi,
+    internal val backend: CoreBackendApi,
     schemaJson: String,
     private val currentBoundary: suspend () -> WorkspaceBoundary?,
     private val intents: FreshCoreIntentStore,
 ) {
-    private val base = "/api/v5/workspaces/${boundary.workspaceId}/apps/${boundary.appNpub}"
+    internal val base = "/api/v5/workspaces/${boundary.workspaceId}/apps/${boundary.appNpub}"
     private val manifest: JsonObject
-    private val profile: String
-    private val signer: EventSigner
+    internal val profile: String
+    internal val signer: EventSigner
     private val tables = setOf("docs", "doc_versions", "doc_comments", "doc_comment_resolutions", "doc_recovery_versions", "private_document_uploads", "files", "file_versions", "file_assets", "file_comments", "file_comment_resolutions", "file_folders", "canvases", "canvas_elements", "canvas_naplets", "channels", "threads", "messages", "tasks")
     init {
         require(client.origin.url == boundary.origin && TowerOrigin(boundary.origin).url == boundary.origin)

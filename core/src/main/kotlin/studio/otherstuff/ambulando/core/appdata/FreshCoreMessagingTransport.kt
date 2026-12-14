@@ -205,7 +205,7 @@ class FreshCoreMessagingTransport(
                 "body" to event.content,"client_request_id" to requestId,"instruction_event_json" to event.toJson(),"metadata_json" to canonicalMetadata.toString()),channel)
             ops += signature(id,channel,thread,event,1)
             ops += mentions(id,channel,values,event,1)
-            ops += attachmentOperations(id,channel,metadata.objects("attachments") ?: emptyList())
+            ops += attachmentOperations(id,channel,event.content,metadata.objects("attachments") ?: emptyList())
             ops
         }
         return reply(jsonObjectOf("message" to receipt(result,"messages",id),"replayed" to result["replayed"],"thread" to if(input.string("thread_id") == null) receipt(result,"threads",thread) else null))
@@ -370,7 +370,13 @@ class FreshCoreMessagingTransport(
         }
         return reply(jsonObjectOf("channel" to receipt(result,"channels",id)))
     }
-    private suspend fun prepare(input: JsonObject): HttpResponse {
+    internal suspend fun multipart(job:studio.otherstuff.ambulando.core.chat.ComposerUploadJob,
+        transfer:suspend (String,JsonObject)->JsonObject):String {
+        val reply=prepare(jsonObjectOf("file_name" to job.filename.take(128),"content_type" to job.mimeType,
+            "size_bytes" to job.staged.length(),"sha256_hex" to job.sha256,"is_public" to false),transfer)
+        return requireNotNull(parseJsonObject(reply.body,"attachment").string("object_id"))
+    }
+    private suspend fun prepare(input: JsonObject,transfer:(suspend (String,JsonObject)->JsonObject)?=null): HttpResponse {
         protocol.closed(input,"content_type","size_bytes","file_name","sha256_hex","is_public")
         if(input.bool("is_public") != false) fail("fresh_messaging_public_upload_forbidden")
         val context = currentCoroutineContext()[FreshCoreMessagingContext] ?: fail("fresh_messaging_object_context_required",501)
@@ -379,13 +385,21 @@ class FreshCoreMessagingTransport(
         val sha = input.string("sha256_hex") ?: fail("fresh_messaging_object_hash")
         val name = input.string("file_name") ?: fail("fresh_messaging_object_name")
         val type = input.string("content_type") ?: fail("fresh_messaging_object_type")
-        if(size !in 1..8_388_608 || !Regex("[a-f0-9]{64}").matches(sha) || name.length !in 1..128 || name.any { it in "\r\n\u0000" } || !Regex("[a-z0-9.+-]+/[a-z0-9.+-]+(?:; charset=utf-8)?").matches(type)) fail("fresh_messaging_object_identity")
+        if(size !in 1..(if(transfer==null) 8_388_608L else MAX_TRANSFER) || !Regex("[a-f0-9]{64}").matches(sha) || name.length !in 1..128 || name.any { it in "\r\n\u0000" } || !Regex("[a-z0-9.+-]+/[a-z0-9.+-]+(?:; charset=utf-8)?").matches(type)) fail("fresh_messaging_object_identity")
         messaging.privateCapabilities(); row("channels",context.channelId)
         val id = stable("private-message-upload",context.attachmentId)
         val identity = jsonObjectOf("client_mutation_id" to context.attachmentId,"content_type" to type,"size_bytes" to size,"sha256_hex" to sha,"file_name" to name)
         messaging.transaction("upload-begin:${context.attachmentId}",jsonObjectOf("channel_id" to context.channelId,"identity" to identity)) {
             listOf(messaging.rowOperation("private_message_uploads",id,jsonObjectOf("channel_id" to context.channelId,"client_mutation_id" to context.attachmentId,
                 "content_type" to type,"size_bytes" to size,"sha256_hex" to sha,"file_name" to name),null))
+        }
+        if(transfer!=null) {
+            val result=transfer(id,identity)
+            val objectId=uuid(requireNotNull(result.string("object_id")))
+            messaging.save(objectId,jsonObjectOf("table" to "private_message_uploads","id" to id,"object_id" to objectId,
+                "channel_id" to context.channelId,"identity" to identity).toString())
+            messaging.save("complete:$objectId",jsonObjectOf("object_id" to objectId,"completed_at" to result.string("completed_at")).toString())
+            return reply(jsonObjectOf("object_id" to objectId))
         }
         val prepared = messaging.prepareObject(id,JsonObject(identity + ("content_type" to JsonPrimitive(type.substringBefore(';')))))
         val objectId = uuid(prepared.string("object_id") ?: throw TowerError.Malformed("fresh messaging prepared object"))
@@ -447,10 +461,11 @@ class FreshCoreMessagingTransport(
             attachment.string("sha256_hex")!!,flexibleLong(attachment["size_bytes"])!!))
         return reply(JsonObject(attachment + jsonObjectOf("object_id" to objectId,"is_public" to false,"file_name" to attachment.string("display_name"),"completed_at" to attachment.string("created_at"))))
     }
-    private suspend fun attachmentOperations(message: String,channel: String,attachments: List<JsonObject>): List<JsonObject> {
+    private suspend fun attachmentOperations(message: String,channel: String,body:String,attachments: List<JsonObject>): List<JsonObject> {
         if(attachments.size > 16) fail("fresh_messaging_attachment_limit")
         val seen = mutableSetOf<String>()
-        return attachments.flatMapIndexed { index,attachment ->
+        return attachments.flatMapIndexed { index,raw ->
+            var attachment=raw
             protocol.closed(attachment,"kind","storage_object_id","filename","mime_type","content_type","size_bytes","sha256_hex","text_attachment")
             val objectId = uuid(attachment.string("storage_object_id") ?: throw TowerError.UnsafePath)
             if(!seen.add(objectId)) fail("fresh_messaging_duplicate_attachment")
@@ -458,6 +473,12 @@ class FreshCoreMessagingTransport(
             if(binding.string("channel_id") != channel) fail("fresh_messaging_attachment_channel")
             val identity = binding.obj("identity")!!
             val sha = identity.string("sha256_hex")!!; val size = flexibleLong(identity["size_bytes"])!!; val type = identity.string("content_type")!!
+            // Composer Markdown carries only a label and object id. Bind missing facts to the
+            // original private receipt after verifying the signed body and channel.
+            if(raw.keys==setOf("kind","storage_object_id","filename") &&
+                studio.otherstuff.ambulando.core.chat.StorageMarkdown.references(body).any { it.requestObject==raw }) {
+                attachment=JsonObject(raw+jsonObjectOf("mime_type" to type,"size_bytes" to size))
+            }
             if(attachment.string("filename") != identity.string("file_name") || (attachment.string("mime_type") ?: attachment.string("content_type")) != type ||
                 flexibleLong(attachment["size_bytes"]) != size || attachment.string("sha256_hex")?.let { it != sha } == true) fail("fresh_messaging_attachment_identity")
             if(messaging.load("complete:$objectId") == null) fail("fresh_messaging_object_incomplete",409)

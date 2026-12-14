@@ -3,6 +3,8 @@ package studio.otherstuff.ambulando.app.voice
 import android.Manifest
 import android.content.pm.PackageManager
 import android.media.MediaPlayer
+import studio.otherstuff.ambulando.app.TransferPlayback
+import studio.otherstuff.ambulando.core.transport.string
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -96,6 +98,18 @@ internal fun VoiceRecorderUi(model: AppModel, c: ConnectionRecord, target: ChatT
     val draft by voice.state.collectAsState()
     // Only this identity may inspect a retained recording; switching account cannot expose or redirect it.
     val visible = draft?.takeIf { it.destination.signerNpub == c.signerNpub }
+    val transfers=model.active?.largeTransfers
+    val saved=model.savedVoiceNote?.takeIf { it.first==model.activeBoundaryId }?.second
+    if(saved!=null && transfers!=null && saved.channelId==target.channelId &&
+        saved.raw.string("thread_id")==target.threadId && enabled && !model.viewLocked) {
+        Column(Modifier.padding(horizontal=12.dp)) {
+            Text("Audio note saved")
+            val status=saved.raw.string("transcript_status")?.replace('_',' ') ?: "unknown"
+            Text("Transcription · $status",style=MaterialTheme.typography.labelSmall)
+            TransferPlayback(transfers,saved)
+            TextButton(onClick=model::dismissVoiceNote) { Text("Dismiss") }
+        }
+    }
     if (draft == null && error == null) return
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp).testTag("voice.panel")) {
         if (visible != null) {
@@ -107,11 +121,17 @@ internal fun VoiceRecorderUi(model: AppModel, c: ConnectionRecord, target: ChatT
             if (recording) VoiceInputMeter(voice, visible.phase == VoicePhase.RECORDING)
             Text("To ${visible.destination.label}", style = MaterialTheme.typography.labelSmall)
             if (recording) TextButton(onClick = voice::stop, enabled = visible.phase == VoicePhase.RECORDING, modifier = Modifier.testTag("voice.stop")) { Text("Stop recording") }
-            else if (visible.phase == VoicePhase.SENDING) Text("Sending to original channel…", modifier = Modifier.testTag("voice.sending"))
+            else if (visible.phase == VoicePhase.SENDING) Text(if(visible.publishAsNote) "Uploading audio note…" else "Uploading voice message…", modifier = Modifier.testTag("voice.sending"))
             else {
                 VoicePlayback(voice.drafts.audio(visible).absolutePath)
+                if(transfers?.typed==true && visible.destination.target==target && visible.prompt.isBlank() &&
+                    visible.objectId==null && !visible.headsetOnly) {
+                    TextButton(onClick=model::saveVoiceNote,enabled=enabled) {
+                        Text(if(visible.publishAsNote) "Retry audio note" else "Save as channel audio note")
+                    }
+                }
                 Row {
-                    TextButton(onClick = { model.sendVoice { id -> if (visible.destination.target == target) enqueued(id) } }, enabled = enabled, modifier = Modifier.testTag("voice.send")) { Text(if (visible.error != null) "Retry send" else "Send voice") }
+                    if(!visible.publishAsNote) TextButton(onClick = { model.sendVoice { id -> if (visible.destination.target == target) enqueued(id) } }, enabled = enabled, modifier = Modifier.testTag("voice.send")) { Text(if (visible.error != null) "Retry send" else "Send voice") }
                     TextButton(onClick = { voice.cancel() }, modifier = Modifier.testTag("voice.cancel")) { Text("Cancel recording") }
                 }
             }

@@ -36,6 +36,7 @@ data class VoiceDraft(
     val phase: VoicePhase = VoicePhase.STARTING, val startedAt: Long = System.currentTimeMillis(),
     val elapsedMillis: Long = 0, val startedElapsed: Long = 0, val error: String? = null,
     val headsetOnly: Boolean = false,
+    val publishAsNote: Boolean = false,
     val prompt: String = "", // Pinned at Start; older/manual voice drafts keep their original attachment-only body.
     val objectId: String? = null, val uploadURL: String? = null, val fileId: String? = null,
 ) {

@@ -1,3 +1,8 @@
+## 0.9.149 (177)
+
+- Select multiple files in Files or chat. Supported workspaces can resume large uploads after interruption. Open Transfers to see progress, pause, retry or restrict large transfers to Wi-Fi.
+- Stream supported audio and video in Files. Reviewed recordings can also be saved as channel audio notes on supported PG installations.
+
 ## 0.9.148 (176)
 
 - Unified Workspace and Channel Deck with a two-line header: tap the workspace avatar from anywhere to return to the Workspace Deck, use the breadcrumb to switch locations, and switch views across Deck, Chat, Tasks, Docs and Files with underlined tabs.

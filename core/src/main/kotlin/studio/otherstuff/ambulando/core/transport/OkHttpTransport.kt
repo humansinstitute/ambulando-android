@@ -52,7 +52,20 @@ class OkHttpTransport(timeoutSeconds: Long = 45, base: OkHttpClient = OkHttpClie
 
                 override fun onResponse(call: Call, response: Response) {
                     LocalStages.emit(observation, LocalStages.Stage.HTTP_HEADERS, LocalStages.Result.END)
-                    val result = runCatching { LocalStages.blocking(LocalStages.Stage.HTTP_BODY, observation) { response.use { HttpResponse(it.code, it.body.bytes(), headersOf(it)) } } }
+                    val result = runCatching {
+                        LocalStages.blocking(LocalStages.Stage.HTTP_BODY, observation) {
+                            response.use {
+                                if (request.header("Range") != null && it.body.source().request(1_048_577)) {
+                                    throw IOException("Range response exceeds limit")
+                                }
+                                if (request.header("Range")==null && request.url.endsWith("/object") &&
+                                    it.header("X-Wingman-Sha256")!=null && it.body.source().request(8_388_609)) {
+                                    throw IOException("Large media requires a range request")
+                                }
+                                HttpResponse(it.code, it.body.bytes(), headersOf(it))
+                            }
+                        }
+                    }
                     LocalStages.emit(observation, LocalStages.Stage.HTTP, if (result.isSuccess) LocalStages.Result.END else LocalStages.Result.FAILED)
                     result.fold({ continuation.resume(it) }, { if (continuation.isActive) continuation.resumeWithException(it) })
                 }

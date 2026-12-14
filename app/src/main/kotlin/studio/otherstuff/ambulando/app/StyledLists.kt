@@ -169,7 +169,10 @@ import studio.otherstuff.ambulando.core.transport.obj
         }?.validationIssue
         override fun retryWrite(item: WriteItem) { model.connection?.let { c -> model.act { model.writes.retry(item.id, c) } } }
         override fun applyMine(item: WriteItem) { model.connection?.let { c -> model.act { model.writes.retry(item.id, c, force = true) } } }
-        override fun discardWrite(item: WriteItem) { model.act { model.store.writer.discardWrite(item.id) } }
+        override fun discardWrite(item: WriteItem) {
+            val owner=model.runtimeMap.values.firstOrNull { it.connection.id==item.connectionId && it.workspace.id==item.workspaceId } ?: return
+            model.act { owner.writes.discard(item) }
+        }
     }
 }
 

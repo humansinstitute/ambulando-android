@@ -407,6 +407,9 @@ import studio.otherstuff.ambulando.core.docs.DocumentRender
             override fun applyMine(item: WriteItem) { model.act { model.writes.retry(item.id, c, true) } }
             override fun discardWrite(item: WriteItem) { model.act { model.store.writer.discardWrite(item.id) } }
         } }
+        Column {
+        if(!model.viewLocked) TransferIndicator(model)
+        Box(Modifier.weight(1f)) {
         shellState.SaveableStateProvider("workspace") { WorkspaceShell(chrome, actions, stacks, pinControl = { route ->
             val target = when (route) {
                 is WorkRoute.Task -> studio.otherstuff.ambulando.core.surfaces.PinRecord.ResourceType.TASK to route.taskId
@@ -555,5 +558,7 @@ import studio.otherstuff.ambulando.core.docs.DocumentRender
                 else -> Text("This record has no native detail view")
             }
         }) }
+        }
+        }
     }
 }

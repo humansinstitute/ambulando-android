@@ -45,7 +45,7 @@ import java.util.UUID
     val w = model.workspace ?: return; val c = model.connection ?: return
     val context = LocalContext.current
     val cache = remember(model.activeBoundaryId) { model.fileCache() }
-    var uploadChannel by remember { mutableStateOf<String?>(null) }
+    var uploadChannel by remember(model.activeBoundaryId) { mutableStateOf<String?>(null) }
     var choosingChannel by remember { mutableStateOf(false) }
     val pending by remember(c.id, w.id) { model.store.liveQuery({ it.table == StoreTable.WRITES }) { model.store.reader.workspaceWrites(c.id, w.id).filter { it.kind == WriteKind.FILE_UPLOAD } } }.collectAsState(emptyList())
     var folder by androidx.compose.runtime.saveable.rememberSaveable(w.id, model.context) { mutableStateOf<String?>(null) }
@@ -53,24 +53,46 @@ import java.util.UUID
     var preview by remember { mutableStateOf<Pair<File, String>?>(null) }
     val folders by remember(w.id, model.context.channelId) { model.store.liveQuery({ it.workspaceId == w.id }) { model.context.channelId?.let { model.store.reader.folders(w.id, it) } ?: emptyList() } }.collectAsState(emptyList())
     val rows by remember(w.id, model.context, fileId,showArchived) { model.store.liveQuery({ it.workspaceId == w.id }) { if (fileId == null) model.store.reader.files(w.id, model.context,includeArchived=showArchived) else listOfNotNull(model.store.reader.file(w.id, fileId)) } }.collectAsState(emptyList())
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         val channel = uploadChannel
-        if (uri != null && channel != null) model.act {
+        uploadChannel=null
+        val runtime=model.active
+        if (runtime!=null && channel != null) model.act {
+          for(uri in uris) {
+            require(uri.scheme=="content") { "Choose a document from a content provider." }
+            check(model.active===runtime && runtime.workspace.id==w.id)
+            val sender=runtime.writes
             val payload = withContext(Dispatchers.IO) {
                 val resolver = context.contentResolver
                 var name = "upload"
                 resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor -> if (cursor.moveToFirst()) name = cursor.getString(0) ?: name }
+                name=FileCache.safeName(name)
                 val type = resolver.getType(uri) ?: "application/octet-stream"
+                if(!type.startsWith("image/") && runtime.largeTransfers!=null) {
+                    val staged="upload-${UUID.randomUUID()}"
+                    sender.staging.mkdirs()
+                    val file=File(sender.staging,staged)
+                    val sha=requireNotNull(resolver.openInputStream(uri)).use { studio.otherstuff.ambulando.core.appdata.stageTransfer(it,file) }
+                    return@withContext buildJsonObject {
+                        put("channel_id",channel)
+                        put("staged",staged)
+                        put("content_type",type)
+                        put("file_name",name)
+                        put("display_name",name)
+                        if(file.length()>8_388_608) put("transfer_sha256",sha)
+                    }
+                }
                 val bytes = resolver.openInputStream(uri)?.use { it.readBounded(32 * 1024 * 1024) } ?: error("Could not open file")
                 require(bytes.size <= 32 * 1024 * 1024) { "Choose a file smaller than 32 MB" }
                 val image = type.startsWith("image/")
                 val prepared = if (image) ImagePrivacy.strippedPng(bytes) else bytes
                 val safeName = if (image) name.substringBeforeLast('.', name) + ".png" else name
                 val staged = "upload-${UUID.randomUUID()}"
-                model.writes.staging.mkdirs(); File(model.writes.staging, staged).writeBytes(prepared)
+                sender.staging.mkdirs(); File(sender.staging, staged).writeBytes(prepared)
                 buildJsonObject { put("channel_id", channel); put("staged", staged); put("content_type", if (image) "image/png" else type); put("file_name", safeName); put("display_name", safeName) }
             }
-            model.writes.submit(WriteIntent(WriteKind.FILE_UPLOAD, null, payload), c, w)
+            sender.submit(WriteIntent(WriteKind.FILE_UPLOAD, null, payload), c, w)
+          }
         }
     }
     if (choosingChannel) AlertDialog(onDismissRequest = { choosingChannel = false }, title = { Text("Upload to channel") }, text = { Column { model.channels.filter { !it.accessRemoved }.forEach { row -> TextButton(onClick = { uploadChannel = row.id; choosingChannel = false; picker.launch(arrayOf("*/*")) }) { Text(row.name) } } } }, confirmButton = { TextButton(onClick = { choosingChannel = false }) { Text("Cancel") } })
@@ -89,7 +111,19 @@ import java.util.UUID
             val selected = if (verified != null && (exactVersion != null || localRecord == null || verified.rowVersion >= localRecord.rowVersion)) {
                 verified.copy(accessRemoved = verified.accessRemoved || localRecord?.accessRemoved == true)
             } else localRecord
-            FileDetail(model, selected, channelNames, cache, version = exactVersion, onPreview = { file, type -> preview = file to type })
+            val sync=model.sync
+            var detail by remember(selected) { mutableStateOf(selected) }
+            LaunchedEffect(selected,exactVersion,services.unlocked) {
+                if(sync.largeTransfers?.typed==true && services.unlocked && selected!=null && selected.sizeBytes==null &&
+                    !selected.accessRemoved && !w.accessRemoved && exactVersion==null) {
+                    try {
+                        val resolved=sync.threadFileMetadata(c,w,selected.id)
+                        if(resolved.storageObjectId==selected.storageObjectId) detail=resolved
+                    } catch(e:kotlinx.coroutines.CancellationException) { throw e }
+                    catch(_:Exception) { /* Keep local metadata available offline. */ }
+                }
+            }
+            FileDetail(model, detail, channelNames, cache, version = exactVersion, onPreview = { file, type -> preview = file to type })
         }
     } else GroupedSurface(Modifier.fillMaxSize()) {
         var query by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
@@ -104,6 +138,7 @@ import java.util.UUID
             }
         }
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TransferIndicator(model,settings=true)
             ListMenuButton("Sort", FileSort.entries.map { it.wire to it.label }, sort.wire, { sortWire = it }, "files.sort")
             ListMenuButton("Group", FileGroup.entries.map { it.wire to it.label }, group.wire, { groupWire = it }, "files.group")
             if(model.active?.freshDocumentBegin!=null) {
@@ -228,7 +263,7 @@ internal fun fileIcon(contentType: String?): androidx.compose.ui.graphics.vector
         }
     }
     val previewKind = PreviewKind.of(file.contentType, file.displayName)
-    val small = (file.sizeBytes ?: 0L) <= PREVIEW_AUTO_LIMIT_BYTES
+    val small = (file.sizeBytes ?: if(sync.largeTransfers?.typed==true) Long.MAX_VALUE else 0L) <= PREVIEW_AUTO_LIMIT_BYTES
     var wantPreview by remember(file.id) { mutableStateOf(small) }
     var autoTried by remember(file.id) { mutableStateOf(false) }
     val canFetch = !file.accessRemoved && !w.accessRemoved && services.unlocked
@@ -237,6 +272,9 @@ internal fun fileIcon(contentType: String?): androidx.compose.ui.graphics.vector
         if (previewKind != PreviewKind.NONE && local == null && wantPreview && canFetch && !autoTried && !downloading) { autoTried = true; startDownload() }
     }
     GroupedSurface(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 12.dp)) {
+        if(canFetch && (file.sizeBytes ?: 0)>8_388_608 && file.contentType?.substringBefore('/') in listOf("video","audio")) {
+            sync.largeTransfers?.let { TransferPlayback(it,file) }
+        }
         GroupedRow(first = true, last = false) {
             Icon(fileIcon(file.contentType), null, Modifier.size(34.dp), tint = amb.mutedForeground)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {

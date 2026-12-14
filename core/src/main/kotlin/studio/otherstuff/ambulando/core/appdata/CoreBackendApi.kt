@@ -73,7 +73,7 @@ data class CoreWorkspacePage(val workspaces: List<CoreBackendWorkspace>, val nex
 @ConsistentCopyVisibility
 data class CoreWorkspaceCreateIntent internal constructor(val boundary: CoreBackendBoundary, val serviceNpub: String, val workspaceId: String, val name: String, val description: String, val body: String)
 data class CoreWorkspaceCreated(val workspace: CoreBackendWorkspace, val replayed: Boolean)
-data class CoreBackendFeature(val id: String, val version: Long, val ready: Boolean)
+data class CoreBackendFeature(val id: String, val version: Long, val ready: Boolean, val partBytes:Long?=null, val maxBytes:Long?=null)
 data class CoreBackendCapabilities(val workspaceId: String, val ready: Boolean, val features: Map<String, CoreBackendFeature>, val limits: Map<String, Long>, val resourceInheritance: Boolean, val privateContentEncryption: Boolean) {
     /** Only advertised, currently ready versions satisfy a requirement. An HTTP 503 never reaches this value. */
     fun requireSupported(required: Map<String, Long>, requireInheritance: Boolean = false, requirePrivateEncryption: Boolean = false) {
@@ -181,11 +181,11 @@ class CoreBackendApi(client: TowerClient, val boundary: CoreBackendBoundary, val
         if (result.coreText("contract") != "nstack-core-capabilities-v1" || result.coreText("workspace_id") != workspaceId) coreFailure("core_capability_contract_mismatch")
         val features = result.coreObjects("features", 128).map { feature ->
             val id = feature.coreText("id")?.takeIf { coreFeature.matches(it) } ?: coreFailure("malformed_core_capabilities")
-            CoreBackendFeature(id, feature.coreNumber("version")?.takeIf { it > 0 } ?: coreFailure("malformed_core_capabilities"), feature.coreFlag("ready") ?: coreFailure("malformed_core_capabilities"))
+            CoreBackendFeature(id, feature.coreNumber("version")?.takeIf { it > 0 } ?: coreFailure("malformed_core_capabilities"), feature.coreFlag("ready") ?: coreFailure("malformed_core_capabilities"),feature.coreNumber("part_bytes"),feature.coreNumber("max_bytes"))
         }
         if (features.map { it.id }.toSet().size != features.size) coreFailure("duplicate_core_feature")
         val ready = result.coreFlag("ready") ?: coreFailure("malformed_core_capabilities")
-        if (ready != features.all { it.ready }) coreFailure("inconsistent_core_readiness")
+        if (ready != features.filterNot { it.id=="app-resource-multipart.v1" }.all { it.ready }) coreFailure("inconsistent_core_readiness")
         val limitObject = result["limits"] as? JsonObject ?: coreFailure("malformed_core_capabilities")
         val limits = limitObject.keys.associateWith { limitObject.coreNumber(it)?.takeIf { n -> n > 0 } ?: coreFailure("malformed_core_limits") }
         if (!limits.keys.containsAll(listOf("app_tables", "resource_count", "resource_grants", "atomic_rows", "object_bytes"))) coreFailure("malformed_core_limits")

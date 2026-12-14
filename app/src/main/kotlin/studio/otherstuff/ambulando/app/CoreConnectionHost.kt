@@ -90,7 +90,7 @@ internal suspend fun AppModel.coreApplicationRuntime(connection:ConnectionRecord
     var personalBootstrapReady=false
     return studio.otherstuff.ambulando.core.workspaces.CoreApplicationRuntime(adapter,store,boundary,
         guard={check(current()==boundary){"Workspace boundary changed"}}, transport=composition.transport, connectionId=connection.id,
-        documentCreate=documents::begin,
+        documentCreate=documents::begin, largeTransfers=composition.transfers,
         // The runtime kicks this through its own write-gated scheduler after validation, on every sender kick and after each
         // successful foreground catch-up, so queued or uncertain Inbox operations recover while Inbox is offscreen.
         pendingWrites={ store.reader.retryablePersonalInboxOutbox(boundary.workspaceId, includeFailed = false).isNotEmpty() },

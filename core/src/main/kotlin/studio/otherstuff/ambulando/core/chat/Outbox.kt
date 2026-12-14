@@ -14,6 +14,7 @@ import studio.otherstuff.ambulando.core.docs.DocumentSaver
 import studio.otherstuff.ambulando.core.nostr.EventSigner
 import studio.otherstuff.ambulando.core.nostr.Sha256Hex
 import studio.otherstuff.ambulando.core.store.ChatTarget
+import studio.otherstuff.ambulando.core.store.state
 import studio.otherstuff.ambulando.core.store.Draft
 import studio.otherstuff.ambulando.core.store.ConnectionRecord
 import studio.otherstuff.ambulando.core.store.LocalStore
@@ -79,7 +80,8 @@ object OutboxRequest {
      * Builds the exact JSON bytes for `POST /channels/:c/messages`, including the kind 33358 instruction signature over
      * `body` with the workspace, channel and (for replies) thread tags. These bytes are frozen and reused for every retry.
      */
-    suspend fun build(item: OutboxItem, signer: EventSigner, inheritedAgentRecipient: String? = null): ByteArray {
+    suspend fun build(item: OutboxItem, signer: EventSigner, inheritedAgentRecipient: String? = null,
+        receipts:Map<String,kotlinx.serialization.json.JsonObject> = emptyMap()): ByteArray {
         val signed = MessageInstructionSignature.sign(item.body, item.workspaceId, item.channelId, item.threadId, signer = signer)
         if (signed.signerNpub != item.signerNpub) throw IdentityError.SignerMismatch
         val o = LinkedHashMap<String, Any?>()
@@ -94,7 +96,12 @@ object OutboxRequest {
         val attachments = StorageMarkdown.merged(wire, item.body)
         val metadata = linkedMapOf<String, Any?>()
         item.artefactContext?.let { metadata[ArtefactChatContext.KEY] = ArtefactChatContext.validate(it, item.target) }
-        if (attachments.isNotEmpty()) metadata["attachments"] = attachments.map { it.requestObject }
+        if (attachments.isNotEmpty()) metadata["attachments"] = attachments.map { attachment ->
+            receipts[attachment.storageObjectId]?.takeIf { receipt ->
+                attachment.sizeBytes==null && receipt.string("storage_object_id")==attachment.storageObjectId &&
+                    receipt.string("filename")==attachment.filename && receipt.string("kind")==attachment.kind
+            } ?: attachment.requestObject
+        }
         if (item.threadId != null && item.mentions.isEmpty() && inheritedAgentRecipient != null &&
             studio.otherstuff.ambulando.core.nostr.NostrKeys.isValidNpub(inheritedAgentRecipient)) {
             metadata["agent_direct_recipient_npub"] = inheritedAgentRecipient
@@ -437,7 +444,14 @@ class OutboxSender(
                     continue
                 }
                 val inherited = ready.threadId?.let { store.reader.thread(ready.workspaceId, it)?.raw?.obj("metadata")?.string("inherited_agent_recipient_npub") }
-                val built = OutboxRequest.build(ready, identity, inherited)
+                val receipts=mutableMapOf<String,kotlinx.serialization.json.JsonObject>()
+                if(boundary!=null) for(ref in StorageMarkdown.references(ready.body)) {
+                    val id=ref.storageObjectId
+                    if(!studio.otherstuff.ambulando.core.transport.isUUID(id)) continue
+                    val raw=store.reader.state("transfer:${boundary.id}:${ready.channelId}:$id") ?: continue
+                    parseJsonObjectOrNull(raw.toByteArray())?.let { receipts[id]=it }
+                }
+                val built = OutboxRequest.build(ready, identity, inherited,receipts)
                 store.writer.freezeOutbox(item.id, built)
                 request = store.reader.outboxItem(item.id)?.request
             }

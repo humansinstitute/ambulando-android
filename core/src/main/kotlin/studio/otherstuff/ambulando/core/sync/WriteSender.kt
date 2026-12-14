@@ -31,6 +31,7 @@ import studio.otherstuff.ambulando.core.docs.LeaseException
 import studio.otherstuff.ambulando.core.docs.UserFacingError
 import studio.otherstuff.ambulando.core.docs.WikiCreate
 import studio.otherstuff.ambulando.core.store.ConnectionRecord
+import studio.otherstuff.ambulando.core.store.discardWrite
 import studio.otherstuff.ambulando.core.store.LocalStore
 import studio.otherstuff.ambulando.core.store.workspaces
 import studio.otherstuff.ambulando.core.store.isChannelAccessRemoved
@@ -132,6 +133,7 @@ class WriteSender(
     /** Set on a workspace runtime: which of its families NStack App Data serves. Absent everywhere else (all typed). */
     private val appData: studio.otherstuff.ambulando.core.appdata.AppDataCapabilities? = null,
     private val inboxInstallation: studio.otherstuff.ambulando.core.appdata.InboxInstallation = studio.otherstuff.ambulando.core.appdata.InboxInstallation(),
+    private val largeTransfers: studio.otherstuff.ambulando.core.appdata.WorkspaceTransfers? = null,
     private val beginDocumentUpload: (suspend (studio.otherstuff.ambulando.core.appdata.FreshCoreDocumentContext, WriteItem) -> Unit)? = null,
 ) {
     private val genericWrites = GenericPersonalWrites(store)
@@ -194,6 +196,16 @@ class WriteSender(
         val item = store.writer.enqueueWrite(connection, workspace.id, workspace.appNpub, intent, id)
         kick(connection)
         return item
+    }
+
+    suspend fun discard(item:WriteItem) {
+        val stored=store.reader.writeItem(item.id) ?: return
+        require(stored.connectionId==item.connectionId && stored.workspaceId==item.workspaceId)
+        store.writer.discardWrite(item.id)
+        if(stored.kind==WriteKind.FILE_UPLOAD && store.reader.writeItem(item.id)==null) {
+            stored.string("staged")?.let { stagedFile(it)?.delete() }
+            largeTransfers?.panel?.savePause?.invoke(item.id,false)
+        }
     }
 
     /** User Retry (from failed, retrying or conflict); `force` is "Apply mine" for a conflict. */
@@ -266,7 +278,15 @@ class WriteSender(
                     }
                     throw e as? CancellationException ?: CancellationException("cancelled").also { it.initCause(e) }
                 }
-                classify(e, item.attempts + 1).also { if (it is WriteOutcome.Retryable) runCatching { store.writer.updateWritePayload(item.id, AMBIGUOUS) } }
+                if(e is studio.otherstuff.ambulando.core.appdata.TransferCancelled) {
+                    store.writer.finishWrite(item.id)
+                    item.string("staged")?.let { stagedFile(it)?.delete() }
+                    continue
+                }
+                if(item.string("transfer_sha256")!=null && (e is IllegalArgumentException ||
+                    e is studio.otherstuff.ambulando.core.appdata.CoreBackendError && e.status==null)) {
+                    permanent("Transfer unavailable. Check the workspace, file and provider limits.")
+                } else classify(e, item.attempts + 1).also { if (it is WriteOutcome.Retryable) runCatching { store.writer.updateWritePayload(item.id, AMBIGUOUS) } }
             }
             when (outcome) {
                 is WriteOutcome.Done -> {
@@ -633,16 +653,21 @@ class WriteSender(
                     if (created != null) return WriteOutcome.Done(WriteAcknowledgement(docs = listOf(created)))
                 }
                 val file = stagedFile(staged)?.takeIf { it.isFile } ?: return permanent("The file to upload is no longer on this device.")
-                val bytes = file.readBytes()
+                val fingerprint=p.string("transfer_sha256")
+                if(fingerprint==null && file.length()>32L*1024*1024) return permanent("File exceeds legacy upload limit.")
+                val bytes = if(fingerprint==null) file.readBytes() else ByteArray(0)
                 val previous = p.string("prepared_object_id")?.let { id -> p.string("prepared_upload_url")?.let { PreparedObject(id, it) } }
-                val objectId = api.store(w, app, bytes, contentType, name, previous) { fresh ->
+                val objectId = if(fingerprint!=null) {
+                    if(item.kind!=WriteKind.FILE_UPLOAD) return permanent("Unsupported transfer.")
+                    (largeTransfers ?: return permanent("Multipart unavailable.")).uploadFile(channel,item.id,file,name,contentType,fingerprint)
+                } else api.store(w, app, bytes, contentType, name, previous) { fresh ->
                     store.writer.updateWritePayload(item.id, mapOf("prepared_object_id" to JsonPrimitive(fresh.objectId),
                         "prepared_upload_url" to JsonPrimitive(fresh.uploadURL)))
                 }
                 currentCoroutineContext().ensureActive()
                 if (item.kind == WriteKind.FILE_UPLOAD) {
                     suspend fun found(): FileRecord? = api.channelFiles(w, app, channel).items.firstOrNull { it.storageObjectId == objectId }
-                    if (ambiguous) found()?.let { return WriteOutcome.Done(WriteAcknowledgement(files = listOf(it))) }
+                    if (ambiguous || fingerprint!=null && largeTransfers?.typed==true) found()?.let { return WriteOutcome.Done(WriteAcknowledgement(files = listOf(it))) }
                     val o = linkedMapOf<String, JsonElement>("storage_object_id" to JsonPrimitive(objectId), "display_name" to (p["display_name"] ?: JsonPrimitive(name)))
                     p.string("folder_id")?.let { o["folder_id"] = JsonPrimitive(it) }
                     p["metadata"]?.let { o["metadata"] = it }

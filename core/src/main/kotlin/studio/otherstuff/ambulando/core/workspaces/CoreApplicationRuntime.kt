@@ -21,6 +21,7 @@ class CoreApplicationRuntime(
     override val transport: HttpTransport = adapter,
     private val connectionId: String? = null,
     private val project: suspend (studio.otherstuff.ambulando.core.appdata.FreshCoreSyncPage, String, kotlinx.serialization.json.JsonObject) -> kotlinx.serialization.json.JsonObject = { _, _, row -> row },
+    override val largeTransfers: studio.otherstuff.ambulando.core.appdata.WorkspaceTransfers? = null,
     private val beginUpload: (suspend (studio.otherstuff.ambulando.core.appdata.FreshCoreDocumentContext, WriteItem) -> Unit)? = null,
     private val documentCreate: studio.otherstuff.ambulando.core.appdata.FreshCoreDocumentBegin? = null,
     private val pendingWrites: (suspend () -> Boolean)? = null,

@@ -410,6 +410,7 @@ class FreshCoreComposition(
     private val domains = FreshCoreDomainTransport(client,boundary,backend,schema,currentBoundary,intents,storageDispatcher)
     private val authority = FreshCoreAuthorityTransport(client,boundary,backend,schema,currentBoundary,intents,domains)
     val messaging = FreshCoreMessagingTransport(client,boundary,backend,schema,currentBoundary,intents,authority)
+    val transfers = WorkspaceTransfers(documents,messaging)
     val transport: HttpTransport = messaging
 }
 

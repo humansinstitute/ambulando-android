@@ -347,7 +347,7 @@ class FreshCoreDocumentTransport(private val delegate: HttpTransport, val docume
             val head = documents.row("files",id)
             if(create && head.string("content_state") != "uploading") throw TowerError.Http(409,"stale_base_version",null)
             if(!create && input.string("base_version_id") != head.string("current_version_id")) throw TowerError.Http(409,"stale_base_version",null)
-            bytes("files",id,JsonObject(identity + ("storage_object_id" to JsonPrimitive(objectId)))) // actual private bytes, size/hash checked
+            if(receipt.bool("multipart")!=true) bytes("files",id,JsonObject(identity + ("storage_object_id" to JsonPrimitive(objectId)))) // actual private bytes, size/hash checked
             val rowVersion = number(head,"row_version")
             val versionNumber = if(create) 1L else {
                 val current = documents.row("file_versions",uuid(head.string("current_version_id")!!))

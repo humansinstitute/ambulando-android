@@ -12,6 +12,7 @@ import studio.otherstuff.ambulando.core.surfaces.historyBefore
 import studio.otherstuff.ambulando.core.surfaces.progressStatus
 import studio.otherstuff.ambulando.core.surfaces.compactAgentProgress
 import studio.otherstuff.ambulando.core.surfaces.belongsToTrigger
+import studio.otherstuff.ambulando.core.sync.openLargeAttachment
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -299,16 +300,30 @@ internal class ComposeOnly(val channelId: String, val unsent: String, val consum
         }
     }
     var pickerOwner by remember { mutableStateOf<Pair<ChatTarget, String?>?>(null) }
-    val picker = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
+    val picker = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         val owner = pickerOwner; pickerOwner = null
         val session = editSession
-        if (uri != null && ready && owner == (target to session)) draftScope.launch {
+        val runtime=model.active
+        if (ready && owner == (target to session)) draftScope.launch {
+          for(uri in uris) {
+            if(uri.scheme!="content") continue
+            if(runtime!==model.active) return@launch
             val type = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { context.contentResolver.getType(uri) ?: "application/octet-stream" }
             if (session != editSession || !writeAllowed || threadRemoved || w.accessRemoved) return@launch
             if (type.startsWith("image/")) pasteUri(uri)
-            else insertUploads(listOf(PastedItem(UploadToken.Kind.FILE, mimeType = type, read = {
+            else if(runtime?.largeTransfers!=null) {
+                val name=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    context.contentResolver.query(uri,arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),null,null,null)?.use {
+                        if(it.moveToFirst()) it.getString(0) else null
+                    }
+                }
+                if(session!=editSession || runtime!==model.active) return@launch
+                insertUploads(listOf(PastedItem(UploadToken.Kind.FILE,suggestedName=name?.let { studio.otherstuff.ambulando.core.sync.FileCache.safeName(it) },mimeType=type,
+                    stream={requireNotNull(context.contentResolver.openInputStream(uri))},read={error("Stream required")})))
+            } else insertUploads(listOf(PastedItem(UploadToken.Kind.FILE, mimeType = type, read = {
                 context.contentResolver.openInputStream(uri)?.use { it.readBounded(32 * 1024 * 1024) } ?: error("Cannot read attachment")
             })))
+          }
         }
     }
     val receiver = ReceiveContentListener { content -> content.consume { item -> item.uri?.let { pasteUri(it) } ?: false } }
@@ -432,8 +447,27 @@ internal class ComposeOnly(val channelId: String, val unsent: String, val consum
                     if (message.inherited) Text("Inherited history · read only", style = MaterialTheme.typography.labelSmall,
                         modifier = Modifier.testTag("chat.inherited.${message.id}"))
                     if (message.deleted) Text("Message deleted", fontSize = AmbType.footnote, color = studio.otherstuff.ambulando.app.ui.theme.Amb.colors.mutedForeground) else {
-                        if (message.body.isNotBlank()) RichBlocks(remember(message.body) { studio.otherstuff.ambulando.app.ui.rich.MarkdownCache.blocks(message.body) }, actions = richActions)
                         val attachments = remember(message.raw) { MessageAttachment.from(message.raw) }
+                        val large=attachments.filter { (it.sizeBytes ?: 0)>8_388_608 && it.kind=="file" }
+                        val actions=if(large.isEmpty() || removed) richActions else remember(richActions,large,message.channelId,model.active) {
+                            val runtime=model.active
+                            val cache=model.fileCache()
+                            studio.otherstuff.ambulando.app.ui.rich.RichActions(richActions.openMention,{ url ->
+                                val id=studio.otherstuff.ambulando.app.ui.rich.RichLinks.storageObjectId(url)
+                                val item=large.singleOrNull { it.storageObjectId==id }
+                                if(item==null || runtime?.largeTransfers==null) richActions.openUrl(url)
+                                else model.act {
+                                    val local=runtime.sync.openLargeAttachment(c,w,message.channelId,item,cache)
+                                    if(model.active!==runtime || model.viewLocked) return@act
+                                    val uri=androidx.core.content.FileProvider.getUriForFile(context,"${context.packageName}.files",local)
+                                    val intent=android.content.Intent(android.content.Intent.ACTION_VIEW)
+                                        .setDataAndType(uri,item.mimeType ?: "application/octet-stream")
+                                        .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    context.startActivity(android.content.Intent.createChooser(intent,"Open attachment"))
+                                }
+                            },richActions.storageImage,richActions.openWiki)
+                        }
+                        if (message.body.isNotBlank()) RichBlocks(remember(message.body) { studio.otherstuff.ambulando.app.ui.rich.MarkdownCache.blocks(message.body) }, actions = actions)
                         attachments.filter { it.isText }.forEach { attachment ->
                             val preview by produceState<String?>(null, c.id, c.origin, w.id, attachment.storageObjectId) {
                                 value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -450,7 +484,7 @@ internal class ComposeOnly(val channelId: String, val unsent: String, val consum
                         StorageMarkdown.standalone(attachments, message.body).filter { !it.isText }.forEach { attachment ->
                             if (attachment.kind == "image" || attachment.mimeType?.startsWith("image/") == true) {
                                 StoredImage(model, attachment.storageObjectId, attachment.filename, !removed)
-                            } else TextButton(onClick = { services.openUrl("storage://${attachment.storageObjectId}") }, enabled = !removed,
+                            } else TextButton(onClick = { actions.openUrl("storage://${attachment.storageObjectId}") }, enabled = !removed,
                                 modifier = Modifier.testTag("chat.file.${attachment.storageObjectId}")) { Text(attachment.filename) }
                         }
                     }

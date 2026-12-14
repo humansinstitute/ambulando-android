@@ -68,6 +68,7 @@ class WorkspaceSync(
     val discoveryHook: DiscoveryHook? = null,
     /** Set on a workspace runtime: which of its families NStack App Data serves. Absent everywhere else (all typed). */
     val appData: studio.otherstuff.ambulando.core.appdata.AppDataCapabilities? = null,
+    val largeTransfers:studio.otherstuff.ambulando.core.appdata.WorkspaceTransfers? = null,
     val inboxInstallation: studio.otherstuff.ambulando.core.appdata.InboxInstallation = studio.otherstuff.ambulando.core.appdata.InboxInstallation(),
 ) {
     /** Per-channel list job keys (`tasks:$w:$c`, `docs:$w:$c`, `files:$w:$c`) that Tower denied with 403/404; skipped on routine refreshes until forced or structure/access changes. */

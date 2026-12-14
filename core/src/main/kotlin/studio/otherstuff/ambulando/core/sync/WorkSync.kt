@@ -362,10 +362,24 @@ class FileCache(val root: File) {
  * object-store downloads through a background transfer seam are not wired on Android yet: the typed route is always
  * used.)
  */
+private suspend fun WorkspaceSync.transferMetadata(connection:ConnectionRecord,workspace:WorkspaceRecord,file:FileRecord):FileRecord {
+    if(largeTransfers?.typed!=true || file.sizeBytes!=null && file.sha256!=null) return file
+    val detail=api(connection).artefactFile(workspace.id,workspace.appNpub,file.id)
+    require(detail.channelId==file.channelId && detail.storageObjectId==file.storageObjectId && detail.sizeBytes!=null)
+    return detail
+}
+
 suspend fun WorkspaceSync.download(connection: ConnectionRecord, workspace: WorkspaceRecord, file: FileRecord, cache: FileCache, version: studio.otherstuff.ambulando.core.transport.FileVersionRecord? = null) {
     engine.enqueueRead(WorkspaceSync.downloadKey(workspace.id, file.id), SyncPriority.USER, force = true) {
         identity.requireReader(connection.signerNpub)
         if (workspace.accessRemoved || file.accessRemoved || store.reader.isChannelAccessRemoved(workspace.id, file.channelId)) return@enqueueRead
+        val detail=if(version==null) transferMetadata(connection,workspace,file) else file
+        if(largeTransfers!=null && (detail.sizeBytes ?: 0)>8_388_608) {
+            require(version==null || version.fileId==file.id && version.sha256==file.sha256)
+            largeTransfers.download(detail,cache.file(file),version?.id)
+            store.writer.touch(setOf(ChangeKey(StoreTable.FILES,workspace.id)))
+            return@enqueueRead
+        }
         val bytes = if (version == null) api(connection).fileObject(workspace.id, workspace.appNpub, file.id).bytes
             else { require(version.fileId == file.id); api(connection).fileVersionBytes(workspace.id, workspace.appNpub, file.id, version) }
         checkCancelled()
@@ -382,6 +396,8 @@ suspend fun WorkspaceSync.downloadForExport(connection: ConnectionRecord, worksp
         require(!workspace.accessRemoved && !file.accessRemoved && !store.reader.isChannelAccessRemoved(workspace.id, file.channelId)) { "This file is no longer available to you." }
         require(version == null || (version.fileId == file.id && version.sha256 != null && version.sha256 == file.sha256))
         cache.cached(file) ?: run {
+            val detail=if(version==null) transferMetadata(connection,workspace,file) else file
+            if(largeTransfers!=null && (detail.sizeBytes ?: 0)>8_388_608) return@run largeTransfers.download(detail,cache.file(file),version?.id)
             val bytes = if (version == null) api(connection).fileObject(workspace.id, workspace.appNpub, file.id).bytes
                 else { require(version.fileId == file.id); api(connection).fileVersionBytes(workspace.id, workspace.appNpub, file.id, version) }
             if (file.sha256 != null && studio.otherstuff.ambulando.core.nostr.Sha256Hex.of(bytes) != file.sha256) throw studio.otherstuff.ambulando.core.transport.FileTransferError.Integrity
@@ -390,12 +406,29 @@ suspend fun WorkspaceSync.downloadForExport(connection: ConnectionRecord, worksp
         }
     }
 
+suspend fun WorkspaceSync.openLargeAttachment(connection:ConnectionRecord,workspace:WorkspaceRecord,channel:String,
+    attachment:studio.otherstuff.ambulando.core.transport.MessageAttachment,cache:FileCache):File {
+    val id=studio.otherstuff.ambulando.core.transport.TowerAPI.uuid(attachment.storageObjectId)
+    return engine.perform("attachment-export:${workspace.id}:$id",SyncPriority.USER) {
+        identity.requireSigner(connection.signerNpub)
+        require(!workspace.accessRemoved && !store.reader.isChannelAccessRemoved(workspace.id,channel))
+        val target=cache.attachmentFile(workspace.id,id)
+        requireNotNull(largeTransfers).downloadMessage(channel,attachment,target)
+        store.writer.touch(setOf(ChangeKey(StoreTable.FILES,workspace.id)))
+        target
+    }
+}
+
 /** Chat attachment bytes (signed `GET /api/v4/storage/:id/content` on the pinned origin), cached by object id. */
 suspend fun WorkspaceSync.downloadAttachment(connection: ConnectionRecord, workspace: WorkspaceRecord, objectId: String, cache: FileCache) {
     engine.enqueueRead(WorkspaceSync.attachmentKey(workspace.id, objectId), SyncPriority.VISIBLE) {
         val target = cache.attachmentFile(workspace.id, objectId)
         if (target.exists()) return@enqueueRead
         identity.requireSigner(connection.signerNpub)
+        if(largeTransfers?.downloadAttachment(objectId,target)==true) {
+            store.writer.touch(setOf(ChangeKey(StoreTable.FILES,workspace.id)))
+            return@enqueueRead
+        }
         val bytes = api(connection).storageContent(objectId)
         checkCancelled()
         cache.storeAttachment(workspace.id, objectId, bytes)

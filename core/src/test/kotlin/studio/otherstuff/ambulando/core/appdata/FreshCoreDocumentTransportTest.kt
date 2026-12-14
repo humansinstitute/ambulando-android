@@ -94,6 +94,140 @@ class FreshCoreDocumentTransportTest {
     }
     private fun wrapper(server:Server,intents:Intents=Intents(),current:suspend ()->WorkspaceBoundary?={boundary}):TowerAPI = TowerAPI(TowerClient(TowerOrigin(boundary.origin),FreshCoreDocumentTransport(object:HttpTransport { override suspend fun send(request:HttpRequest):HttpResponse = error("Unowned route") },client(server,intents,current)),signer))
 
+    @Test fun typedChannelMultipartUsesOriginalSignerAndChannelWithoutV5Fallback()=runBlocking {
+        val base="${boundary.origin}/api/v4/flightdeck-pg/workspaces/$workspace/channels/$channel/objects"
+        val objectId=id(90)
+        val mutation=id(91)
+        val file=java.io.File.createTempFile("pg-transfer-", ".test")
+        try {
+            file.writeText("verified transfer")
+            val sha=Sha256Hex.ofFile(file)
+            var ready=false
+            var denied=false
+            var created=0
+            val audioMutation=id(93)
+            val note=jsonObjectOf("id" to id(92),"workspace_id" to workspace,"channel_id" to channel,"storage_object_id" to objectId,
+                "size_bytes" to file.length(),"mime_type" to "audio/mp4","record_state" to "active","transcript_status" to "not_requested")
+            val server=object:HttpTransport {
+                override suspend fun send(request:HttpRequest):HttpResponse {
+                    assertEquals(app,request.header(TowerClient.APP_NPUB_HEADER))
+                    val event=decodeAuthorization(request)
+                    assertTrue(SignatureVerifier.verify(event))
+                    assertTrue(event.tags.contains(listOf("u",request.url)))
+                    assertTrue(event.tags.contains(listOf("method",request.method)))
+                    if(request.url==base.removeSuffix("/objects")+"/audio-notes") {
+                        if(request.method=="GET") return HttpResponse(200,jsonObjectOf("audio_notes" to listOf(note)).toString().toByteArray())
+                        val body=parseJsonObject(request.body!!,"note")
+                        assertEquals(objectId,body.string("storage_object_id"))
+                        assertEquals("audio/mp4",body.string("mime_type"))
+                        assertEquals(file.length(),flexibleLong(body["size_bytes"]))
+                        assertFalse("media_encryption" in body)
+                        return HttpResponse(409,ByteArray(0))
+                    }
+                    assertTrue(request.url.startsWith("$base/"))
+                    if(denied) return HttpResponse(403,ByteArray(0))
+                    fun ok(json:JsonObject)=HttpResponse(200,json.toString().toByteArray())
+                    val completed=jsonObjectOf("object_id" to objectId,"state" to "completed","size_bytes" to file.length(),
+                        "sha256_hex" to sha,"part_bytes" to PART_BYTES,"max_bytes" to MAX_TRANSFER,"completed_at" to "2026-01-01T00:00:00Z")
+                    return when(request.url) {
+                        "$base/capabilities" -> ok(jsonObjectOf("features" to listOf(jsonObjectOf("id" to "app-resource-multipart.v1",
+                            "version" to 1,"ready" to ready,"part_bytes" to PART_BYTES,"max_bytes" to MAX_TRANSFER))))
+                        "$base/multipart" -> {
+                            val body=requireNotNull(request.body)
+                            assertTrue(event.tags.contains(listOf("payload",Sha256Hex.of(body))))
+                            val input=parseJsonObject(body,"upload")
+                            assertEquals(if(input.string("content_type")=="audio/mp4") audioMutation else mutation,input.string("client_mutation_id"))
+                            created++
+                            ok(completed)
+                        }
+                        "$base/multipart/$objectId" -> ok(completed)
+                        "$base/$objectId" -> {
+                            assertEquals("bytes=0-16",request.header("Range"))
+                            HttpResponse(206,file.readBytes(),mapOf("Content-Range" to "bytes 0-16/17"))
+                        }
+                        else -> error("Unexpected route")
+                    }
+                }
+            }
+            var active=true
+            val client=WorkspaceTransfers(boundary,TowerClient(TowerOrigin(boundary.origin),
+                studio.otherstuff.ambulando.core.workspaces.BoundaryGuardTransport(server,boundary),signer)) { check(active) }
+            suspend fun upload()=client.uploadFile(channel,mutation,file,"a.txt","text/plain",sha)
+            assertTrue(runCatching { upload() }.isFailure)
+            assertEquals(0,created)
+            ready=true
+            assertEquals(objectId,upload())
+            val record=FileRecord(workspace,id(8),scope,channel,null,objectId,"a.txt",contentType="text/plain",
+                sizeBytes=file.length(),sha256=sha,createdAt="",updatedAt="")
+            assertEquals(17,client.media(record).read(0,ByteArray(17),0,17))
+            val recovered=client.publishRecording(channel,null,audioMutation,file,1250)
+            assertEquals(id(92),recovered.id)
+            assertEquals("not_requested",recovered.raw.string("transcript_status"))
+            denied=true
+            assertTrue(runCatching { upload() }.exceptionOrNull() is TowerError.Http)
+            active=false
+            assertTrue(runCatching { upload() }.exceptionOrNull() is IllegalStateException)
+            assertEquals(2,created)
+        } finally { file.delete() }
+    }
+
+    @Test fun multipartChecksCapabilitiesSignsEveryRangeAndRejectsCorruptionOrIdentityChange()=runBlocking {
+        val size=8_388_609
+        val file=FileRecord(workspace,id(8),scope,channel,null,id(9),"movie.mp4",contentType="video/mp4",
+            sizeBytes=size.toLong(),sha256=Sha256Hex.of(ByteArray(size)),createdAt="",updatedAt="")
+        var enabled=false
+        var encrypted=false
+        var authorized=true
+        var corrupt=false
+        var reads=0
+        val server=object:HttpTransport {
+            override suspend fun send(request:HttpRequest):HttpResponse {
+                val proof=decodeAuthorization(request)
+                assertTrue(SignatureVerifier.verify(proof))
+                assertTrue(proof.tags.contains(listOf("u",request.url)))
+                assertTrue(proof.tags.contains(listOf("method",request.method)))
+                if(request.url.endsWith("/capabilities")) {
+                    val feature=jsonObjectOf("id" to "app-resource-multipart.v1","ready" to enabled,"version" to 1,
+                        "part_bytes" to PART_BYTES,"max_bytes" to MAX_TRANSFER)
+                    val limits=jsonObjectOf("app_tables" to 1,"resource_count" to 1,"resource_grants" to 1,"atomic_rows" to 1,"object_bytes" to PART_BYTES)
+                    return HttpResponse(200,jsonObjectOf("contract" to "nstack-core-capabilities-v1","workspace_id" to workspace,
+                        "ready" to true,"resource_inheritance" to true,"private_content_encryption" to encrypted,
+                        "features" to listOf(feature),"limits" to limits).toString().toByteArray())
+                }
+                assertEquals("${boundary.origin}/api/v5/workspaces/$workspace/apps/$app/tables/files/rows/${file.id}/objects/${file.storageObjectId}",request.url)
+                val range=request.header("Range")!!.removePrefix("bytes=")
+                val (start,end)=range.split('-').map { it.toInt() }
+                val bytes=ByteArray(end-start+1)
+                if(corrupt) bytes[0]=1
+                reads++
+                return HttpResponse(206,bytes,mapOf("Content-Range" to "bytes $range/$size"))
+            }
+        }
+        val docs=client(server,current={if(authorized) boundary else null})
+        val transfer=FreshCoreComposition(docs.client,boundary,docs.backend,schema,{if(authorized) boundary else null},Intents()).transfers
+        val root=java.nio.file.Files.createTempDirectory("transfer-test").toFile()
+        try {
+            val target=java.io.File(root,"test")
+            assertTrue(docs.backend.capabilities(workspace).ready)
+            assertTrue(runCatching { transfer.download(file,target) }.isFailure)
+            enabled=true
+            encrypted=true
+            assertTrue(runCatching { transfer.download(file,target) }.isFailure)
+            assertEquals(0,reads)
+            encrypted=false
+            corrupt=true
+            assertTrue(runCatching { transfer.download(file,target) }.isFailure)
+            assertEquals(0,root.listFiles()!!.size)
+            corrupt=false
+            transfer.download(file,target)
+            assertEquals(file.sha256,Sha256Hex.ofFile(target))
+            assertEquals(18,reads)
+            authorized=false
+            assertTrue(runCatching { transfer.download(file,target) }.isFailure)
+            assertEquals(18,reads)
+        } finally { root.deleteRecursively() }
+    }
+
     @Test fun nativeStorageRequiresExplicitRecordAndDoesRealByteReadback()=runBlocking {
         val server=Server();val intents=Intents();val api=wrapper(server,intents)
         val body="canonical bytes Ω".toByteArray();val file=id(10)

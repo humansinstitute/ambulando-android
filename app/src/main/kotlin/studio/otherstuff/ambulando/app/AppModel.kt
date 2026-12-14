@@ -176,6 +176,7 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
             studio.otherstuff.ambulando.core.profiles.RelayProfileSource(), Dispatchers.Main.immediate, hook,
             afterWikiCreate = { runtime, c, item, created -> bindCreatedWikiPage(runtime, c, item, created) },
             fileCacheRoot = File(androidContext.cacheDir, "AmbulandoFiles"),
+            configureTransfers = if(environment.isSample) null else { boundary,panel -> transferPreferences(boundary.id,panel) },
             applicationRuntime = { connection, workspace, store -> coreApplicationRuntime(connection, workspace, store) },
             applicationDiscovery = { connection -> coreApplicationDiscovery(connection) },
             combinedDiscovery = { connection, typed -> combinedHostListing(connection, typed) },
@@ -631,9 +632,16 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
     }
     private var voiceSendJob: Job? = null
     /** All upload and message authority comes from the original recording, never the active navigation. */
-    fun sendVoice(enqueued: (String) -> Unit = {}) {
+    var savedVoiceNote by mutableStateOf<Pair<String,FileRecord>?>(null)
+        private set
+    fun dismissVoiceNote() { savedVoiceNote=null }
+    fun sendVoice(enqueued: (String) -> Unit = {}) = submitVoice(false,enqueued)
+    fun saveVoiceNote() = submitVoice(true) {}
+    private fun submitVoice(asNote:Boolean,enqueued:(String)->Unit) {
         if (voiceSendJob?.isActive == true) return
-        val draft = voice.state.value ?: return
+        val currentDraft=voice.state.value ?: return
+        if(currentDraft.publishAsNote && !asNote) return
+        val draft=currentDraft.copy(publishAsNote=asNote)
         if (draft.phase != studio.otherstuff.ambulando.app.voice.VoicePhase.REVIEW && draft.phase != studio.otherstuff.ambulando.app.voice.VoicePhase.INTERRUPTED) return
         // Reserve synchronously before metadata IO; observers must not mistake preparation for upload failure.
         voice.drafts.save(draft.copy(phase = studio.otherstuff.ambulando.app.voice.VoicePhase.SENDING, error = null))
@@ -657,6 +665,14 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
                 }
                 voice.drafts.save(draft.copy(phase = studio.otherstuff.ambulando.app.voice.VoicePhase.SENDING, error = null))
                 owner.engine.perform("voice:${draft.id}", SyncPriority.USER) {
+                    if(asNote) {
+                        val client=requireNotNull(owner.largeTransfers)
+                        val note=client.publishRecording(destination.channelId,destination.threadId,draft.id,file,draft.elapsedMillis)
+                        check(voice.state.value?.id==draft.id)
+                        voice.drafts.clear()
+                        savedVoiceNote=owner.boundary.id to note
+                        return@perform
+                    }
                     val api = TowerAPI(TowerClient(TowerOrigin(destination.origin), owner.directTransport, identity), transfers)
                     // Tower authorizes the message attachment in the original channel; do not pre-register a File.
                     val bytes = withContext(Dispatchers.IO) { file.readBytes() }
@@ -664,7 +680,11 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
                     val uploadContext = studio.otherstuff.ambulando.core.appdata.FreshCoreMessagingContext(
                         studio.otherstuff.ambulando.core.workspaces.WorkspaceBoundary(destination.origin,destination.signerNpub,destination.appNpub,destination.workspaceId), destination.channelId,draft.id)
                     val objectId = withContext(uploadContext) {
-                        api.store(destination.workspaceId, destination.appNpub, bytes, "audio/mp4", draft.filename, previous) { prepared ->
+                        val large=owner.largeTransfers
+                        if(large!=null && bytes.size>8_388_608 && previous==null) {
+                            large.uploadChat(studio.otherstuff.ambulando.core.chat.ComposerUploadJob(draft.id,destination.target,destination.appNpub,
+                                file,"audio/mp4",draft.filename,studio.otherstuff.ambulando.core.nostr.Sha256Hex.of(bytes),null) {})
+                        } else api.store(destination.workspaceId, destination.appNpub, bytes, "audio/mp4", draft.filename, previous) { prepared ->
                             voice.drafts.save(requireNotNull(voice.state.value).copy(objectId = prepared.objectId, uploadURL = prepared.uploadURL, fileId = null))
                         }
                     }
@@ -896,6 +916,7 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
 
     /** Connects a Tower for the unlocked identity (the first one, or another: each is its own connection and boundary set). */
     var coreConnectionFlow by mutableStateOf<studio.otherstuff.ambulando.core.appdata.CoreConnectionFlow?>(null); internal set
+    internal fun transferPreferences(boundary:String,panel:studio.otherstuff.ambulando.core.appdata.TransferPanel) = configureTransfers(androidContext,boundary,panel)
     internal fun coreSetupTransport(): HttpTransport = transport
     /** Counts workspaces opened by a finished connection setup, so the Add workspace screen can leave even after its panel is gone. */
     var coreConnectionOpenCount by mutableStateOf(0); private set
