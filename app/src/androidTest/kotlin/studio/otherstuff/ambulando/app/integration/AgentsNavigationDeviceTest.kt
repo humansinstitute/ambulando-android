@@ -93,7 +93,7 @@ class AgentsNavigationDeviceTest {
             val row = compose.onNode(target).assertIsDisplayed().assertTextEquals("Agents")
             val start = System.nanoTime()
             row.performTouchInput { click() }
-            compose.onNodeWithText("My agents across machines").assertIsDisplayed()
+            compose.onNodeWithTag("agents.filter.mine").assertIsDisplayed()
             if (!tablet) compose.onNodeWithTag("sidebar.backdrop").assertDoesNotExist()
             assertEquals(AppSection.AGENTS, model.section)
             assertEquals(boundary, model.activeBoundaryId)

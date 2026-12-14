@@ -387,7 +387,8 @@ Android source combines the existing personal web/agent launchers and native Nap
 
 ## Account-owned agents across machines
 
-Android build 167 adds an [account roster and encrypted offline editor](owned-agent-edits.md) to Agents. Mac host ownership, local validation, the 60-second heartbeat and durable acknowledgements require separate Mac verification. A simulated acknowledgement does not establish Mac delivery.
+Android build 167 added an [account roster and encrypted offline editor](owned-agent-edits.md) to Agents. Android source for build 172 unifies Agents: owned and workspace rows merged by key with All/Mine/Workspace filters and a local draft indicator, capability-gated Overview/Access/Activity/Autopilot/Advanced sections, and the `ambulando-agents-v2` per-agent owner profile (`p_`) with v1 read fallback and gated legacy edits. JVM and emulator checks pass; signed release, Zapstore publication and upgrade checks are the manager's. Mac host ownership, local validation, the 60-second heartbeat and durable acknowledgements require separate Mac verification. A simulated acknowledgement does not establish Mac delivery.
 
-- Web parity remains open. Verify encrypted draft interoperability, owner partitioning and offline recovery before enabling editing.
+- Mac: the Swift host and editor must publish v2 `s_` snapshots and read `p_` before Android edits through v2; until then Android uses the v1 path. Mac source delivery is tracked on the feature task.
+- Web parity remains open for scheduled catch-up. Verify the v2 fixture, encrypted draft interoperability, owner partitioning and offline recovery before enabling editing.
 - iPhone parity remains open. The shared Swift library alone does not expose remote agents or editing in the iPhone Agents view.

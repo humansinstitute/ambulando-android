@@ -6,32 +6,33 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
 import studio.otherstuff.ambulando.app.ui.shell.AppSection
 import studio.otherstuff.ambulando.app.ui.theme.Amb
 import studio.otherstuff.ambulando.app.ui.theme.AmbType
 import studio.otherstuff.ambulando.app.ui.work.GroupedHeader
-import studio.otherstuff.ambulando.app.ui.work.GroupedRow
 import studio.otherstuff.ambulando.core.crypto.*
 import studio.otherstuff.ambulando.core.nostr.NostrKeys
 import studio.otherstuff.ambulando.core.sync.SyncPriority
-import java.time.Instant
 import java.text.DateFormat
+import java.time.Instant
 import java.util.Date
 
-internal class AccountAgents(val box: AgentMailbox, private val engine: studio.otherstuff.ambulando.core.sync.SyncEngine) {
-    var rows by mutableStateOf<List<AgentRow>?>(null)
+/** The account's own agents at the selected NStack origin (v2 owner profiles with the v1 fallback). */
+internal class AccountAgents(val agents: OwnedAgents, private val engine: studio.otherstuff.ambulando.core.sync.SyncEngine) {
+    var rows by mutableStateOf<List<OwnedAgent>?>(null)
     var unavailable by mutableStateOf(false)
-    private val jobKey = "account-agents:${box.id}"
+    private val jobKey = "account-agents:${agents.id}"
 
-    suspend fun reload() = withContext(Dispatchers.IO) { rows = box.read() }
+    suspend fun reload() = withContext(Dispatchers.IO) { rows = agents.read() }
 
     suspend fun refresh(visible: Boolean = true) {
         engine.enqueue(jobKey, if (visible) SyncPriority.VISIBLE else SyncPriority.BACKGROUND) {
             withContext(Dispatchers.IO) {
                 try {
-                    box.sync()
+                    agents.sync()
                     unavailable = false
                 } catch (e: CancellationException) { throw e }
                 catch (_: Exception) { unavailable = true }
@@ -43,17 +44,20 @@ internal class AccountAgents(val box: AgentMailbox, private val engine: studio.o
     suspend fun stop() = engine.cancel(jobKey)
 }
 
+/**
+ * Account-scoped: one mailbox per canonical origin and unlocked direct signer, shared by that account's workspaces.
+ * Losing access to one workspace hides only that workspace's rows; switching account or origin rebuilds this state.
+ */
 @Composable internal fun rememberAccountAgents(model: AppModel): AccountAgents? {
     val c = model.connection ?: return null
     val unlocked = model.identityState as? IdentityState.Unlocked ?: return null
     if (model.environment.isSample || BuildConfig.GRANDPARENT_CHAT || BuildConfig.TEST_FORK ||
-        c.signerNpub != unlocked.npub || model.activeEntry?.enabled != true || model.workspace?.accessRemoved != false) return null
+        c.signerNpub != unlocked.npub || model.activeEntry?.enabled != true) return null
     val owner = NostrKeys.publicKeyHex(c.signerNpub) ?: return null
     val account = remember(model, c.origin, owner, unlocked) {
-        AccountAgents(AgentMailbox(model.environment.baseDir, c.origin, owner, model.identity, model.transport) {
+        AccountAgents(OwnedAgents(model.environment.baseDir, c.origin, owner, model.identity, model.transport) {
             model.identityState === unlocked && model.connection?.origin == c.origin &&
-                model.connection?.signerNpub == c.signerNpub && model.activeEntry?.enabled == true &&
-                model.workspace?.accessRemoved == false
+                model.connection?.signerNpub == c.signerNpub && model.activeEntry?.enabled == true
         }, model.sharedEngine)
     }
     LaunchedEffect(account) {
@@ -70,87 +74,94 @@ internal class AccountAgents(val box: AgentMailbox, private val engine: studio.o
     return account
 }
 
-internal val AgentRow.selectionId get() = "account:$host:$agent"
+internal fun ProfileState.label() = when (this) {
+    ProfileState.UP_TO_DATE -> "Up to date"
+    ProfileState.PENDING -> "Pending"
+    ProfileState.CONFLICT -> "Conflict"
+    ProfileState.FAILED -> "Failed"
+}
 
-@Composable internal fun AccountAgentList(account: AccountAgents, query: String, selected: String?, select: (String) -> Unit) {
-    val rows = account.rows.orEmpty().filter {
-        listOf(it.profile.name, it.profile.displayName, it.machine, it.agent, it.host).any { field -> field.contains(query, true) }
+/** Host presence and edit state are reported separately; "(saved here)" marks an undelivered edit on this device. */
+internal fun OwnedAgent.statusLine(now: Instant): String {
+    val presence = if (online(now)) "Online" else "Offline"
+    val edit = when {
+        held -> " · Waiting for review"
+        state == ProfileState.UP_TO_DATE && !queued -> ""
+        else -> " · " + state.label()
     }
+    return presence + edit + if (queued) " (saved here)" else ""
+}
+
+internal fun OwnedAgent.lastSeen() = hosts.maxOfOrNull { it.lastSeen }
+
+@Composable internal fun rememberNow(): Instant {
+    var now by remember { mutableStateOf(Instant.now()) }
+    LaunchedEffect(Unit) { while (isActive) { delay(5000); now = Instant.now() } }
+    return now
+}
+
+/** Overview body for an account-owned agent: presence, edit state and the owner-only editor. */
+@Composable internal fun OwnedAgentOverview(account: AccountAgents, agent: OwnedAgent) {
+    var editing by remember { mutableStateOf(false) }
+    val now = rememberNow()
     val colors = Amb.colors
-    Column {
-        GroupedHeader("My agents across machines")
-        if (account.unavailable || rows.isEmpty()) {
-            Text(when {
-                account.unavailable -> "Sync unavailable. Saved edits stay on this device until reconnect."
-                account.rows == null -> "Loading agents…"
-                else -> if (query.isBlank()) "No linked agents found." else "No matching linked agents."
-            }, Modifier.padding(horizontal = 32.dp, vertical = 8.dp), color = colors.mutedForeground, fontSize = AmbType.footnote)
-        }
-        var now by remember { mutableStateOf(Instant.now()) }
-        LaunchedEffect(Unit) { while (isActive) { delay(5000); now = Instant.now() } }
-        rows.forEachIndexed { i, row ->
-            GroupedRow(i == 0, i == rows.lastIndex, onClick = { select(row.selectionId) }, chevron = true, tag = "agents.owned") {
-                Column {
-                    Text(row.profile.run { displayName.ifBlank { name } }, color = if (selected == row.selectionId) colors.primaryText else colors.foreground)
-                    Text("${row.machine.ifBlank { "Host" }} · ${row.host.take(10)}", color = colors.mutedForeground)
-                    val state = if (row.offline(now)) "Offline" else "Online"
-                    val edit = if (row.status in listOf("offline", "online")) "" else " · ${row.status.replaceFirstChar { it.uppercase() }}"
-                    Text(state + edit + if (row.queued && row.status == "pending") " (saved here)" else "", color = colors.foreground)
-                    Text("Last seen " + DateFormat.getDateTimeInstance().format(Date.from(row.lastSeen)),
-                        color = colors.mutedForeground, fontSize = AmbType.footnote)
-                }
-            }
-        }
+    Column(Modifier.padding(horizontal = 20.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(agent.statusLine(now), color = colors.foreground, modifier = Modifier.testTag("agents.owned.status"))
+        Text("Profile " + agent.state.label().lowercase() + if (agent.migrated) "" else " · older host", color = colors.mutedForeground, fontSize = AmbType.footnote)
+        agent.lastSeen()?.let { Text("Last seen " + DateFormat.getDateTimeInstance().format(Date.from(it)), color = colors.mutedForeground, fontSize = AmbType.footnote) }
+        if (account.unavailable) Text("Sync unavailable. Saved edits stay on this device until reconnect.", color = colors.mutedForeground, fontSize = AmbType.footnote)
+        Text(agent.profile?.about?.ifBlank { null } ?: "No description provided.", color = colors.foreground)
+        Button(onClick = { editing = true }, modifier = Modifier.testTag("agents.owned.edit")) { Text("Review or edit profile") }
     }
+    if (editing) OwnedAgentEditor(account, agent) { editing = false }
 }
 
-@Composable internal fun AccountAgentDetail(account: AccountAgents, row: AgentRow) {
-    var editing by remember { mutableStateOf<AgentRow?>(null) }
-    Column(Modifier.verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(row.profile.run { displayName.ifBlank { name } }, style = MaterialTheme.typography.headlineSmall)
-        var now by remember { mutableStateOf(Instant.now()) }
-        LaunchedEffect(Unit) { while (isActive) { delay(5000); now = Instant.now() } }
-        Text(row.machine.ifBlank { "Linked host" } + if (row.offline(now)) " · Offline" else " · Online")
-        if (row.status !in listOf("offline", "online")) Text(row.status.replaceFirstChar { it.uppercase() })
-        Text("Last seen " + DateFormat.getDateTimeInstance().format(Date.from(row.lastSeen)))
-        Button(onClick = { editing = row }) { Text("Review or edit profile") }
-        Text("Overview", style = MaterialTheme.typography.titleMedium)
-        Text(row.profile.about.ifBlank { "No description provided." })
-        Text("Access", style = MaterialTheme.typography.titleMedium)
-        Text("Manage inbox updates from the agent’s workspace entry where available.")
-        var expanded by remember { mutableStateOf(false) }
-        TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "Hide advanced details" else "Advanced details") }
-        if (expanded) {
-            Text("Host · " + row.host)
-            Text("Agent · " + row.agent)
-            Text(row.profile.instructions)
-        }
-    }
-    editing?.let { AgentEditor(account, it) { editing = null } }
+private fun EditBlock.message() = when (this) {
+    EditBlock.NONE -> null
+    EditBlock.NO_HOST -> "No verified host reports this agent yet."
+    EditBlock.SEVERAL_HOSTS -> "This agent reports from more than one machine. Edit it on the host that should own its profile."
+    EditBlock.PENDING -> "Waiting for the host to acknowledge the edit."
+    EditBlock.COLLISION -> "Another device saved an edit first. Discard this local draft to see that edit."
+    EditBlock.LEGACY_HOST -> "This host runs an older version. Update it to edit this profile here."
 }
 
-@Composable private fun AgentEditor(account: AccountAgents, row: AgentRow, close: () -> Unit) {
-    val original = remember(row) { row.profile }
-    var name by remember { mutableStateOf(original.name) }
-    var display by remember { mutableStateOf(original.displayName) }
-    var about by remember { mutableStateOf(original.about) }
-    var instructions by remember { mutableStateOf(original.instructions) }
+@Composable internal fun OwnedAgentEditor(account: AccountAgents, agent: OwnedAgent, close: () -> Unit) {
+    val original = remember(agent) { agent.draft ?: agent.profile }
+    var name by remember { mutableStateOf(original?.name.orEmpty()) }
+    var display by remember { mutableStateOf(original?.displayName.orEmpty()) }
+    var about by remember { mutableStateOf(original?.about.orEmpty()) }
+    var instructions by remember { mutableStateOf(original?.instructions.orEmpty()) }
     var error by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    val editable = row.status != "pending" && !row.collision && !saving
+    val block = agent.block
+    val editable = block == EditBlock.NONE && !saving
+    fun act(action: suspend () -> Unit) {
+        saving = true
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) { action() }
+                account.reload()
+                account.refresh()
+                close()
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { error = true; saving = false }
+        }
+    }
     AlertDialog(onDismissRequest = { if (!saving) close() }, title = { Text("Agent profile") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("${row.machine} · ${row.host.take(12)}")
-                Text("Agent ${row.agent.take(16)}")
-                if (row.status == "pending") Text("Waiting for this host to acknowledge the edit.")
-                if (row.status in listOf("conflict", "rejected")) {
-                    Text("Previous edit ${row.status}. Review the current host values before saving again.")
-                    Text(row.hostProfile.run { listOf(name, displayName, about, instructions).joinToString("\n") })
+                agent.hosts.forEach { Text("${it.machine.ifBlank { "Host" }} · ${it.host.take(12)}") }
+                Text("Agent ${agent.agent.take(16)}")
+                block.message()?.let { Text(it) }
+                if (agent.legacyOutstanding.isNotEmpty()) Text(if (agent.migrated)
+                    "An edit saved by an earlier version has not been applied. Its values are loaded below; saving replaces it."
+                    else "An edit saved by an earlier version is kept on this device for review. It is not sent. Its values are shown below.")
+                if (agent.state == ProfileState.CONFLICT || agent.state == ProfileState.FAILED) {
+                    Text("Previous edit ${agent.state.label().lowercase()}. Current host values:")
+                    Text(agent.hostProfile?.run { listOf(name, displayName, about, instructions).joinToString("\n") }.orEmpty())
                 }
-                if (row.collision) Text("Another device saved an edit first. Discard this local draft to see that edit.")
-                Text("Keep credentials out of these fields.")
+                Text("Only name, display name, about and instructions change here. Avatar and host settings are kept. Keep credentials out of these fields.")
                 OutlinedTextField(name, { name = it }, enabled = editable, label = { Text("Name") })
                 OutlinedTextField(display, { display = it }, enabled = editable, label = { Text("Display name") })
                 OutlinedTextField(about, { about = it }, enabled = editable, label = { Text("About") })
@@ -158,30 +169,46 @@ internal val AgentRow.selectionId get() = "account:$host:$agent"
                 if (error) Text("Couldn’t save. Check field lengths and remove secrets. Reopen if the host changed.")
             }
         }, confirmButton = {
-            if (row.queued && row.status == "conflict") TextButton(enabled = !saving, onClick = {
-                saving = true
-                scope.launch {
-                    try {
-                        withContext(Dispatchers.IO) { account.box.discardConflict(row) }
-                        account.reload()
-                        close()
-                    } catch (e: CancellationException) { throw e }
-                    catch (_: Exception) { error = true; saving = false }
-                }
-            }) { Text("Discard local edit") }
-            if (row.status != "pending" && !row.collision) TextButton(enabled = editable && name.isNotBlank(), onClick = {
-                saving = true
-                scope.launch {
-                    try {
-                        withContext(Dispatchers.IO) {
-                            account.box.save(row, OwnedAgentEdit(row.host, row.agent, original.revision, name, display, about, instructions))
-                        }
-                        account.reload()
-                        account.refresh()
-                        close()
-                    } catch (e: CancellationException) { throw e }
-                    catch (_: Exception) { error = true; saving = false }
-                }
-            }) { Text("Save edit") }
+            Row {
+                if (agent.discardable) TextButton(enabled = !saving, onClick = { act { account.agents.discard(agent) } }) { Text("Discard local edit") }
+                if (agent.migrated && agent.legacyOutstanding.isNotEmpty()) TextButton(enabled = !saving, onClick = { act { account.agents.resolveLegacy(agent) } }) { Text("Keep host values") }
+                if (block == EditBlock.NONE) TextButton(enabled = editable && name.isNotBlank(), modifier = Modifier.testTag("agents.owned.save"), onClick = {
+                    act { account.agents.save(agent, agent.edit(name, display, about, instructions)) }
+                }) { Text("Save edit") }
+            }
         }, dismissButton = { TextButton(enabled = !saving, onClick = close) { Text("Close") } })
+}
+
+/** Advanced details for an account-owned agent: verified bindings, format and instructions. */
+@Composable internal fun OwnedAgentAdvanced(agent: OwnedAgent) {
+    val now = rememberNow()
+    Column(Modifier.padding(horizontal = 20.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("Agent · " + agent.agent)
+        Text(if (agent.migrated) "Owner profile (v2)" else "Per-host profile (v1, older host)")
+        agent.hosts.forEach { h ->
+            Text("${h.machine.ifBlank { "Host" }} · ${if (h.offline(now)) "Offline" else "Online"} · v${h.protocol}\nHost · ${h.host}", fontSize = AmbType.footnote)
+        }
+        agent.profile?.instructions?.takeIf { it.isNotBlank() }?.let { Text("Instructions\n$it", fontSize = AmbType.footnote) }
+    }
+}
+
+/** Keeps the account section visible while sync has not produced rows. */
+@Composable internal fun AccountAgentsNotice(account: AccountAgents?) {
+    if (account == null) return
+    val text = when {
+        account.unavailable -> "Account agents: sync unavailable. Saved edits stay on this device until reconnect."
+        account.rows == null -> "Loading your agents…"
+        else -> return
+    }
+    GroupedHeader("My agents across machines")
+    Text(text, Modifier.padding(horizontal = 32.dp, vertical = 8.dp), color = Amb.colors.mutedForeground, fontSize = AmbType.footnote)
+}
+
+@Composable internal fun AgentRowBody(title: String, status: String, badges: String, selected: Boolean) {
+    val colors = Amb.colors
+    Column {
+        Text(title, color = if (selected) colors.primaryText else colors.foreground)
+        Text(status, color = colors.foreground, fontSize = AmbType.caption)
+        if (badges.isNotBlank()) Text(badges, color = colors.mutedForeground, fontSize = AmbType.footnote)
+    }
 }

@@ -25,10 +25,10 @@ class PreferenceNavigationTest {
             val app = context.applicationContext as AmbulandoApplication
             compose.waitUntil(30_000) { app.activeModel?.workspace != null }
             val model = app.activeModel!!
-            compose.runOnIdle {
-                model.selectWorkspace(model.workspaces.first { it.id == SampleIds.STUDIO })
-                model.section = AppSection.AGENTS
-            }
+            compose.runOnIdle { model.selectWorkspace(model.workspaces.first { it.id == SampleIds.STUDIO }) }
+            // Activation is asynchronous and lands on the workspace's start section; navigate only after it completes.
+            compose.waitUntil(30_000) { model.workspace?.id == SampleIds.STUDIO && model.active?.validated == true && model.active?.workspace?.id == SampleIds.STUDIO }
+            compose.runOnIdle { model.section = AppSection.AGENTS }
             compose.waitUntil(30_000) { compose.onAllNodesWithTag("agents.row").fetchSemanticsNodes().isNotEmpty() }
             compose.onAllNodesWithTag("agents.row").onFirst().performClick()
             compose.onNodeWithText("Overview").assertIsDisplayed()

@@ -1,3 +1,8 @@
+## 0.9.144 (172)
+
+- Find your agents and workspace agents in one searchable list. The Edit saved here label marks drafts on this device. Each profile shows the access, activity and controls available to you.
+- Your agent profiles now sync as one encrypted profile per agent. Edits made by an earlier version stay on this device until you replace them or keep the host's values.
+
 ## 0.9.143 (171)
 
 - Search Settings by topic, preview your theme and open one group at a time.

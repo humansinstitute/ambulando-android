@@ -74,7 +74,7 @@ import studio.otherstuff.ambulando.core.docs.DocumentRender
 @Composable private fun ConnectedApp(model: AppModel) {
     val accountAgents = rememberAccountAgents(model)
     // Keep the directory selection when Settings or a thread temporarily replaces the shell.
-    val agentSelection = key(model.activeBoundaryId, model.workspace?.id, accountAgents?.box?.id) {
+    val agentSelection = key(model.activeBoundaryId, model.workspace?.id, accountAgents?.agents?.id) {
         androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
     }
     val coroutineScope = rememberCoroutineScope()
