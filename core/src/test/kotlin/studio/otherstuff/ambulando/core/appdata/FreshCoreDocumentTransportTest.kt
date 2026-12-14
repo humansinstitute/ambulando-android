@@ -257,6 +257,41 @@ class FreshCoreDocumentTransportTest {
         server.deny=true
         try {wrapper(server,intents).storageContent(objectId);fail()}catch(e:TowerError.Http){assertEquals(404,e.status)}
     }
+    @Test fun renameUsesFencedTitleOnlyUpdateAndReleasesLeaseOnConflict() = runBlocking {
+        val server = Server()
+        val key = id(10)
+        server.seed("docs", key, jsonObjectOf("title" to "Before", "storage_object_id" to id(20)))
+        val transport = object : HttpTransport {
+            override suspend fun send(request: HttpRequest): HttpResponse {
+                if (!request.url.endsWith("/resources/transaction")) return server.send(request)
+                val ops = parseJsonObject(request.body!!, "rename").objects("ops")!!
+                assertEquals(listOf("edit_session_assert", "row_update"), ops.map { it.string("kind") })
+                assertEquals(server.sessions.keys.single(), ops.first().string("lease_id"))
+                val patch = ops.last()
+                assertEquals("docs", patch.string("table"))
+                assertEquals(key, patch.string("key"))
+                assertEquals("1", patch.string("expected_row_version"))
+                val old = server.rows.getValue("docs" to key)
+                if (old.string("row_version") != "1") return HttpResponse(409, jsonObjectOf("code" to "row_conflict").toString().toByteArray())
+                assertEquals(jsonObjectOf("title" to "After"), patch.obj("data"))
+                val row = JsonObject(old + patch.obj("data")!! + ("row_version" to JsonPrimitive("2")))
+                server.rows["docs" to key] = row
+                val result = jsonObjectOf("table" to "docs", "key" to key, "row" to row)
+                return HttpResponse(200, jsonObjectOf("results" to listOf(result)).toString().toByteArray())
+            }
+        }
+        val adapter = FreshCoreDocumentTransport(server, client(transport))
+        val api = TowerAPI(TowerClient(TowerOrigin(boundary.origin), adapter, signer))
+        val before = api.doc(workspace, app, key)
+        assertEquals("After", api.renameDocument(app, before, "After").title)
+        assertTrue(server.sessions.isEmpty())
+        assertEquals(409, (runCatching { api.renameDocument(app, before, "Stale") }.exceptionOrNull() as TowerError.Http).status)
+        assertTrue(server.sessions.isEmpty())
+        val latest = api.doc(workspace, app, key)
+        assertEquals("After", latest.title)
+        assertEquals(before.storageObjectId, latest.storageObjectId)
+    }
+
     @Test fun nativeBodyVersionsMetadataAndLocalCodecsRetainIdentity()=runBlocking {
         val server=Server();val doc=id(10);val obj=id(100);val body="# Canonical".toByteArray()
         val data=jsonObjectOf("title" to "Canonical","storage_object_id" to obj,"sha256_hex" to Sha256Hex.of(body),"size_bytes" to body.size,"content_type" to "text/markdown","content_state" to "ready")

@@ -88,6 +88,19 @@ class DocumentEditControllerTest {
 
     // MARK: durable local drafts
 
+    @Test fun titleOnlyChangesFollowTheSameBodyWithoutReplacingDrafts() = world {
+        val editor = open()
+        val renamed = docRecord().copy(title = "New title", rowVersion = 2)
+        editor.observeTitle(renamed)
+        assertEquals("New title", editor.state.value.title)
+        assertEquals(2, editor.state.value.localBaseVersion)
+        editor.setTitle("My draft")
+        editor.observeTitle(renamed.copy(title = "Another name", rowVersion = 3))
+        assertEquals("My draft", editor.state.value.title)
+        assertEquals(2, editor.state.value.localBaseVersion)
+        editor.close()
+    }
+
     @Test fun editsBecomeADurableDraftThatSurvivesRelaunchWithoutAnyNetwork() = world {
         tower.offline = true
         val page = FakePage()

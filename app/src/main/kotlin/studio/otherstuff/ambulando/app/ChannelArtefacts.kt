@@ -183,7 +183,12 @@ import java.util.UUID
         }
     }
     val exit = studio.otherstuff.ambulando.app.ui.shell.LocalRouteExit.current
-    val current = file
+    // Follow title changes without remounting the editor or selecting another version.
+    val current = file?.let { opened ->
+        val latest = retained
+        if (latest != null && latest.rowVersion > opened.rowVersion && !latest.accessRemoved)
+            opened.copy(displayName = latest.displayName) else opened
+    }
     // In a thread a view without an editor stays a local condition: it never holds Back and is left out of Send context.
     val unavailable = when {
         current == null -> error?.let { "This artefact could not be opened: $it" }
@@ -205,8 +210,8 @@ import java.util.UUID
     if (localOnly) { NativeFiles(model, fileId, direct = false); return }
     when (ArtefactType.of(current)) {
         ArtefactType.WHITEBOARD -> {
-            var reference by remember(current) { mutableStateOf<BoardReference?>(null) }
-            LaunchedEffect(current) {
+            var reference by remember(file) { mutableStateOf<BoardReference?>(null) }
+            LaunchedEffect(file) {
                 try {
                     val versions = runtime.sync.genericNappletRead(fileId) { TowerBoardTransport(model.identity, runtime.directTransport, c, w, fileId, current.displayName).versions() }
                     val version = versions.second.firstOrNull { it.id == versions.first } ?: error("No saved board version")

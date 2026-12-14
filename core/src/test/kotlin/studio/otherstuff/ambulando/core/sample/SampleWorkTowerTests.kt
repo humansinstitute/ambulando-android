@@ -33,6 +33,9 @@ import studio.otherstuff.ambulando.core.transport.string
 import studio.otherstuff.ambulando.core.transport.task
 import studio.otherstuff.ambulando.core.transport.taskComments
 import studio.otherstuff.ambulando.core.transport.viewStates
+import studio.otherstuff.ambulando.core.transport.renameDocument
+import studio.otherstuff.ambulando.core.transport.renameArtefact
+import studio.otherstuff.ambulando.core.transport.TowerError
 import java.io.IOException
 
 /**
@@ -45,6 +48,32 @@ class SampleWorkTowerTests {
     private val a = SampleIds.SCOPE_AMBULANDO
 
     private fun harness() = SampleHarness(prepare = false).also { it.tower.actorNpub = TestKeys.NPUB }
+
+    @Test fun metadataRenamesSurviveReloadAndRejectStaleWriters() = runBlocking {
+        val h = harness()
+        val bytes = "Original text".toByteArray()
+        val id = h.tower.work.seedDoc(scope = a, channel = general, title = "Draft", body = bytes, contentType = "text/markdown")
+        val fid = h.tower.work.seedFile(general, a, "View.html", bytes, "text/html")
+        val doc = h.api.channelDocs(w, h.app, general).items.single()
+        val file = h.api.channelFiles(w, h.app, general).items.single()
+        assertTrue(runCatching { h.api.renameDocument(h.app, doc, "  ") }.exceptionOrNull() is IllegalArgumentException)
+        assertTrue(runCatching { h.api.renameArtefact(h.app, file, "  ") }.exceptionOrNull() is IllegalArgumentException)
+        h.tower.work.holdLease(id, TestKeys.syntheticNpub(0x45))
+        assertTrue(runCatching { h.api.renameDocument(h.app, doc, "Busy") }.exceptionOrNull() is LeaseError.Held)
+        h.tower.work.releaseHeldLease(id)
+        h.api.renameDocument(h.app, doc, " Notes ")
+        h.api.renameArtefact(h.app, file, "Page.html")
+        assertEquals(409, (runCatching { h.api.renameDocument(h.app, doc, "Stale") }.exceptionOrNull() as TowerError.Http).status)
+        assertEquals(409, (runCatching { h.api.renameArtefact(h.app, file, "Stale.html") }.exceptionOrNull() as TowerError.Http).status)
+        val latestDoc = h.api.channelDocs(w, h.app, general).items.single()
+        val latestFile = h.api.channelFiles(w, h.app, general).items.single()
+        assertEquals(listOf(id, "Notes", doc.storageObjectId), listOf(latestDoc.id, latestDoc.title, latestDoc.storageObjectId))
+        assertEquals(listOf(fid, "Page.html", file.storageObjectId), listOf(latestFile.id, latestFile.displayName, latestFile.storageObjectId))
+        assertTrue(bytes.contentEquals(h.api.docBody(w, h.app, id).second.bytes))
+        assertTrue(bytes.contentEquals(h.api.fileObject(w, h.app, fid).bytes))
+        h.tower.work.externalFilePolicy(fid, canWrite = false)
+        assertEquals(403, (runCatching { h.api.renameArtefact(h.app, latestFile, "Denied") }.exceptionOrNull() as TowerError.Http).status)
+    }
 
     @Test fun taskListIsPerChannelAndFollowsExternalEdits() = runBlocking {
         val h = harness()

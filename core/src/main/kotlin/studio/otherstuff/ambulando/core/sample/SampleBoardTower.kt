@@ -109,6 +109,8 @@ class SampleBoardTower(
             is SampleAuth.Result.Valid -> result.npub
         }
         val o = SampleJson.objectOf(request.body)
+        // Versioned metadata updates belong to the channel file row.
+        if (method == "PATCH" && "row_version" in o) return null
         var change: SampleChange? = null
         val reply: Reply = synchronized(lock) {
             log.add("$method ${url.path}")

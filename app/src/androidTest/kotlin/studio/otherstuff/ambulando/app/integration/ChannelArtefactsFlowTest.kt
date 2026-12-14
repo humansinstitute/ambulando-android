@@ -33,6 +33,68 @@ class ChannelArtefactsFlowTest {
     }
 
 
+    @Test fun renameDocumentAndHtmlWithConflictAndReload() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val intent = Intent(context, MainActivity::class.java).putExtra(AppEnvironment.SAMPLE_EXTRA, true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        ActivityScenario.launch<MainActivity>(intent).use {
+            val app = context.applicationContext as AmbulandoApplication
+            compose.waitUntil(60_000) { app.activeModel?.workspaces?.any { it.id == SampleIds.STUDIO } == true }
+            val model = app.activeModel!!
+            compose.runOnIdle { model.selectWorkspace(model.workspaces.first { it.id == SampleIds.STUDIO }) }
+            compose.waitUntil(60_000) { model.channels.any { it.id == SampleIds.GENERAL } }
+            val work = model.sampleTower!!.work
+            val prefix = "Rename${System.currentTimeMillis()}"
+            val doc = work.seedDoc(scope = SampleIds.SCOPE_AMBULANDO, channel = SampleIds.GENERAL,
+                title = "$prefix draft", body = "Base".toByteArray(), contentType = "text/markdown")
+            val file = work.seedFile(SampleIds.GENERAL, SampleIds.SCOPE_AMBULANDO, "$prefix.html", "<p>Keep</p>".toByteArray(), "text/html")
+            compose.runOnIdle {
+                model.selectContext(SampleIds.SCOPE_AMBULANDO, SampleIds.GENERAL)
+                model.section = AppSection.DOCS
+                model.refresh()
+            }
+            fun awaitNode(matcher: SemanticsMatcher) {
+                compose.waitUntil(60_000) { compose.onAllNodes(matcher).fetchSemanticsNodes().isNotEmpty() }
+            }
+            awaitNode(hasTestTag("docs.filter"))
+            compose.onNodeWithTag("docs.filter").performTextReplacement(prefix)
+            fun rename(title: String) {
+                val more = hasContentDescription("More actions for $title")
+                awaitNode(more)
+                compose.onNode(more).performClick()
+                compose.onNodeWithText("Rename").performClick()
+                compose.onNodeWithTag("artefacts.rename.title").assertTextContains(title)
+            }
+            fun save(title: String) {
+                compose.onNodeWithTag("artefacts.rename.title").performTextReplacement(title)
+                compose.onNodeWithText("Save").performClick()
+            }
+            rename("$prefix draft")
+            compose.onNodeWithTag("artefacts.rename.title").performTextReplacement("  ")
+            compose.onNodeWithText("Save").assertIsNotEnabled()
+            compose.onNodeWithText("Cancel").performClick()
+            rename("$prefix draft")
+            work.externalDocSave(doc, "Changed elsewhere".toByteArray(), "text/markdown")
+            save("$prefix stale")
+            awaitNode(hasText("This item changed", substring = true))
+            compose.onNodeWithText("Save").assertIsNotEnabled()
+            compose.onNodeWithText("Cancel").performClick()
+            rename("$prefix draft")
+            save("$prefix final")
+            awaitNode(hasText("$prefix final"))
+            rename("$prefix.html")
+            save("$prefix final.html")
+            awaitNode(hasText("$prefix final.html"))
+            compose.runOnIdle { model.refresh() }
+            runBlocking {
+                val api = model.towerAPI(model.connection!!)
+                val w = model.workspace!!
+                assertEquals("$prefix final", api.doc(w.id, w.appNpub, doc).title)
+                assertEquals("$prefix final.html", api.artefactFile(w.id, w.appNpub, file).displayName)
+                assertArrayEquals("Changed elsewhere".toByteArray(), work.docBody(doc))
+            }
+        }
+    }
+
     @Test fun channelListFindsAndOpensSharedWhiteboardWithoutCanvas() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val intent = Intent(context, MainActivity::class.java).putExtra(AppEnvironment.SAMPLE_EXTRA, true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

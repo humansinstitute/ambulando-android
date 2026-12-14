@@ -63,9 +63,14 @@ import studio.otherstuff.ambulando.core.transport.obj
     } }.collectAsState(emptySet())
     val channelNames = channelLabels(model)
     val actions = rememberWriteActions(model)
+    var renaming by remember(filterKey, model.active, services.unlocked) { mutableStateOf<ArtefactEntry?>(null) }
+    if (services.unlocked && c != null && !w.accessRemoved) {
+        renaming?.let { entry -> RenameArtefactDialog(model, entry) { renaming = null } }
+    }
     DocsListContent(w.id, rows, files, creating, drafts, channelNames, actions, filter, { filter = it },
         typeFilter, { typeFilter = it }, true, services.unlocked,
         openDoc = { services.open(WorkRoute.Doc(w.id, it.id)) }, openFile = { services.open(WorkRoute.File(w.id, it.id)) },
+        rename = if (services.unlocked && c != null && !w.accessRemoved) ({ renaming = it }) else null,
         filePin = { RecordPin(model, PinRecord.ResourceType.FILE, it.id, enabled = !it.accessRemoved) }, create = {
             CreateArtefact(model) { open, enabled -> IconButton(onClick = open, enabled = enabled, modifier = Modifier.testTag("artefacts.new")) {
                 Icon(Icons.Filled.AddCircle, "New artefact", Modifier.size(28.dp), tint = Amb.colors.primary)
@@ -79,6 +84,7 @@ import studio.otherstuff.ambulando.core.transport.obj
     filter: String, setFilter: (String) -> Unit, typeFilter: String, setTypeFilter: (String) -> Unit,
     includeArtefacts: Boolean, unlocked: Boolean, openDoc: (DocRecord) -> Unit,
     openFile: (studio.otherstuff.ambulando.core.transport.FileRecord) -> Unit = {},
+    rename: ((ArtefactEntry) -> Unit)? = null,
     filePin: @Composable (studio.otherstuff.ambulando.core.transport.FileRecord) -> Unit = {}, create: @Composable () -> Unit) {
     val query = filter.trim()
     val visible = rows?.filter { (typeFilter == "all" || typeFilter == "document") && (query.isEmpty() || it.title.contains(query, ignoreCase = true)) } ?: emptyList()
@@ -118,7 +124,7 @@ import studio.otherstuff.ambulando.core.transport.obj
             sections.forEach { section ->
                 groupedSection(section.header, section.entries, key = { it.id }) { entry, first, last ->
                     when (entry) {
-                        is ArtefactEntry.Document -> DocRow(entry.doc, channelNames[entry.doc.channelId], entry.doc.id in drafts, first, last) { openDoc(entry.doc) }
+                        is ArtefactEntry.Document -> DocRow(entry.doc, channelNames[entry.doc.channelId], entry.doc.id in drafts, first, last, { RenameMenu(entry, rename) }) { openDoc(entry.doc) }
                         is ArtefactEntry.Artefact -> { val file = entry.file
                             GroupedRow(first, last, onClick = { openFile(file) }, chevron = true, tag = "artefacts.row") {
                                 Column(Modifier.weight(1f)) {
@@ -127,6 +133,7 @@ import studio.otherstuff.ambulando.core.transport.obj
                                     if (file.accessRemoved) AccessRemovedNote()
                                 }
                                 filePin(file)
+                                RenameMenu(entry, rename)
                             }
                         }
                     }
@@ -140,7 +147,7 @@ import studio.otherstuff.ambulando.core.transport.obj
     }
 }
 
-@Composable internal fun DocRow(doc: DocRecord, channel: String?, unsaved: Boolean, first: Boolean, last: Boolean, onOpen: () -> Unit) {
+@Composable internal fun DocRow(doc: DocRecord, channel: String?, unsaved: Boolean, first: Boolean, last: Boolean, menu: @Composable () -> Unit = {}, onOpen: () -> Unit) {
     val amb = Amb.colors
     GroupedRow(first, last, onClick = onOpen, chevron = true, tag = "docs.row") {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -158,6 +165,7 @@ import studio.otherstuff.ambulando.core.transport.obj
             }
             if (doc.accessRemoved) AccessRemovedNote()
         }
+        menu()
     }
 }
 

@@ -6,6 +6,8 @@ import studio.otherstuff.ambulando.core.transport.LocalStages.Result
 
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -509,3 +511,37 @@ suspend fun TowerClient.putUnsigned(url: String, body: ByteArray, contentType: S
 
 /** A fresh lower-case UUID (mutation ids, client request ids). */
 fun newRequestId(): String = UUID.randomUUID().toString().lowercase()
+
+/** Metadata only. Never retry with a newer revision than the one the user saw. */
+suspend fun TowerAPI.renameDocument(app: String, doc: DocRecord, title: String): DocRecord {
+    val name = title.trim()
+    require(name.isNotEmpty() && doc.rowVersion > 0 && !doc.archived && !doc.accessRemoved)
+    val lease = acquireLease(doc.workspaceId, app, "document", doc.id, UUID.randomUUID().toString())
+    try {
+        val response = client.request("PATCH", TowerAPI.base(doc.workspaceId) + "/docs/" + TowerAPI.uuid(doc.id),
+            appNpub = app, jsonBody = jsonBody(jsonObjectOf("title" to name, "row_version" to doc.rowVersion, "lease_token" to lease.token)))
+        val saved = DocRecord.parse(obj(response, "rename").obj("doc") ?: throw TowerError.Malformed("rename"))
+        if (saved.id != doc.id || saved.workspaceId != doc.workspaceId || saved.title != name ||
+            saved.rowVersion <= doc.rowVersion) throw TowerError.Malformed("renamed document")
+        return saved
+    } finally {
+        withContext(NonCancellable) { runCatching { releaseLease(doc.workspaceId, app, lease) } }
+    }
+}
+
+suspend fun TowerAPI.renameArtefact(app: String, file: FileRecord, title: String): FileRecord {
+    val name = title.trim()
+    require(name.isNotEmpty() && file.rowVersion > 0 && !file.archived && !file.accessRemoved)
+    val response = client.request("PATCH", TowerAPI.base(file.workspaceId) + "/files/" + TowerAPI.uuid(file.id),
+        appNpub = app, jsonBody = jsonBody(jsonObjectOf("display_name" to name, "row_version" to file.rowVersion)))
+    val row = obj(response, "rename").obj("file") ?: throw TowerError.Malformed("rename")
+    val saved = FileRecord.parse(row)
+    if (saved.id != file.id || saved.workspaceId != file.workspaceId || saved.displayName != name ||
+        saved.rowVersion <= file.rowVersion) throw TowerError.Malformed("renamed file")
+    // PG metadata acknowledgements omit the expanded version and its MIME type.
+    // Keep existing content details only for the same object and version.
+    if (saved.storageObjectId != file.storageObjectId || row.string("current_version_id") != file.raw.string("current_version_id")) return saved
+    val raw = JsonObject(file.raw + row)
+    return saved.copy(contentType = saved.contentType ?: file.contentType, sha256 = saved.sha256 ?: file.sha256,
+        sizeBytes = saved.sizeBytes ?: file.sizeBytes, raw = raw)
+}

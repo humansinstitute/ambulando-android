@@ -1,3 +1,7 @@
+## 0.9.151 (179)
+
+- The Docs tab is now Artefacts in channels and direct messages. Use the three-dot menu to rename a document, HTML file, whiteboard or system flow. If someone changes it first, reopen Rename to review the latest title.
+
 ## 0.9.149 (177)
 
 - Select multiple files in Files or chat. Supported workspaces can resume large uploads after interruption. Open Transfers to see progress, pause, retry or restrict large transfers to Wi-Fi.

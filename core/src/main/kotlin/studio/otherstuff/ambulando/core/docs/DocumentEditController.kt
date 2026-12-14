@@ -1358,6 +1358,17 @@ class DocumentEditController(
         return placed
     }
 
+    /** Only follow a metadata change on an unmodified editor with the same stored body. */
+    fun observeTitle(record: DocRecord) {
+        val current = base ?: return
+        if (record.id != doc.id || record.workspaceId != workspace.id || record.accessRemoved ||
+            record.storageObjectId != current.storageObject || record.rowVersion <= current.rowVersion ||
+            loading || dirty || saving || hasReviewWork || title != baselineTitle || title == record.title) return
+        title = record.title
+        baselineTitle = record.title
+        rebase(record.rowVersion.toInt())
+    }
+
     /** The document moved: its drafts and the next save are based on the version the move produced. */
     fun rebase(rowVersion: Int) {
         base?.let { base = it.copy(rowVersion = rowVersion); publish() }

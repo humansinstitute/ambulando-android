@@ -4,6 +4,17 @@ The Artefacts section includes ordinary documents and rich Files in the selected
 whiteboard or HTML, search by title, use the prominent + (“New artefact”) to choose Document, Whiteboard or HTML, and pin it for direct opening from Deck.
 Documents retain their existing storage and editor. Canvases remain available and refer to the same Files.
 
+## Renaming
+
+In a channel or direct message, open **Artefacts**, then the item’s three-dot menu and **Rename**.
+Save requires a connection. The original row revision travels with the new title or File display name.
+Document renames acquire a short edit lease without takeover and release it after the request.
+The operation keeps the record ID and storage object, so links and pins stay valid.
+On a conflict the client requests the latest row. Cancel and reopen Rename to review it.
+An editor with unsaved changes keeps its draft and editing base for normal reconciliation.
+
+## Formats
+
 Rich Files carry `metadata.artefact` with `schema_version:1`, `format_version:1`, `type` (`html` or `excalidraw`) and
 `editor_id` (`builtin.html` or `builtin.excalidraw`). The registry is built in; metadata cannot install executable code.
 Legacy MIME types, HTML markers and Excalidraw filenames remain discoverable. Unsupported format/editor versions

@@ -126,6 +126,13 @@ internal class WebDocumentPage(private val host: () -> EditorWebHost?) : Documen
         self
     }
     val s by controller.state.collectAsState()
+    val currentDoc by remember(controller) {
+        val store = model.store
+        store.liveQuery(ScreenInvalidation.docs(w.id)) { store.reader.doc(w.id, docId) }
+    }.collectAsState(null)
+    LaunchedEffect(controller, currentDoc, s.localBaseVersion, s.dirty, s.saving) {
+        currentDoc?.let(controller::observeTitle)
+    }
     val restoredViewport = remember(controller) { tab?.viewport }
     var viewportRestored by remember(controller) { mutableStateOf(false) }
     SideEffect {

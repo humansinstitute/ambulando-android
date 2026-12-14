@@ -103,7 +103,10 @@ class FreshCoreDocumentTransport(private val delegate: HttpTransport, val docume
         }
         if (p.size < 2 || p[0] !in setOf("docs","files")) throw TowerError.UnsafePath
         val table = p[0]; val id = uuid(p[1])
-        if(table == "docs" && p.size == 2 && method == "PATCH") return patchDocument(id,input)
+        if (table == "docs" && p.size == 2 && method == "PATCH") {
+            return if (input.keys == setOf("title", "row_version", "lease_token")) renameDocument(id, input)
+            else patchDocument(id, input)
+        }
         if(table == "files" && p.size == 2 && method == "PATCH") return renameFile(id,input)
         if(table == "files" && p.size == 3 && p[2] == "versions" && method == "POST") return publishFile(id,input,false)
         if (p.size == 2 && method == "GET") return reply(jsonObjectOf((if(table == "docs") "doc" else "file") to projected(table,id)))
@@ -177,6 +180,29 @@ class FreshCoreDocumentTransport(private val delegate: HttpTransport, val docume
         }
         val row = result.objects("results")?.firstOrNull { it.string("table") == "files" && it.string("key") == id }?.obj("row") ?: throw TowerError.Malformed("fresh renamed file")
         return reply(jsonObjectOf("file" to documents.materialize("files",row)))
+    }
+
+    private suspend fun renameDocument(id: String, input: JsonObject): HttpResponse {
+        documents.requireDocumentFencing()
+        val version = number(input, "row_version")
+        val title = input.string("title")
+        require(version > 0 && !title.isNullOrBlank())
+        val token = input.string("lease_token") ?: throw TowerError.Malformed("rename lease")
+        val binding = documents.loadIntent("lease-token:${Sha256Hex.of(token.toByteArray())}")?.let {
+            parseJsonObject(it.toByteArray(), "rename lease binding")
+        } ?: return reply(jsonObjectOf("code" to "edit_session_invalid"), 409)
+        if (binding.string("key") != id || binding.string("lease_token") != token) throw TowerError.UnsafePath
+        val result = documents.transaction("doc-rename:${stable("$id:$input")}", input) {
+            listOf(
+                jsonObjectOf("kind" to "edit_session_assert", "table" to "docs", "key" to id,
+                    "lease_id" to binding.string("id"), "lease_token" to token,
+                    "editor_session_id" to binding.string("editor_session_id")),
+                documents.rowOperation("docs", id, jsonObjectOf("title" to title), null, version.toString())
+            )
+        }
+        val row = result.objects("results")?.firstOrNull { it.string("table") == "docs" && it.string("key") == id && it.obj("row") != null }
+            ?.obj("row") ?: throw TowerError.Malformed("renamed document")
+        return reply(jsonObjectOf("doc" to documents.materialize("docs", row)))
     }
 
     private suspend fun patchDocument(id: String,input: JsonObject,recoveryToResolve: JsonObject? = null,privateReceipt: JsonObject? = null): HttpResponse {

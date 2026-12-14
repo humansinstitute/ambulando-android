@@ -726,6 +726,16 @@ class SampleWorkTower(
                 emit(SampleChange("file", id, "created", p[1], null, 1))
                 201 to mapOf("file" to row)
             }
+            method == "PATCH" && n == 2 && head == "files" -> {
+                val row = state.row("files", p[1]) ?: return errorReply(404, "file_not_found")
+                if (row["can_write"] == false) return errorReply(403, "permission_denied")
+                if (o["row_version"].asInt() != row["row_version"].asInt()) return errorReply(409, "stale_row_version")
+                row["display_name"] = o["display_name"].asString() ?: return errorReply(400, "validation_error")
+                bump(row)
+                state.put("files", p[1], row)
+                emit(SampleChange("file", p[1], "updated", row["channel_id"].asString(), null, row["row_version"].asInt()?.toLong()))
+                200 to mapOf("file" to row)
+            }
             method == "GET" && n == 2 && head == "files" -> {
                 val row = state.row("files", p[1]) ?: return errorReply(404, "file_not_found")
                 200 to mapOf("file" to row)
@@ -1069,6 +1079,7 @@ class SampleWorkTower(
         val row = state.row("docs", id) ?: return errorReply(404, "doc_not_found")
         val objectId = o["storage_object_id"].asString()
         if (objectId == null) {
+            if ("row_version" in o && o["row_version"].asInt() != row["row_version"].asInt()) return errorReply(409, "stale_row_version")
             o["title"].asString()?.let { row["title"] = it }
             bump(row)
             state.put("docs", id, row)
