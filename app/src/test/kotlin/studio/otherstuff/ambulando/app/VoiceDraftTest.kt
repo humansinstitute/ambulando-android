@@ -27,6 +27,32 @@ class VoiceDraftTest {
         assertFalse(d.matches(c, w.copy(accessRemoved = true)))
         assertThrows(IllegalArgumentException::class.java) { VoiceDestination.capture(c.copy(towerNpub = null), w, d.target, "Channel") }
     }
+    @Test fun liveBackupIsPerCaptureAndRecoversOnlyCompleteFrames() {
+        val dir = Files.createTempDirectory("voice").toFile()
+        try {
+            val store = VoiceDraftStore(dir)
+            assertTrue(store.begin(destination()).filename.endsWith(".m4a"))
+            store.clear()
+            val draft = store.begin(destination(), liveBackup = true)
+            val file = store.audio(draft)
+            assertTrue(file.name.endsWith(".aac"))
+            val frame = byteArrayOf(-1, -15, 80, 64, 1, 31, -4, 0)
+            file.writeBytes(frame + frame + frame.take(7).toByteArray())
+            store.save(draft.copy(phase = VoicePhase.RECORDING, backupSession = "session"))
+            val recovered = VoiceDraftStore(dir)
+            val current = recovered.state.value!!
+            assertEquals("session", current.backupSession)
+            assertEquals(VoicePhase.INTERRUPTED, current.phase)
+            assertEquals(46L, recoverAdts(recovered.audio(current)))
+            assertArrayEquals(frame + frame, file.readBytes())
+            file.writeBytes(ByteArray(20))
+            assertThrows(IllegalArgumentException::class.java) { recoverAdts(file) }
+            assertEquals(20L, file.length())
+            recovered.clear()
+            assertFalse(file.exists())
+        } finally { dir.deleteRecursively() }
+    }
+
     @Test fun interruptionKeepsBytesAndExactDestinationAndCannotStartAnother() {
         val directory = Files.createTempDirectory("voice").toFile()
         try {

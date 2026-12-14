@@ -36,11 +36,15 @@ data class VoiceDraft(
     val phase: VoicePhase = VoicePhase.STARTING, val startedAt: Long = System.currentTimeMillis(),
     val elapsedMillis: Long = 0, val startedElapsed: Long = 0, val error: String? = null,
     val headsetOnly: Boolean = false,
+    val liveBackup: Boolean = false,
+    val replacementMutation: String? = null,
+    val backupSession: String? = null,
+    val backedUp: Long = 0,
     val publishAsNote: Boolean = false,
     val prompt: String = "", // Pinned at Start; older/manual voice drafts keep their original attachment-only body.
     val objectId: String? = null, val uploadURL: String? = null, val fileId: String? = null,
 ) {
-    val filename get() = "Voice-$id.m4a"
+    val filename get() = if (liveBackup) "Voice-$id.aac" else "Voice-$id.m4a"
 }
 
 /** App-private, flushed before capture/upload. Stopped audio is never kept in an evictable cache. */
@@ -64,9 +68,10 @@ class VoiceDraftStore(private val directory: File) {
         AtomicFiles.write(journal, json.encodeToString(VoiceDraft.serializer(), draft).toByteArray())
         mutable.value = draft
     }
-    fun begin(destination: VoiceDestination, id: String = UUID.randomUUID().toString(), headsetOnly: Boolean = false, prompt: String = ""): VoiceDraft {
+    fun begin(destination: VoiceDestination, id: String = UUID.randomUUID().toString(), headsetOnly: Boolean = false, prompt: String = "", liveBackup: Boolean = false): VoiceDraft {
         check(state.value == null) { "Finish or cancel the existing recording first." }
-        return VoiceDraft(id = id, destination = destination, headsetOnly = headsetOnly, prompt = prompt).also(::save)
+        require(!liveBackup || (!headsetOnly && prompt.isBlank()))
+        return VoiceDraft(liveBackup = liveBackup, id = id, destination = destination, headsetOnly = headsetOnly, prompt = prompt).also(::save)
     }
     fun clear() {
         // Remove authority first; leftover bytes after a crash can never be sent to a guessed destination.

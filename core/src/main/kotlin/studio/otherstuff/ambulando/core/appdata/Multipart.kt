@@ -217,3 +217,78 @@ class TransferWindow internal constructor(val size:Long,private val fetch:suspen
         return length
     }
 }
+
+/** Snapshot only immutable full parts during capture. A stopped, confirmed file alone
+ * may seal a short last part and enter verification. Replay also handles lost replies. */
+internal suspend fun MultipartRemote.recording(
+    file: File, mutation: String, panel: TransferPanel, finalHash: String?,
+    session: suspend (String) -> Unit = {}, confirmed: suspend (Long) -> Unit = {},
+): String = withContext(Dispatchers.IO) {
+    val finishing = finalHash != null
+    val length = file.length()
+    // ADTS frame length is 13 bits. Keep a frame behind the writer so even
+    // trimming a torn tail after a crash cannot invalidate an uploaded part.
+    val total = if (finishing) length else (length - 8192) / PART_BYTES * PART_BYTES
+    require(total in 1..MAX_TRANSFER)
+    suspend fun checkpoint() {
+        currentCoroutineContext().ensureActive()
+        check(!panel.wifiOnly.value || panel.onWifi()) { "Waiting for Wi-Fi. Retry when connected." }
+    }
+    checkpoint()
+    val created = request("POST", "", recordingIdentity(mutation))
+    val key = TowerAPI.uuid(requireNotNull(created.string("object_id")))
+    session(key)
+    var state = request("GET", "/$key")
+    fun validate() {
+        if (state.string("state") == "expired") throw TowerError.Http(410, "expired", "recording")
+        require(state.string("object_id") == key && state.number("part_bytes") == PART_BYTES.toLong() &&
+            total <= requireNotNull(state.number("max_bytes")))
+        if (state.string("state") != "uploading") {
+            require(finishing && state.number("size_bytes") == total && state.string("sha256_hex") == finalHash)
+        }
+    }
+    validate()
+    if (state.string("state") == "uploading") {
+        val count = (total + PART_BYTES - 1) / PART_BYTES
+        val receipts = state.getValue("parts").jsonArray.map { it.jsonObject }
+        val saved = receipts.associateBy { it.number("part_number") }
+        require(saved.size == receipts.size && saved.keys.all { it != null && it in 1..count })
+        for (number in 1..count) {
+            checkpoint()
+            val offset = (number - 1) * PART_BYTES
+            val size = minOf(total - offset, PART_BYTES.toLong())
+            val hash = file.hashRange(offset, size)
+            val old = saved[number]
+            if (old != null) {
+                require(old.number("size_bytes") == size && old.string("sha256_hex") == hash) { "Recording part changed" }
+            } else parts.withPermit {
+                val body = jsonObjectOf("part_number" to number, "size_bytes" to size, "sha256_hex" to hash)
+                suspend fun send() {
+                    checkpoint()
+                    val ticket = request("POST", "/$key/parts", body)
+                    checkpoint()
+                    put(ticket, file, offset, size.toInt(), hash)
+                }
+                try { send() } catch (_: ExpiredTicket) { send() }
+            }
+            confirmed(offset + size)
+        }
+        if (!finishing) return@withContext key
+    }
+    val finish = jsonObjectOf("size_bytes" to total, "sha256_hex" to finalHash)
+    var attempts = 0
+    while (state.string("state") in listOf("uploading", "verifying")) {
+        checkpoint()
+        check(finishing && file.length() == total && attempts < 60)
+        if (attempts++ > 0) delay(2000)
+        state = request("POST", "/$key/complete", finish)
+        validate()
+    }
+    require(state.string("state") == "completed" && state.string("completed_at") != null)
+    key
+}
+
+internal fun recordingIdentity(mutation: String) = jsonObjectOf(
+    "client_mutation_id" to TowerAPI.uuid(mutation), "file_name" to "Voice-$mutation.aac",
+    "content_type" to "audio/aac", "size_bytes" to null, "sha256_hex" to null,
+)

@@ -1,5 +1,8 @@
 package studio.otherstuff.ambulando.app
 
+import studio.otherstuff.ambulando.app.voice.VoiceDraft
+import studio.otherstuff.ambulando.app.voice.VoicePhase
+import studio.otherstuff.ambulando.core.appdata.PART_BYTES
 import studio.otherstuff.ambulando.core.transport.connectionWorkspace
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -630,6 +633,78 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
         pending.job!!.start()
         return pending
     }
+    private var backupJob: Job? = null
+    var voiceBackupWaiting by mutableStateOf(false)
+        private set
+
+    private fun voiceOwner(draft: VoiceDraft) = runtimeMap.values.firstOrNull {
+        draft.destination.matches(it.connection, it.workspace) &&
+            identityState is IdentityState.Unlocked && identityState?.npub == draft.destination.signerNpub
+    }
+
+    private suspend fun rememberSession(draft: VoiceDraft, session: String) = withContext(Dispatchers.Main.immediate) {
+        val current = requireNotNull(voice.state.value)
+        check(current.id == draft.id && current.liveBackup)
+        if (current.backupSession != session) voice.drafts.save(current.copy(backupSession = session, backedUp = 0))
+    }
+
+    // No network slot is held waiting for the microphone. Each pass reconciles
+    // the original mutation and snapshots the full parts available at that point.
+    internal fun beginVoiceBackup() {
+        val draft = voice.state.value?.takeIf { it.liveBackup } ?: return
+        backupJob?.cancel()
+        voiceBackupWaiting = false
+        backupJob = viewModelScope.launch {
+            val file = voice.drafts.audio(draft)
+            while (isActive) {
+                delay(5000)
+                val current = voice.state.value ?: break
+                if (current.id != draft.id || current.phase != VoicePhase.RECORDING) break
+                if (file.length() - current.backedUp < PART_BYTES + 8192) continue
+                try {
+                    val owner = requireNotNull(voiceOwner(current))
+                    val client = requireNotNull(owner.largeTransfers)
+                    if (client.panel.wifiOnly.value && !client.panel.onWifi()) {
+                        voiceBackupWaiting = true
+                        continue
+                    }
+                    owner.engine.perform("backup:${draft.id}", SyncPriority.BACKGROUND) {
+                        client.backupRecording(draft.destination.channelId, draft.id, file,
+                            { rememberSession(draft, it) }) { bytes ->
+                            withContext(Dispatchers.Main.immediate) {
+                                voice.state.value?.takeIf { it.id == draft.id && it.backedUp < bytes }?.let {
+                                    voice.drafts.save(it.copy(backedUp = bytes))
+                                }
+                            }
+                        }
+                    }
+                    voiceBackupWaiting = false
+                } catch (_: Exception) {
+                    ensureActive()
+                    voiceBackupWaiting = true
+                    delay(25000)
+                }
+            }
+        }
+    }
+
+    fun discardVoice() {
+        val draft = voice.state.value
+        backupJob?.cancel()
+        voice.cancel()
+        if (draft == null || !draft.liveBackup) return
+        val session = draft.backupSession ?: return
+        val owner = voiceOwner(draft) ?: return
+        viewModelScope.launch {
+            try {
+                owner.engine.perform("abort:${draft.id}", SyncPriority.USER) {
+                    owner.largeTransfers?.abortRecording(draft.destination.channelId, session)
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { /* Offline or revoked. NStack expires abandoned sessions. */ }
+        }
+    }
+
     private var voiceSendJob: Job? = null
     /** All upload and message authority comes from the original recording, never the active navigation. */
     var savedVoiceNote by mutableStateOf<Pair<String,FileRecord>?>(null)
@@ -640,13 +715,14 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
     private fun submitVoice(asNote:Boolean,enqueued:(String)->Unit) {
         if (voiceSendJob?.isActive == true) return
         val currentDraft=voice.state.value ?: return
-        if(currentDraft.publishAsNote && !asNote) return
+        if((currentDraft.publishAsNote || currentDraft.liveBackup) && !asNote) return
         val draft=currentDraft.copy(publishAsNote=asNote)
         if (draft.phase != studio.otherstuff.ambulando.app.voice.VoicePhase.REVIEW && draft.phase != studio.otherstuff.ambulando.app.voice.VoicePhase.INTERRUPTED) return
         // Reserve synchronously before metadata IO; observers must not mistake preparation for upload failure.
         voice.drafts.save(draft.copy(phase = studio.otherstuff.ambulando.app.voice.VoicePhase.SENDING, error = null))
         voiceSendJob = viewModelScope.launch {
             try {
+                if (draft.liveBackup) backupJob?.cancelAndJoin()
                 val destination = draft.destination
                 val owner = runtimeMap.values.firstOrNull { destination.matches(it.connection, it.workspace) }
                     ?: error("Open the original account and workspace to send this recording.")
@@ -656,18 +732,21 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
                 }
                 val file = voice.drafts.audio(draft)
                 check(file.isFile && file.length() in 1..(32L * 1024 * 1024)) { "Recording is missing or too large. Cancel and record again." }
-                withContext(Dispatchers.IO) {
+                val duration = withContext(Dispatchers.IO) {
+                    if (draft.liveBackup) return@withContext studio.otherstuff.ambulando.app.voice.recoverAdts(file)
                     val metadata = android.media.MediaMetadataRetriever()
                     try {
                         metadata.setDataSource(file.absolutePath)
                         check((metadata.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0) > 0) { "Audio could not be recovered. Cancel and record again." }
                     } finally { metadata.release() }
+                    draft.elapsedMillis
                 }
-                voice.drafts.save(draft.copy(phase = studio.otherstuff.ambulando.app.voice.VoicePhase.SENDING, error = null))
                 owner.engine.perform("voice:${draft.id}", SyncPriority.USER) {
                     if(asNote) {
                         val client=requireNotNull(owner.largeTransfers)
-                        val note=client.publishRecording(destination.channelId,destination.threadId,draft.id,file,draft.elapsedMillis)
+                        val note=client.publishRecording(destination.channelId,destination.threadId,draft.replacementMutation ?: draft.id,file,duration,draft.liveBackup) {
+                            rememberSession(draft, it)
+                        }
                         check(voice.state.value?.id==draft.id)
                         voice.drafts.clear()
                         savedVoiceNote=owner.boundary.id to note
@@ -697,7 +776,13 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
                     enqueued(draft.id)
                 }
             } catch (e: CancellationException) { voice.fail("Send interrupted. Recording kept; retry when the original workspace is ready."); throw e }
-            catch (e: Exception) { voice.fail("Recording kept. " + (e.message ?: "Send failed. Retry when connected.")) }
+            catch (e: Exception) {
+                if (draft.liveBackup && e is studio.otherstuff.ambulando.core.appdata.RecordingExpired && voice.state.value?.id == draft.id) {
+                    voice.drafts.save(draft.copy(phase = VoicePhase.REVIEW, backupSession = null, backedUp = 0,
+                        replacementMutation = java.util.UUID.randomUUID().toString(),
+                        error = "Backup expired. Retry to upload from this phone."))
+                } else voice.fail("Recording kept. " + (e.message ?: "Send failed. Retry when connected."))
+            }
         }
     }
     /** Pasted text becomes a staged `.txt` attachment (ordered with draft saves and sends). */
@@ -973,7 +1058,7 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
     fun removeIdentity() = act {
         sharedFips.releaseAll()
         clearTowerDiscovery()
-        voiceSendJob?.cancelAndJoin(); voice.cancel()
+        voiceSendJob?.cancelAndJoin(); discardVoice()
         browser.reset()
         runtimes.pauseAll(); sharedEngine.cancelAll(); wikiContextEpoch++
         for (c in catalog.reader.connections()) clearConnection(c)

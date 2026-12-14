@@ -106,6 +106,9 @@ class FreshCoreDocumentTransportTest {
             var denied=false
             var created=0
             val audioMutation=id(93)
+            val liveMutation=id(94)
+            var mime="audio/mp4"
+            var aborted=false
             val note=jsonObjectOf("id" to id(92),"workspace_id" to workspace,"channel_id" to channel,"storage_object_id" to objectId,
                 "size_bytes" to file.length(),"mime_type" to "audio/mp4","record_state" to "active","transcript_status" to "not_requested")
             val server=object:HttpTransport {
@@ -116,10 +119,10 @@ class FreshCoreDocumentTransportTest {
                     assertTrue(event.tags.contains(listOf("u",request.url)))
                     assertTrue(event.tags.contains(listOf("method",request.method)))
                     if(request.url==base.removeSuffix("/objects")+"/audio-notes") {
-                        if(request.method=="GET") return HttpResponse(200,jsonObjectOf("audio_notes" to listOf(note)).toString().toByteArray())
+                        if(request.method=="GET") return HttpResponse(200,jsonObjectOf("audio_notes" to listOf(JsonObject(note + jsonObjectOf("mime_type" to mime)))).toString().toByteArray())
                         val body=parseJsonObject(request.body!!,"note")
                         assertEquals(objectId,body.string("storage_object_id"))
-                        assertEquals("audio/mp4",body.string("mime_type"))
+                        assertEquals(mime,body.string("mime_type"))
                         assertEquals(file.length(),flexibleLong(body["size_bytes"]))
                         assertFalse("media_encryption" in body)
                         return HttpResponse(409,ByteArray(0))
@@ -136,11 +139,18 @@ class FreshCoreDocumentTransportTest {
                             val body=requireNotNull(request.body)
                             assertTrue(event.tags.contains(listOf("payload",Sha256Hex.of(body))))
                             val input=parseJsonObject(body,"upload")
-                            assertEquals(if(input.string("content_type")=="audio/mp4") audioMutation else mutation,input.string("client_mutation_id"))
+                            if(input.string("content_type")=="audio/aac") {
+                                assertEquals(recordingIdentity(liveMutation), input)
+                            } else assertEquals(if(input.string("content_type")=="audio/mp4") audioMutation else mutation,input.string("client_mutation_id"))
                             created++
                             ok(completed)
                         }
-                        "$base/multipart/$objectId" -> ok(completed)
+                        "$base/multipart/$objectId" -> {
+                            if(request.method=="DELETE") {
+                                aborted=true
+                                ok(jsonObjectOf("state" to "aborted","object_id" to objectId))
+                            } else ok(completed)
+                        }
                         "$base/$objectId" -> {
                             assertEquals("bytes=0-16",request.header("Range"))
                             HttpResponse(206,file.readBytes(),mapOf("Content-Range" to "bytes 0-16/17"))
@@ -163,11 +173,18 @@ class FreshCoreDocumentTransportTest {
             val recovered=client.publishRecording(channel,null,audioMutation,file,1250)
             assertEquals(id(92),recovered.id)
             assertEquals("not_requested",recovered.raw.string("transcript_status"))
+            mime="audio/aac"
+            val live=client.publishRecording(channel,null,liveMutation,file,1250,true)
+            assertEquals("audio/aac",live.contentType)
+            assertEquals("not_requested",live.raw.string("transcript_status"))
+            client.abortRecording(channel,objectId)
+            assertTrue(aborted)
             denied=true
+            assertTrue(runCatching { client.backupRecording(channel,liveMutation,file,{},{}) }.exceptionOrNull() is TowerError.Http)
             assertTrue(runCatching { upload() }.exceptionOrNull() is TowerError.Http)
             active=false
             assertTrue(runCatching { upload() }.exceptionOrNull() is IllegalStateException)
-            assertEquals(2,created)
+            assertEquals(3,created)
         } finally { file.delete() }
     }
 

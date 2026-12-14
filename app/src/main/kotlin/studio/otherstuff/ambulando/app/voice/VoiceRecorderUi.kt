@@ -44,6 +44,7 @@ internal fun rememberVoiceRecorderAction(model: AppModel, c: ConnectionRecord, w
     val voice = model.voice
     val draft by voice.state.collectAsState()
     var setupTarget by remember { mutableStateOf<VoiceDestination?>(null) }
+    var backup by remember { mutableStateOf(false) }
     var selectedInput by remember { mutableStateOf<VoiceInput?>(null) }
     var permissionTarget by remember { mutableStateOf<VoiceDestination?>(null) }
     var grantedTarget by remember { mutableStateOf<VoiceDestination?>(null) }
@@ -53,7 +54,11 @@ internal fun rememberVoiceRecorderAction(model: AppModel, c: ConnectionRecord, w
         if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) { error = "Return to Ambulando and tap Record again."; return }
         if (!model.foreground || model.identityState !is studio.otherstuff.ambulando.core.crypto.IdentityState.Unlocked || model.identityState?.npub != destination.signerNpub ||
             model.runtimeMap.values.none { destination.matches(it.connection, it.workspace) }) { error = "Return to the original unlocked account and workspace, then tap Record again."; return }
-        try { voice.start(destination, input = selectedInput); error = null } catch (e: Exception) { error = e.message }
+        try {
+            voice.start(destination, input = selectedInput, liveBackup = backup)
+            if (backup) model.beginVoiceBackup()
+            error = null
+        } catch (e: Exception) { error = e.message }
     }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
         val destination = permissionTarget
@@ -79,12 +84,13 @@ internal fun rememberVoiceRecorderAction(model: AppModel, c: ConnectionRecord, w
         else { permissionTarget = destination; permission.launch(required.toTypedArray()) }
     }
     val record: () -> Unit = {
+        backup = false
         selectedInput = null
         setupTarget = VoiceDestination.capture(c, w, target,
             (model.channels.firstOrNull { it.id == target.channelId }?.name ?: "Original channel") + if (target.threadId != null) " · reply" else " · new conversation")
     }
     setupTarget?.let { destination ->
-        VoiceInputDialog(selectedInput, { selectedInput = it }, { setupTarget = null }) {
+        VoiceInputDialog(model.active?.largeTransfers?.typed == true, backup, { backup = it }, selectedInput, { selectedInput = it }, { setupTarget = null }) {
             setupTarget = null
             requestRecording(destination)
         }
@@ -118,6 +124,11 @@ internal fun VoiceRecorderUi(model: AppModel, c: ConnectionRecord, target: ChatT
             LaunchedEffect(visible.id, recording) { while (recording) { now = android.os.SystemClock.elapsedRealtime(); delay(500) } }
             val seconds = (if (visible.phase == VoicePhase.STARTING) 0 else if (recording) (now - visible.startedElapsed).coerceAtLeast(0) else visible.elapsedMillis) / 1000
             Text((if (recording) "Recording " else "Voice message ") + "%d:%02d".format(java.util.Locale.ROOT, seconds / 60, seconds % 60), modifier = Modifier.testTag("voice.elapsed"))
+            if (visible.liveBackup) {
+                val local = remember(visible.id, now, visible.phase) { voice.drafts.audio(visible).length() }
+                Text("%.2f MiB on phone · %.2f MiB backed up".format(local / 1048576.0, visible.backedUp / 1048576.0))
+                if (recording && model.voiceBackupWaiting) Text("Backup waiting for access or connection. Recording locally.")
+            }
             if (recording) VoiceInputMeter(voice, visible.phase == VoicePhase.RECORDING)
             Text("To ${visible.destination.label}", style = MaterialTheme.typography.labelSmall)
             if (recording) TextButton(onClick = voice::stop, enabled = visible.phase == VoicePhase.RECORDING, modifier = Modifier.testTag("voice.stop")) { Text("Stop recording") }
@@ -131,11 +142,11 @@ internal fun VoiceRecorderUi(model: AppModel, c: ConnectionRecord, target: ChatT
                     }
                 }
                 Row {
-                    if(!visible.publishAsNote) TextButton(onClick = { model.sendVoice { id -> if (visible.destination.target == target) enqueued(id) } }, enabled = enabled, modifier = Modifier.testTag("voice.send")) { Text(if (visible.error != null) "Retry send" else "Send voice") }
-                    TextButton(onClick = { voice.cancel() }, modifier = Modifier.testTag("voice.cancel")) { Text("Cancel recording") }
+                    if(!visible.publishAsNote && !visible.liveBackup) TextButton(onClick = { model.sendVoice { id -> if (visible.destination.target == target) enqueued(id) } }, enabled = enabled, modifier = Modifier.testTag("voice.send")) { Text(if (visible.error != null) "Retry send" else "Send voice") }
+                    TextButton(onClick = { model.discardVoice() }, modifier = Modifier.testTag("voice.cancel")) { Text("Cancel recording") }
                 }
             }
-            if (recording) TextButton(onClick = { voice.cancel() }, modifier = Modifier.testTag("voice.cancel")) { Text("Cancel recording") }
+            if (recording) TextButton(onClick = { model.discardVoice() }, modifier = Modifier.testTag("voice.cancel")) { Text("Cancel recording") }
             visible.error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("voice.error")) }
         } else if (draft != null) Text("A recording is kept for another account. Return to that account to review it.")
         error?.let {
@@ -175,7 +186,7 @@ private fun VoicePlayback(path: String) {
 
 /** Enumeration exists only while the chooser is visible; it never opens a microphone. */
 @Composable
-private fun VoiceInputDialog(selected: VoiceInput?, select: (VoiceInput?) -> Unit, dismiss: () -> Unit, start: () -> Unit) {
+private fun VoiceInputDialog(available: Boolean, backup: Boolean, onBackup: (Boolean) -> Unit, selected: VoiceInput?, select: (VoiceInput?) -> Unit, dismiss: () -> Unit, start: () -> Unit) {
     val context = LocalContext.current
     val audio = remember(context) { context.getSystemService(AudioManager::class.java) }
     var inputs by remember { mutableStateOf<List<VoiceInput>>(emptyList()) }
@@ -219,6 +230,13 @@ private fun VoiceInputDialog(selected: VoiceInput?, select: (VoiceInput?) -> Uni
             }
             if (selected != null && inputs.none { it.id == selected.id }) Text("Selected microphone is unavailable. Android may fall back to another input.")
             if (unavailable) Text("Android could not list microphones. System default is available; check device permissions in Android settings.")
+            if (available) {
+                Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    Checkbox(backup, onBackup, modifier = Modifier.testTag("voice.backup"))
+                    Text("Back up this recording while I walk")
+                }
+                Text("Uploads private AAC parts every 8 MiB (about 17 min) on supported unencrypted channels. Save as a channel audio note after review. Discard requests deletion.")
+            }
             Text("Stop and review this clip before choosing a different microphone. No microphone opens until you start.")
         }
     }, confirmButton = { TextButton(onClick = start, modifier = Modifier.testTag("voice.start")) { Text("Start recording") } },

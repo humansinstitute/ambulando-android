@@ -80,7 +80,7 @@ class VoiceRecordingService : Service() {
                 val capture = if (android.os.Build.VERSION.SDK_INT >= 31) MediaRecorder(this@VoiceRecordingService) else MediaRecorder()
                 recorder = capture
                 capture.setAudioSource(if (draft.headsetOnly) MediaRecorder.AudioSource.VOICE_COMMUNICATION else MediaRecorder.AudioSource.MIC)
-                capture.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                capture.setOutputFormat(if (draft.liveBackup) MediaRecorder.OutputFormat.AAC_ADTS else MediaRecorder.OutputFormat.MPEG_4)
                 capture.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
                 capture.setAudioEncodingBitRate(64000)
                 capture.setAudioSamplingRate(44100)

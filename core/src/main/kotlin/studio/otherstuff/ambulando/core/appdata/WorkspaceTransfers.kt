@@ -15,6 +15,8 @@ import java.io.*
 import java.util.Base64
 import java.util.concurrent.TimeUnit
 
+class RecordingExpired : IOException("Recording backup expired")
+
 /** Explicit runtime binding. A missing or denied capability never switches API families. */
 class WorkspaceTransfers private constructor(
     private val boundary:WorkspaceBoundary,
@@ -134,17 +136,41 @@ class WorkspaceTransfers private constructor(
         return requireNotNull(result.string("object_id"))
     }
 
+    suspend fun backupRecording(channel: String, mutation: String, file: File,
+                                session: suspend (String) -> Unit, confirmed: suspend (Long) -> Unit) {
+        require(typed)
+        requireAvailable(file.length(), channel)
+        remote("channels", channel).recording(file, mutation, panel, null, session, confirmed)
+    }
+
+    suspend fun abortRecording(channel: String, session: String) {
+        require(typed)
+        remote("channels", channel).request("DELETE", "/${TowerAPI.uuid(session)}")
+    }
+
     /** PG owns the active-note uniqueness constraint. A retry after a lost response
      * reconciles by the original completed object, never a new upload mutation. */
-    suspend fun publishRecording(channel:String,thread:String?,mutation:String,file:File,durationMillis:Long):FileRecord {
+    suspend fun publishRecording(
+        channel: String, thread: String?, mutation: String, file: File, durationMillis: Long,
+        liveBackup: Boolean = false, session: suspend (String) -> Unit = {},
+    ): FileRecord {
         require(typed)
         val sha=withContext(Dispatchers.IO) { studio.otherstuff.ambulando.core.nostr.Sha256Hex.ofFile(file) }
-        val name="Voice-$mutation.m4a"
-        val id=uploadChannel(channel,mutation,file,name,"audio/mp4",sha)
+        val type = if (liveBackup) "audio/aac" else "audio/mp4"
+        val name = "Voice-$mutation." + if (liveBackup) "aac" else "m4a"
+        val id = if (liveBackup) {
+            requireAvailable(file.length(), channel)
+            try {
+                remote("channels", channel).recording(file, mutation, panel, sha, session)
+            } catch (e: TowerError.Http) {
+                if (e.status == 410) throw RecordingExpired()
+                throw e
+            }
+        } else uploadChannel(channel,mutation,file,name,type,sha)
         val path=TowerAPI.base(boundary.workspaceId)+"/channels/${TowerAPI.uuid(channel)}/audio-notes"
         val body=buildJsonObject {
             put("storage_object_id",id)
-            put("mime_type","audio/mp4")
+            put("mime_type",type)
             put("size_bytes",file.length())
             put("duration_seconds",durationMillis/1000.0)
             put("title",name)
@@ -158,10 +184,10 @@ class WorkspaceTransfers private constructor(
                 ?.singleOrNull { it.string("storage_object_id")==id }
         }
         require(row!=null && row.string("workspace_id")==boundary.workspaceId && row.string("channel_id")==channel &&
-            row.string("storage_object_id")==id && row.string("mime_type")=="audio/mp4" &&
+            row.string("storage_object_id")==id && row.string("mime_type")==type &&
             row.string("thread_id")==thread && flexibleLong(row["size_bytes"])==file.length() && row.string("record_state")=="active")
         return FileRecord(boundary.workspaceId,TowerAPI.uuid(row.string("id")!!),row.string("scope_id"),channel,null,id,name,
-            contentType="audio/mp4",sizeBytes=file.length(),sha256=sha,createdAt=row.string("created_at").orEmpty(),
+            contentType=type,sizeBytes=file.length(),sha256=sha,createdAt=row.string("created_at").orEmpty(),
             updatedAt=row.string("updated_at").orEmpty(),raw=row)
     }
 
