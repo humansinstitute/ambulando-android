@@ -119,7 +119,16 @@ internal class ComposeOnly(val channelId: String, val unsent: String, val consum
     val scopedTextAttachments = remember(c.id, c.origin, c.signerNpub, w.id) { model.textAttachments(c, w.id) }
     var visibleMessageLimit by remember(target) { mutableIntStateOf(50) }
     var windowEndOffset by remember(target) { mutableIntStateOf(0) }
-    val wantedMessageId = remember(target, hitMessageId) { hitMessageId ?: model.chatPositions[target.draftKey]?.takeIf { !it.follow }?.key as? String }
+    // A second visit to the same conversation can be on top of this one. Keep the
+    // actual viewport per stack entry, ahead of the initial link and shared resume point.
+    var anchor by androidx.compose.runtime.saveable.rememberSaveable(target) { mutableStateOf<String?>(null) }
+    var offset by androidx.compose.runtime.saveable.rememberSaveable(target) { mutableIntStateOf(0) }
+    val initialPosition = remember(target, hitMessageId) {
+        anchor?.let { ChatPosition(it, offset, false) }
+            ?: hitMessageId?.let { ChatPosition(it, 0, false) }
+            ?: model.chatPositions[target.draftKey]
+    }
+    val wantedMessageId = initialPosition?.takeUnless { it.follow }?.key as? String
     LaunchedEffect(target, wantedMessageId) {
         if (threadId != null && wantedMessageId != null) {
             windowEndOffset = model.store.reader.threadMessageWindowOffset(w.id, threadId, wantedMessageId) ?: 0
@@ -369,15 +378,19 @@ internal class ComposeOnly(val channelId: String, val unsent: String, val consum
         studio.otherstuff.ambulando.app.ui.chat.MentionPills(mentions, androidx.compose.ui.text.SpanStyle(color = amb.primaryText, background = amb.muted, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold))
     }
     val listState = remember(target) { androidx.compose.foundation.lazy.LazyListState() }
-    SideEffect { artefacts?.checkpointChat = {
+    SideEffect { artefacts?.editingMessage = editing != null; artefacts?.checkpointChat = {
         val position = ChatPosition(listState.layoutInfo.visibleItemsInfo.firstOrNull()?.key, listState.firstVisibleItemScrollOffset, !listState.canScrollForward)
         artefacts.chatPosition = position; model.chatPositions[target.draftKey] = position
     } }
-    DisposableEffect(artefacts, target) { onDispose { artefacts?.checkpointChat = null } }
+    DisposableEffect(artefacts, target) { onDispose { artefacts?.editingMessage = false; artefacts?.checkpointChat = null } }
     val activityDisclosures = remember(target) { mutableMapOf<String, AgentProgressDisclosure>() }
     var activityInteraction by remember(target) { mutableLongStateOf(0L) }
     val activityTail = visibleProgress.map { "${it.activityId}:${it.turnId}:${it.sequence}:${it.progressStatus(agentNow)}" }
-    ChatFollowsNewest(listState, target, feed != null, (if (threadId != null && earlierCount > 0) listOf("earlier-messages") else emptyList()) + posts.map { it.id } + (if (windowEndOffset > 0) listOf("later-messages") else emptyList()) + pending.map { it.id } + (if (visibleProgress.isEmpty()) emptyList() else listOf("agent-activity-tail")), hitMessageId?.let { ChatPosition(it, 0, false) } ?: model.chatPositions[target.draftKey], sent, activityTail, activityInteraction, anchorKey = wantedMessageId) {
+    LaunchedEffect(listState) {
+        snapshotFlow { (listState.layoutInfo.visibleItemsInfo.firstOrNull()?.key as? String) to listState.firstVisibleItemScrollOffset }
+            .collect { (key, pixels) -> if (key != null) { anchor = key; offset = pixels } }
+    }
+    ChatFollowsNewest(listState, target, feed != null, (if (threadId != null && earlierCount > 0) listOf("earlier-messages") else emptyList()) + posts.map { it.id } + (if (windowEndOffset > 0) listOf("later-messages") else emptyList()) + pending.map { it.id } + (if (visibleProgress.isEmpty()) emptyList() else listOf("agent-activity-tail")), initialPosition, sent, activityTail, activityInteraction, anchorKey = wantedMessageId) {
         model.chatPositions[target.draftKey] = it
     }
     studio.otherstuff.ambulando.app.ui.chat.ChatComposerLayout(
@@ -715,10 +728,10 @@ internal class ComposeOnly(val channelId: String, val unsent: String, val consum
     LazyColumn(contentPadding = PaddingValues(12.dp)) { items(snapshot.items, key = { it.id }) { row ->
         TextButton(onClick = {
             when (row.kind) {
-                DeckActivity.Kind.TASK -> { model.section = studio.otherstuff.ambulando.app.ui.shell.AppSection.TASKS; services.open(WorkRoute.Task(w.id, row.recordId)) }
-                DeckActivity.Kind.DOCUMENT -> { model.section = studio.otherstuff.ambulando.app.ui.shell.AppSection.DOCS; services.open(WorkRoute.Doc(w.id, row.recordId)) }
-                DeckActivity.Kind.FILE -> model.section = studio.otherstuff.ambulando.app.ui.shell.AppSection.FILES
-                DeckActivity.Kind.CHAT -> { model.section = studio.otherstuff.ambulando.app.ui.shell.AppSection.CHAT; row.channelId?.let { id -> model.channels.firstOrNull { it.id == id }?.let { model.selectContext(it.scopeId, id) } }; services.open(WorkRoute.Thread(w.id, row.channelId, row.recordId)) }
+                DeckActivity.Kind.TASK -> services.open(WorkRoute.Task(w.id, row.recordId))
+                DeckActivity.Kind.DOCUMENT -> services.open(WorkRoute.Doc(w.id, row.recordId))
+                DeckActivity.Kind.FILE -> services.open(WorkRoute.File(w.id, row.recordId))
+                DeckActivity.Kind.CHAT -> services.open(WorkRoute.Thread(w.id, row.channelId, row.recordId))
             }
         }) { Column { Text(row.title); Text(row.subtitle, style = MaterialTheme.typography.bodySmall) } }
     } }

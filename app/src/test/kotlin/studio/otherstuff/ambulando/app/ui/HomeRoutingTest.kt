@@ -24,7 +24,7 @@ class HomeRoutingTest {
     @Test fun chatOpenedFromHomeStaysOnHomesStackAndRestores() {
         val thread = WorkRoute.Thread("w", "c", "t")
         assertEquals(AppSection.HOME, chatEntrySection(AppSection.HOME))
-        assertEquals(AppSection.CHAT, chatEntrySection(AppSection.HOME, overlay = true))
+        assertEquals(AppSection.CHAT, chatEntrySection(null))
         val stacks = SectionStacks().apply { push(AppSection.HOME, WorkRoute.Goal("w", "goal")); push(AppSection.HOME, thread) }
         stacks.resetContextBound()
         assertEquals("a new context does not drop Home's records", 2, stacks.of(AppSection.HOME).size)

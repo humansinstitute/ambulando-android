@@ -31,6 +31,8 @@ import studio.otherstuff.ambulando.core.profiles.PersonDisplay
 sealed interface WorkRoute {
     val workspaceId: String
 
+    data class Scope(override val workspaceId: String, val scopeId: String) : WorkRoute
+    data class Search(override val workspaceId: String) : WorkRoute
     data class WorkspaceReport(override val workspaceId: String) : WorkRoute
     data class DailyMetrics(override val workspaceId: String) : WorkRoute
     /** Personal Inbox capture & Chief of Staff preparation workspace. */
@@ -83,7 +85,7 @@ class AppServices(
     val avatars: AvatarStore?,
     /** HTTPS links open as in-app browser tabs; other schemes are handed to Android by the shell. */
     val openUrl: (String) -> Unit,
-    /** Opens a record in its section (or on the current stack inside Deck, Agents, Context and Toolbox). */
+    /** Pushes a record on the originating section stack. */
     val open: (WorkRoute) -> Unit,
     /** Opens a conversation in the focused thread view. */
     val focusThread: (ThreadFocus) -> Unit,
@@ -95,6 +97,8 @@ class AppServices(
     val sample: Boolean,
     /** Opens a stored image (`storage://<uuid>`) in the full-screen image overlay. */
     val viewImage: (objectId: String, title: String) -> Unit = { _, _ -> },
+    /** Capture before suspending. The returned predicate checks the originating visit. */
+    val beginNavigation: () -> (() -> Boolean) = { { true } },
 )
 
 val LocalAppServices = staticCompositionLocalOf<AppServices> { error("AppServices not provided") }

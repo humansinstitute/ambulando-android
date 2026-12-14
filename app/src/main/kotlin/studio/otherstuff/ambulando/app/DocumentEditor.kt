@@ -158,7 +158,12 @@ internal class WebDocumentPage(private val host: () -> EditorWebHost?) : Documen
                 // The draft is stored; leave the editor (releasing its lease) and open the linked page. Returning later resumes the draft.
                 scope.launch {
                     closing = true
-                    try { controller.close() } finally { model.editorDoc = null; model.pendingRecordOpen = "document" to documentId }
+                    val entry = model.activeEntry
+                    controller.close()
+                    if (visible && model.activeEntry === entry && model.workspace?.id == w.id) {
+                        model.editorDoc = null
+                        model.pendingRecordOpen = "document" to documentId
+                    }
                 }
             }))
     }
@@ -225,7 +230,12 @@ internal class WebDocumentPage(private val host: () -> EditorWebHost?) : Documen
         closing = true
         // Nothing is thrown away on the way out: the page's last text is stored as the draft and the review work is kept.
         scope.launch(NonCancellable) {
-            try { controller.checkpoint(); controller.persistReview(); controller.close() } finally { close() }
+            try {
+                if (controller.checkpoint() && controller.persistReview()) {
+                    controller.close()
+                    close()
+                }
+            } finally { closing = false }
         }
     }
     BackHandler(enabled = LocalThreadPaneActive.current) { finish() }

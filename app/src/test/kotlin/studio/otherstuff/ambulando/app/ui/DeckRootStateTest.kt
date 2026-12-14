@@ -47,13 +47,18 @@ class DeckRootStateTest {
                         var search by rememberSaveable { mutableStateOf("") }
                         Column {
                             TextField(search, { search = it }, Modifier.testTag("fixture.search"))
-                            Button(onClick = { stacks.push(chatEntrySection(AppSection.DECK), WorkRoute.Thread("w", "c", "t")) }) { Text("Open chat") }
+                            Button(onClick = { stacks.openLink(AppSection.DECK, "w", WorkRoute.Thread("w", "c", "t")) }) { Text("Open chat") }
                         }
-                    }, routeScreen = { _, _ ->
+                    }, routeScreen = { section, route ->
                         val exit = LocalRouteExit.current!!
                         Column {
-                            Text("Conversation")
+                            if (route is WorkRoute.Thread) {
+                                var draft by rememberSaveable { mutableStateOf("") }
+                                TextField(draft, { draft = it }, Modifier.testTag("draft"))
+                                Button(onClick = { stacks.openLink(section, "w", WorkRoute.Task("w", "a")) }) { Text("Task") }
+                                Text("Conversation")
                             Button(onClick = exit, modifier = Modifier.testTag("nav.back")) { Text("Back") }
+                            } else Text("Linked task")
                         }
                     },
                 )
@@ -66,6 +71,18 @@ class DeckRootStateTest {
             compose.onAllNodesWithTag("nav.back").assertCountEquals(1)
             compose.onNodeWithTag("search").assertDoesNotExist()
             compose.onNodeWithTag("settings").assertDoesNotExist()
+            compose.onNodeWithTag("draft").performTextInput("reply")
+            compose.onNodeWithText("Task").performClick()
+            compose.onNodeWithText("Linked task").assertExists()
+            compose.runOnIdle {
+                val dispatcher = compose.activity.onBackPressedDispatcher
+                val start = androidx.activity.BackEventCompat(0f, 100f, 0f, 0)
+                dispatcher.dispatchOnBackStarted(start)
+                dispatcher.dispatchOnBackCancelled()
+            }
+            compose.onNodeWithText("Linked task").assertExists()
+            compose.onNodeWithTag("nav.back").performClick()
+            compose.onNodeWithTag("draft").assertTextEquals("reply")
             if (pass == 0) compose.onNodeWithTag("nav.back").performClick()
             else compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
             compose.onNodeWithTag("fixture.search").assertTextEquals("retained filter")

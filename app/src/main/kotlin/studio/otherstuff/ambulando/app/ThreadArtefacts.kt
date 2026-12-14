@@ -100,6 +100,7 @@ internal class ThreadArtefacts {
     val omittedTabs get() = tabs.filter { it.open && it.attached && it.unavailable != null && !it.holdsUnsavedWork }
     var notice by mutableStateOf<String?>(null)
 
+    var editingMessage = false
     var checkpointChat: (() -> Unit)? = null
     var restored by mutableStateOf(false)
     val tabs = mutableStateListOf<ThreadArtefactTab>()
@@ -224,18 +225,10 @@ internal val LocalThreadArtefacts = staticCompositionLocalOf<ThreadArtefacts?> {
 internal val LocalThreadPaneActive = staticCompositionLocalOf { true }
 internal val LocalThreadArtefactTab = staticCompositionLocalOf<ThreadArtefactTab?> { null }
 
-/** Rich File mentions retain their native reader path unless this panel supports an exact editor context. */
-internal suspend fun routeThreadReference(kind: String, id: String, state: ThreadArtefacts,
-    file: suspend (String) -> FileRecord, native: (String, String) -> Unit) {
-    when (kind) {
-        "doc", "document" -> state.open(kind, id)
-        "file" -> {
-            val record = file(id)
-            if (ArtefactType.of(record) in listOf(ArtefactType.WHITEBOARD, ArtefactType.HTML)) state.open(kind, id, record.displayName)
-            else native(kind, id)
-        }
-        else -> native(kind, id)
-    }
+/** A link opens a reader. Only the explicit attachment controls change thread membership. */
+internal suspend fun routeThreadReference(kind: String, id: String, checkpoint: suspend () -> Boolean,
+    native: (String, String) -> Unit) {
+    if (checkpoint()) native(kind, id)
 }
 
 /** Hidden children keep their full constraints and composition (including each WebView and chat scroll). No swipe recognizer. */
@@ -421,6 +414,10 @@ internal suspend fun routeThreadReference(kind: String, id: String, state: Threa
     val exit = studio.otherstuff.ambulando.app.ui.shell.LocalRouteExit.current
     suspend fun checkpoint(): Boolean {
         if (state.busy) return false
+        if (state.editingMessage) {
+            state.failure = "Finish or cancel the message edit first."
+            return false
+        }
         state.checkpointChat?.invoke()
         state.busy = true
         return try {
@@ -430,7 +427,8 @@ internal suspend fun routeThreadReference(kind: String, id: String, state: Threa
         } catch (e: Exception) { state.failure = e.message; false }
         finally { state.busy = false }
     }
-    androidx.activity.compose.BackHandler {
+    val active = studio.otherstuff.ambulando.app.ui.shell.LocalEditorActive.current
+    androidx.activity.compose.BackHandler(enabled = active) {
         if (state.shown) state.shown = false else scope.launch { if (checkpoint()) exit?.invoke() }
     }
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current
@@ -450,16 +448,14 @@ internal suspend fun routeThreadReference(kind: String, id: String, state: Threa
     val intercepted = remember(services, state) {
         fun mention(kind: String, id: String) { scope.launch {
             try {
-                routeThreadReference(kind, id, state, file = { fileId ->
-                    check(model.active === runtime && services.unlocked) { "Unlock the original workspace before opening this file." }
-                    model.sync.threadFileMetadata(runtime.connection, runtime.workspace, fileId).also {
-                        check(model.active === runtime) { "Return to the original workspace." }
-                    }
-                }, native = { nativeKind, nativeId -> scope.launch { if (checkpoint()) services.openMention(nativeKind, nativeId) }; Unit })
+                val current = services.beginNavigation()
+                routeThreadReference(kind, id, ::checkpoint) { nativeKind, nativeId ->
+                    if (current() && model.active === runtime && services.unlocked) services.openMention(nativeKind, nativeId)
+                }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { state.failure = "Reference could not be opened: ${e.message}. Existing attachments are unchanged." }
         } }
-        AppServices(services.avatars, services.openUrl, services.open, services.focusThread, ::mention, services.unlocked, services.sample, services.viewImage)
+        AppServices(services.avatars, services.openUrl, services.open, services.focusThread, ::mention, services.unlocked, services.sample, services.viewImage, services.beginNavigation)
     }
     CompositionLocalProvider(LocalThreadArtefacts provides state, LocalAppServices provides intercepted,
         studio.otherstuff.ambulando.app.ui.shell.LocalRouteExit provides { scope.launch { if (checkpoint()) exit?.invoke() }; Unit }) {

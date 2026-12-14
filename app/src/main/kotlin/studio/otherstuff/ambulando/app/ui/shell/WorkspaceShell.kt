@@ -75,9 +75,8 @@ import studio.otherstuff.ambulando.app.ui.theme.Amb
 import studio.otherstuff.ambulando.app.ui.theme.AmbType
 import studio.otherstuff.ambulando.core.profiles.PersonDisplay
 
-/** Chat opened from Deck or Home stays there; external/other-section entry uses Chat's safe root fallback. */
-fun chatEntrySection(origin: AppSection, overlay: Boolean = false): AppSection =
-    if ((origin == AppSection.DECK || origin == AppSection.HOME) && !overlay) origin else AppSection.CHAT
+/** Only external entry lacks an originating section. */
+fun chatEntrySection(origin: AppSection?): AppSection = origin ?: AppSection.CHAT
 
 /**
  * Per-section navigation stacks, kept while the app runs so switching sections returns to the same screen.
@@ -90,13 +89,27 @@ class SectionStacks {
     fun of(section: AppSection): SnapshotStateList<WorkRoute> = stacks.getOrPut(section) { mutableStateListOf() }
     /** Told of every record the person navigates to (restoring saved stacks is not navigation and does not call it). */
     var onNavigate: (WorkRoute) -> Unit = {}
-    fun push(section: AppSection, route: WorkRoute) { of(section).add(route); onNavigate(route) }
-    fun pop(section: AppSection): Boolean = of(section).removeLastOrNull() != null
-    fun popToRoot(section: AppSection) = of(section).clear()
+    private var generation = 0L
+    fun invalidateLinks() { generation++ }
+    fun beginLink(): Long = ++generation
+    fun currentLink(ticket: Long) = generation == ticket
+
+    fun openLink(section: AppSection, workspace: String, route: WorkRoute) {
+        if (route.workspaceId != workspace) return
+        val target = when (route) {
+            is WorkRoute.Thread, is WorkRoute.Channel -> chatEntrySection(section)
+            else -> section
+        }
+        if (of(target).lastOrNull() != route) push(target, route)
+    }
+
+    fun push(section: AppSection, route: WorkRoute) { invalidateLinks(); of(section).add(route); onNavigate(route) }
+    fun pop(section: AppSection): Boolean { invalidateLinks(); return of(section).removeLastOrNull() != null }
+    fun popToRoot(section: AppSection) { invalidateLinks(); of(section).clear() }
 
     /** A new sidebar choice starts the context-bound sections over (an open record would belong to the old context). */
-    fun resetContextBound() = AppSection.entries.filter { it.contextBound && it != AppSection.CHAT }.forEach { of(it).clear() }
-    fun clearAll() = stacks.values.forEach { it.clear() }
+    fun resetContextBound() { invalidateLinks(); AppSection.entries.filter { it.contextBound && it != AppSection.CHAT }.forEach { of(it).clear() } }
+    fun clearAll() { invalidateLinks(); stacks.values.forEach { it.clear() } }
 
     /**
      * Every section's stack by section key, read for saving. It only reads (never creates a stack), so it is safe inside a
@@ -227,8 +240,10 @@ fun WorkspaceShell(
                 Layout(
                     content = {
                         opened.forEach { section ->
-                            Box(Modifier.fillMaxSize().then(if (section != chrome.section) Modifier.clearAndSetSemantics { } else Modifier)) {
-                                SectionStackView(section, chrome, shellActions, stacks, sectionRoot, routeScreen, pinControl, editors.getValue(section))
+                            androidx.compose.runtime.key(section) {
+                                Box(Modifier.fillMaxSize().then(if (section != chrome.section) Modifier.clearAndSetSemantics { } else Modifier)) {
+                                    SectionStackView(section, chrome, shellActions, stacks, sectionRoot, routeScreen, pinControl, editors.getValue(section))
+                                }
                             }
                         }
                     },
@@ -333,7 +348,18 @@ private fun SectionStackView(
     val rootState = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     val stack = stacks.of(section)
     val top = stack.lastOrNull()
+    // Depth distinguishes repeat visits. Record identity prevents same-depth replacements
+    // from inheriting the old record's draft or scroll position.
+    val keys = stack.mapIndexed { index, route -> "${section.key}:$index:$route" }
+    val retained = remember { mutableSetOf<String>() }
+    androidx.compose.runtime.SideEffect {
+        (retained - keys.toSet()).forEach { rootState.removeState(it) }
+        retained.clear()
+        retained.addAll(keys)
+    }
     val focusedEditor = editor.owner != null
+    // Register before content so the active thread or editor can checkpoint first.
+    BackHandler(enabled = !focusedEditor && top != null && chrome.section == section && !chrome.sidebarOpen) { stacks.pop(section) }
     val compactThread = top is WorkRoute.Thread && androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp < TabletMinWidth
     Column(Modifier.fillMaxSize().then(if (focusedEditor) Modifier else Modifier.statusBarsPadding())) {
         if (!focusedEditor && !compactThread && top?.fullScreen != true) TopBar(section, chrome, actions, canGoBack = top != null, route = top, pinControl = pinControl, onBack = { stacks.pop(section) })
@@ -348,14 +374,13 @@ private fun SectionStackView(
         if (!focusedEditor) Banners(chrome, actions)
         Box(Modifier.weight(1f).fillMaxWidth()) {
             CompositionLocalProvider(LocalEditorNavigation provides editor, LocalEditorActive provides (chrome.section == section)) {
-                if (top == null) rootState.SaveableStateProvider(section.key) { sectionRoot(section) } else androidx.compose.runtime.key(stack.size, top) {
+                if (top == null) rootState.SaveableStateProvider(section.key) { sectionRoot(section) } else rootState.SaveableStateProvider(keys.last()) {
                     CompositionLocalProvider(LocalRouteExit provides { stacks.pop(section) }, LocalCompactChatActions provides if (compactThread) actions as? ShellActions else null) { routeScreen(section, top) }
                 }
             }
         }
     }
-    // Back pops this section's stack while it is the active one.
-    BackHandler(enabled = !focusedEditor && top != null && chrome.section == section && !chrome.sidebarOpen) { stacks.pop(section) }
+
 }
 
 @Composable

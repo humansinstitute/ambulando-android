@@ -2,6 +2,8 @@ package studio.otherstuff.ambulando.app.ui
 
 import org.junit.Assert.*
 import org.junit.Test
+import studio.otherstuff.ambulando.app.destination
+import studio.otherstuff.ambulando.core.store.SearchHit
 import studio.otherstuff.ambulando.app.ui.nav.RouteState
 import studio.otherstuff.ambulando.app.ui.nav.WorkRoute
 import studio.otherstuff.ambulando.app.ui.shell.*
@@ -15,7 +17,7 @@ class ChatEntryNavigationTest {
         assertFalse(AppSection.CHAT in AppSection.visible(false, false, showChat = false))
         assertEquals(AppSection.CHAT, AppSection.fromKey(saved.section))
         assertEquals(listOf(thread), stacks.of(AppSection.CHAT).toList())
-        assertEquals(AppSection.CHAT, chatEntrySection(AppSection.TASKS, overlay = true))
+        assertEquals(AppSection.CHAT, chatEntrySection(null))
         assertEquals(AppSection.DECK, chatEntrySection(AppSection.DECK))
         assertEquals(listOf(thread), stacks.of(AppSection.CHAT).toList())
     }
@@ -34,19 +36,19 @@ class ChatEntryNavigationTest {
         }
     }
 
-    @Test fun chatListEntryReturnsToListAndOtherOriginsHaveSafeChatFallback() {
+    @Test fun eachOriginKeepsChatOnItsOwnStack() {
         AppSection.entries.filter { it != AppSection.DECK && it != AppSection.HOME }.forEach { origin ->
             val stacks = SectionStacks()
             val section = chatEntrySection(origin)
-            assertEquals(AppSection.CHAT, section)
+            assertEquals(origin, section)
             stacks.push(section, thread)
             assertTrue(stacks.pop(section))
             assertFalse(stacks.pop(section))
         }
     }
 
-    @Test fun notificationAndSearchOverDeckUseChatFallback() {
-        assertEquals(AppSection.CHAT, chatEntrySection(AppSection.DECK, overlay = true))
+    @Test fun externalChatUsesChatFallback() {
+        assertEquals(AppSection.CHAT, chatEntrySection(null))
     }
 
     @Test fun deckThreadAndChannelParentSurviveNavigationPersistence() {
@@ -58,5 +60,33 @@ class ChatEntryNavigationTest {
         assertEquals(routes.first(), stacks.of(AppSection.DECK).single())
         assertTrue(stacks.pop(AppSection.DECK))
         assertFalse(stacks.pop(AppSection.DECK))
+    }
+
+    @Test fun nestedLinksPreserveSearchAndRejectOtherWorkspacesAndStaleVisits() {
+        val stacks = SectionStacks()
+        val section = AppSection.TASKS
+        val path = listOf(WorkRoute.Search("workspace"), thread, WorkRoute.Task("workspace", "a"),
+            WorkRoute.Task("workspace", "b"), WorkRoute.Doc("workspace", "doc"), WorkRoute.File("workspace", "file"))
+        val pending = stacks.beginLink()
+        path.forEach { stacks.openLink(section, "workspace", it) }
+        stacks.openLink(section, "workspace", thread.copy(workspaceId = "other"))
+        stacks.openLink(section, "workspace", path.last())
+        assertEquals(path, stacks.of(section).toList())
+        assertFalse(stacks.currentLink(pending))
+        val delayed = stacks.beginLink()
+        path.reversed().forEach {
+            assertEquals(it, stacks.of(section).last())
+            assertTrue(stacks.pop(section))
+        }
+        assertFalse(stacks.currentLink(delayed))
+        assertTrue(stacks.snapshot().values.all { it.isEmpty() })
+    }
+
+    @Test fun searchPreservesMessageIdentityAndRejectsLostAccess() {
+        val hit = SearchHit(SearchHit.Kind.MESSAGE, "older-message", "", "", "channel", "thread")
+        assertEquals(thread, hit.destination("workspace"))
+        assertEquals(WorkRoute.Channel("workspace", "channel", "older-message"),
+            hit.copy(threadId = null).destination("workspace"))
+        assertNull(hit.copy(accessRemoved = true).destination("workspace"))
     }
 }

@@ -42,6 +42,7 @@ object RouteState {
             is WorkRoute.Goals -> { put("t", "goals") }
             is WorkRoute.Goal -> { put("t", "goal"); put("a", route.fileId) }
             is WorkRoute.ChiefOfStaff -> { put("t", "chief-of-staff") }
+            is WorkRoute.Scope -> { put("t", "scope"); put("a", route.scopeId) }
             is WorkRoute.Task -> { put("t", "task"); put("a", route.taskId) }
             is WorkRoute.Doc -> { put("t", "doc"); put("a", route.docId) }
             is WorkRoute.File -> { put("t", "file"); put("a", route.fileId) }
@@ -51,7 +52,7 @@ object RouteState {
             is WorkRoute.Board -> { put("t", "board"); put("a", route.canvasId); put("b", route.napletId) }
             is WorkRoute.ContextComponent -> { put("t", "context"); put("a", route.scopeId); put("b", route.componentId) }
             // Opening publisher HTML is an explicit act; it is not reopened by a restart.
-            is WorkRoute.HtmlArtefact -> { put("t", "none") }
+            is WorkRoute.Search, is WorkRoute.HtmlArtefact -> { put("t", "none") }
         }
     }
 
@@ -68,6 +69,7 @@ object RouteState {
             "goals" -> WorkRoute.Goals(w)
             "goal" -> a?.let { WorkRoute.Goal(w, it) }
             "chief-of-staff" -> WorkRoute.ChiefOfStaff(w)
+            "scope" -> a?.let { WorkRoute.Scope(w, it) }
             "task" -> a?.let { WorkRoute.Task(w, it) }
             "doc" -> a?.let { WorkRoute.Doc(w, it) }
             "file" -> a?.let { WorkRoute.File(w, it) }

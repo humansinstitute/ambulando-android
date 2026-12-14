@@ -12,9 +12,10 @@ internal suspend fun AppModel.openChannelConversation(messageId: String, service
     val c = connection ?: error("Open a workspace first.")
     val w = workspace ?: error("Open a workspace first.")
     val boundStore = store
+    val current = services.beginNavigation()
     val thread = sync.adoptConversation(c, w, messageId)
-    if (connection?.id == c.id && workspace?.id == w.id && store === boundStore)
-        services.open(WorkRoute.Thread(w.id, thread.channelId, thread.id))
+    if (current() && connection?.id == c.id && workspace?.id == w.id && store === boundStore)
+        services.open(WorkRoute.Thread(w.id, thread.channelId, thread.id, messageId))
 }
 
 internal suspend fun AppModel.deleteChannelConversation(messageId: String, observedRowVersion: Long?) {

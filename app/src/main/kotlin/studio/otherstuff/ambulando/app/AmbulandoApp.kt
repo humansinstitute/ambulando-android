@@ -50,8 +50,6 @@ import studio.otherstuff.ambulando.core.docs.DocumentRender
         }, exit = { encrypted.setChooser(true) })
         return
     }
-    model.editorBoard?.let { (board, title) -> BoardEditor(model, board, title) { model.editorBoard = null }; return }
-    model.editorDoc?.let { id -> DocumentEditor(model, id) { model.editorDoc = null }; return }
     when (val identity = model.identityState) {
         null -> CircularProgressIndicator()
         IdentityState.None -> ImportIdentityScreen(model.notice, model::import, model::createIdentity, model::recoverIdentity)
@@ -84,7 +82,7 @@ import studio.otherstuff.ambulando.core.docs.DocumentRender
     val browser = remember(model) { model.browser }
     val avatars = remember(model) { studio.otherstuff.ambulando.app.media.AvatarStore(java.io.File(androidContext.cacheDir, if (model.environment.isSample) "SampleAvatars" else "AmbulandoAvatars"), if (model.environment.isSample) studio.otherstuff.ambulando.app.media.AvatarTransport { _, _ -> throw java.io.IOException("Sample avatars are offline") } else studio.otherstuff.ambulando.app.media.OkHttpAvatarTransport()) }
     // Navigating to a document makes it eligible to open in the editor again when Edit is the default opening mode.
-    val stacks = remember(model.workspace?.id) { SectionStacks().also { it.onNavigate = { route -> if (route is WorkRoute.Doc) model.autoEditedDoc = null } } }
+    val stacks = remember(model.activeBoundaryId, model.workspace?.id) { SectionStacks().also { it.onNavigate = { route -> if (route is WorkRoute.Doc) model.autoEditedDoc = null } } }
     // Keep in-session section stacks; an ordinary cold launch skips the previous session once and starts at Home.
     val navKey = model.workspace?.let { "nav-stacks:${model.connection?.id}:${it.id}" }
     // This composition's own partition: a late write after a switch must land in the workspace it belongs to.
@@ -122,15 +120,18 @@ import studio.otherstuff.ambulando.core.docs.DocumentRender
     var sidebar by remember { mutableStateOf(false) }
     var settings by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     var management by remember { mutableStateOf<ManagementTarget?>(null) }
-    var search by remember { mutableStateOf(false) }
+    DisposableEffect(stacks) { onDispose { stacks.invalidateLinks() } }
     var notifications by remember { mutableStateOf(false) }
+    LaunchedEffect(settings, management, notifications, model.editorDoc, model.editorBoard, browser.presented, sidebar) {
+        stacks.invalidateLinks()
+    }
     LaunchedEffect(model.pushDestination, navRestored) {
         val pending = model.pushDestination ?: return@LaunchedEffect
         if (!navRestored || pending.first != model.activeBoundaryId) return@LaunchedEffect
         val workspace = model.workspace ?: return@LaunchedEffect
         when (val d = pending.second) {
-            is studio.otherstuff.ambulando.core.notifications.NotificationDestination.Thread -> { model.section = AppSection.CHAT; stacks.push(AppSection.CHAT, WorkRoute.Thread(workspace.id, d.channelId, d.threadId)) }
-            is studio.otherstuff.ambulando.core.notifications.NotificationDestination.Channel -> { model.section = AppSection.CHAT; stacks.push(AppSection.CHAT, WorkRoute.Channel(workspace.id, d.channelId)) }
+            is studio.otherstuff.ambulando.core.notifications.NotificationDestination.Thread -> { model.section = chatEntrySection(null); stacks.push(model.section, WorkRoute.Thread(workspace.id, d.channelId, d.threadId)) }
+            is studio.otherstuff.ambulando.core.notifications.NotificationDestination.Channel -> { model.section = chatEntrySection(null); stacks.push(model.section, WorkRoute.Channel(workspace.id, d.channelId)) }
             is studio.otherstuff.ambulando.core.notifications.NotificationDestination.Task -> { model.section = AppSection.TASKS; stacks.push(AppSection.TASKS, WorkRoute.Task(workspace.id, d.taskId)) }
             is studio.otherstuff.ambulando.core.notifications.NotificationDestination.Doc -> { model.section = AppSection.DOCS; stacks.push(AppSection.DOCS, WorkRoute.Doc(workspace.id, d.docId)) }
             else -> notifications = true
@@ -176,11 +177,24 @@ import studio.otherstuff.ambulando.core.docs.DocumentRender
             androidContext.startActivity(android.content.Intent.createChooser(android.content.Intent(android.content.Intent.ACTION_SEND).setType(known?.contentType ?: "application/octet-stream").putExtra(android.content.Intent.EXTRA_STREAM, uri).addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION), "Share attachment"))
         }
     }
+    fun beginNavigation(): () -> Boolean {
+        val ticket = stacks.beginLink()
+        val section = model.section
+        val context = model.context
+        return {
+            stacks.currentLink(ticket) && section == model.section && context == model.context &&
+                model.activeBoundaryId == boundaryHere && model.editorDoc == null && model.editorBoard == null &&
+                model.identityState is IdentityState.Unlocked && model.workspace?.accessRemoved == false
+        }
+    }
+    fun openRecord(route: WorkRoute) {
+        if (w == null || model.activeBoundaryId != boundaryHere || model.workspace?.accessRemoved != false) return
+        stacks.openLink(model.section, w.id, route)
+    }
     fun openUrl(url: String) {
         val appRoute = if (w != null && c != null && !w.accessRemoved) (dailyMetricsLink(url, c.origin, w.id) ?: workspaceReportLink(url, c.origin, w.id) ?: runCatching { WorkRoute.File(w.id, genericFileId(url,c.origin,w.id)) }.getOrNull()) else null
         if (appRoute != null) {
-            model.section = AppSection.TOOLBOX
-            if (stacks.of(AppSection.TOOLBOX).lastOrNull() != appRoute) stacks.push(AppSection.TOOLBOX, appRoute)
+            openRecord(appRoute)
             return
         }
         val objectId = studio.otherstuff.ambulando.app.ui.rich.RichLinks.storageObjectId(url)
@@ -194,62 +208,42 @@ import studio.otherstuff.ambulando.core.docs.DocumentRender
             if (decision is studio.otherstuff.ambulando.core.browser.BrowserURLPolicy.Decision.External) runCatching { androidContext.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))) }
         }
     }
-    val services = AppServices(avatars, ::openUrl, { route ->
-        if (route.workspaceId == w?.id) {
-            val target = when (route) {
-                is WorkRoute.WorkspaceReport -> AppSection.TOOLBOX
-                is WorkRoute.DailyMetrics -> AppSection.TOOLBOX
-                is WorkRoute.Loops, is WorkRoute.Reminders, is WorkRoute.PersonalInbox -> AppSection.HOME
-                is WorkRoute.Goals, is WorkRoute.Goal -> if (model.section == AppSection.HOME) AppSection.HOME else AppSection.DECK
-                is WorkRoute.ChiefOfStaff -> if (model.section == AppSection.HOME) AppSection.HOME else AppSection.DECK
-                is WorkRoute.Task -> if (model.section == AppSection.HOME && stacks.of(AppSection.HOME).any { it is WorkRoute.Reminders }) AppSection.HOME else AppSection.TASKS
-                is WorkRoute.Doc -> AppSection.DOCS
-                is WorkRoute.File -> if (model.section == AppSection.DOCS) AppSection.DOCS else AppSection.FILES
-                is WorkRoute.Thread, is WorkRoute.Channel -> chatEntrySection(model.section, overlay = notifications || search || settings || management != null)
-                else -> model.section
-            }
-            model.section = target
-            // Deck and Home keep their whole-workspace view: a conversation opened there goes on their own stack.
-            val keepsContext = target == AppSection.DECK || target == AppSection.HOME
-            if (route is WorkRoute.Channel && !keepsContext) model.channels.firstOrNull { it.id == route.channelId }?.let { model.selectContext(it.scopeId, it.id) }
-            else {
-                stacks.push(target, route)
-                if (route is WorkRoute.Thread && !keepsContext) model.act {
-                    val id = route.channelId ?: model.store.reader.thread(w.id, route.threadId)?.channelId
-                    model.channels.firstOrNull { it.id == id }?.let { model.selectContext(it.scopeId, it.id) }
-                }
-            }
-        }
-    }, { focus -> stacks.push(AppSection.CHAT, WorkRoute.Thread(focus.workspaceId, focus.channelId, focus.threadId)); model.section = AppSection.CHAT }, { kind, id ->
-        if (w != null) when (kind) {
-            "task" -> { model.section = AppSection.TASKS; stacks.push(AppSection.TASKS, WorkRoute.Task(w.id, id)) }
-            "document", "doc" -> { model.section = AppSection.DOCS; stacks.push(AppSection.DOCS, WorkRoute.Doc(w.id, id)) }
-            "file" -> { model.section = AppSection.FILES; stacks.push(AppSection.FILES, WorkRoute.File(w.id, id)) }
-            "thread" -> { model.section = AppSection.CHAT; stacks.push(AppSection.CHAT, WorkRoute.Thread(w.id, null, id)) }
+    val services = AppServices(avatars, ::openUrl, ::openRecord, { focus ->
+        openRecord(WorkRoute.Thread(focus.workspaceId, focus.channelId, focus.threadId))
+    }, { kind, id ->
+        if (w != null && model.activeBoundaryId == boundaryHere && model.workspace?.accessRemoved == false) when (kind) {
+            "task" -> openRecord(WorkRoute.Task(w.id, id))
+            "document", "doc" -> openRecord(WorkRoute.Doc(w.id, id))
+            "file" -> openRecord(WorkRoute.File(w.id, id))
+            "thread" -> openRecord(WorkRoute.Thread(w.id, null, id))
             // The web's thread reference: `chat:<channelId>#<messageId>` opens that message's conversation.
             "chat", "message", "chat_message" -> model.act {
                 val captured = model.activeEntry ?: error("Open the original workspace first.")
+                val current = beginNavigation()
                 val parsed = studio.otherstuff.ambulando.core.store.MentionSearch.parseThreadId(id)
                 val messageId = parsed?.second ?: if (kind != "chat") id else null
-                val message = messageId?.let { model.towerAPI(captured.connection).message(w.id, w.appNpub, it) }
+                val message = messageId?.let { model.store.reader.message(w.id, it)
+                    ?: model.towerAPI(captured.connection).message(w.id, w.appNpub, it) }
+                if (!current() || model.activeEntry !== captured) return@act
                 check(model.activeEntry === captured && model.identityState is IdentityState.Unlocked && model.identityState?.npub == captured.connection.signerNpub && !w.accessRemoved) { "The workspace changed." }
-                if (messageId != null) check(message != null && !message.deleted && !message.accessRemoved) { "This message is no longer available to you." }
+                if (messageId != null) check(message != null && message.id == messageId && message.workspaceId == w.id && !message.deleted && !message.accessRemoved) { "This message is no longer available to you." }
                 val channelId = message?.channelId ?: parsed?.first ?: id
                 val channelRow = model.channels.firstOrNull { it.id == channelId && !it.accessRemoved } ?: error("This conversation is not available to you.")
-                model.section = AppSection.CHAT
-                model.selectContext(channelRow.scopeId, channelRow.id)
                 val threadId = message?.effectiveThreadId ?: message?.threadId
-                if (threadId != null) stacks.push(AppSection.CHAT, WorkRoute.Thread(w.id, channelRow.id, threadId, message?.id))
-                else stacks.push(AppSection.CHAT, WorkRoute.Channel(w.id, channelRow.id, message?.id))
+                openRecord(if (threadId != null) WorkRoute.Thread(w.id, channelRow.id, threadId, message?.id)
+                    else WorkRoute.Channel(w.id, channelRow.id, message?.id))
             }
-            "channel" -> model.channels.firstOrNull { it.id == id }?.let { model.section = AppSection.CHAT; model.selectContext(it.scopeId, it.id) }
+            "channel" -> model.channels.firstOrNull { it.id == id && !it.accessRemoved }?.let { openRecord(WorkRoute.Channel(w.id, it.id)) }
                 ?: model.act { error("This channel is not available to you.") }
-            "scope" -> model.scopes.firstOrNull { it.id == id }?.let { model.selectContext(it.id, null) }
+            "scope" -> model.scopes.firstOrNull { it.id == id && !it.accessRemoved }?.let { openRecord(WorkRoute.Scope(w.id, id)) }
                 ?: model.act { error("This scope is not available to you.") }
             "person", "agent" -> person = id
             else -> model.act { error("This reference cannot be opened in the native app.") }
         }
-    }, true, model.environment.isSample, viewImage = { id, title -> viewingImage = id to title })
+    }, true, model.environment.isSample, viewImage = { id, title -> viewingImage = id to title }, beginNavigation = ::beginNavigation)
+    val shellState = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+    model.editorBoard?.let { (board, title) -> BoardEditor(model, board, title) { model.editorBoard = null }; return }
+    model.editorDoc?.let { id -> DocumentEditor(model, id) { model.editorDoc = null }; return }
     if (browser.presented) { BrowserScreen(browser); return }
     // A page opened from the document editor (the editor is shown outside the services provider and leaves its draft stored).
     LaunchedEffect(model.pendingRecordOpen) { model.pendingRecordOpen?.let { (kind, id) -> model.pendingRecordOpen = null; services.openMention(kind, id) } }
@@ -267,7 +261,6 @@ import studio.otherstuff.ambulando.core.docs.DocumentRender
             ) { management = null }
             return@CompositionLocalProvider
         }
-        if (search) { NativeSearch(model) { search = false }; return@CompositionLocalProvider }
         if (notifications) { NativeNotifications(model) { notifications = false }; return@CompositionLocalProvider }
         val notificationUnread by remember(model.activeBoundaryId, c.id, w?.id) { model.store.liveQuery({ it.table == StoreTable.NOTIFICATIONS || it.table == StoreTable.APP_STATE }) { w?.let { ws -> val types = model.store.reader.attentionPreference(c.id, ws.id).types; model.store.reader.notificationRows(c.id, ws.id, studio.otherstuff.ambulando.core.transport.NotificationView.ALL, limit = Int.MAX_VALUE).count { it.unread && types.includes(studio.otherstuff.ambulando.core.preferences.AttentionTypes.notificationType(it.item.target?.kind)) } } ?: 0 } }.collectAsState(0)
         val unread by remember(model.activeBoundaryId, c.id, w?.id) { model.store.liveQuery({ key -> w != null && ScreenInvalidation.unread(w.id)(key) }) { w?.let { ws -> val types = model.store.reader.attentionPreference(c.id, ws.id).types; model.store.reader.viewStates(ws.id).filter { (it.unread || it.needsAttention) && types.includes(studio.otherstuff.ambulando.core.preferences.AttentionTypes.notificationType(it.resourceType.wire)) }.mapNotNull { it.channelId }.toSet() } ?: emptySet() } }.collectAsState(emptySet())
@@ -331,7 +324,7 @@ import studio.otherstuff.ambulando.core.docs.DocumentRender
             }
         }
         val actions = object : ShellActions {
-            override fun select(section: AppSection) { focusManager.clearFocus(force = true); keyboard?.hide(); model.section = section; model.refresh() }
+            override fun select(section: AppSection) { stacks.invalidateLinks(); focusManager.clearFocus(force = true); keyboard?.hide(); model.section = section; model.refresh() }
             override fun reselect(section: AppSection) { stacks.popToRoot(section) }
             override fun openSidebar() { focusManager.clearFocus(force = true); keyboard?.hide(); sidebar = true }
             override fun closeSidebar() { sidebar = false }
@@ -342,7 +335,7 @@ import studio.otherstuff.ambulando.core.docs.DocumentRender
             }
             override fun chooseHome() { goHome() }
             override fun toggleViewLock() { model.viewLocked = !model.viewLocked }
-            override fun search() { focusManager.clearFocus(force = true); keyboard?.hide(); search = true }
+            override fun search() { focusManager.clearFocus(force = true); keyboard?.hide(); w?.let { openRecord(WorkRoute.Search(it.id)) } }
             override fun notifications() { focusManager.clearFocus(force = true); keyboard?.hide(); notifications = true }
             override fun showBrowser() { focusManager.clearFocus(force = true); keyboard?.hide(); browser.show() }
             override fun settings() { focusManager.clearFocus(force = true); keyboard?.hide(); settings = true }
@@ -379,7 +372,7 @@ import studio.otherstuff.ambulando.core.docs.DocumentRender
             override fun applyMine(item: WriteItem) { model.act { model.writes.retry(item.id, c, true) } }
             override fun discardWrite(item: WriteItem) { model.act { model.store.writer.discardWrite(item.id) } }
         } }
-        WorkspaceShell(chrome, actions, stacks, pinControl = { route ->
+        shellState.SaveableStateProvider("workspace") { WorkspaceShell(chrome, actions, stacks, pinControl = { route ->
             val target = when (route) {
                 is WorkRoute.Task -> studio.otherstuff.ambulando.core.surfaces.PinRecord.ResourceType.TASK to route.taskId
                 is WorkRoute.Doc -> studio.otherstuff.ambulando.core.surfaces.PinRecord.ResourceType.DOCUMENT to route.docId
@@ -497,6 +490,18 @@ import studio.otherstuff.ambulando.core.docs.DocumentRender
             }
         }, routeScreen = { _, route ->
             if (screen != null) when (route) {
+                is WorkRoute.Search -> NativeSearch(model)
+                is WorkRoute.Scope -> {
+                    val scope = model.scopes.firstOrNull { it.id == route.scopeId && !it.accessRemoved }
+                    if (scope == null) Text("This scope is unavailable.") else LazyColumn {
+                        item { Text(scope.name, Modifier.padding(16.dp)) }
+                        items(model.channels.filter { it.scopeId == scope.id && !it.accessRemoved }, key = { it.id }) { channel ->
+                            TextButton(onClick = { openRecord(WorkRoute.Channel(route.workspaceId, channel.id)) }) {
+                                Text(labels[channel.id] ?: channel.name)
+                            }
+                        }
+                    }
+                }
                 is WorkRoute.Task -> Column { Box(Modifier.weight(1f)) { TaskDetailScreen(remember(screen, route.taskId) { TaskDetailState(model.store, screen, route.taskId, coroutineScope) }, screen, intents) }; AddToGoalButton(model, studio.otherstuff.ambulando.core.goals.GoalLinkType.TASK, route.taskId) }
                 is WorkRoute.WorkspaceReport -> WorkspaceReportScreen(model)
                 is WorkRoute.DailyMetrics -> DailyMetricsScreen(model)
@@ -514,6 +519,6 @@ import studio.otherstuff.ambulando.core.docs.DocumentRender
                 is WorkRoute.HtmlArtefact -> ConnectedHtml(model, route)
                 else -> Text("This record has no native detail view")
             }
-        })
+        }) }
     }
 }

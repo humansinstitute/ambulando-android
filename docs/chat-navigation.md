@@ -1,15 +1,15 @@
-# Chat entry and Back
+# In-app links and Back
 
-Conversations and channels opened from Deck stay on Deck's record stack. The visible Back action and Android
-system Back pop the same stack, returning to the Deck card that opened the chat. Opening these routes does not
-change Deck's scope/channel filter or Chat's independent stack. Opening a conversation within a Deck channel
-adds it above that channel, so Back retraces the entry path.
+Each section owns its root and record history. A link pushes onto the visible section. The linked route supplies
+its own channel, leaving the sidebar filter and all other stacks intact. Search is a temporary record with a
+saveable query and list position. Search text stays out of the persisted route JSON. External notifications
+still enter the relevant section when there is no in-app source.
 
-The section root uses a saveable state holder while a record covers it. Deck's selected card, list positions,
-Inbox search and type filters survive that transition. Context/workspace changes retain their existing boundaries.
-
-Chat-list entry continues to use Chat's stack. Notifications/direct destinations use Chat with its root as the
-fallback; no synthetic Deck route is inserted. Saved per-workspace route stacks also preserve a Deck parent.
+The shell saves covered screens by section, depth and record. A chat visit keeps its own visible message and
+offset, even when another link opens the same conversation at a different message. Delayed navigation captures
+a visit before suspension and checks it after resolution. A pop, tab change, newer link or workspace switch
+invalidates the visit. An active thread or editor handles Back before the shell so it can checkpoint work.
+Only a committed system Back performs the pop. Explicit attachment controls still manage thread artefacts.
 
 ## Starting a thread
 

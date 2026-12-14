@@ -169,11 +169,20 @@ class ParityFlowTest {
         assertTrue("Tasks and Documents headings", compose.onAllNodesWithText("Tasks").fetchSemanticsNodes().isNotEmpty() && compose.onAllNodesWithText("Documents").fetchSemanticsNodes().isNotEmpty())
         assertTrue("each hit says where it lives", compose.onAllNodes(hasText("Ambulando", substring = true) and hasText("#", substring = true)).fetchSemanticsNodes().isNotEmpty() ||
             compose.onAllNodes(hasText("#general", substring = true)).fetchSemanticsNodes().isNotEmpty())
-            // Opening a task result moves the shared context to the task's channel, as file and message results do.
-        compose.runOnIdle { model.selectContext(null, null) }
+        val original = model.context
         compose.onAllNodesWithText("Review the native inbox")[0].performClick()
-        compose.waitUntil(20_000) { model.context.channelId == SampleIds.GENERAL }
-        assertEquals(AppSection.TASKS, model.section)
+        compose.waitUntil(20_000) { compose.onAllNodesWithTag("task.hierarchy").fetchSemanticsNodes().isNotEmpty() }
+        compose.runOnIdle { assertEquals(original, model.context); assertEquals(AppSection.DECK, model.section) }
+        compose.onNodeWithTag("comment.field").performTextInput("draft while following links")
+        androidx.test.espresso.Espresso.closeSoftKeyboard()
+        compose.runOnIdle { model.pendingRecordOpen = "task" to SampleIds.CANVAS_TASK }
+        compose.waitUntil(20_000) { compose.onAllNodesWithText("draft while following links").fetchSemanticsNodes().isEmpty() }
+        compose.onNodeWithTag("nav.back").performClick()
+        compose.waitUntil(20_000) { compose.onAllNodesWithText("draft while following links").fetchSemanticsNodes().isNotEmpty() }
+        androidx.test.espresso.Espresso.pressBack()
+        compose.waitUntil(20_000) { compose.onAllNodesWithTag("search.hit").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Search downloaded history").assertTextContains("native")
+        compose.runOnIdle { assertEquals(original, model.context); assertEquals(AppSection.DECK, model.section) }
     }
 
     @Test fun theDefaultDocumentOpeningModeIsSavedAndOpensDocumentsInTheEditor() = launch { model ->

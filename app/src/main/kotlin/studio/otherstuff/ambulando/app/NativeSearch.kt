@@ -11,16 +11,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import studio.otherstuff.ambulando.app.ui.nav.*
-import studio.otherstuff.ambulando.app.ui.shell.AppSection
+import androidx.compose.runtime.saveable.rememberSaveable
 import studio.otherstuff.ambulando.core.store.*
 
-@Composable internal fun NativeSearch(model: AppModel, done: () -> Unit) {
+@Composable internal fun NativeSearch(model: AppModel) {
     val w = model.workspace ?: return
     val labels = channelLabels(model)
     val services = LocalAppServices.current
-    var text by remember { mutableStateOf("") }
+    var text by rememberSaveable { mutableStateOf("") }
     // Typing is debounced so the local index is not queried on every keystroke.
-    var query by remember { mutableStateOf("") }
+    var query by rememberSaveable { mutableStateOf("") }
     LaunchedEffect(text) { kotlinx.coroutines.delay(200); query = text.trim() }
     val hits by remember(w.id, query) { model.store.liveQuery({ it.workspaceId == w.id }) { model.store.reader.search(w.id, query) } }.collectAsState(emptyList())
     // Results are grouped as on iPhone, and each says where it lives (scope · #channel).
@@ -31,41 +31,29 @@ import studio.otherstuff.ambulando.core.store.*
         return listOfNotNull(model.scopes.firstOrNull { it.id == channel.scopeId }?.name, "#" + (labels[channel.id] ?: "Channel")).joinToString(" · ")
     }
     Column(Modifier.fillMaxSize().padding(12.dp)) {
-        TextButton(onClick = done) { Text("Done") }
         OutlinedTextField(text, { text = it }, label = { Text("Search downloaded history") }, modifier = Modifier.fillMaxWidth())
         if (hits.isEmpty()) Text(if (query.length >= 2) "No matches" else "Searches messages, tasks, documents and files saved on this device for the current workspace.",
             style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 12.dp).testTag("search.empty"))
         LazyColumn { groups.forEach { (title, rows) ->
             item(key = "header:$title") { Text(title, style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 12.dp)) }
-            items(rows, key = { it.id }) { hit -> TextButton(modifier = Modifier.testTag("search.hit"), onClick = {
-                when (hit.kind) {
-                    // Every result moves the shared scope/channel to where the record lives, then opens it.
-                    SearchHit.Kind.TASK -> {
-                        model.section = AppSection.TASKS
-                        hit.channelId?.let { id -> model.channels.firstOrNull { it.id == id }?.let { model.selectContext(it.scopeId, id) } }
-                        services.open(WorkRoute.Task(w.id, hit.recordId))
-                    }
-                    SearchHit.Kind.DOC -> {
-                        model.section = AppSection.DOCS
-                        hit.channelId?.let { id -> model.channels.firstOrNull { it.id == id }?.let { model.selectContext(it.scopeId, id) } }
-                        services.open(WorkRoute.Doc(w.id, hit.recordId))
-                    }
-                    SearchHit.Kind.FILE -> {
-                        model.section = AppSection.FILES
-                        hit.channelId?.let { id -> model.channels.firstOrNull { it.id == id }?.let { model.selectContext(it.scopeId, id) } }
-                        services.open(WorkRoute.File(w.id, hit.recordId))
-                    }
-                    SearchHit.Kind.MESSAGE -> {
-                        model.section = AppSection.CHAT
-                        hit.channelId?.let { id -> model.channels.firstOrNull { it.id == id }?.let { model.selectContext(it.scopeId, id) } }
-                        hit.threadId?.let { services.open(WorkRoute.Thread(w.id, hit.channelId, it)) }
-                    }
-                }; done()
+            items(rows, key = { it.id }) { hit -> TextButton(modifier = Modifier.testTag("search.hit"), enabled = !hit.accessRemoved, onClick = {
+                hit.destination(w.id)?.let { services.open(it) }
             }) { Column(Modifier.fillMaxWidth()) {
                 Text(hit.title, maxLines = 1); if (hit.snippet.isNotBlank()) Text(hit.snippet, style = MaterialTheme.typography.bodySmall, maxLines = 2)
                 place(hit)?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = Amb.colors.primaryText, maxLines = 1) }
                 if (hit.accessRemoved) Text("No longer available to you")
             } } }
         } }
+    }
+}
+
+internal fun SearchHit.destination(workspaceId: String): WorkRoute? {
+    if (accessRemoved) return null
+    return when (kind) {
+        SearchHit.Kind.TASK -> WorkRoute.Task(workspaceId, recordId)
+        SearchHit.Kind.DOC -> WorkRoute.Doc(workspaceId, recordId)
+        SearchHit.Kind.FILE -> WorkRoute.File(workspaceId, recordId)
+        SearchHit.Kind.MESSAGE -> threadId?.let { WorkRoute.Thread(workspaceId, channelId, it, recordId) }
+            ?: channelId?.let { WorkRoute.Channel(workspaceId, it, recordId) }
     }
 }

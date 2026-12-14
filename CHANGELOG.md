@@ -1,3 +1,8 @@
+## 0.9.147 (175)
+
+- Follow links from chat, Deck, search and tasks without switching tabs. Back retraces the records you opened and returns to your reading position or search results.
+- A document stays open when its draft or review cannot be saved.
+
 ## 0.9.144 (172)
 
 - Find your agents and workspace agents in one searchable list. The Edit saved here label marks drafts on this device. Each profile shows the access, activity and controls available to you.
