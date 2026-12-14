@@ -29,6 +29,8 @@ import studio.otherstuff.ambulando.core.nostr.*
 import studio.otherstuff.ambulando.core.store.*
 import studio.otherstuff.ambulando.core.transport.*
 import studio.otherstuff.ambulando.core.workspaces.WorkspaceBoundary
+import studio.otherstuff.ambulando.core.workspaces.WorkspaceListing
+import studio.otherstuff.ambulando.app.background.canRefreshLocked
 
 /**
  * Verifies the Test Fork's transparent AppModel integration on JVM/Robolectric:
@@ -385,6 +387,11 @@ class TestForkTransparentAppTest {
             val ordEntry = model.entries.single { it.workspace.id == ordinaryWsId }
             val encEntry = model.entries.single { it.workspace.id == encryptedWsId }
             assertEquals(encEntry.id, model.activeBoundaryId)
+            val ordinary = WorkspaceListing(ordEntry.connection, ordEntry.workspace)
+            val encrypted = WorkspaceListing(encEntry.connection, encEntry.workspace)
+            assertTrue(canRefreshLocked(model.catalog, ordinary) { false })
+            assertFalse(canRefreshLocked(model.catalog, ordinary) { true })
+            assertFalse(canRefreshLocked(model.catalog, encrypted) { false })
             val encRt = encEntry.runtime!!
             assertNotNull(encRt.e1Session)
             encRt.awaitStarted()

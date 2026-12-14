@@ -19,6 +19,7 @@ import studio.otherstuff.ambulando.core.transport.MessageAttachment
 import studio.otherstuff.ambulando.core.transport.MessageRecord
 import studio.otherstuff.ambulando.core.transport.ThreadRecord
 import studio.otherstuff.ambulando.core.transport.string
+import studio.otherstuff.ambulando.core.transport.obj
 import java.time.Instant
 import java.util.UUID
 
@@ -427,6 +428,37 @@ internal fun SqlConnection.outboxRow(id: String): OutboxItem? = first("SELECT $O
 
 // MARK: Writer — threads, members, catch-up
 
+internal fun MessageRecord.verifiedRootTitle(): String? {
+    if (deleted || accessRemoved || threadSourceId != id || threadId == null) return null
+    val revision = raw.obj("metadata")?.obj("e1_rev") ?: return null
+    if (revision.string("state") != "decrypted") return null
+    return revision.string("thread_title")?.takeIf { it.isNotBlank() }
+        ?: body.lineSequence().firstOrNull { it.isNotBlank() }?.trim()?.take(120)
+}
+
+// Resolve again inside the writer transaction. Live thread and history requests
+// can finish in either order, including between transport projection and commit.
+private fun ThreadRecord.withRoot(root: MessageRecord?): ThreadRecord {
+    val verified = root?.takeIf {
+        !deleted && !accessRemoved && it.workspaceId == workspaceId && it.channelId == channelId &&
+            it.id == sourceMessageId && it.threadId == id
+    }?.verifiedRootTitle()
+    return copy(title = verified, raw = JsonObject(if (verified == null) raw - "title" else raw + ("title" to JsonPrimitive(verified))))
+}
+
+internal fun WriteTx.refreshRootTitle(message: MessageRecord) {
+    if (message.workspaceId != encryptedWorkspace) return
+    val id = message.threadId ?: return
+    if (message.raw.obj("metadata")?.obj("e1_rev") == null && !message.deleted) return
+    val thread = db.threadRow(message.workspaceId, id) ?: return
+    if (thread.sourceMessageId != message.id || thread.raw.obj("metadata")?.get("e1_sanitized") != JsonPrimitive(true)) return
+    val resolved = thread.withRoot(message)
+    if (resolved.title == thread.title) return
+    db.run("UPDATE threads SET title = ?, raw = ? WHERE workspace_id = ? AND id = ?",
+        resolved.title, canonical(resolved.raw), thread.workspaceId, id)
+    emitChannel(StoreTable.THREADS, thread.workspaceId, thread.channelId)
+}
+
 /** Upserts threads under the row-version guard. Threads of a flagged channel are not written. */
 internal fun WriteTx.writeThreads(records: List<ThreadRecord>): Int {
     var changed = 0
@@ -440,7 +472,11 @@ internal fun WriteTx.writeThreads(records: List<ThreadRecord>): Int {
              row_version=excluded.row_version, updated_at=excluded.updated_at, raw=excluded.raw, access_removed=0
            ${newerGuard("threads")}""",
     ).use { s ->
-        for (r in records) {
+        for (incoming in records) {
+            checkProjection(incoming.workspaceId, incoming.raw)
+            val r = if (encryptedWorkspace != null && incoming.raw.obj("metadata")?.get("e1_sanitized") == JsonPrimitive(true)) {
+                incoming.withRoot(incoming.sourceMessageId?.let { db.messageRow(incoming.workspaceId, it) })
+            } else incoming
             if (r.channelId in removed.getOrPut(r.workspaceId) { db.removedChannelIds(r.workspaceId) }) continue
             val n = s.run(r.workspaceId, r.id, r.channelId, r.sourceMessageId, r.title, r.latest, r.archived, r.deleted, r.rowVersion,
                 r.updatedAt, canonical(r.raw))
@@ -483,7 +519,10 @@ suspend fun StoreWriter.reconcileMessages(
         workspaceId, channelId, threadId, threadId, start.createdAt, start.createdAt, start.id, through.createdAt, through.createdAt, through.id,
     ) { it.text(0)!! }.filter { it !in keep }
     var n = 0
-    db.prepare("UPDATE messages SET access_removed = 1 WHERE workspace_id = ? AND id = ?").use { s -> for (id in gone) n += s.run(workspaceId, id) }
+    db.prepare("UPDATE messages SET access_removed = 1 WHERE workspace_id = ? AND id = ?").use { s -> for (id in gone) {
+        n += s.run(workspaceId, id)
+        if (encryptedWorkspace != null) db.messageRow(workspaceId, id)?.let { refreshRootTitle(it) }
+    } }
     if (n > 0) { emitChannel(StoreTable.MESSAGES, workspaceId, channelId); emit(StoreTable.ACCESS, workspaceId) }
     n
 }

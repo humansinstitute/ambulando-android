@@ -268,6 +268,17 @@ class E1TransparentRuntimeTest {
                 })
             }
 
+            if (sub.startsWith("/messages/") && request.method == "GET") {
+                val row = encryptedMessages.single { it.string("id") == sub.substringAfterLast('/') }
+                return@synchronized json(buildJsonObject { put("message", JsonObject(row - "thread_source_message_id")) })
+            }
+            if (sub.endsWith("/relationships")) {
+                return@synchronized json(buildJsonObject {
+                    put("workspace_id", ws)
+                    put("task", encryptedTasks.first())
+                    put("tasks", JsonArray(encryptedTasks))
+                })
+            }
             // Messages (paged on GET)
             if (sub == "/channels/$channelId/messages" && request.method == "GET") {
                 val list = if (isEnc) encryptedMessages.toMutableList() else ordinaryMessages.toMutableList()
@@ -587,6 +598,60 @@ class E1TransparentRuntimeTest {
             assertEquals(listOf("Secret chat alpha"), encRt.store.reader.latestMessages(encryptedWsId, channelId, 100).map { it.body })
             assertTrue(server.seenEncryptedBodies.none { it.contains("Secret chat alpha") })
 
+            val api = encRt.sync.api(conn)
+            val root = encRt.store.reader.latestMessages(encryptedWsId, channelId, 1).single()
+            val threadId = requireNotNull(root.threadId)
+            val sanitized = ThreadRecord(encryptedWsId, threadId, channelId, root.id, null,
+                updatedAt = root.updatedAt, raw = buildJsonObject { put("metadata", buildJsonObject { put("e1_sanitized", true) }) })
+            encRt.store.writer.upsertThreads(encryptedWsId, listOf(sanitized))
+            assertEquals(root.body, encRt.store.reader.thread(encryptedWsId, threadId)?.title)
+            val delayed = root.copy(body = "old notice", raw = buildJsonObject {
+                put("metadata", buildJsonObject { put("e1_rev", buildJsonObject { put("state", "missing_key") }) })
+            })
+            encRt.store.writer.upsertMessages(listOf(delayed))
+            assertNull(encRt.store.reader.thread(encryptedWsId, threadId)?.title)
+            encRt.sync.applyEvents(listOf(TowerEvent(1, "1", encryptedWsId, "message", root.id, "updated",
+                channelId = channelId, entityRowVersion = root.rowVersion)), conn, encryptedWs)
+            assertEquals(root.body, encRt.store.reader.message(encryptedWsId, root.id)?.body)
+            assertEquals(root.body, encRt.store.reader.thread(encryptedWsId, threadId)?.title)
+            val wire = server.encryptedMessages.single()
+            val old = LocalStore(temp.newFolder("old-projection"))
+            try {
+                old.writer.upsertMessages(listOf(MessageRecord.parse(wire)))
+                old.writer.upsertThreads(encryptedWsId, listOf(sanitized.copy(title = "host preview", raw = JsonObject(emptyMap()))))
+                old.prepareEncryptedProjection(encryptedWsId)
+                assertNull(old.reader.thread(encryptedWsId, threadId)?.title)
+                val repaired = requireNotNull(old.reader.message(encryptedWsId, root.id))
+                assertEquals("", repaired.body)
+                assertNull(repaired.raw.obj("metadata")?.obj("e1"))
+                old.writer.upsertMessages(listOf(root))
+                old.prepareEncryptedProjection(encryptedWsId)
+                assertEquals(root.body, old.reader.message(encryptedWsId, root.id)?.body)
+            } finally { old.close() }
+            assertTrue(runCatching { encRt.store.writer.upsertMessages(listOf(MessageRecord.parse(wire))) }.isFailure)
+            encRt.store.writer.markAccessRemoved(encryptedWsId, AccessTarget.Message(root.id))
+            assertNull(encRt.store.reader.thread(encryptedWsId, threadId)?.title)
+            encRt.store.writer.upsertThreads(encryptedWsId, listOf(sanitized))
+            assertNull(encRt.store.reader.thread(encryptedWsId, threadId)?.title)
+            encRt.store.writer.upsertMessages(listOf(root))
+            assertEquals(root.body, encRt.store.reader.thread(encryptedWsId, threadId)?.title)
+            val inherited = UUID.randomUUID().toString()
+            server.encryptedMessages[0] = JsonObject((wire - "thread_source_message_id") + mapOf(
+                "thread_id" to JsonPrimitive(inherited), "owning_thread_id" to JsonPrimitive(threadId),
+                "effective_thread_id" to JsonPrimitive(inherited)))
+            val page = api.messagesPage(encryptedWsId, encryptedWs.appNpub, channelId, inherited, null, effectiveTranscript = true)
+            assertEquals(root.body, page.messages.single().body)
+            assertTrue(page.messages.single().inherited)
+            encRt.store.writer.upsertEffectiveThreadPage(encryptedWsId, channelId, inherited, page.messages)
+            server.encryptedMessages[0] = wire
+            E1WorkspaceSession(encBoundary, identity, MemoryE1Vault(), server).use { waiting ->
+                val transport = E1WorkspaceTransport(server, encBoundary, waiting, encRt.store)
+                val cold = TowerAPI(TowerClient(TowerOrigin(origin), transport, identity))
+                val failure = runCatching { cold.message(encryptedWsId, encryptedWs.appNpub, root.id) }.exceptionOrNull()
+                assertTrue(failure.toString(), failure is java.io.IOException)
+                assertEquals(root.body, encRt.store.reader.message(encryptedWsId, root.id)?.body)
+            }
+
             // 3. Offline queue + epoch rotation + reconnect: re-seals under epoch 2 keeping same record/thread ids!
             server.offline = true
             encRt.outbox.send("Secret offline post 1", emptyList(), encTarget, conn, encryptedWs)
@@ -628,6 +693,11 @@ class E1TransparentRuntimeTest {
             assertEquals("Secret task", storedTask.title)
             assertEquals("Private details", storedTask.description)
             assertEquals("rock", storedTask.priority)
+            val tree = TowerTaskRelationshipsReader(api, encryptedWsId, encryptedWs.appNpub).page(storedTask.id, null)
+            for (task in tree.tasks + tree.task) {
+                assertEquals(storedTask.title, task.string("title"))
+                assertNull(task.obj("metadata")?.obj("e1"))
+            }
 
             encRt.writes.submit(WriteIntent(WriteKind.TASK_PATCH, storedTask.id, buildJsonObject {
                 put("patch", buildJsonObject { put("title", "Updated secret task") })

@@ -101,6 +101,17 @@ class E1WorkspaceSession(
         return keys
     }
 
+    // Rotation zeroizes the previous bag. Give a running decrypt only its own
+    // epoch, copied under the same monitor as publication and unload.
+    internal suspend fun readEpoch(epoch: Long): E1JoinedKeys? {
+        requireUnlocked()
+        return synchronized(this) {
+            val held = keys ?: return@synchronized null
+            val key = held.copyOfKey(epoch) ?: return@synchronized null
+            E1JoinedKeys(held.policy, mapOf(epoch to key), held.keyIds)
+        }
+    }
+
     internal suspend fun requireUnlocked() {
         check(!closed) { "Encrypted workspace session is closed." }
         val state = identity.state() as? IdentityState.Unlocked

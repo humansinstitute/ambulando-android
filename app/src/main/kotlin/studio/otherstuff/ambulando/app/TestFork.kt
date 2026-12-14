@@ -51,6 +51,7 @@ internal suspend fun AppModel.e1WorkspaceSession(
     val encrypted = hasVault || E1WorkspaceMode.isExpected(catalog, boundary) || E1WorkspaceMode.advertisesE1(workspace)
     if (!encrypted) return null
     E1WorkspaceMode.markExpected(catalog, boundary)
+    store.prepareEncryptedProjection(boundary.workspaceId)
     return E1WorkspaceSession(boundary, identity, vault, transport)
 }
 

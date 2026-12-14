@@ -66,6 +66,7 @@ internal fun WriteTx.writeTasks(records: List<TaskRecord>): Int {
            ${newerGuard("tasks")}""",
     ).use { s ->
         for (r in records) {
+            checkProjection(r.workspaceId, r.raw)
             if (r.channelId in removed.getOrPut(r.workspaceId) { db.removedChannelIds(r.workspaceId) }) continue
             val wrote = s.run(r.workspaceId, r.id, r.scopeId, r.channelId, r.threadId, r.title, r.description, r.state, r.priority, r.assignedToNpub,
                 r.createdByNpub, r.rowVersion, r.activityVersion, r.createdAt, r.updatedAt, canonical(r.raw))
@@ -145,6 +146,7 @@ internal fun WriteTx.writeDocs(records: List<DocRecord>): Int {
            ${newerGuard("docs")}""",
     ).use { s ->
         for (r in records) {
+            checkProjection(r.workspaceId, r.raw)
             if (r.channelId in removed.getOrPut(r.workspaceId) { db.removedChannelIds(r.workspaceId) }) continue
             changed += s.run(r.workspaceId, r.id, r.scopeId, r.channelId, r.storageObjectId, r.title, r.summary, r.archived, r.rowVersion,
                 r.activityVersion, r.createdAt, r.updatedAt, canonical(r.raw))

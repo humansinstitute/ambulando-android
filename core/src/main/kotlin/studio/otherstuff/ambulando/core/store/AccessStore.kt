@@ -112,7 +112,11 @@ internal fun WriteTx.flag(w: String, target: AccessTarget): Int {
             invalidateBriefingChannel(w, target.id)
             return flagChannel(w, target.id)
         }
-        is AccessTarget.Message -> { n = db.setFlag("messages", "workspace_id = ? AND id = ?", w, target.id); keys.add(StoreTable.MESSAGES) }
+        is AccessTarget.Message -> {
+            n = db.setFlag("messages", "workspace_id = ? AND id = ?", w, target.id)
+            if (encryptedWorkspace != null) db.messageRow(w, target.id)?.let { refreshRootTitle(it) }
+            keys.add(StoreTable.MESSAGES)
+        }
         is AccessTarget.Thread -> {
             n = db.setFlag("threads", "workspace_id = ? AND id = ?", w, target.id) +
                 db.setFlag("messages", "workspace_id = ? AND thread_id = ?", w, target.id)

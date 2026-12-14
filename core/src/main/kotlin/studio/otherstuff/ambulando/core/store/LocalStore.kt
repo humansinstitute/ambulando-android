@@ -3,6 +3,7 @@ package studio.otherstuff.ambulando.core.store
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import studio.otherstuff.ambulando.core.transport.obj
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import studio.otherstuff.ambulando.core.transport.ChannelRecord
@@ -87,7 +88,14 @@ class StoreWriteFence(val check: suspend () -> Unit) : kotlin.coroutines.Abstrac
 }
 
 /** The state of one writer step: its connection and the change keys it reports after commit. */
-class WriteTx internal constructor(val db: SqlConnection) {
+class WriteTx internal constructor(val db: SqlConnection, internal val encryptedWorkspace: String? = null) {
+    internal fun checkProjection(workspace: String, raw: JsonObject) {
+        if (encryptedWorkspace == null) return
+        check(workspace == encryptedWorkspace && raw.obj("metadata")?.get("e1") == null) {
+            "Unprojected workspace record"
+        }
+    }
+
     internal val keys = LinkedHashSet<ChangeKey>()
     fun emit(table: StoreTable, workspaceId: String? = null) { keys.add(ChangeKey(table, workspaceId)) }
     /** A change confined to one channel's rows (messages or threads); see [ChangeKey.channelId]. */
@@ -103,6 +111,7 @@ class WriteTx internal constructor(val db: SqlConnection) {
  * The API is split by area as extension functions (chat, work, writes, surfaces, profiles, live), as in the iOS store.
  */
 class StoreWriter internal constructor(path: String, val changes: ChangeCoalescer) : AutoCloseable {
+    @Volatile internal var encryptedWorkspace: String? = null
     internal val db: SqlConnection = SqlConnection.open(path)
     private val dispatcher = Dispatchers.IO.limitedParallelism(1)
     @Volatile internal var closed = false
@@ -122,7 +131,7 @@ class StoreWriter internal constructor(path: String, val changes: ChangeCoalesce
     internal suspend fun <T> write(body: WriteTx.() -> T): T = withContext(dispatcher) {
         if (closed) throw StoreClosedException()
         kotlinx.coroutines.currentCoroutineContext()[StoreWriteFence]?.check?.invoke()
-        val tx = WriteTx(db)
+        val tx = WriteTx(db, encryptedWorkspace)
         val result = db.transaction { tx.body() }
         changes.record(tx.keys)
         result

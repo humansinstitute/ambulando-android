@@ -24,8 +24,8 @@ android {
         applicationId = "studio.otherstuff.ambulando.android" + if (testFork) ".testfork" else ""
         minSdk = 29
         targetSdk = 36
-        versionCode = if (testFork) 166 else 171
-        versionName = if (testFork) "0.9.138-testfork" else "0.9.143"
+        versionCode = if (testFork) 167 else 171
+        versionName = if (testFork) "0.9.139-testfork" else "0.9.143"
         buildConfigField("boolean", "GRANDPARENT_CHAT", "false")
         buildConfigField("boolean", "TEST_FORK", testFork.toString())
         // Exact HOSTING_STRIPE_RETURN_URLS member for invited-onboarding card checkout. Empty keeps card checkout visibly switched off.

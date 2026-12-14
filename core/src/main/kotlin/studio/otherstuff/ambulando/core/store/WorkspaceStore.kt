@@ -176,6 +176,7 @@ internal fun WriteTx.writeMessages(records: List<MessageRecord>): Int {
     ).use { s ->
         db.prepare("DELETE FROM outbox WHERE id = ? AND workspace_id = ? AND signer_npub = ?").use { retire ->
             for (r in records) {
+                checkProjection(r.workspaceId, r.raw)
                 val blocked = removed.getOrPut(r.workspaceId) { db.removedChannelIds(r.workspaceId) }
                 if (r.channelId !in blocked) {
                     val n = s.run(
@@ -184,6 +185,7 @@ internal fun WriteTx.writeMessages(records: List<MessageRecord>): Int {
                     )
                     if (n > 0) {
                         changed += 1
+                        refreshRootTitle(r)
                         emitChannel(StoreTable.MESSAGES, r.workspaceId, r.channelId)
                         previous[r.workspaceId to r.id]?.takeIf { it != r.channelId }?.let { emitChannel(StoreTable.MESSAGES, r.workspaceId, it) }
                     }

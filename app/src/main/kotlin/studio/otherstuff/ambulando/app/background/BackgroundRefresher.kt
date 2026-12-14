@@ -1,6 +1,8 @@
 package studio.otherstuff.ambulando.app.background
 
 import kotlinx.coroutines.CancellationException
+import studio.otherstuff.ambulando.app.BuildConfig
+import studio.otherstuff.ambulando.core.e1.E1WorkspaceMode
 import kotlinx.coroutines.withTimeoutOrNull
 import studio.otherstuff.ambulando.core.crypto.IdentityService
 import studio.otherstuff.ambulando.core.crypto.IdentityState
@@ -25,11 +27,14 @@ class BackgroundRefresher(
     private val catalog: LocalStore,
     private val runtimes: WorkspaceRuntimes,
     private val identity: IdentityService,
+    private val vaultExists: (String) -> Boolean = { false },
 ) {
     suspend fun refresh(budgetMillis: Long): Boolean {
-        val enabled = enabled()
-        if (enabled.isEmpty()) return false
         val unlocked = identity.state() is IdentityState.Unlocked
+        // A cold worker has a GET-only credential and no interactive key session.
+        // Do not even start an ordinary runtime on an encrypted partition.
+        val enabled = enabled().filter { unlocked || canRefreshLocked(catalog, it, vaultExists) }
+        if (enabled.isEmpty()) return false
         val rotation = (catalog.reader.state(ROTATION_KEY)?.toIntOrNull() ?: 0).mod(enabled.size)
         catalog.writer.setState(ROTATION_KEY, ((rotation + 1) % enabled.size).toString())
         val ordered = enabled.drop(rotation) + enabled.take(rotation)
@@ -79,3 +84,7 @@ class BackgroundRefresher(
 
     private companion object { const val ROTATION_KEY = "background.rotation" }
 }
+
+internal suspend fun canRefreshLocked(catalog: LocalStore, listing: WorkspaceListing, vaultExists: (String) -> Boolean): Boolean =
+    !BuildConfig.TEST_FORK || (!E1WorkspaceMode.advertisesE1(listing.workspace) &&
+        !E1WorkspaceMode.isExpected(catalog, listing.boundary) && !vaultExists(listing.id))

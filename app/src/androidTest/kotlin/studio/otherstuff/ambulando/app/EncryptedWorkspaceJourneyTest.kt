@@ -34,7 +34,7 @@ import studio.otherstuff.ambulando.core.transport.*
  * - Joins encrypted workspace via Add a workspace -> enters ordinary ConnectedApp (NO alternate EncryptedWorkspace UI)
  * - Writes encrypted message, thread reply, task create/edit, and doc create/edit (verifying ciphertext on wire & S3!)
  * - Exercises offline queue, 403 denial, epoch rotation + retry
- * - Switches between ordinary workspace (2e5caefd-...) and encrypted workspace (8c321556-...) on the SAME host
+ * - Switches between ordinary workspace (2e5caefd-...) and encrypted workspace (8c321556-...) on separate hosts
  * - Locks, recreates Activity, unlocks, and verifies ordinary SQLite cached reads survive restart
  */
 class EncryptedWorkspaceJourneyTest {
@@ -43,7 +43,9 @@ class EncryptedWorkspaceJourneyTest {
     @Test fun joinWriteRotateSwitchAndLockInOrdinaryUi() {
         assumeTrue(BuildConfig.TEST_FORK)
         val baseContext = InstrumentationRegistry.getInstrumentation().targetContext
-        val isolatedRoot = File(baseContext.noBackupFilesDir, "e1-journey-${UUID.randomUUID()}").apply { mkdirs() }
+        val upgrade = InstrumentationRegistry.getArguments().getString("upgrade")
+        require(upgrade in listOf(null, "baseline", "seed", "verify"))
+        val isolatedRoot = File(baseContext.noBackupFilesDir, if (upgrade == null || upgrade == "baseline") "e1-journey-${UUID.randomUUID()}" else "e1-upgrade").apply { mkdirs() }
         val context = object : ContextWrapper(baseContext) {
             override fun getNoBackupFilesDir(): File = isolatedRoot
         }
@@ -71,6 +73,19 @@ class EncryptedWorkspaceJourneyTest {
             }
         }
         try {
+            if (upgrade == "verify") {
+                fixture.offline = true
+                waitFor(hasTestTag("lock.pin"))
+                compose.onNodeWithTag("lock.pin").performTextInput("583164")
+                clickTag("lock.unlock")
+                waitFor(hasTestTag("sidebar.open"))
+                clickTag("section.tasks")
+                waitFor(hasText("Device secret task"))
+                clickTag("section.docs")
+                waitFor(hasText("Device secret doc"))
+                assertEquals(0, fixture.accepts)
+                return
+            }
             // 1. Create identity
             clickTag("identity.mode")
             compose.onNodeWithTag("import.pin").performTextInput("583164")
@@ -85,6 +100,50 @@ class EncryptedWorkspaceJourneyTest {
             waitFor(hasText("Join encrypted workspace"))
             waitFor(hasText("Join workspace") and isEnabled())
             click("Join workspace")
+
+            if (upgrade == "baseline" || upgrade == "seed") {
+                compose.waitUntil(60_000) {
+                    compose.onAllNodesWithTag("workspace.empty.choose").fetchSemanticsNodes().isNotEmpty() ||
+                        compose.onAllNodesWithTag("sidebar.open").fetchSemanticsNodes().isNotEmpty()
+                }
+                // Build 166 can briefly publish the empty selection while activation finishes.
+                Thread.sleep(1500)
+                if (compose.onAllNodesWithTag("workspace.empty.choose").fetchSemanticsNodes().isNotEmpty()) {
+                    clickTag("workspace.empty.choose")
+                    clickTag("workspace.enabled.Encrypted Workspace")
+                }
+            }
+            fun chooseWorkspaces() {
+                clickTag("sidebar.open")
+                clickTag("sidebar.workspace")
+                clickTag("workspace.switch.choose")
+            }
+            fun tapAdd() {
+                waitFor(hasTestTag("workspace.addTower"))
+                val started = android.os.SystemClock.elapsedRealtime()
+                compose.onNodeWithTag("workspace.addTower").performScrollTo().performTouchInput { click(center) }
+                waitFor(hasTestTag("connect.origin"))
+                compose.onNodeWithTag("connect.origin").assertIsDisplayed()
+                android.util.Log.i("WorkspaceJourney", "Tap to form (ms) = ${android.os.SystemClock.elapsedRealtime() - started}")
+            }
+            if (upgrade != "seed") {
+                chooseWorkspaces()
+                tapAdd()
+                // Hold the catalog between its entries update and fallback activation.
+                // Exercise the real tap first, then force only this scheduling gap.
+                val savedEntries = activeModel.entries
+                val setEntries = AppModel::class.java.getDeclaredMethod("setEntries", List::class.java).apply { isAccessible = true }
+                try {
+                    compose.runOnIdle { setEntries.invoke(activeModel, emptyList<WorkspaceEntry>()) }
+                    compose.onNodeWithTag("connect.origin").assertIsDisplayed()
+                } finally {
+                    compose.runOnIdle { setEntries.invoke(activeModel, savedEntries) }
+                }
+                compose.onNodeWithText("Cancel").performScrollTo().performClick()
+                waitFor(hasTestTag("workspace.selection"))
+                clickTag("workspace.selection.done")
+                if (upgrade == "baseline") return
+            }
 
             // 3. Lands in ordinary ConnectedApp -> verify ZERO sync error banner -> expand General -> pick #general -> write encrypted chat
             waitFor(hasTestTag("sidebar.open"))
@@ -102,6 +161,18 @@ class EncryptedWorkspaceJourneyTest {
             compose.onNodeWithTag("chat.composer").performTextInput("Device secret hello")
             clickTag("chat.send")
             waitFor(hasText("Device secret hello"))
+            if (upgrade != "seed") {
+                val screenshot = requireNotNull(InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot())
+                val capture = screenshot.copy(android.graphics.Bitmap.Config.ARGB_8888, false)
+                screenshot.recycle()
+                try {
+                    val colors = mutableSetOf<Int>()
+                    for (x in 0 until capture.width step 12) for (y in capture.height / 5 until capture.height * 4 / 5 step 12) {
+                        colors.add(capture.getPixel(x, y))
+                    }
+                    assertTrue("Encrypted chat screenshot was blank", colors.size > 10)
+                } finally { capture.recycle() }
+            }
 
             // 4. Offline write -> epoch rotation -> retry succeeds!
             fixture.offline = true
@@ -146,14 +217,29 @@ class EncryptedWorkspaceJourneyTest {
             assertTrue(fixture.storageBlobs.values.isNotEmpty())
             assertTrue(fixture.storageBlobs.values.all { it.copyOfRange(0, 8).contentEquals("NSTKE1B!".toByteArray()) })
 
-            // 7. Enable & switch to ordinary workspace on the SAME NStack host via ordinary switcher, then back!
+            if (upgrade == "seed") {
+                compose.runOnIdle { activeModel.lock() }
+                waitFor(hasTestTag("lock.pin"))
+                return
+            }
+            chooseWorkspaces()
+            tapAdd()
+            compose.onNodeWithTag("connect.origin").performTextInput("https://ordinary.example")
+            compose.onNodeWithTag("connect.continue").performScrollTo().performClick()
+            waitFor(hasTestTag("workspace.open.Ordinary Workspace"))
+
+            // 7. Enable & switch to ordinary workspace on a second NStack host via ordinary switcher, then back!
             val ordEntry = activeModel.entries.single { it.workspace.id == DeviceDualHostFixture.ORDINARY_WS }
             val encEntry = activeModel.entries.single { it.workspace.id == DeviceDualHostFixture.ENCRYPTED_WS }
-            compose.runOnIdle { activeModel.openWorkspace(ordEntry) }
+            assertNotEquals(ordEntry.connection.origin, encEntry.connection.origin)
+            if (!ordEntry.enabled) clickTag("workspace.enabled.Ordinary Workspace")
+            waitFor(hasTestTag("workspace.open.Ordinary Workspace") and isEnabled())
+            clickTag("workspace.open.Ordinary Workspace")
             compose.waitUntil(15_000) { activeModel.activeBoundaryId == ordEntry.id && activeModel.active?.e1Session == null }
             compose.onNodeWithText("Device secret doc").assertDoesNotExist()
 
-            compose.runOnIdle { activeModel.openWorkspace(encEntry) }
+            chooseWorkspaces()
+            clickTag("workspace.open.Encrypted Workspace")
             compose.waitUntil(15_000) { activeModel.activeBoundaryId == encEntry.id && activeModel.active?.e1Session != null }
             clickTag("section.docs")
             waitFor(hasText("Device secret doc"))
@@ -173,16 +259,18 @@ class EncryptedWorkspaceJourneyTest {
             waitFor(hasText("Device secret task"))
             clickTag("section.docs")
             waitFor(hasText("Device secret doc"))
+            assertEquals(2, activeModel.entries.map { it.connection.origin }.distinct().size)
+            assertEquals(DeviceDualHostFixture.ENCRYPTED_WS, activeModel.workspace?.id)
             assertEquals(1, fixture.accepts)
         } finally {
             runBlocking { runCatching { activeModel.runtimes.close() }; runCatching { activeModel.catalog.close() } }
-            isolatedRoot.deleteRecursively()
+            if (upgrade != "seed") isolatedRoot.deleteRecursively()
         }
     }
 
     private fun waitFor(matcher: SemanticsMatcher) {
         try {
-            compose.waitUntil(25_000) { compose.onAllNodes(matcher).fetchSemanticsNodes().isNotEmpty() }
+            compose.waitUntil(60_000) { compose.onAllNodes(matcher).fetchSemanticsNodes().isNotEmpty() }
         } catch (e: Throwable) {
             runCatching { compose.onAllNodes(isRoot(), useUnmergedTree = true).printToLog("JOURNEY_TREE") }
             throw e
@@ -304,7 +392,7 @@ class EncryptedWorkspaceJourneyTest {
                     put("schema", "org.wingman.nstack.services"); put("schema_version", 1)
                     put("services", buildJsonArray {
                         add(buildJsonObject {
-                            put("id", "tower"); put("kind", "tower"); put("endpoint", origin)
+                            put("id", "tower"); put("kind", "tower"); put("endpoint", "https://" + URI(request.url).host)
                             put("protocols", buildJsonArray { add("nip-98") })
                             put("capabilities", buildJsonArray { add("flightdeck.pg") })
                         })
@@ -312,12 +400,13 @@ class EncryptedWorkspaceJourneyTest {
                 })
                 path == "/api/v4/flightdeck-pg/workspaces" -> json(buildJsonObject {
                     put("workspaces", buildJsonArray {
-                        if (accepts > 0) {
+                        if (URI(request.url).host == "ordinary.example") {
                             add(buildJsonObject {
                                 put("identity", buildJsonObject { put("workspace_id", ORDINARY_WS); put("app_npub", FLIGHT_DECK_PG_APP_NPUB) })
                                 put("label", "Ordinary Workspace")
                                 put("capabilities", buildJsonArray { add("pg_workspace_sync") })
                             })
+                        } else if (accepts > 0) {
                             add(buildJsonObject {
                                 put("identity", buildJsonObject { put("workspace_id", ENCRYPTED_WS); put("app_npub", FLIGHT_DECK_PG_APP_NPUB) })
                                 put("label", "Encrypted Workspace")
@@ -447,6 +536,14 @@ class EncryptedWorkspaceJourneyTest {
                     json(buildJsonObject { put("doc", row) }, 201)
                 }
                 path.endsWith("/messages") -> json(buildJsonObject { put("messages", JsonArray(if (path.contains(ENCRYPTED_WS)) messages else emptyList())) })
+                path.contains("/threads/") -> {
+                    val id = path.substringAfterLast('/')
+                    val root = messages.firstOrNull { it.string("thread_id") == id }
+                    json(buildJsonObject { put("thread", buildJsonObject {
+                        put("workspace_id", ENCRYPTED_WS); put("channel_id", CHANNEL); put("id", id)
+                        put("source_message_id", root?.string("id")); put("title", "[encrypted]"); put("row_version", 1)
+                    }) })
+                }
                 path.endsWith("/threads") -> json(buildJsonObject { put("threads", JsonArray(emptyList())) })
                 path.endsWith("/tasks") -> json(buildJsonObject { put("tasks", JsonArray(if (path.contains(ENCRYPTED_WS)) tasks else emptyList())) })
                 path.endsWith("/docs") -> json(buildJsonObject { put("docs", JsonArray(if (path.contains(ENCRYPTED_WS)) docs else emptyList())) })

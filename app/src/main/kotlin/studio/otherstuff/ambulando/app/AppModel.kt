@@ -227,7 +227,7 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
         }
     }
 
-    private val refresher = studio.otherstuff.ambulando.app.background.BackgroundRefresher(catalog, runtimes, identity)
+    private val refresher = studio.otherstuff.ambulando.app.background.BackgroundRefresher(catalog, runtimes, identity) { id -> java.io.File(environment.baseDir, "E1/v2/$id.sealed").isFile }
     /** Opportunistic background window: enabled workspaces take turns (the start rotates each window), each within a share of the budget. */
     override suspend fun backgroundRefresh(budgetMillis: Long): Boolean = if (foreground) false else refresher.refresh(budgetMillis)
     override suspend fun finishSending(budgetMillis: Long): Boolean = refresher.finishSending(budgetMillis)
@@ -1426,7 +1426,10 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
     internal suspend fun openPartitionForMigration(connection: ConnectionRecord, workspace: WorkspaceRecord): LocalStore? =
         runCatching { storePool.store(connection, workspace) }.getOrNull()
 
-    internal suspend fun openJoinedEncryptedBoundary(connection: ConnectionRecord, workspace: WorkspaceRecord) {
+    // Publishing the first connection disposes the invitation composition and
+    // cancels its coroutine. Finish the local catalog handoff in the model.
+    internal suspend fun openJoinedEncryptedBoundary(connection: ConnectionRecord, workspace: WorkspaceRecord) = withContext(NonCancellable) {
+        check((identityState as? IdentityState.Unlocked)?.npub == connection.signerNpub)
         connections = connections.filterNot { it.id == connection.id } + connection
         startCatalogObserver()
         applyListings()
@@ -1436,7 +1439,7 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
             preferences = preferences.withEnabled(entry.id, true)
             WorkspaceCatalog.save(catalog, preferences)
         }
-        activate(entry)
+        if ((identityState as? IdentityState.Unlocked)?.npub == connection.signerNpub) activate(entry)
     }
 
     fun submit(intent: WriteIntent): Boolean {

@@ -1,5 +1,8 @@
 package studio.otherstuff.ambulando.core.sync
 
+import studio.otherstuff.ambulando.core.transport.obj
+import studio.otherstuff.ambulando.core.transport.string
+
 import studio.otherstuff.ambulando.core.briefing.invalidateBriefingAuthority
 
 import kotlinx.coroutines.CancellationException
@@ -454,6 +457,13 @@ private suspend inline fun onAccessLoss(onLost: () -> Unit, block: () -> Unit) {
     }
 }
 
+// Older fork releases committed temporary notices at the server row version.
+private fun WorkspaceSync.needsProjection(raw: kotlinx.serialization.json.JsonObject): Boolean {
+    if (store.writer.encryptedWorkspace == null) return false
+    val meta = raw.obj("metadata") ?: return false
+    return meta.obj("e1") != null || meta.obj("e1_rev")?.string("state") in setOf("missing_key", "unavailable", "verify_failed")
+}
+
 private suspend fun WorkspaceSync.materialize(
     refresh: EventPlan.Refresh, version: Long?, connection: ConnectionRecord, workspace: WorkspaceRecord, api: TowerAPI,
 ) {
@@ -462,7 +472,7 @@ private suspend fun WorkspaceSync.materialize(
     checkCancelled()
     when (refresh) {
         is EventPlan.Refresh.Message -> {
-            if (version != null) store.reader.message(w, refresh.messageId)?.let { if (it.rowVersion >= version) return }
+            if (version != null) store.reader.message(w, refresh.messageId)?.let { if (it.rowVersion > version || (it.rowVersion == version && !needsProjection(it.raw))) return }
             val message = api.message(w, app, refresh.messageId)
             if (message != null) {
                 if (message.channelId != refresh.channelId) return   // never file a record under another channel
@@ -480,7 +490,7 @@ private suspend fun WorkspaceSync.materialize(
             runChannelCatchUp(connection, workspace, refresh.channelId, fromStart = false)
         }
         is EventPlan.Refresh.Task -> {
-            if (version != null) store.reader.task(w, refresh.id)?.let { if (it.rowVersion >= version) return }
+            if (version != null) store.reader.task(w, refresh.id)?.let { if (it.rowVersion > version || (it.rowVersion == version && !needsProjection(it.raw))) return }
             onAccessLoss({ store.writer.markAccessRemoved(w, AccessTarget.Task(refresh.id)) }) {
                 val task = api.task(w, app, refresh.id)
                 store.writer.upsertTasks(w, listOf(task))
@@ -505,7 +515,7 @@ private suspend fun WorkspaceSync.materialize(
             }
         }
         is EventPlan.Refresh.Doc -> {
-            if (version != null) store.reader.doc(w, refresh.id)?.let { if (it.rowVersion >= version) return }
+            if (version != null) store.reader.doc(w, refresh.id)?.let { if (it.rowVersion > version || (it.rowVersion == version && !needsProjection(it.raw))) return }
             onAccessLoss({ store.writer.markAccessRemoved(w, AccessTarget.Doc(refresh.id)) }) {
                 val doc = api.doc(w, app, refresh.id)
                 store.writer.upsertDocs(w, listOf(doc))

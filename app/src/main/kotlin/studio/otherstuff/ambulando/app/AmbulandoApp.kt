@@ -55,14 +55,6 @@ import studio.otherstuff.ambulando.core.docs.DocumentRender
 }
 
 @Composable private fun ConnectedApp(model: AppModel) {
-    if (BuildConfig.TEST_FORK && model.active?.e1Session != null) {
-        val window = (androidx.compose.ui.platform.LocalView.current.context as? android.app.Activity)?.window
-        DisposableEffect(model.activeBoundaryId) {
-            val wasSecure = window?.attributes?.flags?.and(android.view.WindowManager.LayoutParams.FLAG_SECURE) != 0
-            window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
-            onDispose { if (!wasSecure) window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE) }
-        }
-    }
     val accountAgents = rememberAccountAgents(model)
     // Keep the directory selection when Settings or a thread temporarily replaces the shell.
     val agentSelection = key(model.activeBoundaryId, model.workspace?.id, accountAgents?.box?.id) {
@@ -136,7 +128,16 @@ import studio.otherstuff.ambulando.core.docs.DocumentRender
     var person by remember { mutableStateOf<String?>(null) }
     var viewingImage by remember(model.workspace?.id) { mutableStateOf<Pair<String, String>?>(null) }
     var chooser by remember { mutableStateOf(false) }
-    val c = model.connection ?: return
+    // Adding a host belongs to the account. The current catalog entry can
+    // disappear during reconciliation while the form is open.
+    if (chooser) {
+        studio.otherstuff.ambulando.app.ui.workspaces.WorkspaceChooser(model) { chooser = false }
+        return
+    }
+    val c = model.connection ?: run {
+        studio.otherstuff.ambulando.app.ui.workspaces.WorkspaceSelectionEmptyState(model)
+        return
+    }
     val w = model.workspace
     val activeScheduler = model.engine
     val syncStatus by activeScheduler.status.collectAsState()
@@ -245,10 +246,9 @@ import studio.otherstuff.ambulando.core.docs.DocumentRender
     // A page opened from the document editor (the editor is shown outside the services provider and leaves its draft stored).
     LaunchedEffect(model.pendingRecordOpen) { model.pendingRecordOpen?.let { (kind, id) -> model.pendingRecordOpen = null; services.openMention(kind, id) } }
     CompositionLocalProvider(LocalAppServices provides services, LocalAvatars provides avatars) {
-        NStackSchemaPromptHost(model, suppressed = management != null || settings || chooser, openScreen = model::requestNStackSchema)
+        NStackSchemaPromptHost(model, suppressed = management != null || settings, openScreen = model::requestNStackSchema)
         model.notice?.let { message -> AlertDialog(onDismissRequest = model::clearNotice, title = { Text("Not completed") }, text = { Text(message) }, confirmButton = { TextButton(onClick = model::clearNotice) { Text("Dismiss") } }) }
         viewingImage?.let { (id, title) -> StoredImageViewer(model, id, title, onShare = { shareStorage(id) }) { viewingImage = null } }
-        if (chooser) { studio.otherstuff.ambulando.app.ui.workspaces.WorkspaceChooser(model) { chooser = false }; return@CompositionLocalProvider }
         if (settings) { NativeSettings(model, onManage = { settings = false; model.workspace?.let { ws -> management = ManagementTarget(AdminRoute.Home, model.activeBoundaryId) } }) { settings = false }; return@CompositionLocalProvider }
         management?.let { target ->
             WorkspaceManagement(

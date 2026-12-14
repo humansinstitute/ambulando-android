@@ -134,10 +134,9 @@ private fun EntryRow(model: AppModel, entry: WorkspaceEntry, done: () -> Unit) {
 
 @Composable
 private fun AddTower(model: AppModel, done: () -> Unit) {
-    // One Cancel, owned by the Add workspace screen; it leaves to the workspace list.
-    Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
-        studio.otherstuff.ambulando.app.ui.onboarding.DiscoveryConnectScreen(model, done, onCancel = done)
-    }
+    // The ordinary onboarding frame owns safe drawing and keyboard insets.
+    androidx.activity.compose.BackHandler(onBack = done)
+    studio.otherstuff.ambulando.app.ui.onboarding.DiscoveryConnectScreen(model, done, onCancel = done)
 }
 
 /** Shown when no workspace is enabled (or the saved one is still opening). Empty selection is intentional, never an automatic default. */

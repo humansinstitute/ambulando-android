@@ -39,7 +39,7 @@ class AmbulandoApplication : Application(), BackgroundHost {
                         java.io.File(environment.baseDir, "attachments"), java.io.File(environment.baseDir, "uploads"), java.io.File(environment.baseDir, "composer-uploads"),
                         null, kotlinx.coroutines.Dispatchers.Default, hook)
                 }
-                try { return block(BackgroundRefresher(catalog, runtimes, identity)) }
+                try { return block(BackgroundRefresher(catalog, runtimes, identity) { id -> java.io.File(environment.baseDir, "E1/v2/$id.sealed").isFile }) }
                 finally { engine.cancelAll(); runtimes.close(); engine.close(); catalog.close() }
             }
             override suspend fun backgroundRefresh(budgetMillis: Long): Boolean = withRuntimes { it.refresh(budgetMillis) }

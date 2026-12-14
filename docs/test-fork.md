@@ -31,3 +31,29 @@ bun scripts/e1-synthetic-fixture.ts "$WEB_CHECKOUT" "$E1_SYNTHETIC_FIXTURE"
 ./gradlew :core:test --tests '*.e1.E1GovernanceTest'
 rm -rf tmp/docs/handoffs/e1-check
 ```
+
+## Encrypted-first regression journey
+
+Use a disposable arm64 emulator and a synthetic identity. The journey injects a fixture transport for two HTTPS origins. The encrypted workspace is the only listing on the first host. The ordinary workspace starts paused on the second host. The standard connection form owns its insets and Cancel action. Screenshots are allowed on the trusted device.
+
+```sh
+./gradlew -PtestFork=true :app:assembleDebug :app:assembleDebugAndroidTest
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+journey=studio.otherstuff.ambulando.app.EncryptedWorkspaceJourneyTest
+runner=studio.otherstuff.ambulando.android.testfork.test/androidx.test.runner.AndroidJUnitRunner
+adb shell am instrument -w -e class "$journey" "$runner"
+```
+
+For a debug upgrade check, build the 166 app from 35537b46 with the updated journey test, using the same debug certificate for both versions. Run the first command below on 166. The seed test enables the workspace through Choose workspaces if 166 leaves it paused. Install the newer app and test packages with `adb install -r` without clearing data. The second command unlocks the same isolated directory offline and checks cached task and document titles without redeeming again.
+
+```sh
+adb shell am instrument -w -e class "$journey" -e upgrade seed "$runner"
+adb shell am instrument -w -e class "$journey" -e upgrade verify "$runner"
+```
+
+The journey taps Add with an active encrypted workspace and checks the ordinary form. Before entering a code it temporarily removes the active catalog entry to simulate reconciliation, then restores it and checks Cancel. Run with `-e upgrade baseline` on 166 to isolate that regression. The catalog gap is deliberately injected.
+
+A cold worker with only a background read credential defers encrypted partitions until unlock. On the first open after upgrade, the app clears unverified wire previews left by earlier builds and resets history progress for affected message channels. Verified content and pending edits stay in the same partition.
+
+A missing epoch interrupts the read before SQLite advances its cursor. A retry can repair older temporary notices at the same server version. A malformed signature or binding still quarantines the row. Relationship pages must project both the parent and child tasks. Thread labels come from verified roots in the owning channel, even when effective history supplies the root after the thread.

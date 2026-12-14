@@ -30,6 +30,8 @@ class E1WorkspaceTransport(
     val session: E1WorkspaceSession,
     private val store: LocalStore,
 ) : HttpTransport {
+    init { store.writer.encryptedWorkspace = boundary.workspaceId }
+
     val gate = E1RequestGate(boundary, session.actorHex)
     private val origin = TowerOrigin(boundary.origin)
     private val rawClient = TowerClient(origin, base, session.identity)
@@ -91,7 +93,18 @@ class E1WorkspaceTransport(
             runCatching { session.load() }.onFailure { if (it is CancellationException) throw it }
         }
 
+        session.requireUnlocked()
         val parsed = parseJsonObjectOrNull(response.body) ?: return response
+
+        // A relationship page feeds the same task store as list and live reads.
+        if (method == "GET" && TASK_RELATIONSHIPS.matches(sub)) {
+            val page = parsed.toMutableMap()
+            parsed.obj("task")?.let { page["task"] = projectTask(it, null) }
+            parsed["tasks"]?.jsonArray?.let { rows ->
+                page["tasks"] = JsonArray(rows.map { projectTask(it.jsonObject, null) })
+            }
+            return HttpResponse(response.status, JsonObject(page).toString().toByteArray(), response.headers)
+        }
 
         // Messages: GET /channels/:c/messages, GET /messages/:m, POST /channels/:c/messages
         CHANNEL_MESSAGES.matchEntire(sub)?.let { m ->
@@ -203,13 +216,14 @@ class E1WorkspaceTransport(
         return response
     }
 
-    private suspend fun keysForEpoch(epoch: Long): E1JoinedKeys? {
-        val held = session.currentKeys()
-        if (held != null && epoch in held.epochNumbers()) return held
+    private suspend fun keysForEpoch(epoch: Long): E1JoinedKeys {
+        session.readEpoch(epoch)?.let { return it }
         // Unknown epoch: catch up governance once (serialized under governanceLock) and recheck.
         runCatching { session.catchUp() }.onFailure { if (it is CancellationException) throw it }
-        val updated = session.currentKeys()
-        return if (updated != null && epoch in updated.epochNumbers()) updated else null
+        // Interrupt the page so its cursor cannot advance past unread content. Never
+        // write a temporary notice over an acknowledged row or replay cached data.
+        return session.readEpoch(epoch)
+            ?: throw java.io.IOException("Workspace keys are not available yet")
     }
 
     private suspend fun resolveScopeId(row: JsonObject, channelId: String): String? {
@@ -240,11 +254,14 @@ class E1WorkspaceTransport(
         }
         val scopeId = resolveScopeId(row, channelId)
             ?: return quarantineMessage(row, "verify_failed", NOTICE_UNVERIFIED_MESSAGE)
-        val thread = row.string("owning_thread_id")?.takeIf { it.isNotBlank() }
-            ?: row.string("thread_id")?.takeIf { it.isNotBlank() } ?: ""
+        val thread = (row.string("owning_thread_id")?.takeIf { it.isNotBlank() }
+            ?: row.string("thread_id")).orEmpty().lowercase()
+        // Effective history can omit the root hint. Only the signed owning thread
+        // may supply it, never the effective transcript in which it was viewed.
+        val source = row.string("thread_source_message_id")?.lowercase()?.takeIf { it.isNotBlank() }
         val mode = when {
             thread.isEmpty() -> "none"
-            row.string("thread_source_message_id")?.lowercase() == recordId -> "root"
+            source == recordId || (source == null && manifest.threadMode == "root") -> "root"
             else -> "reply"
         }
         val revision = e1.string("revision_write_uuid")?.takeIf { it.isNotBlank() } ?: manifest.revisionUuid
@@ -255,7 +272,6 @@ class E1WorkspaceTransport(
             Base64.getUrlDecoder().decode(b64).also { require(Base64.getUrlEncoder().withoutPadding().encodeToString(it) == b64) }
         }.getOrNull() ?: return quarantineMessage(row, "verify_failed", NOTICE_UNVERIFIED_MESSAGE)
         val keys = keysForEpoch(manifest.epoch)
-            ?: return quarantineMessage(row, "missing_key", NOTICE_MISSING_KEY_MESSAGE)
         val plain = try {
             E1Revision(
                 boundary.workspaceId, "message", recordId, revision, mEvent.pubkey,
@@ -265,6 +281,8 @@ class E1WorkspaceTransport(
             throw e
         } catch (_: Exception) {
             return quarantineMessage(row, "verify_failed", NOTICE_UNVERIFIED_MESSAGE)
+        } finally {
+            keys.close()
         }
         val payload = try {
             E1PayloadCodec.decodeMessage(plain)
@@ -290,7 +308,10 @@ class E1WorkspaceTransport(
                 ("mentions" to JsonArray(payload.mentions)) +
                 ("e1_rev" to revMeta)
         )
-        return keepStructural(row, MESSAGE_STRUCTURAL) + mapOf(
+        val canonical = keepStructural(row, MESSAGE_STRUCTURAL).toMutableMap()
+        canonical["scope_id"] = JsonPrimitive(scopeId)
+        if (mode == "root") canonical["thread_source_message_id"] = JsonPrimitive(recordId)
+        return JsonObject(canonical) + mapOf(
             "body" to JsonPrimitive(payload.body),
             "sender_npub" to JsonPrimitive(authorNpub),
             "metadata" to metadata,
@@ -300,14 +321,15 @@ class E1WorkspaceTransport(
     private suspend fun sanitizeThread(row: JsonObject, rootMessage: JsonObject?): JsonObject {
         val structural = keepStructural(row, THREAD_STRUCTURAL).toMutableMap()
         val sourceId = row.string("source_message_id")?.lowercase()
-        val titleFromRoot = rootMessage?.obj("metadata")?.obj("e1_rev")?.string("thread_title")?.takeIf { it.isNotBlank() }
-        val titleFromStore = if (titleFromRoot == null && sourceId != null) {
-            store.reader.message(boundary.workspaceId, sourceId)?.raw?.obj("metadata")?.obj("e1_rev")?.string("thread_title")?.takeIf { it.isNotBlank() }
-        } else null
-        val verifiedTitle = titleFromRoot ?: titleFromStore
-        if (verifiedTitle != null) structural["title"] = JsonPrimitive(verifiedTitle)
-        else structural.remove("title")
-        structural.remove("latest")
+        if (sourceId != null && row.string("workspace_id")?.lowercase() == boundary.workspaceId &&
+            row.string("record_state") != "deleted") {
+            val root = rootMessage?.let { MessageRecord.parse(it) } ?: store.reader.message(boundary.workspaceId, sourceId)
+            if (root != null && root.id == sourceId && root.workspaceId == boundary.workspaceId &&
+                root.channelId == row.string("channel_id")?.lowercase() && root.threadId == row.string("id")?.lowercase() &&
+                !store.reader.isChannelAccessRemoved(boundary.workspaceId, root.channelId)) {
+                root.verifiedRootTitle()?.let { structural["title"] = JsonPrimitive(it) }
+            }
+        }
         structural["metadata"] = buildJsonObject { put("e1_sanitized", true) }
         return JsonObject(structural)
     }
@@ -345,7 +367,6 @@ class E1WorkspaceTransport(
             Base64.getUrlDecoder().decode(b64).also { require(Base64.getUrlEncoder().withoutPadding().encodeToString(it) == b64) }
         }.getOrNull() ?: return quarantineTask(row, "verify_failed", NOTICE_UNVERIFIED_TASK)
         val keys = keysForEpoch(manifest.epoch)
-            ?: return quarantineTask(row, "missing_key", NOTICE_MISSING_KEY_TASK)
         val plain = try {
             E1Revision(
                 boundary.workspaceId, "task", recordId, revision, mEvent.pubkey,
@@ -355,6 +376,8 @@ class E1WorkspaceTransport(
             throw e
         } catch (_: Exception) {
             return quarantineTask(row, "verify_failed", NOTICE_UNVERIFIED_TASK)
+        } finally {
+            keys.close()
         }
         val payload = try {
             E1PayloadCodec.decodeTask(plain)
@@ -433,6 +456,9 @@ class E1WorkspaceTransport(
             val cachedRev = cachedDoc?.raw?.obj("metadata")?.obj("e1_rev")
             val cachedBody = store.reader.docBody(boundary.workspaceId, recordId)
             if (cachedDoc != null && cachedBody != null && cachedRev != null &&
+                !cachedDoc.accessRemoved && cachedDoc.channelId == channelId &&
+                cachedDoc.raw.string("scope_id") == scopeId &&
+                !store.reader.isChannelAccessRemoved(boundary.workspaceId, channelId) &&
                 cachedRev.string("state") == "decrypted" &&
                 cachedRev.string("m_event_id") == mEvent.id &&
                 cachedRev.string("revision_write_uuid") == revision &&
@@ -450,17 +476,16 @@ class E1WorkspaceTransport(
             }
         }
 
-        val keys = keysForEpoch(manifest.epoch)
-            ?: return quarantineDoc(row, "missing_key", NOTICE_MISSING_KEY_DOC) to null
-
         val bytes = ciphertext ?: try {
             rawClient.request(path = "/api/v4/storage/$storageObjectId/content")
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
+        } catch (failure: TowerError.Http) {
+            if (failure.status !in setOf(401, 403, 404, 410)) throw failure
             return quarantineDoc(row, "unavailable", NOTICE_UNAVAILABLE_DOC) to null
         }
 
+        val keys = keysForEpoch(manifest.epoch)
         val plain = try {
             E1Revision(
                 boundary.workspaceId, "document", recordId, revision, mEvent.pubkey,
@@ -470,6 +495,8 @@ class E1WorkspaceTransport(
             throw e
         } catch (_: Exception) {
             return quarantineDoc(row, "verify_failed", NOTICE_UNVERIFIED_DOC) to null
+        } finally {
+            keys.close()
         }
 
         val payload = try {
@@ -600,6 +627,7 @@ class E1WorkspaceTransport(
         private val CHANNEL_THREADS = Regex("^/channels/($UUID)/threads$")
         private val THREAD_SINGLE = Regex("^/threads/($UUID)$")
         private val CHANNEL_TASKS = Regex("^/channels/($UUID)/tasks$")
+        private val TASK_RELATIONSHIPS = Regex("^/tasks/($UUID)/relationships$")
         private val TASK_SINGLE = Regex("^/tasks/($UUID)$")
         private val CHANNEL_DOCS = Regex("^/channels/($UUID)/docs$")
         private val DOC_SINGLE = Regex("^/docs/($UUID)$")

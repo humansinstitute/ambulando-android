@@ -31,6 +31,7 @@ suspend fun StoreWriter.applyTombstones(workspaceId: String, tombstones: Set<Tom
         }
         for (t in tombstones) when (t) {
             is Tombstone.Message -> {
+                if (encryptedWorkspace != null) db.messageRow(workspaceId, t.id)?.let { refreshRootTitle(it.copy(deleted = true)) }
                 run("DELETE FROM thread_message_members WHERE workspace_id = ? AND message_id = ?", t.id, StoreTable.MESSAGES)
                 run("DELETE FROM messages WHERE workspace_id = ? AND id = ?", t.id, StoreTable.MESSAGES)
             }
