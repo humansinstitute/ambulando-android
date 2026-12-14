@@ -42,6 +42,7 @@ import studio.otherstuff.ambulando.core.surfaces.CanvasRecord
 import studio.otherstuff.ambulando.core.surfaces.PersonalWappRecord
 import studio.otherstuff.ambulando.core.transport.CommentRecord
 import studio.otherstuff.ambulando.core.transport.ViewStateRecord
+import studio.otherstuff.ambulando.core.transport.string
 
 /**
  * A store query for a card or screen that can go out of sight (iOS `LiveQuery.start(keepingValue:)` / `pause()`).
@@ -108,12 +109,24 @@ data class DeckInboxSnapshot(
     /** Item ids (`kind:recordId`) of records this identity can no longer see (kept readable, labelled). */
     val removed: Set<String> = emptySet(),
     val activities: List<studio.otherstuff.ambulando.core.surfaces.AgentActivityRecord> = emptyList(),
+    /** Bounded In-progress task summary for the current location (independent of the 5-day feed window). */
+    val inProgress: DeckActivity.InProgressSummary = DeckActivity.InProgressSummary(),
+    /** Viewer's resolved display name for the Workspace Deck greeting. */
+    val viewerName: String? = null,
+    /** Resolved member/agent display names by npub. */
+    val memberNames: Map<String, String> = emptyMap(),
+    /** Count of open non-terminal tasks in the current location. */
+    val openTasksCount: Int = 0,
 ) {
     /** Re-project cached leases without network or store events, including when reopening an offline card. */
     fun itemsAt(now: Long): List<DeckActivity.Item> {
-        val working = DeckActivity.workingKeys(activities, now)
-        return items.map { item -> if (item.kind == DeckActivity.Kind.CHAT)
-            item.copy(isWorking = item.isThread && "thread:${item.recordId}" in working) else item }
+        val workingActors = DeckActivity.workingActors(activities, now)
+        return items.map { item ->
+            if (item.kind == DeckActivity.Kind.CHAT) {
+                val npub = if (item.isThread) workingActors["thread:${item.recordId}"] else null
+                item.copy(isWorking = npub != null, workingActorName = npub?.let { memberNames[it] })
+            } else item
+        }
     }
 
     /** The view state a card acts on (chats: the thread; a file only when Tower serves its view state to this client). */
@@ -160,6 +173,7 @@ object DeckInbox {
             val w = workspaceId
             val channels = async { r.channels(w) }
             val people = async { r.people(w) }
+            val members = async { r.members(w) }
             val threads = async { r.deckThreads(w, channelIds) }
             val tasks = async { r.tasks(w, context) }
             val docs = async { r.docs(w, context) }
@@ -174,14 +188,36 @@ object DeckInbox {
             val docRows = docs.await()
             val fileRows = files.await()
             val stateRows = states.await()
+            val peopleDir = people.await()
+            val memberRows = members.await()
+            val names = peopleDir.names
+            val viewerName = viewerNpub?.let { npub ->
+                memberRows.firstOrNull { it.npub == npub }?.label?.takeIf { it.isNotBlank() }
+                    ?: names[npub]?.takeIf { it.isNotBlank() }
+            }
             // The private Inbox channel's captures belong to the Inbox, not to Deck activity.
             val inboxChannelIds = channelRows.filter { studio.otherstuff.ambulando.core.inbox.TypedInboxSpace.isAnyInboxChannel(it) }.mapTo(HashSet()) { it.id }
             val sources = DeckActivity.Sources(
                 threads = threads.await().filter { it.channelId !in inboxChannelIds },
-                tasks = taskRows.map { DeckActivity.TaskRow(it.id, it.scopeId, it.channelId, it.title, it.description, it.state, it.createdAt, it.updatedAt) },
-                docs = docRows.map { DeckActivity.DocRow(it.id, it.scopeId, it.channelId, it.title, it.summary, it.archived, it.createdAt, it.updatedAt) },
+                tasks = taskRows.map {
+                    DeckActivity.TaskRow(
+                        it.id, it.scopeId, it.channelId, it.title, it.description, it.state, it.createdAt, it.updatedAt,
+                        assignedToNpub = it.assignedToNpub, createdByNpub = it.createdByNpub, threadId = it.threadId,
+                    )
+                },
+                docs = docRows.map {
+                    DeckActivity.DocRow(
+                        it.id, it.scopeId, it.channelId, it.title, it.summary, it.archived, it.createdAt, it.updatedAt,
+                        createdByNpub = it.raw.string("created_by_actor_npub"),
+                        updatedByNpub = it.raw.string("updated_by_actor_npub"),
+                    )
+                },
                 files = fileRows.map {
-                    DeckActivity.FileRow(it.id, it.scopeId, it.channelId, it.displayName, it.description, it.contentType, it.archived, it.createdAt, it.updatedAt)
+                    DeckActivity.FileRow(
+                        it.id, it.scopeId, it.channelId, it.displayName, it.description, it.contentType, it.archived, it.createdAt, it.updatedAt,
+                        createdByNpub = it.raw.string("created_by_actor_npub"),
+                        sizeBytes = it.sizeBytes,
+                    )
                 },
                 viewStates = stateRows.map {
                     // Dismissed only while nothing newer has happened: new activity brings the card back even before Tower says so.
@@ -192,6 +228,8 @@ object DeckInbox {
                 docComments = docComments.await(),
                 activities = activities.await(),
                 channelScopes = channelRows.associate { it.id to it.scopeId },
+                viewerNpub = viewerNpub,
+                memberNames = names,
             )
             val removedChannels = channelRows.filter { it.accessRemoved }.mapTo(HashSet()) { it.id }
             val removed = HashSet<String>()
@@ -203,14 +241,20 @@ object DeckInbox {
             for (item in items) {
                 if (item.kind == DeckActivity.Kind.CHAT && (item.recordId in flaggedThreads || item.channelId in removedChannels)) removed.add(item.id)
             }
+            val inProgress = DeckActivity.inProgressTasks(sources, context, now)
+            val openTasksCount = taskRows.count { !it.accessRemoved && DeckActivity.isOpenTaskState(it.state) }
             DeckInboxSnapshot(
                 items = items,
                 activities = sources.activities,
                 viewStates = stateRows.associateBy { it.id },
-                channelLabels = people.await().names.let { names -> channelRows.associate { row ->
-                    row.id to SidebarNavigation.label(NavChannel(row.id, row.scopeId, row.name, row.kind, row.position, row.raw), viewerNpub, names)
+                channelLabels = names.let { resolved -> channelRows.associate { row ->
+                    row.id to SidebarNavigation.label(NavChannel(row.id, row.scopeId, row.name, row.kind, row.position, row.raw), viewerNpub, resolved)
                 } },
                 removed = removed,
+                inProgress = inProgress,
+                viewerName = viewerName,
+                memberNames = names,
+                openTasksCount = openTasksCount,
             )
         }
 }

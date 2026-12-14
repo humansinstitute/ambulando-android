@@ -27,6 +27,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -82,6 +83,9 @@ data class AmbColors(
 ) {
     /** Selected rows are shaded, with ink text. */
     val selectedForeground get() = foreground
+
+    /** Prominent Daily Briefing surface: elevated charcoal in dark mode, soft light neutral grey in light mode. */
+    val briefingSurface: Color get() = if (background.luminance() < 0.5f) raised else canvas
 }
 
 private fun c(hex: Long) = Color(0xFF000000 or hex)

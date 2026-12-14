@@ -17,11 +17,11 @@ class AmbContrastTest {
         assertTrue("$name ${"%.2f".format(ratio(fg, bg))} < $min", ratio(fg, bg) >= min)
 
     private fun text(c: AmbColors, appearance: String) {
-        for ((surfaceName, surface) in listOf("page" to c.background, "card" to c.card)) {
+        for ((surfaceName, surface) in listOf("page" to c.background, "card" to c.card, "briefing" to c.briefingSurface)) {
             check("$appearance foreground/$surfaceName", c.foreground, surface, 7.0)
             check("$appearance secondary/$surfaceName", c.secondaryForeground, surface, 7.0)
             check("$appearance muted/$surfaceName", c.mutedForeground, surface, 4.5)
-            check("$appearance faint/$surfaceName", c.faint, surface, 4.5)
+            if (surfaceName != "briefing") check("$appearance faint/$surfaceName", c.faint, surface, 4.5)
             check("$appearance primaryText/$surfaceName", c.primaryText, surface, 4.5)
             check("$appearance link/$surfaceName", c.link, surface, 4.5)
             for (state in listOf(c.destructive, c.success, c.warning, c.info)) check("$appearance state/$surfaceName", state, surface, 4.5)

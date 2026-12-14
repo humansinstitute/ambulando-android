@@ -1,11 +1,14 @@
-# Workspace navigation strip
+# Unified workspace and channel navigation
 
-The bottom navigation scrolls as one row, including its leftmost globe (Home). Home is its own surface (`AppSection.HOME`, see `goals-home.md`): goals in focus, the Daily Briefing and the latest chats. Choosing it (globe or sidebar Home) clears scope/channel selection and view lock; it does not switch workspace or grant access. Deck keeps its own section button with its existing select/reselect behavior, and choosing a scope or channel opens Deck. The globe is selected while Home is shown. An unfiltered workspace opens on Home; a restored section, a saved scope/channel context, deep links and notifications still open where they point.
+Ambulando uses one navigation model across Workspace and Channel locations:
 
-Each button stacks a 24 dp icon above its single-line 11 sp name, with a minimum 56 dp height. Button widths follow the available strip width divided by 4.5, bounded to 72–96 dp, restoring the approved Android layout. The whole strip scrolls horizontally on narrow phones, and wide windows keep 96 dp buttons instead of stretching them. The strip also remains available beside the tablet sidebar. Existing keyboard-open and focused-editor chrome rules continue to apply.
+- **Sidebar** chooses the location (Workspace Home, shortcuts, Solo, scopes, channels, DMs and workspace switcher).
+- **Workspace avatar** in the top header (`context.home`) always jumps home to the current Workspace Deck (`AppSection.DECK` at `WorkContext.HOME`), clearing view lock and returning to root from any channel or tab.
+- **Breadcrumb** (`context.bar`) shows the active location (`Home › <workspace>` or `<scope> › #<channel>`) and opens the sidebar.
+- **Horizontal underlined tabs** (`SectionBar`, `section.bar`) sit directly below the location row in a two-line header: **Deck**, **Chat**, **Tasks**, **Docs**, **Files** (plus optional **Agents** and **Context** when enabled in Settings › Navigation).
 
-The scroll state belongs to workspace boundary, scope/channel IDs, section and record stack. It resets on actual navigation and starts at the left after Activity recreation. Changes to labels, sync status, live records or optional section visibility do not recreate it. Native Compose scrolling and clickable tab semantics handle touch cancellation, keyboard focus, accessibility scrolling and selected state. System navigation-bar padding keeps controls clear of the safe area.
+Home no longer exists as a separate application view; saved route snapshots using `"home"` migrate cleanly to `AppSection.DECK` at `WorkContext.HOME`. Every workspace and every channel opens on its Deck by default.
 
-Validation includes JVM Compose selection tests and `NavigationStripTest` on an isolated sample-data emulator. Sample data is debug-only; release upgrade and installed/store acceptance must be reported separately.
+Each tab maintains a minimum 48 dp touch target with single-line text and a crisp active underline indicator in both light and dark appearances. The tab strip scrolls horizontally on narrow screens or at large text sizes and resets its scroll offset on navigation identity changes while preserving it during live updates. On wide/tablet windows, the permanent sidebar owns location only and does not duplicate the view tabs. Existing focused-editor, full-screen canvas/thread, and chat keyboard chrome hiding rules continue to apply.
 
-Chat and Agents are visible by default. Context starts hidden. Each device-local choice in Settings › Navigation persists across restarts and compatible upgrades. Hiding a button does not change the current section, conversation stacks, drafts or explicit thread/message/notification entry; Deck keeps its name and routing.
+Chat and Agents are visible by default; Context starts hidden. Device-local visibility preferences in Settings › Navigation persist across restarts and compatible upgrades without changing the active section, stacks, drafts or explicit record links.

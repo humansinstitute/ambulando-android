@@ -33,6 +33,7 @@ import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Public
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Science
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.HorizontalDivider
@@ -75,8 +76,12 @@ import studio.otherstuff.ambulando.app.ui.theme.Amb
 import studio.otherstuff.ambulando.app.ui.theme.AmbType
 import studio.otherstuff.ambulando.core.profiles.PersonDisplay
 
-/** Only external entry lacks an originating section. */
-fun chatEntrySection(origin: AppSection?): AppSection = origin ?: AppSection.CHAT
+/** Only external entry lacks an originating section; legacy Home resolves to Deck. */
+fun chatEntrySection(origin: AppSection?): AppSection = when (origin) {
+    null -> AppSection.CHAT
+    AppSection.HOME -> AppSection.DECK
+    else -> origin
+}
 
 /**
  * Per-section navigation stacks, kept while the app runs so switching sections returns to the same screen.
@@ -171,6 +176,8 @@ data class ShellChromeState(
     /** Stable workspace/boundary and context IDs, independent of live labels and records. */
     val navigationContext: Any? = null,
     val workspaceTools: (@Composable () -> Unit)? = null,
+    /** Workspace avatar URL (`storage://<uuid>` or `https://...`), falling back to the initial monogram when absent or unavailable. */
+    val workspaceAvatarUrl: String? = null,
 )
 
 interface ShellNavigation {
@@ -181,6 +188,7 @@ interface ShellNavigation {
     fun workspaceHome() = chooseHome()
     fun chooseHome()
     fun toggleViewLock()
+    fun refresh() {}
 }
 
 interface ShellActions : ShellNavigation {
@@ -233,16 +241,34 @@ fun WorkspaceShell(
         LaunchedEffect(tablet, chrome.sidebarOpen) { if (tablet && chrome.sidebarOpen) { actions.closeSidebar(); folded = false } }
         Row(Modifier.fillMaxSize()) {
             if (sidebarShown) {
-                TabletSidebar(chrome, actions, sidebar)
+                TabletSidebar(sidebar)
                 VerticalDivider(thickness = 1.dp, color = amb.border)
             }
             Column(Modifier.weight(1f).fillMaxHeight()) {
+                val activeRoute = stacks.of(chrome.section).lastOrNull()
+                val chatVisible = chrome.section == AppSection.CHAT || activeRoute is WorkRoute.Thread || activeRoute is WorkRoute.Channel ||
+                    (chrome.section == AppSection.DECK && keyboardOwners.intValue > 0)
+                val chatKeyboardOpen = chatVisible &&
+                    androidx.compose.foundation.layout.WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current) > 0
                 Layout(
                     content = {
                         opened.forEach { section ->
                             androidx.compose.runtime.key(section) {
-                                Box(Modifier.fillMaxSize().then(if (section != chrome.section) Modifier.clearAndSetSemantics { } else Modifier)) {
-                                    SectionStackView(section, chrome, shellActions, stacks, sectionRoot, routeScreen, pinControl, editors.getValue(section))
+                                val isActiveSection = section == chrome.section
+                                Box(Modifier.fillMaxSize().then(if (!isActiveSection) Modifier.clearAndSetSemantics { } else Modifier)) {
+                                    SectionStackView(
+                                        section = section,
+                                        chrome = chrome,
+                                        actions = shellActions,
+                                        stacks = stacks,
+                                        sectionRoot = sectionRoot,
+                                        routeScreen = routeScreen,
+                                        pinControl = pinControl,
+                                        editor = editors.getValue(section),
+                                        chatKeyboardOpen = chatKeyboardOpen && isActiveSection,
+                                        chatVisible = chatVisible && isActiveSection,
+                                        tablet = tablet,
+                                    )
                                 }
                             }
                         }
@@ -254,21 +280,6 @@ fun WorkspaceShell(
                         val index = opened.indexOf(chrome.section)
                         if (index >= 0) placeables[index].place(0, 0)
                     }
-                }
-                // A full-screen record (a canvas) replaces the global section bar with its own bottom controls; the
-                // sidebar remains available beside the same strip on a wide window.
-                // Conversations keep their originating section (for example Deck). Its bar must not
-                // reserve height below a chat that already applies the IME inset.
-                val activeRoute = stacks.of(chrome.section).lastOrNull()
-                val chatVisible = chrome.section == AppSection.CHAT || activeRoute is WorkRoute.Thread || activeRoute is WorkRoute.Channel ||
-                    (chrome.section == AppSection.DECK && keyboardOwners.intValue > 0)
-                val chatKeyboardOpen = chatVisible &&
-                    androidx.compose.foundation.layout.WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current) > 0
-                if (!focusedEditor && !chatKeyboardOpen && stacks.of(chrome.section).lastOrNull()?.fullScreen != true) {
-                    SectionBar(chrome.sections, chrome.section, onSelect = actions::select, onReselect = actions::reselect,
-                        homeSelected = chrome.section == AppSection.HOME,
-                        onHome = actions::workspaceHome,
-                        navigationIdentity = listOf(chrome.navigationContext, chrome.section, stacks.of(chrome.section).toList()))
                 }
             }
         }
@@ -305,31 +316,13 @@ fun ConversationKeyboardOwner() {
 val TabletMinWidth = 760.dp
 
 /**
- * The permanent navigation on a wide window (iOS `TabletSidebar`): the sections as a list, then the same Home / scopes /
- * channels content the drawer shows.
+ * The permanent location sidebar on a wide window: Home, shortcuts, Solo, scopes, channels, DMs and workspace switcher.
+ * View tabs live in the unified two-line header beside it, so the sidebar owns location and the tabs own view.
  */
 @Composable
-private fun TabletSidebar(chrome: ShellChromeState, actions: ShellNavigation, context: @Composable () -> Unit) {
+private fun TabletSidebar(context: @Composable () -> Unit) {
     val amb = Amb.colors
-    Column(Modifier.width(280.dp).fillMaxHeight().background(amb.card).statusBarsPadding().navigationBarsPadding().testTag("tablet.sidebar")) {
-        Column(Modifier.padding(12.dp).testTag("section.bar").semantics { contentDescription = "Sections" }, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            chrome.sections.forEach { section ->
-                val selected = section == chrome.section
-                Row(
-                    Modifier.fillMaxWidth().heightIn(min = 44.dp)
-                        .background(if (selected) amb.selectedFill else Color.Transparent, RoundedCornerShape(Amb.radiusControl))
-                        .clickable(role = Role.Tab) { if (selected) actions.reselect(section) else actions.select(section) }
-                        .semantics { this.selected = selected; contentDescription = section.title }.testTag("section.${section.key}")
-                        .padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Icon(section.icon, null, tint = if (selected) amb.selectedForeground else amb.foreground, modifier = Modifier.size(22.dp))
-                    Text(section.title, fontSize = AmbType.body, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                        color = if (selected) amb.selectedForeground else amb.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-            }
-        }
-        HorizontalDivider(thickness = 1.dp, color = amb.border)
+    Column(Modifier.width(280.dp).fillMaxHeight().background(amb.sidebar).statusBarsPadding().navigationBarsPadding().testTag("tablet.sidebar")) {
         Box(Modifier.weight(1f).fillMaxWidth(), propagateMinConstraints = true) { context() }
     }
 }
@@ -344,7 +337,11 @@ private fun SectionStackView(
     routeScreen: @Composable (AppSection, WorkRoute) -> Unit,
     pinControl: @Composable (WorkRoute?) -> Unit,
     editor: EditorNavigationState,
+    chatKeyboardOpen: Boolean,
+    chatVisible: Boolean,
+    tablet: Boolean,
 ) {
+    val amb = Amb.colors
     val rootState = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     val stack = stacks.of(section)
     val top = stack.lastOrNull()
@@ -361,15 +358,42 @@ private fun SectionStackView(
     // Register before content so the active thread or editor can checkpoint first.
     BackHandler(enabled = !focusedEditor && top != null && chrome.section == section && !chrome.sidebarOpen) { stacks.pop(section) }
     val compactThread = top is WorkRoute.Thread && androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp < TabletMinWidth
-    Column(Modifier.fillMaxSize().then(if (focusedEditor) Modifier else Modifier.statusBarsPadding())) {
-        if (!focusedEditor && !compactThread && top?.fullScreen != true) TopBar(section, chrome, actions, canGoBack = top != null, route = top, pinControl = pinControl, onBack = { stacks.pop(section) })
-        if (!focusedEditor && top == null && section != AppSection.TOOLBOX) {
-            ContextBar(
-                workspaceLabel = chrome.workspaceLabel, scopeName = chrome.scopeName, channelLabel = chrome.channelLabel, isHome = chrome.isHome,
-                lockable = section.lockable, locked = chrome.viewLocked && chrome.section == section, sectionTitle = section.title,
-                onHome = actions::chooseHome, onOpenSidebar = actions::openSidebar, onToggleLock = actions::toggleViewLock,
-                tint = chrome.workspaceTint,
+    val headerBg = chrome.workspaceTint?.let { WorkspaceTint.blend(amb.background, it) } ?: amb.background
+    val showHeader = !focusedEditor && !compactThread && top?.fullScreen != true
+    val showTabs = showHeader && !chatKeyboardOpen && section == chrome.section
+    Column(
+        Modifier.fillMaxSize()
+            .then(if (focusedEditor) Modifier else Modifier.statusBarsPadding())
+            .then(if (!focusedEditor && top?.fullScreen != true && !chatVisible) Modifier.navigationBarsPadding() else Modifier),
+    ) {
+        if (showHeader) {
+            TopBar(
+                section = section,
+                chrome = chrome,
+                actions = actions,
+                canGoBack = top != null,
+                route = top,
+                pinControl = pinControl,
+                onBack = { stacks.pop(section) },
+                background = headerBg,
+                wide = tablet,
             )
+        }
+        if (showTabs) {
+            SectionBar(
+                sections = chrome.sections,
+                current = chrome.section,
+                onSelect = actions::select,
+                onReselect = actions::reselect,
+                navigationIdentity = listOf(chrome.navigationContext, chrome.section, stacks.of(chrome.section).toList()),
+                lockable = top == null && section.lockable,
+                locked = chrome.viewLocked && chrome.section == section,
+                sectionTitle = section.title,
+                onToggleLock = actions::toggleViewLock,
+                background = headerBg,
+            )
+        } else if (showHeader) {
+            HorizontalDivider(thickness = 0.5.dp, color = amb.border)
         }
         if (!focusedEditor) Banners(chrome, actions)
         Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -384,16 +408,47 @@ private fun SectionStackView(
 }
 
 @Composable
-private fun TopBar(section: AppSection, chrome: ShellChromeState, actions: ShellNavigation, canGoBack: Boolean, route: WorkRoute?, pinControl: @Composable (WorkRoute?) -> Unit, onBack: () -> Unit) {
+private fun TopBar(
+    section: AppSection,
+    chrome: ShellChromeState,
+    actions: ShellNavigation,
+    canGoBack: Boolean,
+    route: WorkRoute?,
+    pinControl: @Composable (WorkRoute?) -> Unit,
+    onBack: () -> Unit,
+    background: Color,
+    wide: Boolean,
+) {
     val amb = Amb.colors
-    Column(Modifier.fillMaxWidth().background(amb.background)) {
+    Column(Modifier.fillMaxWidth().background(background).testTag("context.strip")) {
         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             if (canGoBack) IconButton(onClick = onBack, modifier = Modifier.testTag("nav.back")) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back") }
             else IconButton(onClick = actions::openSidebar, modifier = Modifier.testTag("sidebar.open")) { Icon(Icons.Outlined.Menu, "Open navigation") }
-            Text(section.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f).padding(horizontal = 4.dp))
+            if (!canGoBack) {
+                // Workspace avatar always returns home to the current Workspace Deck, from any channel or tab.
+                Box(
+                    Modifier.heightIn(min = Amb.touchTarget)
+                        .clickable(onClick = actions::workspaceHome)
+                        .semantics { contentDescription = "Workspace Home, ${chrome.workspaceLabel}" }
+                        .testTag("context.home")
+                        .padding(horizontal = 6.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    WorkspaceAvatar(chrome.workspaceLabel, size = 24.dp, tint = chrome.workspaceTint, avatarUrl = chrome.workspaceAvatarUrl)
+                }
+            }
+            LocationBreadcrumb(
+                section = section,
+                chrome = chrome,
+                canGoBack = canGoBack,
+                onOpenSidebar = actions::openSidebar,
+                modifier = Modifier.weight(1f),
+            )
             if (chrome.syncing) Icon(Icons.Outlined.CloudSync, contentDescription = "Syncing", tint = amb.mutedForeground,
                 modifier = Modifier.padding(horizontal = 6.dp).size(18.dp).testTag("sync.indicator"))
+            else if (wide && !canGoBack) IconButton(onClick = actions::refresh, modifier = Modifier.testTag("nav.refresh")) {
+                Icon(Icons.Outlined.Refresh, "Refresh", modifier = Modifier.size(18.dp))
+            }
             chrome.workspaceTools?.let { tools ->
                 tools()
                 return@Row
@@ -419,6 +474,72 @@ private fun TopBar(section: AppSection, chrome: ShellChromeState, actions: Shell
                 val me = chrome.me
                 if (me != null) Box(Modifier.border(1.dp, amb.border, CircleShape)) { PersonAvatar(me, 28.dp) }
                 else InitialsAvatar("?", 28.dp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun LocationBreadcrumb(
+    section: AppSection,
+    chrome: ShellChromeState,
+    canGoBack: Boolean,
+    onOpenSidebar: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val amb = Amb.colors
+    if (canGoBack) {
+        Text(
+            chrome.channelLabel?.let { "# $it" } ?: section.title,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = amb.foreground,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = modifier.padding(horizontal = 4.dp),
+        )
+        return
+    }
+    val description = when {
+        section == AppSection.TOOLBOX -> "Apps in ${chrome.workspaceLabel}"
+        chrome.isHome -> "Home, ${chrome.workspaceLabel}"
+        chrome.channelLabel != null -> "${chrome.scopeName ?: chrome.workspaceLabel}, channel ${chrome.channelLabel}"
+        chrome.scopeName != null -> "${chrome.workspaceLabel}, scope ${chrome.scopeName}"
+        else -> chrome.workspaceLabel
+    }
+    Row(
+        modifier.heightIn(min = Amb.touchTarget)
+            .clickable(onClick = onOpenSidebar)
+            .semantics { contentDescription = description }
+            .testTag("context.bar")
+            .padding(horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        when {
+            section == AppSection.TOOLBOX -> {
+                Text("Apps", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = amb.foreground, maxLines = 1)
+                Text("›", style = MaterialTheme.typography.bodySmall, color = amb.mutedForeground)
+                Text(chrome.workspaceLabel, style = MaterialTheme.typography.bodyMedium, color = amb.mutedForeground, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+            }
+            chrome.isHome -> {
+                Text("Home", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = amb.foreground, maxLines = 1)
+                Text("›", style = MaterialTheme.typography.bodySmall, color = amb.mutedForeground)
+                Text(chrome.workspaceLabel, style = MaterialTheme.typography.bodyMedium, color = amb.mutedForeground, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+            }
+            chrome.channelLabel != null -> {
+                val parent = chrome.scopeName ?: chrome.workspaceLabel
+                Text(parent, style = MaterialTheme.typography.bodyMedium, color = amb.mutedForeground, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                Text("›", style = MaterialTheme.typography.bodySmall, color = amb.mutedForeground)
+                Text("# ${chrome.channelLabel}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = amb.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1.4f, fill = false))
+            }
+            chrome.scopeName != null -> {
+                Text(chrome.workspaceLabel, style = MaterialTheme.typography.bodyMedium, color = amb.mutedForeground, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                Text("›", style = MaterialTheme.typography.bodySmall, color = amb.mutedForeground)
+                Text(chrome.scopeName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = amb.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1.4f, fill = false))
+            }
+            else -> {
+                Text(chrome.workspaceLabel, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = amb.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }

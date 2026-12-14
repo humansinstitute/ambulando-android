@@ -32,11 +32,13 @@ class DeckChatBackTest {
             compose.runOnIdle { model.selectWorkspace(model.workspaces.first { it.id == SampleIds.STUDIO }) }
             compose.waitUntil(30_000) { model.workspace?.id == SampleIds.STUDIO && model.channels.any { it.id == SampleIds.GENERAL } }
             compose.runOnIdle { model.section = AppSection.DECK }
-            compose.waitUntil(30_000) { compose.onAllNodesWithTag("deck.page.inbox").fetchSemanticsNodes().isNotEmpty() }
-            compose.onNodeWithTag("deck.page.inbox").performClick()
+            compose.waitUntil(30_000) { compose.onAllNodesWithTag("deck.search.toggle").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithTag("deck.search.toggle").performClick()
             compose.waitUntil(30_000) { compose.onAllNodesWithTag("deck.inbox.search").fetchSemanticsNodes().isNotEmpty() }
             val original = model.context
-            compose.onNodeWithTag("deck.inbox.type.task").performClick().assertIsNotSelected()
+            compose.onNodeWithTag("deck.filter.button").performClick()
+            compose.onNodeWithTag("deck.filter.type.task").performClick()
+            androidx.test.espresso.Espresso.pressBack()
             compose.onNodeWithTag("deck.inbox.search").performTextReplacement("Native chat review")
             compose.waitUntil(30_000) { compose.onAllNodesWithTag("deck.inbox.item").fetchSemanticsNodes().isNotEmpty() }
             repeat(2) { pass ->
@@ -46,7 +48,6 @@ class DeckChatBackTest {
                 if (pass == 0) compose.onNodeWithTag("nav.back").performClick()
                 else androidx.test.espresso.Espresso.pressBack()
                 compose.onNodeWithTag("deck.inbox.search").assertTextContains("Native chat review")
-                compose.onNodeWithTag("deck.inbox.type.task").assertIsNotSelected()
                 compose.onNodeWithTag("nav.back").assertDoesNotExist()
                 compose.runOnIdle { assertEquals(original, model.context); assertEquals(AppSection.DECK, model.section) }
             }

@@ -1,8 +1,8 @@
 # Startup navigation
 
-Ordinary Android cold startup opens the selected workspace on Home. The initial local workspace activation ignores the
+Ordinary Android cold startup opens the selected workspace on its Workspace Deck (`AppSection.DECK` at `WorkContext.HOME`, the Home location). The initial local workspace activation ignores the
 previous session's saved scope/channel, and the first connected composition skips its historical section/record stacks.
-This happens once per retained app model, not on every render, foreground event or launcher intent. The Home decision
+This happens once per retained app model, not on every render, foreground event or launcher intent. The Workspace Deck decision
 uses local state and adds no network work, authority or synchronization gate.
 
 Explicit, verified notification destinations are applied after initial route restoration is settled and remain authoritative.

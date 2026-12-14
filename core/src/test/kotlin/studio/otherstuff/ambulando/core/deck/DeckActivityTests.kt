@@ -136,6 +136,158 @@ class DeckActivityTests {
         assertEquals("In progress", DeckActivity.taskStateLabel("in_progress"))
         assertEquals("Cancelled", DeckActivity.taskStateLabel("cancelled"))
     }
+
+    @Test fun mineFilterMatchesAssignedAuthoredParticipatedAndMentionedItems() {
+        val me = "npub1viewer"
+        val other = "npub1other"
+        val s = DeckActivity.Sources(
+            channelScopes = mapOf(Ids.channel1 to Ids.scopeA),
+            viewerNpub = me,
+            memberNames = mapOf(me to "Pete", other to "Rick"),
+            threads = listOf(
+                DeckActivity.ThreadActivity("t-mine", Ids.channel1, true, "My thread", null, "hi", "2026-10-24T12:00:00Z", 2, latestSenderNpub = other, participantNpubs = setOf(me, other)),
+                DeckActivity.ThreadActivity("t-mention", Ids.channel1, true, "Ping", null, "hey @[Pete](mention:person:$me)", "2026-10-24T11:00:00Z", 1, latestSenderNpub = other, participantNpubs = setOf(other)),
+                DeckActivity.ThreadActivity("t-other", Ids.channel1, true, "Other", null, "unrelated", "2026-10-24T10:00:00Z", 1, latestSenderNpub = other, participantNpubs = setOf(other)),
+            ),
+            tasks = listOf(
+                DeckActivity.TaskRow("k-assigned", Ids.scopeA, Ids.channel1, "Assigned to me", null, "in_progress", "2026-10-24T09:00:00Z", "2026-10-24T09:00:00Z", assignedToNpub = me),
+                DeckActivity.TaskRow("k-other", Ids.scopeA, Ids.channel1, "Assigned elsewhere", null, "ready", "2026-10-24T08:00:00Z", "2026-10-24T08:00:00Z", assignedToNpub = other),
+            ),
+            docs = listOf(
+                DeckActivity.DocRow("d-mine", Ids.scopeA, Ids.channel1, "My doc", "Notes", false, "2026-10-24T07:00:00Z", "2026-10-24T07:00:00Z", createdByNpub = me),
+            ),
+            files = listOf(
+                DeckActivity.FileRow("f-other", Ids.scopeA, Ids.channel1, "a.png", null, "image/png", false, "2026-10-24T06:00:00Z", "2026-10-24T06:00:00Z", createdByNpub = other, sizeBytes = 245_760L),
+            ),
+        )
+        val all = DeckActivity.inbox(s, WorkContext.HOME, NOW)
+        val mine = DeckActivity.filter(all, DeckActivity.Kind.entries.toSet(), "", DeckActivity.FilterScope.MINE)
+        assertEquals(setOf("t-mine", "t-mention", "k-assigned", "d-mine"), mine.map { it.recordId }.toSet())
+        assertEquals("Rick", all.first { it.recordId == "t-mine" }.latestSenderName)
+        assertEquals(1, all.first { it.recordId == "t-mine" }.replyCount)
+        assertEquals("240 KB", DeckActivity.formatFileSize(245_760L))
+    }
+
+    @Test fun inProgressTasksIncludesOnlyInProgressStateWithActiveAgentMetadataAndCapsAtFive() {
+        val agent = "npub1rick"
+        val threadInProgress = Ids.uuid(9, "0008")
+        val threadBacklog = Ids.uuid(9, "0010")
+        val threadReview = Ids.uuid(9, "0011")
+        val threadReady = Ids.uuid(9, "0012")
+        val oldTasks = (1..7).map { i ->
+            DeckActivity.TaskRow(
+                id = "k-$i",
+                scopeId = Ids.scopeA,
+                channelId = if (i <= 6) Ids.channel1 else Ids.channel2,
+                title = "Task $i",
+                description = null,
+                state = "in_progress",
+                createdAt = "2026-10-01T00:00:00Z",
+                updatedAt = "2026-10-0${i}T00:00:00Z", // older than the 5-day feed window
+                assignedToNpub = agent,
+                threadId = if (i == 1) threadInProgress else null,
+            )
+        }
+        val nonInProgressWithWorkingAgents = listOf(
+            DeckActivity.TaskRow("k-backlog", Ids.scopeA, Ids.channel1, "Backlog task", null, "backlog", "2026-10-24T00:00:00Z", "2026-10-24T23:50:00Z", threadId = threadBacklog),
+            DeckActivity.TaskRow("k-review", Ids.scopeA, Ids.channel1, "Review task", null, "review", "2026-10-24T00:00:00Z", "2026-10-24T23:51:00Z", threadId = threadReview),
+            DeckActivity.TaskRow("k-ready", Ids.scopeA, Ids.channel1, "Ready task", null, "ready", "2026-10-24T00:00:00Z", "2026-10-24T23:52:00Z", threadId = threadReady),
+            DeckActivity.TaskRow("k-done", Ids.scopeA, Ids.channel1, "Done", null, "done", "2026-10-24T00:00:00Z", "2026-10-24T23:00:00Z"),
+        )
+        fun workingLease(idSuffix: String, threadId: String, updatedAt: String) = AgentActivityRecord.parse(obj(
+            "id" to Ids.uuid(1, idSuffix), "workspace_id" to Ids.workspace, "channel_id" to Ids.channel1,
+            "thread_id" to threadId, "activity_id" to "act-$idSuffix", "agent_npub" to agent,
+            "visibility" to "user_visible", "sequence" to 1, "state" to "working",
+            "updated_at" to updatedAt, "lease_expires_at" to "2026-10-25T00:05:00Z",
+        ))
+        val s = DeckActivity.Sources(
+            channelScopes = mapOf(Ids.channel1 to Ids.scopeA, Ids.channel2 to Ids.scopeA),
+            tasks = oldTasks + nonInProgressWithWorkingAgents,
+            activities = listOf(
+                workingLease("0009", threadInProgress, "2026-10-24T23:55:00Z"),
+                workingLease("0013", threadBacklog, "2026-10-24T23:59:00Z"),
+                workingLease("0014", threadReview, "2026-10-24T23:59:30Z"),
+                workingLease("0015", threadReady, "2026-10-24T23:59:45Z"),
+            ),
+            memberNames = mapOf(agent to "Rick"),
+        )
+        // Workspace level: only the 7 actual in_progress tasks count (never backlog/review/ready despite working agents).
+        val workspaceSummary = DeckActivity.inProgressTasks(s, WorkContext.HOME, NOW)
+        assertEquals(7, workspaceSummary.totalCount)
+        assertEquals(5, workspaceSummary.items.size)
+        assertTrue(workspaceSummary.items.all { it.state == "in_progress" })
+        assertTrue(workspaceSummary.items.none { it.taskId in setOf("k-backlog", "k-review", "k-ready", "k-done") })
+        // k-1 has the newest meaningful activity via its active agent metadata.
+        assertEquals("k-1", workspaceSummary.items.first().taskId)
+        assertTrue(workspaceSummary.items.first().isAgentWorking)
+        assertEquals("Rick", workspaceSummary.items.first().actorName)
+        assertFalse(workspaceSummary.items[1].isAgentWorking)
+        assertEquals("k-7", workspaceSummary.items[1].taskId)
+
+        // Channel level with explicit scope: scoped strictly to channel2 (1 task)
+        val channelSummary = DeckActivity.inProgressTasks(s, WorkContext(Ids.scopeA, Ids.channel2), NOW)
+        assertEquals(1, channelSummary.totalCount)
+        assertEquals(listOf("k-7"), channelSummary.items.map { it.taskId })
+    }
+
+    @Test fun inProgressTasksUsesActiveStatusForMetadataOnlyAndChecksChannelBeforeNullableScope() {
+        val agent = "npub1rick"
+        val owner = "npub1ana"
+        val linkedThread = Ids.uuid(9, "0020")
+        val s = DeckActivity.Sources(
+            channelScopes = mapOf(Ids.channel1 to Ids.scopeA, Ids.channel2 to Ids.scopeA),
+            tasks = listOf(
+                // Older active agent lease on k-agent, newer direct task update on k-newer (both in_progress).
+                DeckActivity.TaskRow("k-agent", Ids.scopeA, Ids.channel1, "Agent task", null, "in_progress", "2026-10-24T10:00:00Z", "2026-10-24T10:00:00Z", assignedToNpub = owner, threadId = linkedThread),
+                DeckActivity.TaskRow("k-newer", Ids.scopeA, Ids.channel2, "Newer task", null, "in_progress", "2026-10-24T10:00:00Z", "2026-10-24T23:58:00Z", assignedToNpub = owner),
+                // Review task with a live working agent on its thread must never enter inProgressTasks.
+                DeckActivity.TaskRow("k-review-live", Ids.scopeA, Ids.channel2, "Review live", null, "review", "2026-10-24T10:00:00Z", "2026-10-24T23:59:00Z", assignedToNpub = owner, threadId = linkedThread),
+            ),
+            activities = listOf(
+                AgentActivityRecord.parse(obj(
+                    "id" to Ids.uuid(1, "0021"), "workspace_id" to Ids.workspace, "channel_id" to Ids.channel1,
+                    "thread_id" to linkedThread, "activity_id" to "act-21", "agent_npub" to agent,
+                    "visibility" to "user_visible", "sequence" to 1, "state" to "working",
+                    "updated_at" to "2026-10-24T23:50:00Z", "lease_expires_at" to "2026-10-25T00:05:00Z",
+                )),
+            ),
+            memberNames = mapOf(agent to "Rick", owner to "Ana"),
+        )
+        val workspaceSummary = DeckActivity.inProgressTasks(s, WorkContext.HOME, NOW)
+        assertEquals(2, workspaceSummary.totalCount)
+        // Ordered strictly by most recent activityAt; active agent status is metadata only.
+        assertEquals(listOf("k-newer", "k-agent"), workspaceSummary.items.map { it.taskId })
+        assertTrue(workspaceSummary.items[1].isAgentWorking)
+        assertEquals("Rick", workspaceSummary.items[1].actorName)
+
+        // Channel match runs before nullable task scopeId / channelScopes lookup.
+        val nullableScopeSources = DeckActivity.Sources(
+            channelScopes = emptyMap(),
+            tasks = listOf(
+                DeckActivity.TaskRow("k-null-scope-ch2", null, Ids.channel2, "Null scope ch2", null, "in_progress", "2026-10-24T10:00:00Z", "2026-10-24T23:58:00Z", assignedToNpub = owner),
+                DeckActivity.TaskRow("k-scopeA-ch1", Ids.scopeA, Ids.channel1, "Scope A ch1", null, "in_progress", "2026-10-24T10:00:00Z", "2026-10-24T23:59:00Z", assignedToNpub = owner),
+                DeckActivity.TaskRow("k-review-null-scope-ch2", null, Ids.channel2, "Review ch2", null, "review", "2026-10-24T10:00:00Z", "2026-10-24T23:59:30Z", assignedToNpub = owner, threadId = linkedThread),
+            ),
+            activities = s.activities,
+            memberNames = s.memberNames,
+        )
+        val channelContext = WorkContext(scopeId = Ids.scopeA, channelId = Ids.channel2)
+        val channelInProgress = DeckActivity.inProgressTasks(nullableScopeSources, channelContext, NOW)
+        assertEquals(1, channelInProgress.totalCount)
+        assertEquals(listOf("k-null-scope-ch2"), channelInProgress.items.map { it.taskId })
+
+        val channelInbox = DeckActivity.inbox(nullableScopeSources, channelContext, NOW)
+        assertEquals(setOf("k-null-scope-ch2", "k-review-null-scope-ch2"), channelInbox.map { it.recordId }.toSet())
+    }
+
+    @Test fun dayBucketGroupsTodayYesterdayWeekdaysAndOlderDates() {
+        val zone = java.time.ZoneOffset.UTC
+        val now = java.time.Instant.parse("2026-12-14T15:00:00Z").toEpochMilli() // Monday 14 Dec 2026
+        assertEquals("Today", DeckActivity.dayBucket("2026-12-14T09:00:00Z", now, zone))
+        assertEquals("Yesterday", DeckActivity.dayBucket("2026-12-13T18:00:00Z", now, zone))
+        assertEquals("Friday", DeckActivity.dayBucket("2026-12-11T12:00:00Z", now, zone))
+        assertEquals("1 Dec", DeckActivity.dayBucket("2026-12-01T12:00:00Z", now, zone))
+    }
 }
 
 class PersonalAgentLauncherTests {

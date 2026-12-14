@@ -16,6 +16,9 @@ interface DeckIntents : PinIntents {
     /** Opens the viewer's personal Goals from Home. */
     fun openGoals() {}
 
+    /** Opens the full Kanban board in Tasks at the current Workspace or Channel location. */
+    fun openTasksBoard() {}
+
     /** Relative move, guarded by the row versions the user observed. */
     suspend fun movePin(target: studio.otherstuff.ambulando.core.surfaces.PinRecord, before: studio.otherstuff.ambulando.core.surfaces.PinRecord?): Result<Unit> = Result.failure(IllegalStateException("Pin ordering unavailable"))
 

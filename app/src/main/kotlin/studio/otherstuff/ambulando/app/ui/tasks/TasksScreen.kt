@@ -81,21 +81,22 @@ import studio.otherstuff.ambulando.core.transport.TaskState
 
 /** The Tasks section: tasks of the shared context as a list grouped by state, or as board columns. */
 @Composable
-fun TasksScreen(state: TasksScreenState, scope: ScreenScope, intents: TasksIntents) {
+fun TasksScreen(state: TasksScreenState, scope: ScreenScope, intents: TasksIntents, boardRequest: Int = 0) {
     val snapshot by state.snapshot.collectAsState()
     val unlocked = LocalAppServices.current.unlocked
     LaunchedEffect(state.context) { intents.refresh(force = false) }
     LaunchedEffect(unlocked) { if (unlocked) intents.refresh(force = false) }
-    TasksContent(snapshot, state.context, scope, intents)
+    TasksContent(snapshot, state.context, scope, intents, boardRequest = boardRequest)
 }
 
 class TaskTextActions(val create: () -> Unit, val open: (TaskRow) -> Unit, val refresh: () -> Unit)
 
 @OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
-fun TasksContent(snapshot: LiveQueryState<TasksSnapshot>, context: WorkContext, scope: ScreenScope, intents: TasksIntents?, textActions: TaskTextActions? = null) {
+fun TasksContent(snapshot: LiveQueryState<TasksSnapshot>, context: WorkContext, scope: ScreenScope, intents: TasksIntents?, textActions: TaskTextActions? = null, boardRequest: Int = 0) {
     require(intents != null || textActions != null)
-    var board by rememberSaveable { mutableStateOf(false) }
+    var board by rememberSaveable { mutableStateOf(boardRequest > 0) }
+    LaunchedEffect(boardRequest) { if (boardRequest > 0) board = true }
     var creating by remember { mutableStateOf(false) }
     var createIn by remember { mutableStateOf<TaskState?>(null) }
     var query by rememberSaveable { mutableStateOf("") }

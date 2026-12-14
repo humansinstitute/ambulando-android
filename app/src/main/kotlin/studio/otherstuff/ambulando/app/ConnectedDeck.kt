@@ -1,12 +1,16 @@
 package studio.otherstuff.ambulando.app
 
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.*
 import studio.otherstuff.ambulando.app.ui.deck.*
 import studio.otherstuff.ambulando.app.ui.nav.*
 import studio.otherstuff.ambulando.app.ui.shell.AppSection
+import studio.otherstuff.ambulando.app.ui.theme.Amb
 import studio.otherstuff.ambulando.core.context.*
 import studio.otherstuff.ambulando.core.deck.refreshPersonalAgentLaunchers
+import studio.otherstuff.ambulando.core.goals.*
 import studio.otherstuff.ambulando.core.store.*
 import studio.otherstuff.ambulando.core.surfaces.*
 import studio.otherstuff.ambulando.core.sync.*
@@ -24,6 +28,52 @@ import studio.otherstuff.ambulando.core.workspaces.featureEnabled
     val pinsState = remember(c.id, w.id) { PinsState(model.store, c.id, w.id, scope) }
     DisposableEffect(pinsState) { pinsState.start(); onDispose { pinsState.stop() } }
     val pins by pinsState.state.collectAsState()
+
+    // Personal Daily Briefing and Goals belong strictly to Workspace Deck (never shown or refreshed on Channel Deck).
+    val briefing = if (model.context.isHome) rememberPersonalBriefing(model) else null
+    val goalsController = if (model.context.isHome) rememberGoals(model) else null
+    val goalsState = goalsController?.state?.collectAsState()
+    if (goalsController != null && model.context.isHome) DeckGoalsRefresh(model, goalsController)
+    var creatingGoal by remember(goalsController) { mutableStateOf(false) }
+    var goalMoveError by remember(goalsController) { mutableStateOf<String?>(null) }
+    var goalMoving by remember(goalsController) { mutableStateOf(false) }
+
+    val goalsModel = if (goalsController != null && goalsState != null && model.context.isHome) {
+        val state = goalsState.value
+        val focus = GoalFocus.order(state.goals.filter { it.goal.status == GoalStatus.ACTIVE })
+        val ready = state.space is GoalsSpaceState.Ready
+        val setupBanner: (@Composable () -> Unit)? = when (val space = state.space) {
+            is GoalsSpaceState.NeedsSetup -> ({ GoalsSetupCard(goalsController, space) })
+            is GoalsSpaceState.Unsafe -> ({ Text(space.reason, color = Amb.colors.destructive) })
+            else -> null
+        }
+        DeckGoalsModel(
+            focus = focus,
+            loaded = state.loaded,
+            ready = ready,
+            error = state.error,
+            moveError = goalMoveError,
+            moving = goalMoving,
+            canCreate = services.unlocked && !w.accessRemoved,
+            setupBanner = setupBanner,
+            onNewGoal = { creatingGoal = true },
+            onAllGoals = { services.open(WorkRoute.Goals(w.id)) },
+            onOpenGoal = { id -> services.open(WorkRoute.Goal(w.id, id)) },
+            onMoveGoal = { fileId, toIndex ->
+                if (!goalMoving) {
+                    goalMoving = true
+                    scope.launch {
+                        goalMoveError = try { goalsController.move(focus, fileId, toIndex); null }
+                        catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                        catch (e: GoalMoveIncomplete) { e.message }
+                        catch (e: Exception) { (e as? GoalError)?.message ?: studio.otherstuff.ambulando.core.transport.ConnectionFailure.userMessage(e) ?: "The order could not be saved." }
+                        finally { goalMoving = false }
+                    }
+                }
+            },
+        )
+    } else null
+
     val intents = remember(screen) { object : DeckIntents {
         override suspend fun movePin(target: PinRecord, before: PinRecord?): Result<Unit> = runCatching {
             model.engine.perform("pin-order:${w.id}", SyncPriority.USER) {
@@ -41,20 +91,26 @@ import studio.otherstuff.ambulando.core.workspaces.featureEnabled
         override suspend fun openConversation(messageId: String) { model.openChannelConversation(messageId, services) }
         override suspend fun deleteConversation(messageId: String, observedRowVersion: Long?) { model.deleteChannelConversation(messageId, observedRowVersion) }
         override fun refreshInbox(context: WorkContext) {
-            val channel = context.channelId
-            if (channel == null) { model.refresh(); return }
+            if (context.isHome) return
             val runtime = model.active?.takeIf {
                 it.connection.id == c.id && it.connection.signerNpub == c.signerNpub &&
                     it.workspace.id == w.id && it.workspace.appNpub == w.appNpub
             } ?: return
+            val channel = context.channelId
             model.act {
                 if (model.active !== runtime || model.context != context || model.viewLocked) return@act
-                // Refresh the personal inbox baseline, but hydrate content only for the selected channel.
-                runtime.sync.refreshInbox(c, w, hydrationChannelId = channel)
-                runtime.sync.catchUpChannel(c, w, channel)
-                runtime.sync.refreshTasks(c, w, context.scopeId, failedJobKeys = setOf(WorkspaceSync.tasksKey(w.id, channel)))
-                runtime.sync.refreshDocs(c, w, context.scopeId, failedJobKeys = setOf(WorkspaceSync.docsKey(w.id, channel)))
-                runtime.sync.refreshFiles(c, w, context.scopeId, failedJobKeys = setOf(WorkspaceSync.filesKey(w.id, channel)))
+                if (channel != null) {
+                    // Refresh the personal inbox baseline, but hydrate content only for the selected channel.
+                    runtime.sync.refreshInbox(c, w, hydrationChannelId = channel)
+                    runtime.sync.catchUpChannel(c, w, channel)
+                    runtime.sync.refreshTasks(c, w, context.scopeId, failedJobKeys = setOf(WorkspaceSync.tasksKey(w.id, channel)))
+                    runtime.sync.refreshDocs(c, w, context.scopeId, failedJobKeys = setOf(WorkspaceSync.docsKey(w.id, channel)))
+                    runtime.sync.refreshFiles(c, w, context.scopeId, failedJobKeys = setOf(WorkspaceSync.filesKey(w.id, channel)))
+                } else {
+                    runtime.sync.refreshTasks(c, w, context.scopeId)
+                    runtime.sync.refreshDocs(c, w, context.scopeId)
+                    runtime.sync.refreshFiles(c, w, context.scopeId)
+                }
             }
         }
         override fun markRead(resources: List<ViewStateRecord>) = model.markViewed(resources)
@@ -74,6 +130,7 @@ import studio.otherstuff.ambulando.core.workspaces.featureEnabled
         override fun refreshLaunchers(force: Boolean) { model.act { model.sync.refreshToolbox(c, w, force = force); model.sync.refreshPersonalAgentLaunchers(c, w, force) } }
         override fun launchApp(url: String) { services.openUrl(url) }
         override fun openGoals() { services.open(WorkRoute.Goals(w.id)) }
+        override fun openTasksBoard() { model.openTasksBoard() }
         override fun showToolbox() { model.section = AppSection.TOOLBOX }
         override fun setPinned(pinned: Boolean, type: PinRecord.ResourceType, id: String) {
             model.setUpdatePinned(pinned, type, id)
@@ -86,14 +143,30 @@ import studio.otherstuff.ambulando.core.workspaces.featureEnabled
     val inboxChannel = model.channels.firstOrNull {
         it.id == model.context.channelId && it.scopeId == model.context.scopeId && !it.accessRemoved
     }?.takeIf { channel -> !w.accessRemoved && model.scopes.any { it.id == channel.scopeId && !it.accessRemoved } }
-    DeckScreen(model.store, screen, navigation, pins.value, intents, active = model.section == AppSection.DECK,
+    DeckScreen(
+        store = model.store,
+        screen = screen,
+        navigation = navigation,
+        pins = pins.value,
+        intents = intents,
+        active = model.section == AppSection.DECK || model.section == AppSection.HOME,
         canvasEnabled = w.featureEnabled(WorkspaceFeatureFlags.CANVAS),
         onChannelOptions = inboxChannel?.let { channel -> { onChannelOptions(channel.id) } },
         newThread = { opened, current, close ->
             val gate = model.active?.writeActivity?.state?.collectAsState()
             DeckNewThread(model.store, opened, current, navigation, close, canSend = gate?.value?.open == true, channelError = channelLoadFailed(model, w.id), onRetry = model::retrySavedSend, onRemove = model::removeSavedSend, onCreated = { channelId, threadId -> intents.openInChat(channelId, threadId) },
                 composer = { channelId, unsent, consumed, onEnqueued -> ConnectedChat(model, null, ComposeOnly(channelId, unsent, consumed, onEnqueued)) })
-        })
+        },
+        briefing = briefing,
+        goals = goalsModel,
+    )
+    if (creatingGoal && goalsController != null) {
+        GoalEditorDialog(null, onDismiss = { creatingGoal = false }) { name, description, start, target ->
+            val created = goalsController.create(Goal.create(name, description, start, target))
+            creatingGoal = false
+            services.open(WorkRoute.Goal(w.id, created.id))
+        }
+    }
 }
 
 /** Home and Deck use the same existing pin command and durable queue. */
@@ -173,4 +246,40 @@ internal fun AppModel.canStartThread(target: ChatTarget): Boolean {
     return scopes.any { it.id == row.scopeId && !it.accessRemoved } &&
         (context.scopeId == null || context.scopeId == row.scopeId) &&
         (context.channelId == null || context.channelId == row.id)
+}
+
+/**
+ * Workspace Deck goals lifecycle: hydrates locally from SQLite immediately and on relevant store updates,
+ * and schedules online refreshes through the workspace sync engine so they remain coordinated and cancellable.
+ */
+@Composable
+private fun DeckGoalsRefresh(model: AppModel, goals: GoalsController) {
+    val w = model.workspace ?: return
+    val runtime = model.active ?: return
+    LaunchedEffect(goals, runtime) {
+        var lastGeneration = -1L
+        runtime.activity.state.collect { snap ->
+            if (snap.open && snap.generation != lastGeneration) {
+                lastGeneration = snap.generation
+                runCatching {
+                    runtime.engine.perform("deck-goals", SyncPriority.VISIBLE) { goals.refresh() }
+                }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+            } else if (!snap.open) {
+                goals.hydrate()
+            }
+        }
+    }
+    LaunchedEffect(goals, w.id) {
+        model.store.changes.stream().collect { changes ->
+            val relevant = changes.filter { it.workspaceId == null || it.workspaceId == w.id }
+            if (relevant.any { it.table in setOf(StoreTable.FILES, StoreTable.CHANNELS, StoreTable.ACCESS, StoreTable.WORKSPACES) }) {
+                goals.hydrate()
+            }
+            if (relevant.any { it.table == StoreTable.FILES } && runtime.activity.isOpen) {
+                runCatching {
+                    runtime.engine.perform("deck-goals", SyncPriority.BACKGROUND) { goals.refresh() }
+                }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+            }
+        }
+    }
 }

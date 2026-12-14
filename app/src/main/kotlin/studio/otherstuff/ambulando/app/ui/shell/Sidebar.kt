@@ -103,6 +103,7 @@ data class SidebarState(
     val now: () -> Long = System::currentTimeMillis,
     val chiefOfStaffUnread: Boolean = false,
     val showAgentsShortcut: Boolean = false,
+    val workspaceAvatarUrl: String? = null,
 )
 
 /** One enabled workspace in the stacked column; actions carry its [id] (the full-boundary id), never "the current workspace". */
@@ -328,12 +329,12 @@ internal fun ChannelRow(
 /** Quick workspace focus, with the enable/add chooser kept as a secondary action. */
 @Composable
 private fun WorkspaceFooter(state: SidebarState, actions: SidebarActions, compact: Boolean = false) {
-    WorkspaceFooter(state.workspaceLabel, state.boundaryId, state.stacked.size, compact) { expanded, dismiss ->
+    WorkspaceFooter(state.workspaceLabel, state.boundaryId, state.stacked.size, compact, avatarUrl = state.workspaceAvatarUrl) { expanded, dismiss ->
         WorkspaceSwitchMenu(state, actions, expanded, dismiss)
     }
 }
 
-@Composable internal fun WorkspaceFooter(label: String, boundaryId: String?, count: Int, compact: Boolean,
+@Composable internal fun WorkspaceFooter(label: String, boundaryId: String?, count: Int, compact: Boolean, avatarUrl: String? = null,
     menu: @Composable (Boolean, () -> Unit) -> Unit) {
     val amb = Amb.colors
     var switching by remember(boundaryId) { mutableStateOf(false) }
@@ -346,7 +347,7 @@ private fun WorkspaceFooter(state: SidebarState, actions: SidebarActions, compac
                     .testTag("sidebar.workspace").padding(10.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                WorkspaceAvatar(label, 32.dp)
+                WorkspaceAvatar(label, 32.dp, avatarUrl = avatarUrl)
                 Column(Modifier.weight(1f)) {
                     if (!compact) Text(if (count > 1) "Workspace · ${count} enabled" else "Workspace", style = MaterialTheme.typography.labelSmall, color = amb.secondaryForeground)
                     Text(label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = amb.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis)

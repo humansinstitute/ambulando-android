@@ -1,3 +1,9 @@
+## 0.9.148 (176)
+
+- Unified Workspace and Channel Deck with a two-line header: tap the workspace avatar from anywhere to return to the Workspace Deck, use the breadcrumb to switch locations, and switch views across Deck, Chat, Tasks, Docs and Files with underlined tabs.
+- Workspace Deck brings together your greeting, a collapsible private Daily Briefing, Goals, Pinned items, the latest 5 In progress tasks (with a route to the full Kanban board) and flat grouped Latest updates with All, Unread and Mine shortcuts plus type and time filters.
+- Channel Deck focuses on channel search, filters, New thread, Pinned here and the channel's latest 5 In progress tasks with direct navigation to the channel Kanban board, with matched light and dark themes.
+
 ## 0.9.147 (175)
 
 - Follow links from chat, Deck, search and tasks without switching tabs. Back retraces the records you opened and returns to your reading position or search results.

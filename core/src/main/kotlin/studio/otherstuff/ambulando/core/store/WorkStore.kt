@@ -709,7 +709,7 @@ suspend fun StoreReader.deckThreads(workspaceId: String, channelIds: List<String
              WHERE workspace_id = ?1 AND source_message_id IS NOT NULL
              GROUP BY channel_id, source_message_id HAVING COUNT(*) = 1),
            routed AS (
-             SELECT m.id, m.channel_id, m.thread_source_id, m.body, m.created_at, m.row_version,
+             SELECT m.id, m.channel_id, m.thread_source_id, m.body, m.sender_npub, m.sender_label, m.created_at, m.row_version,
                     COALESCE(m.thread_id, sources.thread_id) AS canonical_thread
              FROM messages m LEFT JOIN sources ON sources.channel_id = m.channel_id AND sources.source_message_id = m.id
              WHERE m.workspace_id = ?1 AND m.deleted = 0 AND m.access_removed = 0 $filter),
@@ -722,33 +722,59 @@ suspend fun StoreReader.deckThreads(workspaceId: String, channelIds: List<String
                     MAX(canonical_thread IS NOT NULL) AS threaded,
                     MAX(CASE WHEN thread_source_id = id OR canonical_source = id THEN body END) AS root_body,
                     MAX(CASE WHEN newest = 1 THEN body END) AS latest_body,
-                    MAX(CASE WHEN canonical_thread IS NULL THEN row_version END) AS source_revision
+                    MAX(CASE WHEN canonical_thread IS NULL THEN row_version END) AS source_revision,
+                    MAX(CASE WHEN newest = 1 THEN sender_npub END) AS latest_sender_npub,
+                    MAX(CASE WHEN newest = 1 THEN sender_label END) AS latest_sender_label,
+                    GROUP_CONCAT(DISTINCT sender_npub) AS participants
              FROM ranked GROUP BY tid ORDER BY at DESC, tid LIMIT ?${2 + (channelIds?.size ?: 0)})
            SELECT latest.tid, latest.channel, latest.at, latest.n, latest.threaded,
-                  t.title, latest.root_body, latest.latest_body, latest.source_revision
+                  t.title, latest.root_body, latest.latest_body, latest.source_revision,
+                  latest.latest_sender_npub, latest.latest_sender_label, latest.participants
            FROM latest LEFT JOIN threads t ON t.workspace_id = ?1 AND t.id = latest.tid
            WHERE t.id IS NULL OR (t.deleted = 0 AND t.archived = 0 AND t.access_removed = 0)
            ORDER BY latest.at DESC, latest.tid""",
         workspaceId, *(channelIds ?: emptyList()).toTypedArray(), limit,
     ) {
+        val participants = it.text(11)?.split(',')?.filter { np -> np.isNotBlank() }?.toSet() ?: emptySet()
         DeckActivity.ThreadActivity(
             threadId = it.text(0)!!, channelId = it.text(1)!!, isThread = it.bool(4), title = it.text(5), rootBody = it.text(6),
             latestBody = it.text(7) ?: "", latestAt = it.text(2) ?: "", messageCount = it.int(3), sourceRowVersion = if (it.isNull(8)) null else it.long(8),
+            latestSenderNpub = it.text(9)?.takeIf { s -> s.isNotBlank() },
+            latestSenderLabel = it.text(10)?.takeIf { s -> s.isNotBlank() },
+            participantNpubs = participants,
         )
     }
 }
 
-/** Comment counts and newest times per task (comments by anyone but `viewerNpub`) or per document (open comments). */
+/** Comment counts, newest body/time and viewer involvement per task (comments by anyone but `viewerNpub`) or per document (open comments). */
 suspend fun StoreReader.deckCommentActivity(
     workspaceId: String, parent: CommentRecord.Parent, viewerNpub: String?,
 ): Map<String, DeckActivity.CommentActivity> = read {
+    val viewer = viewerNpub?.takeIf { it.isNotBlank() } ?: ""
     val condition = if (parent == CommentRecord.Parent.TASK) "AND (sender_npub IS NULL OR sender_npub <> ?)" else "AND COALESCE(status, 'open') = 'open'"
     val binds = mutableListOf<Any?>(workspaceId, parent.wire)
-    if (parent == CommentRecord.Parent.TASK) binds.add(viewerNpub ?: "")
-    query(
-        "SELECT parent_id, COUNT(*), MAX(updated_at) FROM comments WHERE workspace_id = ? AND parent = ? AND deleted = 0 $condition GROUP BY parent_id",
+    if (parent == CommentRecord.Parent.TASK) binds.add(viewer)
+    val latest = query(
+        """WITH filtered AS (
+             SELECT parent_id, body, sender_npub, updated_at,
+                    ROW_NUMBER() OVER (PARTITION BY parent_id ORDER BY updated_at DESC, id DESC) AS rn
+             FROM comments WHERE workspace_id = ? AND parent = ? AND deleted = 0 $condition)
+           SELECT parent_id, COUNT(*), MAX(updated_at),
+                  MAX(CASE WHEN rn = 1 THEN body END),
+                  MAX(CASE WHEN rn = 1 THEN sender_npub END)
+           FROM filtered GROUP BY parent_id""",
         *binds.toTypedArray(),
-    ) { it.text(0)!! to DeckActivity.CommentActivity(it.int(1), it.text(2)) }.toMap()
+    ) { it.text(0)!! to DeckActivity.CommentActivity(it.int(1), it.text(2), it.text(3), it.text(4)) }.toMap()
+    if (viewer.isEmpty() || latest.isEmpty()) return@read latest
+    val involved = query(
+        """SELECT DISTINCT parent_id FROM comments
+           WHERE workspace_id = ? AND parent = ? AND deleted = 0
+             AND (sender_npub = ? OR instr(body, ?) > 0)""",
+        workspaceId, parent.wire, viewer, viewer,
+    ) { it.text(0)!! }.toHashSet()
+    if (involved.isEmpty()) latest else latest.mapValues { (id, activity) ->
+        if (id in involved) activity.copy(involvesViewer = true) else activity
+    }
 }
 
 /** Every stored task of a channel including archived ones (the task detail's parent/child projection reads these). */

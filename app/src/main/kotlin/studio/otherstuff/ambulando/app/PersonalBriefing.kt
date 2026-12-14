@@ -2,21 +2,29 @@ package studio.otherstuff.ambulando.app
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.*
 import studio.otherstuff.ambulando.app.ui.theme.TextButton
 import studio.otherstuff.ambulando.app.ui.theme.IconButton
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.*
@@ -182,29 +190,158 @@ import java.time.format.DateTimeFormatter
     ) }
 }
 
-@Composable internal fun PersonalDailyBriefing(content: Briefing?,loaded: Boolean,failure: String?,day: LocalDate,today: LocalDate,pending: Boolean,onDay:(LocalDate)->Unit,onRefresh:()->Unit) {
-    val colors=Amb.colors
-    val entry=content?.entries?.get(day)
-    val latest=content?.entries?.keys?.filter {it<day}?.maxOrNull()
-    Column(Modifier.fillMaxWidth().background(colors.card,RoundedCornerShape(Amb.radiusPanel)).border(1.dp,colors.border,RoundedCornerShape(Amb.radiusPanel)).padding(14.dp).testTag("home.briefing"),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-        Text("Daily Briefing",fontSize=22.sp,fontWeight=FontWeight.SemiBold,color=colors.foreground,modifier=Modifier.semantics {heading()})
-        Row {
-            IconButton(onClick={onDay(day.minusDays(1))},modifier=Modifier.testTag("home.briefing.prev")){Icon(Icons.AutoMirrored.Outlined.KeyboardArrowLeft,"Previous day")}
-            Text((if(day==today)"Today, " else "")+day.format(DateTimeFormatter.ofPattern("d MMM uuuu")),fontSize=AmbType.footnote,color=colors.foreground,modifier=Modifier.testTag("home.briefing.day"))
-            IconButton(onClick={onDay(day.plusDays(1))},enabled=day<today,modifier=Modifier.testTag("home.briefing.next")){Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight,"Next day")}
-            if(day!=today)TextButton(onClick={onDay(today)},modifier=Modifier.testTag("home.briefing.today")){Text("Today")}
-        }
-        when {
-            failure!=null -> Text(failure,color=colors.mutedForeground,modifier=Modifier.testTag("home.briefing.unavailable"))
-            !loaded -> Text("Loading your briefing…",color=colors.mutedForeground,modifier=Modifier.testTag("home.briefing.loading"))
-            entry!=null -> {
-                entry.paragraphs.forEach {Text(it,color=colors.foreground,fontSize=AmbType.footnote,modifier=Modifier.testTag("home.briefing.paragraph"))}
+private val briefingTimeFormat = DateTimeFormatter.ofPattern("h:mm a")
+private val briefingDateFormat = DateTimeFormatter.ofPattern("d MMM uuuu")
+
+@Composable internal fun PersonalDailyBriefing(
+    content: Briefing?,
+    loaded: Boolean,
+    failure: String?,
+    day: LocalDate,
+    today: LocalDate,
+    pending: Boolean,
+    onDay: (LocalDate) -> Unit,
+    onRefresh: () -> Unit,
+) {
+    val colors = Amb.colors
+    val entry = content?.entries?.get(day)
+    val latest = content?.entries?.keys?.filter { it < day }?.maxOrNull()
+    var collapsed by rememberSaveable(day.toString()) { mutableStateOf(false) }
+    val shape = RoundedCornerShape(Amb.radiusPanel)
+    val generatedTime = remember(entry?.generatedAt) {
+        entry?.generatedAt?.atZone(ZoneId.systemDefault())?.format(briefingTimeFormat)?.lowercase()
+    }
+    val initial = content?.authorName?.trim()?.firstOrNull()?.uppercase() ?: "R"
+
+    Column(
+        Modifier.fillMaxWidth()
+            .background(colors.briefingSurface, shape)
+            .border(1.dp, colors.border, shape)
+            .padding(horizontal = 14.dp, vertical = 12.dp)
+            .testTag("home.briefing"),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(
+                Modifier.size(22.dp).background(colors.monogram, RoundedCornerShape(5.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(initial, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = colors.monogramForeground)
             }
-            else -> {
-                Text(if(day==today&&pending)"Your morning briefing is due at 05:30 Perth." else if(day==today)"Today’s briefing hasn’t arrived yet." else "No briefing was saved for this day.",color=colors.mutedForeground,modifier=Modifier.testTag("home.briefing.empty"))
-                if(latest!=null)TextButton(onClick={onDay(latest)},modifier=Modifier.testTag("home.briefing.stale")){Text("Read the previous briefing · $latest")}
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        "Daily briefing",
+                        fontSize = AmbType.subheadline,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.foreground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.semantics { heading() },
+                    )
+                    if (generatedTime != null) {
+                        Text("· $generatedTime", fontSize = AmbType.caption, color = colors.mutedForeground, maxLines = 1)
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.testTag("home.briefing.private"),
+                ) {
+                    Icon(Icons.Outlined.Lock, contentDescription = null, tint = colors.mutedForeground, modifier = Modifier.size(11.dp))
+                    Text("Only you", fontSize = AmbType.caption2, color = colors.mutedForeground, maxLines = 1)
+                }
+            }
+            IconButton(
+                onClick = { collapsed = !collapsed },
+                modifier = Modifier.testTag("home.briefing.collapse"),
+            ) {
+                Icon(
+                    if (collapsed) Icons.Outlined.ExpandMore else Icons.Outlined.ExpandLess,
+                    contentDescription = if (collapsed) "Expand daily briefing" else "Collapse daily briefing",
+                    tint = colors.mutedForeground,
+                    modifier = Modifier.size(20.dp),
+                )
             }
         }
-        TextButton(onClick=onRefresh,modifier=Modifier.testTag("home.briefing.refresh")){Text("Refresh briefing")}
+
+        if (collapsed) {
+            val preview = when {
+                failure != null -> failure
+                !loaded -> "Loading your briefing…"
+                entry != null -> entry.paragraphs.firstOrNull() ?: "Daily briefing"
+                day == today && pending -> "Your morning briefing is due at 05:30 Perth."
+                day == today -> "Today’s briefing hasn’t arrived yet."
+                else -> "No briefing was saved for this day."
+            }
+            Text(
+                preview,
+                color = colors.secondaryForeground,
+                fontSize = AmbType.footnote,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth().clickable { collapsed = false }.testTag("home.briefing.preview"),
+            )
+        } else {
+            when {
+                failure != null -> Text(failure, color = colors.mutedForeground, fontSize = AmbType.footnote, modifier = Modifier.testTag("home.briefing.unavailable"))
+                !loaded -> Text("Loading your briefing…", color = colors.mutedForeground, fontSize = AmbType.footnote, modifier = Modifier.testTag("home.briefing.loading"))
+                entry != null -> {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        entry.paragraphs.forEach {
+                            Text(
+                                it,
+                                color = colors.secondaryForeground,
+                                fontSize = AmbType.footnote,
+                                lineHeight = 19.sp,
+                                modifier = Modifier.testTag("home.briefing.paragraph"),
+                            )
+                        }
+                    }
+                }
+                else -> {
+                    Text(
+                        if (day == today && pending) "Your morning briefing is due at 05:30 Perth."
+                        else if (day == today) "Today’s briefing hasn’t arrived yet."
+                        else "No briefing was saved for this day.",
+                        color = colors.mutedForeground,
+                        fontSize = AmbType.footnote,
+                        modifier = Modifier.testTag("home.briefing.empty"),
+                    )
+                    if (latest != null) TextButton(onClick = { onDay(latest) }, modifier = Modifier.testTag("home.briefing.stale")) {
+                        Text("Read the previous briefing · $latest")
+                    }
+                }
+            }
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = { onDay(day.minusDays(1)) }, modifier = Modifier.testTag("home.briefing.prev")) {
+                        Icon(Icons.AutoMirrored.Outlined.KeyboardArrowLeft, "Previous day", modifier = Modifier.size(18.dp))
+                    }
+                    Text(
+                        if (day == today) "Today" else day.format(briefingDateFormat),
+                        fontSize = AmbType.caption,
+                        fontWeight = FontWeight.Medium,
+                        color = colors.foreground,
+                        modifier = Modifier.padding(horizontal = 2.dp).testTag("home.briefing.day"),
+                    )
+                    IconButton(onClick = { onDay(day.plusDays(1)) }, enabled = day < today, modifier = Modifier.testTag("home.briefing.next")) {
+                        Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, "Next day", modifier = Modifier.size(18.dp))
+                    }
+                    if (day != today) TextButton(onClick = { onDay(today) }, modifier = Modifier.testTag("home.briefing.today")) { Text("Today") }
+                }
+                IconButton(onClick = onRefresh, modifier = Modifier.testTag("home.briefing.refresh")) {
+                    Icon(Icons.Outlined.Refresh, "Refresh briefing", modifier = Modifier.size(18.dp))
+                }
+            }
+        }
     }
 }
