@@ -543,6 +543,7 @@ import studio.otherstuff.ambulando.core.docs.DocumentRender
                 is WorkRoute.Task -> Column { Box(Modifier.weight(1f)) { TaskDetailScreen(remember(screen, route.taskId) { TaskDetailState(model.store, screen, route.taskId, coroutineScope) }, screen, intents) }; AddToGoalButton(model, studio.otherstuff.ambulando.core.goals.GoalLinkType.TASK, route.taskId) }
                 is WorkRoute.WorkspaceReport -> WorkspaceReportScreen(model)
                 is WorkRoute.DailyMetrics -> DailyMetricsScreen(model)
+                is WorkRoute.ScreeningRoom -> ScreeningRoomScreen(model)
                 is WorkRoute.PersonalInbox -> ConnectedPersonalInboxScreen(model, screen, openCaptureInitial = route.openCapture)
                 is WorkRoute.Loops -> LoopsScreen()
                 is WorkRoute.Goals -> GoalsScreen(model)

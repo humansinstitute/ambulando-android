@@ -36,6 +36,7 @@ object RouteState {
         when (route) {
             is WorkRoute.WorkspaceReport -> { put("t", "workspace-report") }
             is WorkRoute.DailyMetrics -> { put("t", "daily-tracker") }
+            is WorkRoute.ScreeningRoom -> { put("t", "screening-room") }
             is WorkRoute.PersonalInbox -> { put("t", "personal-inbox") }
             is WorkRoute.Reminders -> { put("t", "reminders") }
             is WorkRoute.Loops -> { put("t", "loops") }
@@ -63,6 +64,7 @@ object RouteState {
         return when (s("t")) {
             "workspace-report" -> WorkRoute.WorkspaceReport(w)
             "daily-tracker" -> WorkRoute.DailyMetrics(w)
+            "screening-room" -> WorkRoute.ScreeningRoom(w)
             "personal-inbox" -> WorkRoute.PersonalInbox(w)
             "reminders" -> WorkRoute.Reminders(w)
             "loops" -> WorkRoute.Loops(w)

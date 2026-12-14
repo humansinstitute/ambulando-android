@@ -1,3 +1,7 @@
+## 0.9.152 (180)
+
+- Open Screening Room from Apps to browse video projects submitted by channel agents. Pick a film, review the submitted cut, and switch between revisions with original-quality playback and seeking.
+
 ## 0.9.151 (179)
 
 - The Docs tab is now Artefacts in channels and direct messages. Use the three-dot menu to rename a document, HTML file, whiteboard or system flow. If someone changes it first, reopen Rename to review the latest title.

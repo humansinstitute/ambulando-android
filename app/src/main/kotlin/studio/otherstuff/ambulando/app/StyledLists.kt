@@ -214,6 +214,7 @@ import studio.otherstuff.ambulando.core.transport.obj
                             AppsCard("Goals", "Your aims, checkpoints and linked work", "Personal", "apps.goals", enabled, icon = "⚑", onOpen = { services.open(WorkRoute.Goals(w.id)) })
                             AppsCard("Workspace Report", "Your accessible workspace activity", "Napplet", "apps.workspaceReport", enabled, icon = "▤", onOpen = { services.open(WorkRoute.WorkspaceReport(w.id)) })
                             AppsCard("Daily Metrics", "Your private daily tracker", "Napplet", "apps.dailyMetrics", enabled, icon = "◷", onOpen = { services.open(WorkRoute.DailyMetrics(w.id)) })
+                            AppsCard("Screening Room", "Review channel films and compare cuts", "Napplet", "apps.screeningRoom", enabled, icon = "🎬", onOpen = { services.open(WorkRoute.ScreeningRoom(w.id)) })
                             rows.forEach { app -> key("wapp:${app.id}") {
                                 val url = app.safeLaunchURL
                                 AppsCard(app.title, app.description, if (url == null) "Unavailable: address must be HTTPS" else "Web app", "toolbox.app", enabled && url != null,
