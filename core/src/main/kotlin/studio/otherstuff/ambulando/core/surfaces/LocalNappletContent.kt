@@ -44,11 +44,11 @@ class LocalNappletContent(private val store: LocalStore, private val workspace: 
         require(record.id == file && record.workspaceId == workspace.id && version.fileId == file && record.raw.string("current_version_id") == version.id)
         val known = store.reader.file(workspace.id, file)
         require(known == null || known.raw.string("current_version_id") == version.id && known.raw["metadata"] == record.raw["metadata"])
-        FileNapplet.verifiedHTML(html.toByteArray(), html, requireNotNull(version.sizeBytes), requireNotNull(version.sha256))
+        FileNapplet.verifiedCachedHTML(html.toByteArray(), html, requireNotNull(version.sizeBytes), requireNotNull(version.sha256))
         Code(record, version, html)
     }.onFailure { if(it is CancellationException) throw it }.getOrNull() }
     suspend fun saveCode(file: FileRecord, version: FileVersionRecord, html: String) {
-        FileNapplet.verifiedHTML(html.toByteArray(), html, requireNotNull(version.sizeBytes), requireNotNull(version.sha256))
+        FileNapplet.verifiedCachedHTML(html.toByteArray(), html, requireNotNull(version.sizeBytes), requireNotNull(version.sha256))
         check(file.id)
         val value=buildJsonObject { put("file", file.raw); put("version", buildJsonObject {
             put("id", version.id); put("file_id", version.fileId); put("version_number", version.versionNumber)

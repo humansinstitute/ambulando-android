@@ -5,6 +5,22 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class FileNappletTest {
+    @Test fun mediaDocumentsHaveSeparateCacheAndExecutionLimits() {
+        for (length in listOf(1793420, 8 * 1024 * 1024)) {
+            val html = "a".repeat(length)
+            val bytes = html.toByteArray()
+            val size = length.toLong()
+            val digest = studio.otherstuff.ambulando.core.nostr.Sha256Hex.of(bytes)
+            assertEquals(html, FileNapplet.verifiedCachedHTML(bytes, html, size, digest))
+            rejected { FileNapplet.verifiedCachedHTML(bytes, html, size, "0".repeat(64)) }
+            rejected { FileNapplet.verifiedHTML(bytes, html, size, digest) }
+        }
+        val html = "x".repeat(8 * 1024 * 1024 + 1)
+        val bytes = html.toByteArray()
+        val digest = studio.otherstuff.ambulando.core.nostr.Sha256Hex.of(bytes)
+        rejected { FileNapplet.verifiedCachedHTML(bytes, html, bytes.size.toLong(), digest) }
+    }
+
     private val a = "10000000-0000-4000-8000-000000000001"
     private val b = "10000000-0000-4000-8000-000000000002"
     private fun model(date: String = "2024-02-29", answers: String = "\"$a\":false,\"$b\":0") = Json.parseToJsonElement("""{"format":"daily-tracker-v1","metrics":[{"id":"$a","label":"Ate well","type":"boolean","unit":"","archived":false},{"id":"$b","label":"Number","type":"number","unit":"kg","archived":false}],"days":{"$date":{$answers}}}""").jsonObject

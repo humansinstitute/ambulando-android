@@ -9,7 +9,15 @@ object FileNapplet {
     const val MAX_BYTES = 1024 * 1024
     /** Bind consent to the actual fetched bytes; reject malformed UTF-8 instead of hashing replacement characters. */
     fun verifiedHTML(bytes: ByteArray, rendered: String, size: Long, sha256: String): String {
-        require(size in 1..MAX_BYTES.toLong() && bytes.size.toLong() == size)
+        require(size <= MAX_BYTES)
+        return verifiedCachedHTML(bytes, rendered, size, sha256)
+    }
+
+    // The private HTML snapshot also holds ordinary documents with inline media.
+    // Executable napplet approval and JSON messages retain their independent limits.
+    internal const val MAX_CACHED_HTML_BYTES = 8 * 1024 * 1024
+    internal fun verifiedCachedHTML(bytes: ByteArray, rendered: String, size: Long, sha256: String): String {
+        require(size in 1..MAX_CACHED_HTML_BYTES.toLong() && bytes.size.toLong() == size)
         require(sha256.matches(Regex("[0-9a-f]{64}")) && studio.otherstuff.ambulando.core.nostr.Sha256Hex.of(bytes) == sha256)
         require(bytes.contentEquals(rendered.toByteArray(Charsets.UTF_8)))
         return rendered

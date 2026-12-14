@@ -1,3 +1,7 @@
+## 0.9.153 (181)
+
+- Open and cache HTML briefings up to 8 MiB, including editions with embedded video.
+
 ## 0.9.152 (180)
 
 - Open Screening Room from Apps to browse video projects submitted by channel agents. Pick a film, review the submitted cut, and switch between revisions with original-quality playback and seeking.

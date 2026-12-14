@@ -50,7 +50,8 @@ class HtmlArtefactRetryFlowTest {
             compose.runOnIdle { model.selectWorkspace(model.workspaces.first { it.id == SampleIds.STUDIO }) }
             compose.waitUntil(20_000) { model.active?.canSend == true && model.workspace?.id == SampleIds.STUDIO }
             val tower = model.sampleTower!!
-            val source = """<h1>Saved report</h1><img id="chart" data-asset="chart.png"><script>setInterval(()=>{const i=document.getElementById('chart');if(i.complete&&i.naturalWidth>0)document.title='image:'+i.naturalWidth+'x'+i.naturalHeight},50)</script>"""
+            // Inline media can exceed the 1 MiB napplet message budget.
+            val source = "<!--" + "a".repeat(1_800_000) + "-->" + """<h1>Saved report</h1><img id="chart" data-asset="chart.png"><script>setInterval(()=>{const i=document.getElementById('chart');if(i.complete&&i.naturalWidth>0)document.title='image:'+i.naturalWidth+'x'+i.naturalHeight},50)</script>"""
             val fileId = tower.work.seedFile(SampleIds.GENERAL,SampleIds.SCOPE_AMBULANDO,"HTML retry.html",source.toByteArray(),"text/html")
             val bitmap = Bitmap.createBitmap(768,768,Bitmap.Config.ARGB_8888)
             val random = java.util.Random(103)
