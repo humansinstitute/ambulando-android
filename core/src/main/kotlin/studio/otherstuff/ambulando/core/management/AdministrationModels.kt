@@ -138,10 +138,8 @@ data class ActivationApp(
 /** Local directory operations. Nothing here is sent to Tower or to a public profile service. */
 object GroupDirectory {
     fun search(rows: List<AdministrationRow>, query: String): List<AdministrationRow> {
-        val term = query.trim()
-        return rows.filter { row ->
-            term.isEmpty() || listOf(row.title, row.detail, row.id, row.fields["npub"] ?: "").any { it.contains(term, ignoreCase = true) }
-        }.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.title })
+        return rows.distinctBy { it.id }.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.title })
+            .rankedIdentities(query) { listOf(it.title, it.detail, it.id) + it.aliases }
     }
 
     fun contains(group: AdministrationRow, npub: String): Boolean = group.children.any { it.fields["npub"] == npub }

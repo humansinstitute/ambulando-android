@@ -1,5 +1,8 @@
 package studio.otherstuff.ambulando.app.ui.tasks
 
+import studio.otherstuff.ambulando.app.IdentitySearch
+import studio.otherstuff.ambulando.app.option
+
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -262,8 +265,9 @@ internal fun TaskRowMenu(
             MenuPage.ASSIGNEE -> {
                 BackItem { page = MenuPage.ROOT }
                 DropdownMenuItem(text = { Text("Unassigned" + if (row.assignee == null) "  ✓" else "") }, onClick = { onDismiss(); if (row.assignee != null) intents.assign(row, null) })
-                members.forEach { m ->
-                    DropdownMenuItem(text = { Text(m.label + if (m.npub == row.assignee) "  ✓" else "") }, onClick = { onDismiss(); if (m.npub != row.assignee) intents.assign(row, m.npub) })
+                IdentitySearch("Assign task", members.map { it.option() } + studio.otherstuff.ambulando.app.PickOption("", "Unassigned"), { page = MenuPage.ROOT }) {
+                    onDismiss()
+                    if (it != row.assignee) intents.assign(row, it.ifEmpty { null })
                 }
             }
         }
@@ -299,7 +303,7 @@ internal fun TaskBulkBar(
             }
             BulkMenu("Assignee", "tasks.bulk.assignee") { done ->
                 DropdownMenuItem(text = { Text("Unassigned") }, onClick = { done(); onAssignee(null) })
-                members.forEach { m -> DropdownMenuItem(text = { Text(m.label) }, onClick = { done(); onAssignee(m.npub) }) }
+                IdentitySearch("Assign tasks", members.map { it.option() } + studio.otherstuff.ambulando.app.PickOption("", "Unassigned"), done) { done(); onAssignee(it.ifEmpty { null }) }
             }
             TextButton(onClick = onArchive, modifier = Modifier.testTag("tasks.bulk.archive")) { Text("Archive", color = amb.destructive) }
         }

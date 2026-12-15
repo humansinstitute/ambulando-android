@@ -142,31 +142,10 @@ internal fun RowPicker(form: FormState, key: String, label: String, options: Lis
             Text(selected?.title ?: if (form[key].isNotEmpty()) "Unavailable (${form[key].take(8)}…)" else "Choose…")
         }
     }
-    if (open) AlertDialog(
-        onDismissRequest = { open = false },
-        title = { Text(label) },
-        text = {
-            Column {
-                OutlinedTextField(query, { query = it }, label = { Text("Search") }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("admin.pick.search"))
-                val shown = options.filter { query.isBlank() || (it.title + " " + it.detail + " " + it.id + " " + it.keywords).contains(query.trim(), ignoreCase = true) }.sortedBy { it.title.lowercase() }
-                if (shown.isEmpty()) Text(if (options.isEmpty()) emptyLabel else "No match", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
-                LazyColumn(Modifier.heightIn(max = 320.dp)) {
-                    items(shown, key = { it.id }) { option ->
-                        val pickable = option.state == null
-                        Column(
-                            Modifier.fillMaxWidth().testTag("admin.pick.option.${option.id}").clickable(enabled = pickable) { form[key] = option.id; open = false }.padding(vertical = 6.dp)
-                                .semantics { contentDescription = option.title + (option.state?.let { ", $it" } ?: "") },
-                        ) {
-                            Text(option.title, style = MaterialTheme.typography.bodyMedium, color = if (pickable) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outline)
-                            val extra = listOfNotNull(option.detail.takeIf { it.isNotBlank() }, option.state).joinToString(" · ")
-                            if (extra.isNotEmpty()) Text(extra, style = MaterialTheme.typography.bodySmall)
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = { TextButton(onClick = { open = false }) { Text("Close") } },
-    )
+    if (open) IdentitySearch(label, options, { open = false }, emptyLabel) {
+        form[key] = it
+        open = false
+    }
 }
 
 @Composable
@@ -186,7 +165,7 @@ internal fun ConfirmDialog(title: String, text: String, confirm: String, tag: St
 @Composable
 internal fun SaveBar(
     form: FormState, session: AdministrationSession, allowed: Boolean, confirmTitle: String, confirmText: String,
-    saveLabel: String = "Save on Tower", onConfirmed: () -> Unit,
+    saveLabel: String = "Save on Tower", inspect: InspectAccess? = null, onConfirmed: () -> Unit,
 ) {
     var confirming by remember { mutableStateOf(false) }
     LaunchedEffect(form) { form.load() }
@@ -203,7 +182,10 @@ internal fun SaveBar(
         style = MaterialTheme.typography.bodySmall,
     )
     val scope = androidx.compose.runtime.rememberCoroutineScope()
-    if (confirming) ConfirmDialog(confirmTitle, confirmText, "Confirm change", "admin", onConfirm = {
+    if (confirming && inspect != null) ReviewAccess(confirmTitle, confirmText, "admin", inspect, { confirming = false }) {
+        confirming = false
+        scope.launch { form.persist(); onConfirmed() }
+    } else if (confirming) ConfirmDialog(confirmTitle, confirmText, "Confirm change", "admin", onConfirm = {
         confirming = false
         // The entries are on disk before anything is sent, so an interruption cannot erase what was submitted.
         scope.launch { form.persist(); onConfirmed() }

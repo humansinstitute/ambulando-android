@@ -496,7 +496,7 @@ import studio.otherstuff.ambulando.core.docs.DocumentRender
                 override fun chooseChannel(scopeId: String, channelId: String) { choose(scopeId, channelId) }
                 override fun toggleCollapsed(scopeId: String) { model.activeEntry?.let { model.toggleScopeCollapsed(it, scopeId) } }
                 override fun newChannel(scope: studio.otherstuff.ambulando.core.context.NavScope) { model.selectContext(scope.id, null); management = ManagementTarget(AdminRoute.Section(AdminSection.SCOPES)) }
-                override fun channelSettings(channel: studio.otherstuff.ambulando.core.context.NavChannel) { model.selectContext(channel.scopeId, channel.id); management = ManagementTarget(AdminRoute.Section(AdminSection.SCOPES)) }
+                override fun channelSettings(channel: studio.otherstuff.ambulando.core.context.NavChannel) { model.selectContext(channel.scopeId, channel.id); management = ManagementTarget(AdminRoute.Section(AdminSection.SCOPES), model.activeBoundaryId, channel.id) }
                 override fun manageScopes() { management = ManagementTarget(AdminRoute.Home) }
                 override fun manageWorkspace(id: String) { model.entries.firstOrNull { it.id == id }?.let { stacks.resetContextBound(); model.openWorkspace(it, null, null); management = ManagementTarget(AdminRoute.Home, it.id); sidebar = false } }
                 override fun selectWorkspace(workspaceId: String) { model.workspaces.firstOrNull { it.id == workspaceId }?.let { model.selectWorkspace(it) }; sidebar = false }
@@ -519,7 +519,7 @@ import studio.otherstuff.ambulando.core.docs.DocumentRender
                     // Recheck the exact context at invocation, including a delayed menu click after access/context changed.
                     val channel = model.channels.firstOrNull { it.id == channelId && it.id == model.context.channelId && it.scopeId == model.context.scopeId && !it.accessRemoved }
                     if (channel != null && !w.accessRemoved && model.scopes.any { it.id == channel.scopeId && !it.accessRemoved }) {
-                        management = ManagementTarget(AdminRoute.Section(AdminSection.SCOPES), model.activeBoundaryId)
+                        management = ManagementTarget(AdminRoute.Section(AdminSection.SCOPES), model.activeBoundaryId, channel.id)
                     }
                 }
                 AppSection.TOOLBOX -> ConnectedToolbox(model)

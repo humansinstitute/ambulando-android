@@ -121,17 +121,15 @@ internal class AdministrationSession(
      * after Tower accepted the change. A failure re-reads authority, so a control Tower just refused is not offered again on
      * the strength of what was shown before.
      */
-    fun write(command: AdministrationCommand, working: String = "Waiting for Tower…", then: suspend (AdministrationResult) -> Unit = {}) {
+    fun write(command: AdministrationCommand, working: String = "Waiting for Tower…", reviewedGrants: List<AdministrationRow>? = null, then: suspend (AdministrationResult) -> Unit = {}) {
         if (!isCurrent) return
         phase = Phase.Working(working)
         scope.launch {
             try {
-                val result = admin.administer(command)
+                val result = admin.administer(command, reviewedGrants)
                 if (!isCurrent) return@launch
-                phase = Phase.Done(
-                    if (result.observed == false) "Saved on Tower. The refreshed list does not show it yet; refresh to confirm."
-                    else "Saved on Tower.",
-                )
+                phase = if (result.observed == false) Phase.Failed("Change unconfirmed. Refresh before retrying.", false)
+                    else Phase.Done("Saved on Tower.")
                 for (list in AdministrationList.entries) if (rows.containsKey(list)) loadCached(list)
                 then(result)
             } catch (e: CancellationException) {

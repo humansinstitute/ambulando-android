@@ -1,5 +1,6 @@
 package studio.otherstuff.ambulando.app.ui.tasks
 
+import studio.otherstuff.ambulando.core.management.rankedIdentities
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -41,7 +42,7 @@ import studio.otherstuff.ambulando.core.transport.MemberRecord
     var error by remember { mutableStateOf<String?>(null) }
     val focus = remember { FocusRequester() }
     var searchFocused by remember { mutableStateOf(false) }
-    val choices = members.distinctBy { it.npub }.filter { personFor(people, it.npub, null, names).name.contains(query.trim(), true) || it.label.contains(query.trim(), true) || it.npub.contains(query.trim(), true) }
+    val choices = members.distinctBy { it.npub }.rankedIdentities(query) { listOf(personFor(people, it.npub, null, names).name, it.label, it.npub) }
     val options: List<MemberRecord?> = if (query.isBlank() || "Unassigned".contains(query, true)) listOf(null) + choices else choices
     val listState = rememberLazyListState()
     LaunchedEffect(cursor, query) { if (options.isNotEmpty()) listState.scrollToItem(cursor.coerceIn(options.indices)) }
@@ -59,6 +60,7 @@ import studio.otherstuff.ambulando.core.transport.MemberRecord
             LaunchedEffect(focus) { focus.requestFocus() }
             OutlinedTextField(query, { query = it }, label = { Text("Search people and agents") }, singleLine = true,
                 modifier = Modifier.fillMaxWidth().focusRequester(focus).onFocusChanged { searchFocused = it.isFocused }.testTag("$tag.search"))
+            Text("${options.size} results", Modifier.semantics { liveRegion = LiveRegionMode.Polite })
             LazyColumn(Modifier.fillMaxWidth().heightIn(max = 280.dp), state = listState) {
                 itemsIndexed(options, key = { _, member -> member?.npub ?: "unassigned" }) { index, member ->
                     val name = member?.let { personFor(people, it.npub, null, names).name } ?: "Unassigned"
@@ -67,7 +69,7 @@ import studio.otherstuff.ambulando.core.transport.MemberRecord
                         .semantics { role = Role.RadioButton; this.selected = draft == member?.npub; contentDescription = name }
                         .testTag("$tag.option.${member?.npub ?: "unassigned"}").padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         if (member != null) { PersonAvatar(personFor(people, member.npub, null, names), 32.dp); Spacer(Modifier.width(10.dp)) }
-                        Text(name, modifier = Modifier.weight(1f))
+                        Text(if (member == null) name else "$name · ${if (member.isAgent) "Agent" else "Person"} · ${member.npub.takeLast(8)}", modifier = Modifier.weight(1f))
                         RadioButton(selected = draft == member?.npub, onClick = null)
                     }
                 }

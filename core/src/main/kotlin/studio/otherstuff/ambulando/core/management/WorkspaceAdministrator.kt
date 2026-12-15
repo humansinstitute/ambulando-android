@@ -156,7 +156,7 @@ class WorkspaceAdministrator(
         requireOpen()
         val channel = TowerAPI.uuid(channelId)
         val body = job("admin:channel-grants:$channel") { readApi.send(ManagementRequest("GET", TowerAPI.base(workspace.id) + "/channels/$channel/grants", null, ManagementOperation.READ_PERMISSIONS)) }
-        val rows = (body.objects("grants") ?: emptyList()).map(AdministrationRow::parse)
+        val rows = (body.objects("grants") ?: throw TowerError.Malformed("channel grants")).map(AdministrationRow::parse)
         if (open) store.writer.setState(AdministrationKeys.channelGrants(connection.id, workspace.id, channel), AdministrationRow.encode(rows))
         return rows
     }
@@ -245,13 +245,22 @@ class WorkspaceAdministrator(
      * administrator, sends the one request, and reads the affected list back. A refusal leaves the caller's draft alone;
      * a lost reply is never retried here (Tower may have accepted it), so the screen tells the person to inspect current state.
      */
-    suspend fun administer(command: AdministrationCommand): AdministrationResult {
+    suspend fun administer(command: AdministrationCommand, reviewedGrants: List<AdministrationRow>? = null): AdministrationResult {
         val request = command.request(workspace.id, now)
         val body = writeLock.withLock {
             requireOpen()
             job("admin:write:${newRequestId()}") {
                 val fresh = writeApi.membership()
                 requireOpen()
+                if (reviewedGrants != null) {
+                    val channel = when (command) {
+                        is AdministrationCommand.ChannelGrant -> command.channel
+                        is AdministrationCommand.RevokeChannelGrant -> command.channel
+                        else -> throw ManagementError.Invalid("Only a channel grant can use this review.")
+                    }
+                    if (channelGrantsFor(channel) != reviewedGrants)
+                        throw ManagementError.Conflict("Channel grants changed. Reopen Access and review the current grants.")
+                }
                 if (!fresh.canAdminister) authorizeExactResource(command, fresh)
                 // The last look before the request leaves: a switch or close since the checks above stops it.
                 requireOpen()
@@ -303,7 +312,7 @@ class WorkspaceAdministrator(
     private suspend fun channelGrantsFor(channelId: String): List<AdministrationRow> {
         val channel = TowerAPI.uuid(channelId.lowercase())
         val body = writeApi.send(ManagementRequest("GET", TowerAPI.base(workspace.id) + "/channels/$channel/grants", null, ManagementOperation.READ_PERMISSIONS))
-        val rows = (body.objects("grants") ?: emptyList()).map(AdministrationRow::parse)
+        val rows = (body.objects("grants") ?: throw TowerError.Malformed("channel grants")).map(AdministrationRow::parse)
         if (open) store.writer.setState(AdministrationKeys.channelGrants(connection.id, workspace.id, channel), AdministrationRow.encode(rows))
         return rows
     }

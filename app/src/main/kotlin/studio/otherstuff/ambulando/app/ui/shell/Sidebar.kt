@@ -266,7 +266,7 @@ internal fun androidx.compose.foundation.lazy.LazyListScope.scopeDirectory(
                     Box(Modifier.weight(1f)) { ChannelRow(channel, label, channel.id in unread, context.channelId == channel.id,
                         "sidebar.channel", { chooseChannel(channel.scopeId, channel.id) }) }
                     if (channelSettings != null) Box(Modifier.size(48.dp).clickable { channelSettings(channel) }
-                        .semantics { contentDescription = "Channel settings for $label" }.testTag("sidebar.channelSettings.$label"), contentAlignment = Alignment.Center) { Icon(Icons.Outlined.MoreHoriz, null) }
+                        .semantics { contentDescription = "Manage channel $label" }.testTag("sidebar.channelSettings.$label"), contentAlignment = Alignment.Center) { Icon(Icons.Outlined.MoreHoriz, null) }
                 }
             }
         }

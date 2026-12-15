@@ -778,7 +778,7 @@ private fun DeckOptionsOverflow(
             }
             if (channel != null && onChannelOptions != null) {
                 DropdownMenuItem(
-                    text = { Text("Channel options") },
+                    text = { Text("Manage channel") },
                     onClick = { onDismiss(); onChannelOptions() },
                     modifier = Modifier.testTag(deckTag("channelOptions")),
                 )

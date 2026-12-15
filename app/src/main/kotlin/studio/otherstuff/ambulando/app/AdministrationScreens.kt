@@ -27,6 +27,8 @@ import studio.otherstuff.ambulando.core.management.GroupDirectory
 import studio.otherstuff.ambulando.core.management.ManagementError
 import studio.otherstuff.ambulando.core.management.WorkspaceAdministrator
 import kotlinx.coroutines.launch
+import studio.otherstuff.ambulando.core.management.AccessSubject
+import studio.otherstuff.ambulando.core.management.MembershipChange
 import studio.otherstuff.ambulando.core.nostr.NostrKeys
 import studio.otherstuff.ambulando.core.transport.ChannelRecord
 import studio.otherstuff.ambulando.core.transport.ScopeRecord
@@ -66,7 +68,7 @@ private fun listsFor(route: AdminRoute): List<AdministrationList> = when (route)
     is AdminRoute.Section -> when (route.section) {
         AdminSection.CHIEF_OF_STAFF -> listOf(AdministrationList.MEMBERS)
         AdminSection.MEMBERS -> listOf(AdministrationList.MEMBERS)
-        AdminSection.GROUPS -> listOf(AdministrationList.MEMBERS, AdministrationList.GROUPS)
+        AdminSection.SCOPES, AdminSection.GROUPS -> listOf(AdministrationList.MEMBERS, AdministrationList.GROUPS)
         AdminSection.PERMISSIONS -> listOf(AdministrationList.MEMBERS, AdministrationList.GROUPS)
         AdminSection.APPS -> listOf(AdministrationList.MEMBERS, AdministrationList.DELEGATIONS, AdministrationList.INSTALLATIONS, AdministrationList.PUBLISHING)
         else -> emptyList()
@@ -138,9 +140,9 @@ internal fun AdministrationHost(
         AdminRoute.Profile -> ProfilePage(session, workspace, ::pop)
         AdminRoute.DeleteWorkspace -> DeleteWorkspacePage(session, workspace, ::pop, done)
         AdminRoute.MemberAdd -> MemberAddPage(session, ::pop)
-        is AdminRoute.MemberProfile -> MemberProfilePage(session, route.actorId, ::pop)
+        is AdminRoute.MemberProfile -> MemberProfilePage(session, navigation, route.actorId, ::pop)
         AdminRoute.GroupNew -> GroupNewPage(session, ::pop)
-        is AdminRoute.Group -> GroupPage(session, route.id, ::pop)
+        is AdminRoute.Group -> GroupPage(session, navigation, route.id, ::pop)
         is AdminRoute.ChannelAccess -> ChannelAccessPage(session, navigation, route.channelId, ::push, ::pop)
         is AdminRoute.ChannelGrant -> ChannelGrantPage(session, navigation, route, ::pop)
         is AdminRoute.ScopeAccess -> ScopeAccessPage(session, navigation, route.scopeId, ::push, ::pop)
@@ -303,7 +305,7 @@ private fun MembersPage(session: AdministrationSession, push: (AdminRoute) -> Un
         for (row in members) {
             Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                 RowSummary(row, "admin.member.${row.id}", row.fields["npub"]?.let { shortKey(it) })
-                TextButton(onClick = { push(AdminRoute.MemberProfile(row.id)) }, enabled = session.canAdminister, modifier = Modifier.testTag("admin.member.edit.${row.id}")) { Text("Edit name") }
+                TextButton(onClick = { push(AdminRoute.MemberProfile(row.id)) }, enabled = session.canAdminister, modifier = Modifier.testTag("admin.member.edit.${row.id}")) { Text("Profile and access") }
             }
         }
         if (members.isEmpty() && session.listState[AdministrationList.MEMBERS] != null) Text("No saved members. Refresh to load the directory.", style = MaterialTheme.typography.bodySmall)
@@ -325,7 +327,7 @@ private fun MemberAddPage(session: AdministrationSession, back: () -> Unit) {
 }
 
 @Composable
-private fun MemberProfilePage(session: AdministrationSession, actorId: String, back: () -> Unit) {
+private fun MemberProfilePage(session: AdministrationSession, nav: AdminNavigation, actorId: String, back: () -> Unit) {
     val row = session.rows(AdministrationList.MEMBERS).firstOrNull { it.id == actorId }
     if (row == null) {
         // The form's starting values come from the saved row: it is not drawn until the row is there.
@@ -337,6 +339,7 @@ private fun MemberProfilePage(session: AdministrationSession, actorId: String, b
     val form = remember(session, actorId) { FormState(session, "member-profile:$actorId", mapOf("name" to row.title)) }
     AdminPage("Edit member display name", session, back, "admin.memberProfilePage") {
         Text(session.personRow(row).title)
+        WhereAccess(session, nav, AccessSubject(actorId, false, row.fields["npub"]), row.title)
         AdminField(form, "name", "Display name")
         SaveBar(form, session, allowed = session.canAdminister, confirmTitle = "Change this display name?",
             confirmText = "The new name is shown to everyone in ${session.workspaceLabel}.") {
@@ -390,26 +393,32 @@ private fun GroupNewPage(session: AdministrationSession, back: () -> Unit) {
 }
 
 @Composable
-private fun GroupPage(session: AdministrationSession, groupId: String, back: () -> Unit) {
+private fun GroupPage(session: AdministrationSession, nav: AdminNavigation, groupId: String, back: () -> Unit) {
     val groups = session.displayRows(AdministrationList.GROUPS)
     val members = session.displayRows(AdministrationList.MEMBERS)
     val group = groups.firstOrNull { it.id == groupId }
     val form = remember(session, groupId) { FormState(session, "group-member:$groupId", mapOf("kind" to "human")) }
     val childForm = remember(session, groupId) { FormState(session, "child-group:$groupId", emptyMap()) }
     var pending by remember { mutableStateOf<Triple<String, String, () -> Unit>?>(null) }
+    var removal by remember { mutableStateOf<AccessSubject?>(null) }
+    fun review(subject: AccessSubject, remove: Boolean) =
+        session.inspect(nav.channels, subject, MembershipChange(groupId, subject, remove))
     AdminPage(group?.title ?: "Group", session, back, "admin.groupPage") {
         if (group == null) {
             Text("This group is no longer available. Refresh the groups.", modifier = Modifier.testTag("admin.group.gone"))
             return@AdminPage
         }
         Text("${group.children.size} people · ${group.childGroupIds.size} nested groups", style = MaterialTheme.typography.bodySmall)
-        Text("People", style = MaterialTheme.typography.titleSmall)
+        WhereAccess(session, nav, AccessSubject(groupId, true), group.title)
+        val editable = session.canAdminister && group.fields["kind"] !in setOf("system", "workspace_member")
+        if (!editable) Text("Membership is protected or you do not have permission to change it.")
+        Text("Members", style = MaterialTheme.typography.titleSmall)
         for (person in group.children) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 RowSummary(person, "admin.group.person.${person.id}", person.fields["npub"]?.let { shortKey(it) })
                 TextButton(
-                    onClick = { pending = Triple("Remove from group?", "${person.title} stays in the workspace and keeps any access from other groups or grants.") { session.write(AdministrationCommand.RemoveGroupMember(groupId, person.id)) } },
-                    enabled = session.canAdminister && session.phase !is Phase.Working, modifier = Modifier.testTag("admin.group.person.remove.${person.id}"),
+                    onClick = { removal = AccessSubject(person.id, false, person.fields["npub"]); pending = Triple("Remove from group?", "Remove ${person.title} from ${group.title}.") { session.write(AdministrationCommand.RemoveGroupMember(groupId, person.id)) } },
+                    enabled = editable && session.phase !is Phase.Working, modifier = Modifier.testTag("admin.group.person.remove.${person.id}"),
                 ) { Text("Remove") }
             }
         }
@@ -420,8 +429,8 @@ private fun GroupPage(session: AdministrationSession, groupId: String, back: () 
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(child?.title ?: "Unavailable group", modifier = Modifier.testTag("admin.group.child.$childId"))
                 TextButton(
-                    onClick = { pending = Triple("Detach this group?", "Detaching does not delete ${child?.title ?: "it"} or invite its members to ${group.title}; they only lose access that came through this nesting.") { session.write(AdministrationCommand.ChildGroup(groupId, childId, remove = true)) } },
-                    enabled = session.canAdminister && session.phase !is Phase.Working, modifier = Modifier.testTag("admin.group.child.detach.$childId"),
+                    onClick = { removal = AccessSubject(childId, true); pending = Triple("Detach this group?", "Detach ${child?.title ?: "group"} from ${group.title}.") { session.write(AdministrationCommand.ChildGroup(groupId, childId, remove = true)) } },
+                    enabled = editable && session.phase !is Phase.Working, modifier = Modifier.testTag("admin.group.child.detach.$childId"),
                 ) { Text("Detach") }
             }
         }
@@ -430,37 +439,43 @@ private fun GroupPage(session: AdministrationSession, groupId: String, back: () 
         Text("Add a person", style = MaterialTheme.typography.titleSmall)
         val inGroup = group.children.mapNotNull { it.fields["npub"] }.toSet()
         RowPicker(form, "member", "Workspace member", members.filter { it.fields["npub"] != null }.map {
-            PickOption(it.fields["npub"]!!, it.title, shortKey(it.fields["npub"]!!), keywords = it.id, state = if (it.fields["npub"] in inGroup) "Already in this group" else null)
-        }, enabled = session.canAdminister, emptyLabel = "No saved members")
+            it.option(false, it.fields["npub"]!!).copy(state = if (it.fields["npub"] in inGroup) "Already in this group" else null)
+        }, enabled = editable, emptyLabel = "No saved members")
         Text("Or someone outside the workspace:", style = MaterialTheme.typography.bodySmall)
-        AdminField(form, "npub", "Full public key (npub)", enabled = session.canAdminister)
-        AdminChoice(form, "kind", "Type (outside the workspace)", listOf("human" to "Person", "agent" to "Agent"), enabled = session.canAdminister)
+        AdminField(form, "npub", "Full public key (npub)", enabled = editable)
+        AdminChoice(form, "kind", "Type (outside the workspace)", listOf("human" to "Person", "agent" to "Agent"), enabled = editable)
         val chosen = form["member"].ifEmpty { form["npub"].trim() }
         val existing = members.any { it.fields["npub"] == chosen }
-        val allowed = session.canAdminister && NostrKeys.isValidNpub(chosen)
+        val allowed = editable && NostrKeys.isValidNpub(chosen)
         SaveBar(
-            form, session, allowed = allowed, saveLabel = if (existing) "Add to group" else "Enrol and add to group",
+            form, session, allowed = allowed && chosen !in inGroup,
+            inspect = review(AccessSubject(members.firstOrNull { it.fields["npub"] == chosen }?.id ?: chosen, false, chosen), false),
+            saveLabel = if (existing) "Add to group" else "Enrol and add to group",
             confirmTitle = if (existing) "Add to ${group.title}?" else "Enrol a new identity and add to ${group.title}?",
             confirmText = if (existing) "$chosen joins ${group.title}. Their workspace role is unchanged."
             else "This adds ${chosen} (${if (form["kind"] == "agent") "an agent" else "a person"}) to ${session.workspaceLabel} as a member and to ${group.title} in one step. Tower keeps an existing role and type. An older Tower may refuse; nothing is retried automatically.",
         ) {
             session.run(done = "Saved on Tower.", block = {
-                if (existing) session.admin.addExistingGroupPerson(groupId, chosen) else session.admin.enrolGroupPerson(groupId, chosen, form["kind"])
+                val result = if (existing) session.admin.addExistingGroupPerson(groupId, chosen)
+                    else session.admin.enrolGroupPerson(groupId, chosen, form["kind"])
+                if (result != null && result.observed != true) throw ManagementError.Conflict("Membership unconfirmed. Refresh the group.")
                 session.loadCached(AdministrationList.GROUPS); session.loadCached(AdministrationList.MEMBERS)
             }, then = { form.acknowledge() })
         }
 
         Text("Add a nested group", style = MaterialTheme.typography.titleSmall)
         RowPicker(childForm, "child", "Group to nest in ${group.title}", groups.filter { it.id != groupId }.map {
-            PickOption(it.id, it.title, "${it.children.size} people", GroupDirectory.attachmentState(groupId, it.id, groups))
-        }, enabled = session.canAdminister)
-        SaveBar(childForm, session, allowed = session.canAdminister && childForm["child"].isNotEmpty(), saveLabel = "Attach group",
-            confirmTitle = "Attach this group?", confirmText = "Members of the attached group gain whatever ${group.title} grants. Tower checks for cycles and protected groups.") {
+            it.option(true).copy(state = GroupDirectory.attachmentState(groupId, it.id, groups))
+        }, enabled = editable)
+        SaveBar(childForm, session, allowed = editable && childForm["child"].isNotEmpty(), saveLabel = "Attach group", inspect = review(AccessSubject(childForm["child"], true), false),
+            confirmTitle = "Attach this group?", confirmText = "Nesting ${groups.firstOrNull { it.id == childForm["child"] }?.title} can extend grants from ${group.title}.") {
             send(session, childForm, AdministrationCommand.ChildGroup(groupId, childForm["child"], remove = false))
         }
     }
     pending?.let { (title, text, action) ->
-        ConfirmDialog(title, text, "Confirm", "admin.pending", onConfirm = { pending = null; action() }, onDismiss = { pending = null })
+        removal?.let { subject ->
+            ReviewAccess(title, text, "admin.pending", review(subject, true), { pending = null }) { pending = null; action() }
+        }
     }
 }
 

@@ -113,7 +113,7 @@ internal fun DelegationPage(session: AdministrationSession, nav: AdminNavigation
     val form = remember(session) { FormState(session, "delegation", mapOf("days" to "1")) }
     val members = session.displayRows(AdministrationList.MEMBERS)
     AdminPage("Grant app management", session, back, "admin.delegationPage") {
-        RowPicker(form, "actor", "Delegate", members.map { PickOption(it.id, it.title, it.fields["npub"]?.let(::shortKey) ?: "", keywords = it.fields["npub"] ?: "") })
+        RowPicker(form, "actor", "Delegate", members.map { it.option(false) })
         AdminField(form, "app", "App identifier")
         RowPicker(form, "channel", "Destination channel", nav.channelOptions())
         AdminChoice(form, "days", "Expires in", listOf("1" to "1 day", "7" to "7 days", "30" to "30 days"))

@@ -7,6 +7,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import studio.otherstuff.ambulando.app.ui.theme.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.produceState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -19,12 +22,13 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
-import studio.otherstuff.ambulando.core.management.AdministrationAuthority
-import studio.otherstuff.ambulando.core.management.AdministrationCommand
-import studio.otherstuff.ambulando.core.management.AdministrationList
-import studio.otherstuff.ambulando.core.management.AdministrationRow
-import studio.otherstuff.ambulando.core.management.AdministrationSuperseded
-import studio.otherstuff.ambulando.core.management.ScopeAdministrationAccess
+import studio.otherstuff.ambulando.core.management.*
+import studio.otherstuff.ambulando.core.transport.ChannelRecord
+import studio.otherstuff.ambulando.core.context.NavChannel
+import studio.otherstuff.ambulando.core.context.SidebarNavigation
+
+private val ChannelRecord.supportsSharing get() = kind != "system" && !SidebarNavigation.isDirectMessageChannel(
+    NavChannel(id, scopeId, name, kind, position, raw))
 
 @Composable
 internal fun PermissionsPage(session: AdministrationSession, nav: AdminNavigation, push: (AdminRoute) -> Unit, back: () -> Unit) {
@@ -90,7 +94,12 @@ internal fun ChannelAccessPage(session: AdministrationSession, nav: AdminNavigat
     var pending by remember { mutableStateOf<AdministrationRow?>(null) }
     LaunchedEffect(state) { state.reload() }
     AdminPage(channel?.let { "#${it.name}" } ?: "Channel access", session, back, "admin.channelAccessPage") {
-        Text("Channel grants decide who can read and contribute here. Scope roles and workspace-wide permissions do not.", style = MaterialTheme.typography.bodySmall)
+        if (channel?.supportsSharing != true) {
+            Text("This channel is unavailable or has protected access.")
+            return@AdminPage
+        }
+        Text("Who has access?", style = MaterialTheme.typography.titleMedium)
+        Text("These are visible grants. Scope roles alone do not give channel access. Effective rights and the full audience cannot be verified.", style = MaterialTheme.typography.bodySmall)
         when (val s = state.value) {
             ChannelAccess.Loading -> Text("Checking this channel's access…", modifier = Modifier.testTag("admin.channel.loading"))
             is ChannelAccess.Failed -> {
@@ -102,16 +111,27 @@ internal fun ChannelAccessPage(session: AdministrationSession, nav: AdminNavigat
                 if (!s.canManage) Text("You can see this list, but only an administrator or a holder of grant management on this exact channel can change it.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("admin.channel.readOnly"))
                 TextButton(onClick = { scope.launch { state.reload() } }, modifier = Modifier.testTag("admin.channel.refresh")) { Text("Refresh channel access") }
                 for (row in s.grants) {
-                    val custom = row.fields["access_level"] == "custom"
+                    val custom = !row.editableGrant
                     val type = row.fields["principal_type"]; val id = row.fields["principal_id"] ?: row.id
                     RowSummary(session.personRow(row), "admin.grant.$id", if (custom) row.channelPermissions.joinToString(", ") else null)
-                    if (s.canManage) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (!custom) TextButton(onClick = { push(AdminRoute.ChannelGrant(channelId, type, id)) }, modifier = Modifier.testTag("admin.grant.change.$id")) { Text("Change access") }
-                        else Text("Custom permissions are preserved. Add access separately, or explicitly revoke this grant.", style = MaterialTheme.typography.bodySmall)
-                        TextButton(destructive = true, onClick = { pending = row }, modifier = Modifier.testTag("admin.grant.revoke.$id")) { Text("Revoke") }
+                    var expanded by remember(row) { mutableStateOf(false) }
+                    TextButton(onClick = { expanded = !expanded }) { Text("Why they have access") }
+                    if (expanded) {
+                        val subject = AccessSubject(id, type == "group", row.fields["npub"])
+                        for (path in visiblePaths(subject, s.groups, s.grants)) Text(path.summary(s.groups))
+                        Text("Only visible grants are shown. Effective rights cannot be verified.")
+                        if (type == "group" && s.groups.any { it.id == id }) {
+                            TextButton(onClick = { push(AdminRoute.Group(id)) }) { Text("Inspect source group") }
+                        }
+                    }
+                    if (custom) Text("Manage, Custom and unrecognised grants are preserved. Last-manager protection cannot be verified.")
+                    if (s.canManage && !custom) {
+                        TextButton(onClick = { push(AdminRoute.ChannelGrant(channelId, type, id)) }, modifier = Modifier.testTag("admin.grant.change.$id")) { Text("Change access") }
+                        TextButton(destructive = true, onClick = { pending = row }, modifier = Modifier.testTag("admin.grant.revoke.$id")) { Text("Remove direct access") }
                     }
                 }
-                if (s.grants.isEmpty()) Text("No individual grants. Access may come from groups.", style = MaterialTheme.typography.bodySmall)
+                if (s.grants.isEmpty()) Text("No visible grants.", style = MaterialTheme.typography.bodySmall)
+                InheritedPaths(s, push)
                 Text("Scope roles (do not grant this channel)", style = MaterialTheme.typography.titleSmall)
                 for (row in s.scopeGrants) RowSummary(session.personRow(row), "admin.scopeRole.${row.id}")
                 if (s.scopeGrants.isEmpty()) Text("None readable.", style = MaterialTheme.typography.bodySmall)
@@ -119,11 +139,13 @@ internal fun ChannelAccessPage(session: AdministrationSession, nav: AdminNavigat
         }
     }
     pending?.let { row ->
-        ConfirmDialog("Revoke this channel grant?", "This grant is removed immediately. Other grants may still provide access.", "Revoke access", "admin.revoke", onConfirm = {
+        val ready = state.value as? ChannelAccess.Ready ?: return@let
+        val subject = AccessSubject(row.fields["principal_id"] ?: return@let, row.fields["principal_type"] == "group", row.fields["npub"])
+        ReviewAccess("Remove direct access?", "Remove ${row.title} from #${channel?.name}. Other grants can still apply.", "admin.revoke",
+            session.inspect(listOfNotNull(channel), subject, expected = ready.grants, removing = row.grantKey), { pending = null }) {
             pending = null
-            val command = AdministrationCommand.RevokeChannelGrant(channelId, row.fields["principal_type"] ?: "", row.fields["principal_id"] ?: row.id)
-            session.write(command) { state.reload() }
-        }, onDismiss = { pending = null })
+            session.write(AdministrationCommand.RevokeChannelGrant(channelId, row.fields["principal_type"]!!, subject.id), reviewedGrants = ready.grants) { state.reload() }
+        }
     }
 }
 
@@ -147,17 +169,33 @@ internal fun ChannelGrantPage(session: AdministrationSession, nav: AdminNavigati
     AdminPage(if (route.principalId == null) "Grant channel access" else "Change channel access", session, back, "admin.channelGrantPage") {
         Text(channel?.let { "#${it.name}" } ?: "Unavailable channel")
         if (route.principalId == null) {
+            ListStatus(session, AdministrationList.MEMBERS, "members", "grant.members")
+            ListStatus(session, AdministrationList.GROUPS, "groups", "grant.groups")
+            val retryScope = rememberCoroutineScope()
+            TextButton(onClick = {
+                session.refresh(AdministrationList.MEMBERS, AdministrationList.GROUPS)
+                retryScope.launch { state.reload() }
+            }) { Text("Retry directory") }
             AdminChoice(form, "type", "Give access to", listOf("actor" to "Person or agent", "group" to "Group"))
-            val options = if (form["type"] == "group") ready.groups.map { PickOption(it.id, it.title, "${it.children.size} people") }
-            else members.map { PickOption(it.id, it.title, it.fields["npub"]?.let(::shortKey) ?: "", keywords = it.fields["npub"] ?: "") }
+            val group = form["type"] == "group"
+            val options = (if (group) ready.groups else members).map { it.option(group) }
+                .filter { option -> ready.grants.none { it.grantKey == form["type"] + ":" + option.id } }
             RowPicker(form, "principal", "Recipient", options, emptyLabel = if (form["type"] == "group") "Group choices are unavailable to you. Choose a person instead." else "No saved members")
         } else Text(existing?.let { session.personRow(it).title } ?: "Recipient unavailable")
-        AdminChoice(form, "access", "Access", listOf("view" to "View", "contribute" to "Contribute", "manage" to "Manage"))
-        Text("Manage access includes authority over this channel. Tower checks the exact grant.", style = MaterialTheme.typography.bodySmall)
-        SaveBar(form, session, allowed = ready.canManage && (route.principalId != null || form["principal"].isNotEmpty()), confirmTitle = "Apply this workspace change?",
-            confirmText = "This changes who can reach ${channel?.name?.let { "#$it" } ?: "this channel"} in ${session.workspaceLabel} immediately.") {
-            val type = route.principalType ?: form["type"]; val principal = route.principalId ?: form["principal"]
-            send(session, form, AdministrationCommand.ChannelGrant(route.channelId, type, principal, form["access"], update = route.principalId != null))
+        val type = route.principalType ?: form["type"]
+        val principal = route.principalId ?: form["principal"]
+        val recipient = (if (type == "group") ready.groups else members).firstOrNull { it.id == principal }
+        val eligible = if (route.principalId == null) recipient != null && ready.grants.none { it.grantKey == "$type:$principal" }
+            else existing?.editableGrant == true
+        AccessLevel(form["access"]) { form["access"] = it }
+        val subject = AccessSubject(principal, type == "group", recipient?.fields?.get("npub"))
+        SaveBar(form, session, allowed = channel?.supportsSharing == true && ready.canManage && eligible,
+            confirmTitle = "Apply direct grant?",
+            confirmText = "#${channel?.name} · ${recipient?.title ?: existing?.title} · ${existing?.fields?.get("access_level") ?: "No direct grant"} → ${form["access"]}. " +
+                (if (form["access"] == "manage") "Managers can share this channel. " else "") + "Current paths are listed below.",
+            inspect = session.inspect(listOfNotNull(channel), subject, expected = ready.grants)) {
+            val command = AdministrationCommand.ChannelGrant(route.channelId, type, principal, form["access"], update = route.principalId != null)
+            session.write(command, reviewedGrants = ready.grants) { form.complete() }
         }
     }
 }
@@ -227,7 +265,9 @@ internal fun ScopeGrantPage(session: AdministrationSession, nav: AdminNavigation
     var access by remember(session, route) { mutableStateOf<ScopeAdministrationAccess?>(null) }
     var verified by remember(session, route) { mutableStateOf(false) }
     val form = remember(session, route) { FormState(session, "scope-grant:${route.scopeId}:${route.principalId ?: "new"}", mapOf("type" to (route.principalType ?: "actor"), "role" to "context_editor")) }
-    LaunchedEffect(session, route) {
+    var refresh by remember { mutableStateOf(0) }
+    LaunchedEffect(session, route, refresh) {
+        verified = false
         try {
             val read = session.admin.scopeAccess(route.scopeId)
             if (session.isCurrent) { access = read; verified = read.canManage && read.revision == route.revision }
@@ -238,8 +278,9 @@ internal fun ScopeGrantPage(session: AdministrationSession, nav: AdminNavigation
         Text(nav.scopeName(route.scopeId))
         if (current != null && current.revision != route.revision) Text("This scope's access changed elsewhere. Go back and review it before saving your retained entries.", modifier = Modifier.testTag("admin.scopeGrant.stale"))
         if (route.principalId == null) {
+            TextButton(onClick = { refresh++ }) { Text("Refresh scope directory") }
             AdminChoice(form, "type", "Give access to", listOf("actor" to "Person or agent", "group" to "Group"))
-            val options = if (form["type"] == "group") (current?.groups ?: emptyList()).map { PickOption(it.id, it.title) } else (current?.actors ?: emptyList()).map { PickOption(it.id, session.personRow(it).title, it.fields["npub"]?.let(::shortKey) ?: "", keywords = it.fields["npub"] ?: "") }
+            val options = if (form["type"] == "group") (current?.groups ?: emptyList()).map { it.option(true) } else (current?.actors ?: emptyList()).map { session.personRow(it).option(false) }
             RowPicker(form, "principal", "Recipient", options)
         } else Text(current?.grants?.firstOrNull { (it.fields["principal_id"] ?: it.id) == route.principalId }?.let { session.personRow(it).title } ?: "Recipient")
         AdminChoice(form, "role", "Role", listOf("context_editor" to "Context editor", "scope_manager" to "Scope manager"))
@@ -248,6 +289,35 @@ internal fun ScopeGrantPage(session: AdministrationSession, nav: AdminNavigation
             confirmText = "This changes who can manage ${nav.scopeName(route.scopeId)} immediately. It is saved against the access you reviewed; if it changed meanwhile nothing is saved.") {
             val type = route.principalType ?: form["type"]; val principal = route.principalId ?: form["principal"]
             session.run(block = { session.admin.saveScopeAccess(route.scopeId, type, principal, form["role"], revoke = false, expectedRevision = route.revision) }, then = { form.acknowledge() })
+        }
+    }
+}
+
+
+/** Resolve people only from visible membership edges. A direct grant and a group path are separate facts. */
+@Composable
+private fun InheritedPaths(ready: ChannelAccess.Ready, push: (AdminRoute) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    if (ready.grants.none { it.fields["principal_type"] == "group" }) return
+    TextButton(onClick = { open = !open }) { Text("Inspect inherited access") }
+    if (!open) return
+    val paths by produceState<List<Pair<AdministrationRow, Set<GrantPath>>>?>(null, ready) {
+        value = withContext(Dispatchers.Default) {
+            ready.groups.flatMap { it.children }.distinctBy { it.id }.mapNotNull { member ->
+                val subject = AccessSubject(member.id, false, member.fields["npub"])
+                val evidence = visiblePaths(subject, ready.groups, ready.grants)
+                if (evidence.any { it.via.isNotEmpty() }) member to evidence else null
+            }
+        }
+    }
+    if (paths == null) Text("Checking visible paths…")
+    else if (paths.isNullOrEmpty()) Text("No membership paths could be verified.")
+    for ((member, evidence) in paths.orEmpty()) {
+        Text(member.title + " · " + member.id.takeLast(8))
+        for (path in evidence) {
+            val source = path.via.lastOrNull()
+            if (source == null) Text(path.summary(ready.groups))
+            else TextButton(onClick = { push(AdminRoute.Group(source)) }) { Text(path.summary(ready.groups)) }
         }
     }
 }

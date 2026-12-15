@@ -138,7 +138,7 @@ internal const val GoalsOnDeckAndHome = false
             studio.otherstuff.ambulando.app.ui.theme.IconButton(onClick = { readMenu = true }, modifier = Modifier.testTag(deckTag("readMenu"))) { androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.Outlined.MoreHoriz, "Inbox options") }
             androidx.compose.material3.DropdownMenu(readMenu, { readMenu = false }) {
                 if (channel != null && onChannelOptions != null) {
-                    androidx.compose.material3.DropdownMenuItem({ Text("Channel options") }, onClick = {
+                    androidx.compose.material3.DropdownMenuItem({ Text("Manage channel") }, onClick = {
                         readMenu = false
                         onChannelOptions()
                     }, modifier = Modifier.testTag(deckTag("channelOptions")))

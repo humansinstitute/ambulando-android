@@ -59,14 +59,15 @@ class AdministrationFlowTest {
     }
     private fun saveAndConfirm() { click("admin.save"); waitTag("admin.confirm"); click("admin.confirm") }
 
-    /** From the workspace's own menu in the sidebar, which names the exact workspace (two are enabled, so the sidebar is stacked). */
-    private fun openManagement(label: String = "Sample Studio") {
-        waitTag("context.bar")
-        tag("context.bar").performClick()
-        waitTag("workspace.options.$label")
-        click("workspace.options.$label")
-        waitTag("workspace.manage.$label")
-        click("workspace.manage.$label")
+    /** Open management for the current workspace through the scrollable sidebar. */
+    private fun openManagement() {
+        if (gone("sidebar.scroll")) {
+            waitTag("context.bar")
+            tag("context.bar").performClick()
+        }
+        waitTag("sidebar.scroll")
+        tag("sidebar.scroll").performScrollToNode(hasTestTag("sidebar.manageScopes"))
+        click("sidebar.manageScopes")
         waitTag("admin.home", 60_000)
     }
 
@@ -225,22 +226,18 @@ class AdministrationFlowTest {
         waitTag("management.createChannel")
         val name = "shared-${System.currentTimeMillis()}"
         compose.waitUntil(30_000) { runCatching { tag("management.createChannel").assertIsNotEnabled() }.isSuccess }
-        val shareTag = androidx.compose.ui.test.SemanticsMatcher("a person to share with") { node ->
-            (androidx.compose.ui.semantics.SemanticsProperties.TestTag in node.config) && node.config[androidx.compose.ui.semantics.SemanticsProperties.TestTag].startsWith("management.share.actor:")
-        }
-        compose.waitUntil(30_000) { compose.onAllNodes(shareTag).fetchSemanticsNodes().isNotEmpty() }
-        // Nothing is ticked for the person: the list starts empty.
-        val options = compose.onAllNodes(shareTag).fetchSemanticsNodes().map { it.config[androidx.compose.ui.semantics.SemanticsProperties.TestTag] }
-        for (option in options) compose.onNodeWithTag(option).assertIsOff()
-        val chosen = options.first()
-        val actorId = chosen.removePrefix("management.share.actor:")
+        compose.onNodeWithText("Private to you").assertExists()
+        click("management.add")
+        val actorId = java.util.UUID.nameUUIDFromBytes(SampleIds.ANA.toByteArray()).toString()
+        val chosen = "admin.pick.option.actor:$actorId"
+        waitTag(chosen)
         click(chosen)
-        click("management.shareLevel.actor:$actorId")
-        compose.onNodeWithText("Contribute").assertExists()
+        click("admin.choice.access.contribute")
         // The first control of the form is the name field.
         compose.onAllNodes(hasSetTextAction())[0].performTextInput(name)
         compose.waitUntil(30_000) { runCatching { tag("management.createChannel").assertIsEnabled() }.isSuccess }
         click("management.createChannel")
+        waitTag("create.confirm"); click("create.confirm")
         compose.waitUntil(60_000) { model.channels.any { it.name == name } }
         val created = model.channels.first { it.name == name }
         val grants = tower.administration.channelGrantsOf(SampleIds.STUDIO, created.id)

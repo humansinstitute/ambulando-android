@@ -428,6 +428,12 @@ internal fun ChiefOfStaffAdminPage(
                 modifier = Modifier.testTag("admin.chiefOfStaff.noAgents"),
             )
         } else {
+            var searching by remember { mutableStateOf(false) }
+            TextButton(enabled = session.canAdminister && !working, onClick = { searching = true }) { Text("Find an agent") }
+            if (searching) IdentitySearch("Chief of Staff", agentMembers.map { it.option() }, { searching = false }) {
+                selectedNpub = it
+                searching = false
+            }
             for (agent in agentMembers) {
                 Row(
                     Modifier.fillMaxWidth()

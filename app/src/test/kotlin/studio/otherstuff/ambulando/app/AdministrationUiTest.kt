@@ -274,6 +274,7 @@ class AdministrationUiTest {
         waitTag("admin.revoke.cancel"); click("admin.revoke.cancel")
         assertTrue("cancel sends nothing", writes.isEmpty())
         click("admin.grant.revoke.$designers"); waitTag("admin.revoke.confirm"); click("admin.revoke.confirm")
+        waitTag("admin.status.done")
         compose.waitUntil(20_000) { writes.any { it.method == "DELETE" } }
         assertEquals("/channels/${SampleIds.DESIGN}/grants/group/$designers", writes.last { it.method == "DELETE" }.path)
     }
@@ -297,6 +298,7 @@ class AdministrationUiTest {
         waitTag("admin.pending.cancel"); click("admin.pending.cancel")
         assertTrue(writes.isEmpty())
         click("admin.group.child.detach.$child"); waitTag("admin.pending.confirm"); click("admin.pending.confirm")
+        waitTag("admin.status.done")
         compose.waitUntil(20_000) { writes.any { it.method == "DELETE" } }
         assertEquals("/groups/${SampleAdministration.GROUP_DESIGNERS}/child-groups/$child", writes.last().path)
         compose.waitUntil(20_000) { goneTag("admin.group.child.detach.$child") }
