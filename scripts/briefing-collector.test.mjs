@@ -78,3 +78,14 @@ test('effective inherited lineage retains ancestor ownership and rejects spoofed
     assert.equal((await collect(x.f)).selectedSourcesComplete,valid);
   }
 });
+test('only a bound v1 effective transcript can end at exactly 100 with an explicit null cursor',async()=>{
+  for(const override of [{},{next_cursor:undefined},{cursor_semantics:null},{thread_id:'other'},{has_more:true}]) {
+    const x=fixture('thread'),read=x.f.request;
+    x.f.request=async path=>path.includes('/messages?')?{
+      messages:Array.from({length:100},(_,i)=>x.row(String(i))),effective_transcript:true,
+      thread_id:'r',channel_id:'ch',cursor_semantics:{version:1,order:'created_at ASC, id ASC'},
+      next_cursor:null,...override
+    }:read(path);
+    assert.equal((await collect(x.f)).selectedSourcesComplete,Object.keys(override).length===0);
+  }
+});

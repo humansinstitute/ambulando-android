@@ -87,9 +87,14 @@ export async function collect({binding, load, save, fence, readIndex, request, m
         const page=await get(r.family==='task'?`${path}/comments?${query}`:
           `${root}/channels/${r.channel}/messages?thread_id=${r.id}&effective_transcript=true&${query}`,r);
         const rows=page[r.family==='task'?'comments':'messages'],next=page.next_cursor??null;
+        // NStack v1 reads limit + 1. An explicit null cursor proves the final
+        // page even at the limit. Missing cursors on full pages remain unsafe.
+        const transcriptEnd=r.family==='thread'&&page.thread_id===r.id&&page.channel_id===r.channel&&
+          page.cursor_semantics?.version===1&&page.cursor_semantics.order==='created_at ASC, id ASC'&&
+          page.next_cursor===null;
         if(!Array.isArray(rows)||rows.length>PAGE||page.partial===true||page.complete===false||
           r.family==='thread'&&page.effective_transcript!==true||
-          (!next&&(page.has_more||rows.length===PAGE&&!page.terminalVerified))||next&&(source.cursors.includes(next)||next===source.cursor||!rows.length))throw new Error('Incomplete, saturated or repeated source page.');
+          (!next&&(page.has_more||rows.length===PAGE&&!page.terminalVerified&&!transcriptEnd))||next&&(source.cursors.includes(next)||next===source.cursor||!rows.length))throw new Error('Incomplete, saturated or repeated source page.');
         const seen=new Set(source.pages.flatMap(p=>p.map(v=>v.id)));
         for(const row of rows) {
           if(!row.id||seen.has(row.id)||row.workspace_id!==binding.workspace||row.channel_id!==r.channel||
