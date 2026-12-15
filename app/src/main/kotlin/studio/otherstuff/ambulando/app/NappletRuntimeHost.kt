@@ -43,10 +43,18 @@ import studio.otherstuff.ambulando.core.surfaces.*
     var notice by remember(authorityKey) { mutableStateOf<String?>(null) }; var confirm by remember(authorityKey) { mutableStateOf<(() -> Unit)?>(null) }
     var job by remember(authorityKey) { mutableStateOf<Job?>(null) }; var epoch by remember(authorityKey) { mutableIntStateOf(0) }
     var displayedData by remember(authorityKey) { mutableStateOf(false) }
+    // Runtime 4 File/media bridge: one per mounted page, plus the host-observed gesture and the host-owned player.
+    var bridge by remember(authorityKey) { mutableStateOf<NappletFileBridge?>(null) }
+    val gesture=remember(authorityKey) { NappletGestureGate() }
+    var playing by remember(authorityKey) { mutableStateOf<NappletMediaBinding?>(null) }
     var newerData by remember(authorityKey) { mutableStateOf(false) }
     var access by remember(authorityKey) { mutableStateOf(false) }; var updatePending by remember(authorityKey) { mutableStateOf(false) }
     fun current()=model.activeBoundaryId==boundary && model.connection?.id==c.id && model.workspace?.id==w.id && model.workspace?.accessRemoved==false && services.unlocked && model.identityState is studio.otherstuff.ambulando.core.crypto.IdentityState.Unlocked && model.identityState?.npub==c.signerNpub && runCatching {NappletRuntimeContext.create(requireNotNull(model.connection),requireNotNull(model.workspace))==authority}.getOrDefault(false)
-    fun clear() { displayedData=false; job?.cancel(); job=null; page?.destroy(); page=null; busy=false; dirty=false }
+    fun clear() {
+        playing?.let { binding -> page?.takeIf { it.session==binding.session }?.deliver(NappletRuntimeProtocol.mediaEvent(binding.session,binding.handle,"revoked")) }
+        playing=null; bridge?.destroy(); bridge=null
+        displayedData=false; job?.cancel(); job=null; page?.destroy(); page=null; busy=false; dirty=false
+    }
     fun stop() { clear(); sync.invalidate(id); trusted=false; html=null; failure="This napplet is unavailable. Reopen it to verify current access." }
     fun act(action: ()->Unit) { if(!busy) { if(dirty) confirm=action else { clear(); action() } } }
     suspend fun refresh() {
@@ -121,6 +129,57 @@ import studio.otherstuff.ambulando.core.surfaces.*
             val op=NappletRuntimeProtocol.text(request,"operation"); val session=NappletRuntimeProtocol.text(request,"session")
             if(!trusted || !foreground || !visible || !current() || failure!=null || page?.session?.let { it!=session }==true) false
             else if(op=="dirty") { dirty=request["dirty"]==JsonPrimitive(true); dirtyRevision++; true }
+            else if("capability" in request) {
+                val b=bridge?.takeIf { it.session==session && it.active }
+                val requestId=NappletRuntimeProtocol.text(request,"requestId")
+                if(busy) false
+                else if(b==null) { page?.deliver(NappletRuntimeProtocol.error(session,requestId,"unavailable")); true }
+                else if(op=="present") {
+                    // Gesture and handle are checked synchronously on the main thread, before any await.
+                    val binding=try { if(playing!=null) throw NappletBridgeError("unavailable"); b.present(NappletRuntimeProtocol.text(request,"handle"),session,gesture) }
+                        catch(e: NappletBridgeError) { page?.deliver(NappletRuntimeProtocol.error(session,requestId,e.code)); null }
+                    if(binding!=null) {
+                        busy=true
+                        job=scope.launch {
+                            val host=page?.takeIf { it.session==session }
+                            try {
+                                withTimeout(45000) { gate.withLock {
+                                    check(host!=null && trusted && foreground && visible && current())
+                                    val authority=sync.authority(i); require(authority.publisher==i.publisher && approvals.approved(i) && NappletRuntimeProtocol.permits(authority.manifest,i.manifest))
+                                } }
+                                ensureActive(); check(page===host && bridge===b && b.active)
+                                playing=binding
+                                host?.deliver(NappletRuntimeProtocol.result(session,requestId,buildJsonObject { put("handle",NappletRuntimeProtocol.text(request,"handle")); put("presented",true) }))
+                            } catch(e: CancellationException) { throw e } catch(e: Exception) {
+                                if(page===host && current()) host?.deliver(NappletRuntimeProtocol.error(session,requestId,(e as? NappletBridgeError)?.code ?: "unavailable"))
+                            } finally { if(job===currentCoroutineContext()[Job]) { busy=false; job=null } }
+                        }
+                    }
+                    true
+                } else {
+                    busy=true
+                    job=scope.launch {
+                        var host: NappletRuntimeWebHost?=null
+                        try {
+                            val result=withTimeout(45000) {
+                                yield()
+                                gate.withLock {
+                                    host=page?.takeIf { it.session==session }; check(host!=null && trusted && foreground && visible && current())
+                                    val authority=sync.authority(i); require(authority.publisher==i.publisher && approvals.approved(i) && NappletRuntimeProtocol.permits(authority.manifest,i.manifest))
+                                    sync.bridged(i,b,request)
+                                }
+                            }
+                            ensureActive(); if(page===host && current() && foreground && visible && trusted) host?.deliver(NappletRuntimeProtocol.result(session,requestId,result))
+                        } catch(_: TimeoutCancellationException) {
+                            if(page===host && current()) host?.deliver(NappletRuntimeProtocol.error(session,requestId,"unavailable"))
+                        } catch(e: CancellationException) { throw e } catch(e: Exception) {
+                            // Capability failures are never replaced by cached results.
+                            if(page===host && current()) host?.deliver(NappletRuntimeProtocol.error(session,requestId,(e as? NappletBridgeError)?.code ?: "unavailable"))
+                            if(e !is NappletBridgeError && foreground && visible) gate.withLock { refresh() }
+                        } finally { if(job===currentCoroutineContext()[Job]) { busy=false; job=null } }
+                    }; true
+                }
+            }
             else if(busy || checking && op !in setOf("list","get") && !displayedData) false
             else {
                 busy=true; val revisionAtRequest=dirtyRevision
@@ -159,7 +218,11 @@ import studio.otherstuff.ambulando.core.surfaces.*
                     } finally { if(job===currentCoroutineContext()[Job]) { busy=false; job=null } }
                 }; true
             }
-        },onStopped={ stop() }).fold(onSuccess={page=it},onFailure={stop()})
+        },onStopped={ stop() }).fold(onSuccess={ host ->
+            page=host
+            bridge=runCatching { sync.bridge(i,host.session,mediaLimit()) }.getOrNull()
+            host.observeGestures { gesture.touched() }
+        },onFailure={stop()})
         }
     }
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
@@ -182,6 +245,7 @@ import studio.otherstuff.ambulando.core.surfaces.*
             !trusted -> {
                 Text("Run ${NappletRuntimeProtocol.text(i.manifest,"title")}? Publisher: ${i.publisher}. Only run publishers you trust. This app requests:",Modifier.padding(16.dp))
                 i.manifest.getValue("collections").jsonObject.forEach { (name,c) -> Text("$name: ${c.jsonObject["scope"]}, schema ${c.jsonObject["schema_version"]}, ${c.jsonObject["operations"]}",Modifier.padding(8.dp)) }
+                runCatching { NappletCapabilities.parse(i.manifest).descriptions() }.getOrDefault(emptyList()).forEach { Text(it,Modifier.padding(8.dp).testTag("runtime.capability")) }
                 Text("Audience access does not grant access to private data. Approval is remembered on this device for this publisher and access; ordinary code updates need no new approval.",Modifier.padding(16.dp))
                 TextButton(enabled=!checking,onClick={scope.launch {gate.withLock {
                     refresh(); val fresh=installation
@@ -193,5 +257,13 @@ import studio.otherstuff.ambulando.core.surfaces.*
             else -> page?.let { host -> key(host.session) { AndroidView(factory={host.view},update={it.visibility=if(!foreground || !visible) android.view.View.INVISIBLE else android.view.View.VISIBLE},modifier=Modifier.fillMaxWidth().weight(1f).testTag("runtime.host")) } }
         }
     }
+    val installed=installation
+    playing?.let { binding -> if(installed!=null) bridge?.let { b ->
+        NappletPlayer(binding,{ sync.media(installed,b,binding) },{ sync.mediaRecheck(installed,b,binding) }) { state,code ->
+            if(playing==binding) { playing=null; page?.takeIf { it.session==binding.session }?.deliver(NappletRuntimeProtocol.mediaEvent(binding.session,binding.handle,state,code)) }
+        }
+    } }
     confirm?.let { action -> AlertDialog(onDismissRequest={confirm=null},title={Text("Discard unsaved changes?")},text={Text("Saved records and history remain in NStack.")},confirmButton={TextButton(onClick={confirm=null; clear(); action()}) {Text("Discard and continue")}},dismissButton={TextButton(onClick={confirm=null}) {Text("Keep editing")}}) }
 }
+
+internal fun mediaLimit(): Long = minOf(studio.otherstuff.ambulando.core.transport.MAX_DOWNLOAD_BYTES.toLong(),Runtime.getRuntime().maxMemory()/6)

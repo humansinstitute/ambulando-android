@@ -202,6 +202,8 @@ import studio.otherstuff.ambulando.core.transport.obj
     AppDiscoveryEffect(active && services.unlocked && !w.accessRemoved, c.id, w.id, "agent-launchers") { model.sync.refreshPersonalAgentLaunchers(c, w) }
     var managing by remember(c.id, w.id) { mutableStateOf(false) }
     val enabled = services.unlocked && !w.accessRemoved
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var legacyScreening by remember { mutableStateOf(LegacyScreeningRoom.enabled(context)) }
     GroupedSurface(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Text("Apps", style = androidx.compose.material3.MaterialTheme.typography.headlineMedium, color = Amb.colors.foreground)
@@ -214,7 +216,8 @@ import studio.otherstuff.ambulando.core.transport.obj
                             AppsCard("Goals", "Your aims, checkpoints and linked work", "Personal", "apps.goals", enabled, icon = "⚑", onOpen = { services.open(WorkRoute.Goals(w.id)) })
                             AppsCard("Workspace Report", "Your accessible workspace activity", "Napplet", "apps.workspaceReport", enabled, icon = "▤", onOpen = { services.open(WorkRoute.WorkspaceReport(w.id)) })
                             AppsCard("Daily Metrics", "Your private daily tracker", "Napplet", "apps.dailyMetrics", enabled, icon = "◷", onOpen = { services.open(WorkRoute.DailyMetrics(w.id)) })
-                            AppsCard("Screening Room", "Review channel films and compare cuts", "Napplet", "apps.screeningRoom", enabled, icon = "🎬", onOpen = { services.open(WorkRoute.ScreeningRoom(w.id)) })
+                            // Pilot users get one entry: the installed napplet. The built-in route stays for validation only.
+                            if (legacyScreening) AppsCard("Screening Room (legacy)", "Built-in test route for comparison", "Test", "apps.screeningRoom", enabled, icon = "🎬", onOpen = { services.open(WorkRoute.ScreeningRoom(w.id)) })
                             rows.forEach { app -> key("wapp:${app.id}") {
                                 val url = app.safeLaunchURL
                                 AppsCard(app.title, app.description, if (url == null) "Unavailable: address must be HTTPS" else "Web app", "toolbox.app", enabled && url != null,
@@ -228,7 +231,13 @@ import studio.otherstuff.ambulando.core.transport.obj
                             runtimeCards()
                             fileCards()
                         }
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { fileManagement(); runtimeManagement() }
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            fileManagement(); runtimeManagement()
+                            if (managing) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                androidx.compose.material3.Switch(legacyScreening, { legacyScreening = it; LegacyScreeningRoom.set(context, it) }, Modifier.testTag("apps.legacyScreening"))
+                                Text("Show the legacy built-in Screening Room (test)", color = Amb.colors.foreground)
+                            }
+                        }
                     }
                 }
             }
@@ -336,4 +345,12 @@ private fun filterContext(nodes: List<ContextNode>, query: String): List<Context
         Icon(if (available) icon else Icons.Outlined.Lock, null, Modifier.size(18.dp), tint = if (available) amb.mutedForeground else amb.border)
         Text(if (available) ref.resolvedTitle ?: "Untitled" else "Not available to you", fontSize = AmbType.subheadline, color = if (available) amb.foreground else amb.mutedForeground)
     }
+}
+
+/** Device-local test flag for the pre-napplet Screening Room route; off by default. */
+internal object LegacyScreeningRoom {
+    private const val PREFS = "napplet-pilot"
+    private const val KEY = "legacy_screening_room"
+    fun enabled(context: android.content.Context) = context.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE).getBoolean(KEY, false)
+    fun set(context: android.content.Context, value: Boolean) = context.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE).edit().putBoolean(KEY, value).apply()
 }

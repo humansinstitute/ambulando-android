@@ -1,3 +1,8 @@
+## 0.9.154 (182)
+
+- Workspace napplets can now find their own JSON Files in channels you can open, and play the video and audio revisions those Files reference in an Ambulando player. Each File is checked with NStack before its name appears, and the app never receives the media. Screening Room is the first napplet to use this.
+- The built-in Screening Room card is hidden unless you turn on the legacy test switch in Manage apps.
+
 ## 0.9.153 (181)
 
 - Open and cache HTML briefings up to 8 MiB, including editions with embedded video.

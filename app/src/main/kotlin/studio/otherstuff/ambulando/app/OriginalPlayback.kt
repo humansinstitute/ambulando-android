@@ -30,7 +30,7 @@ internal class OriginalSource(private val data: ByteArray) : MediaDataSource() {
 
 private fun timestamp(ms: Int) = "%d:%02d".format(ms / 60000, ms / 1000 % 60)
 
-@Composable internal fun OriginalPlayback(data: ByteArray, close: () -> Unit) {
+@Composable internal fun OriginalPlayback(data: ByteArray, onStarted: () -> Unit = {}, onFailed: () -> Unit = {}, close: () -> Unit) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val player = remember { MediaPlayer() }
     var failed by remember { mutableStateOf(false) }
@@ -49,7 +49,7 @@ private fun timestamp(ms: Int) = "%d:%02d".format(ms / 60000, ms / 1000 % 60)
     DisposableEffect(player, lifecycle) {
         val observer = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_PAUSE) pause() }
         lifecycle.addObserver(observer)
-        player.setOnErrorListener { _, _, _ -> failed = true; playing = false; true }
+        player.setOnErrorListener { _, _, _ -> failed = true; playing = false; onFailed(); true }
         player.setOnCompletionListener { playing = false; position = duration.toFloat() }
         player.setOnPreparedListener {
             prepared = true
@@ -59,7 +59,7 @@ private fun timestamp(ms: Int) = "%d:%02d".format(ms / 60000, ms / 1000 % 60)
         runCatching {
             player.setDataSource(OriginalSource(data))
             player.prepareAsync()
-        }.onFailure { failed = true }
+        }.onFailure { failed = true; onFailed() }
         onDispose {
             lifecycle.removeObserver(observer)
             player.release()
@@ -69,6 +69,7 @@ private fun timestamp(ms: Int) = "%d:%02d".format(ms / 60000, ms / 1000 % 60)
         if (!failed && prepared && screenHolder != null && !started && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
             started = true
             player.start()
+            onStarted()
             playing = true
         }
     }

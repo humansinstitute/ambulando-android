@@ -14,6 +14,8 @@ Platform parity: this document describes Android source behavior. Mac and web/iP
 
 ## Screening Room
 
+Screening Room is moving to an installed v3 napplet that uses the generic [File and media bridge](napplet-media-bridge.md) (host runtime 4). The installed napplet is the single Apps entry for pilot users. The built-in route below stays available only behind the **Show the legacy built-in Screening Room (test)** switch in Manage apps while both are compared.
+
 The built-in Screening Room napplet lists project Files in the active workspace. Its native interface owns all File reads and playback. No third-party script, bucket credential or public URL is required. The old HTML screening preview remains independent.
 
 An agent with ordinary channel write access submits one private File named `<Project title>.screening.json` with MIME `application/json`. To change the lineup, create a revision of the same project File against its expected head. The project File’s immutable versions are separate from the films’ versions. The project contains references, never movie bytes.

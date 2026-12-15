@@ -7,6 +7,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.*
 import studio.otherstuff.ambulando.core.sync.WorkspaceSync
+import studio.otherstuff.ambulando.core.sync.refreshFiles
 import studio.otherstuff.ambulando.core.store.ConnectionRecord
 import studio.otherstuff.ambulando.core.transport.*
 import studio.otherstuff.ambulando.core.nostr.*
@@ -141,6 +142,7 @@ class NappletRuntimeSync(private val sync: WorkspaceSync,private val connection:
     suspend fun execute(i: NappletRuntimeInstallation,request: JsonObject): JsonObject = command { api ->
         require(NappletRuntimeProtocol.support(i.manifest)==null)
         NappletRuntimeProtocol.request(request.toString(),NappletRuntimeProtocol.text(request,"session"),i.manifest)
+        require("collection" in request)
         requireCompatible(i,api.installation(i.id))
         val name=NappletRuntimeProtocol.text(request,"collection"); val c=collection(api,i,name)
         val id=NappletRuntimeProtocol.text(c,"id"); val op=NappletRuntimeProtocol.text(request,"operation")
@@ -185,6 +187,35 @@ class NappletRuntimeSync(private val sync: WorkspaceSync,private val connection:
         if(!isWrite) local.saveRead(i,request,result)
         result
     }
+    /** One mounted page's File/media bridge. Its refs and handles die with the page; reads are never cached. */
+    fun bridge(i: NappletRuntimeInstallation,session: String,maxMediaBytes: Long=MAX_DOWNLOAD_BYTES.toLong()): NappletFileBridge {
+        require(NappletRuntimeProtocol.support(i.manifest)==null)
+        return NappletFileBridge(sync.store.reader,workspace,connection.signerNpub,i.id,NappletRuntimeProtocol.text(i.bundle,"sha256_hex"),session,
+            NappletCapabilities.parse(i.manifest),api={ fileId -> files().fencedArtefactAPI(sync.store.reader,workspace,fileId,{ !stopped && current() }) },
+            current={ !stopped && current() && !workspace.accessRemoved },
+            refreshFiles={ sync.refreshFiles(connection,workspace,priority=studio.otherstuff.ambulando.core.sync.SyncPriority.BACKGROUND) },
+            maxMediaBytes=maxMediaBytes)
+    }
+    /** Capability operations share the command gate, deadline and signer checks; results never enter the offline cache. */
+    suspend fun bridged(i: NappletRuntimeInstallation,bridge: NappletFileBridge,request: JsonObject): JsonObject = command { api ->
+        requireCompatible(i,api.installation(i.id))
+        bridge.handle(request).also { requireCompatible(i,api.installation(i.id)) }
+    }
+    /** Downloads may exceed the command deadline; they keep the signer/context checks and run as one keyed read. */
+    suspend fun media(i: NappletRuntimeInstallation,bridge: NappletFileBridge,binding: NappletMediaBinding): NappletMedia =
+        sync.engine.perform("napplet-runtime:${workspace.id}:media:${binding.mediaVersion}") {
+            checkContext(); requireCompatible(i,api().installation(i.id))
+            bridge.load(binding).also { checkContext() }
+        }
+    /** Playback-time recheck: installation authority plus the bridge's metadata-only source/media checks. No download. */
+    suspend fun mediaRecheck(i: NappletRuntimeInstallation,bridge: NappletFileBridge,binding: NappletMediaBinding) =
+        sync.engine.perform("napplet-runtime:${workspace.id}:recheck:${binding.mediaVersion}") {
+            try { checkContext(); requireCompatible(i,api().installation(i.id)) }
+            catch(e: CancellationException) { throw e }
+            catch(e: java.io.IOException) { throw NappletBridgeError("offline") }
+            catch(e: Exception) { if(transientNappletFailure(e)) throw NappletBridgeError("offline") else throw NappletBridgeError("unavailable") }
+            bridge.recheck(binding); Unit
+        }
     suspend fun remove(i: NappletRuntimeInstallation,delete: Boolean) = command { api ->
         val result=api.remove(i,delete); checkContext(); local.invalidate(i.id); selected.keys.removeAll { it.startsWith(i.id+":") }
         projection.value=projection.value.copy(installations=projection.value.installations.filterNot { it.id==i.id },records=projection.value.records.filterKeys { !it.startsWith(i.id+":") }); result

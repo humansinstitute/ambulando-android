@@ -46,10 +46,13 @@ object NappletRuntimeProtocol {
     }
     private val declarations=Regex("<script\\b[^>]*[\\t\\n\\f\\r ]id\\s*=\\s*[\"']wingman-napplet-manifest[\"'][^>]*>([\\s\\S]*?)</script\\s*>",RegexOption.IGNORE_CASE)
     fun parse(html: String): JsonObject = manifest(GenericJson.decode(declarations.findAll(html).toList().single().groupValues[1]))
-    fun support(m: JsonObject): String? = when {
-        integer(manifest(m).getValue("runtime").jsonObject,"min_host")>3 -> "This napplet requires a newer host runtime."
-        m.getValue("capabilities").jsonObject.isNotEmpty() -> "This host does not support the requested personal capabilities. Nostr DM read, decrypt, send, plaintext persistence and agent access are separate permissions; none is available through this runtime yet."
-        else -> null
+    /** Host runtime 4: collections plus the generic channel_files/file_media capabilities. */
+    fun support(m: JsonObject): String? {
+        if(integer(manifest(m).getValue("runtime").jsonObject,"min_host")>NappletCapabilities.HOST_VERSION) return "This napplet requires a newer host runtime."
+        return try { NappletCapabilities.parse(m); null } catch(e: NappletCapabilities.Unsupported) {
+            if(e.capability=="nostr-dm") "This host does not support the requested capability nostr-dm. Nostr DM read, decrypt, send, plaintext persistence and agent access are separate permissions; none is available through this runtime yet."
+            else "This host does not support the requested capability ${e.capability}. Update Ambulando or ask the publisher for a compatible release."
+        }
     }
     /** Code bytes and presentation are deliberately absent from access comparison. */
     fun permits(approved: JsonObject, requested: JsonObject): Boolean {
@@ -71,6 +74,7 @@ object NappletRuntimeProtocol {
         require(text(d,"type")=="wingman-napplet-data" && GenericNapplet.version(d,"version",3) && text(d,"session")==session && text(d,"requestId").matches(Regex("[A-Za-z0-9_-]{1,64}")))
         val op=text(d,"operation")
         if(op=="dirty") { GenericNapplet.exact(d,*common,"dirty"); require(d["dirty"]==JsonPrimitive(true) || d["dirty"]==JsonPrimitive(false)); return d }
+        if("capability" in d) return capabilityRequest(d,m,op,common)
         val c=m.getValue("collections").jsonObject.getValue(text(d,"collection")).jsonObject
         require(JsonPrimitive(op) in c.getValue("operations").jsonArray)
         when(op) {
@@ -89,9 +93,42 @@ object NappletRuntimeProtocol {
     fun result(session: String,id: String,result: JsonObject): JsonObject = buildJsonObject {
         put("type","wingman-napplet-result"); put("version",3); put("session",session); put("requestId",id); put("status","ready"); put("result",result)
     }
+    val errorCodes=setOf("conflict","unavailable","unsupported","changed","offline","too_large","gesture_required")
     fun error(session: String,id: String,code: String): JsonObject = buildJsonObject {
-        require(code in setOf("conflict","unavailable","unsupported"))
+        require(code in errorCodes)
         put("type","wingman-napplet-result"); put("version",3); put("session",session); put("requestId",id); put("status","error"); put("code",code)
-        put("message",when(code) { "conflict" -> "A newer revision exists."; "unsupported" -> "This host does not support the requested capability."; else -> "Operation could not be confirmed. Reopen and check before retrying a change." })
+        put("message",when(code) {
+            "conflict" -> "A newer revision exists."
+            "unsupported" -> "This host does not support the requested capability."
+            "changed" -> "The File changed. Read it again before continuing."
+            "offline" -> "A connection is needed to check access."
+            "too_large" -> "The File is larger than this device can load."
+            "gesture_required" -> "Tap or click in the app, then try again."
+            else -> "Operation could not be confirmed. Reopen and check before retrying a change."
+        })
+    }
+    /** Host-owned media player outcome, delivered once per presented handle. */
+    fun mediaEvent(session: String,handle: String,state: String,code: String?=null): JsonObject = buildJsonObject {
+        require(state in setOf("closed","cancelled","error","revoked") && (code==null || code in errorCodes))
+        put("type","wingman-napplet-event"); put("version",3); put("session",session); put("event","media"); put("handle",handle); put("state",state)
+        if(code!=null) put("code",code)
+    }
+    val reference=Regex("[a-f0-9]{32}")
+    private fun nullableUuid(d: JsonObject,k: String) { require(d[k]==JsonNull || GenericNapplet.uuid.matches(text(d,k))) }
+    /** Capability envelopes are accepted only for declared capabilities and operations, with exact key sets. */
+    private fun capabilityRequest(d: JsonObject,m: JsonObject,op: String,common: Array<String>): JsonObject {
+        require("collection" !in d)
+        val name=text(d,"capability"); val declared=NappletCapabilities.parse(m)
+        require(op in declared.operations(name))
+        val keys=common+"capability"
+        when(op) {
+            "discover" -> { GenericNapplet.exact(d,*keys,"limit","cursor","channel_id"); require(integer(d,"limit")<=20)
+                require(d["cursor"]==JsonNull || text(d,"cursor").length in 1..512); nullableUuid(d,"channel_id") }
+            "read" -> { GenericNapplet.exact(d,*keys,"ref","expected_version_id"); require(reference.matches(text(d,"ref"))); nullableUuid(d,"expected_version_id") }
+            "resolve" -> { GenericNapplet.exact(d,*keys,"ref","version_id"); require(reference.matches(text(d,"ref")) && GenericNapplet.uuid.matches(text(d,"version_id"))) }
+            "present" -> { GenericNapplet.exact(d,*keys,"handle"); require(reference.matches(text(d,"handle"))) }
+            else -> error("Unknown operation")
+        }
+        return d
     }
 }

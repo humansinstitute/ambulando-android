@@ -14,6 +14,13 @@ class NappletRuntimeWebHost private constructor(val view: WebView,val session: S
     private val closed=java.util.concurrent.atomic.AtomicBoolean(false)
     private fun main(action: () -> Unit) { if(Looper.myLooper()==Looper.getMainLooper()) action() else view.post(action) }
     fun deliver(value: JsonObject) = main { if(!closed.get()) view.evaluateJavascript("window.dispatchEvent(new MessageEvent('message',{data:${value.toString().replace("<","\\u003c")},source:window,origin:'null'}))",null) }
+    /** Host-observed taps and activation keys; the frame cannot synthesize these. Never consumes the event. */
+    @android.annotation.SuppressLint("ClickableViewAccessibility")
+    fun observeGestures(touched: () -> Unit) = main {
+        if(closed.get()) return@main
+        view.setOnTouchListener { _,e -> if(e.actionMasked==android.view.MotionEvent.ACTION_UP) touched(); false }
+        view.setOnKeyListener { _,code,e -> if(e.action==android.view.KeyEvent.ACTION_UP && code in setOf(android.view.KeyEvent.KEYCODE_ENTER,android.view.KeyEvent.KEYCODE_SPACE,android.view.KeyEvent.KEYCODE_DPAD_CENTER,android.view.KeyEvent.KEYCODE_NUMPAD_ENTER)) touched(); false }
+    }
     fun pause() = main { if(!closed.get()) view.onPause() }
     fun resume() = main { if(!closed.get()) view.onResume() }
     fun destroy() { if(closed.compareAndSet(false,true)) { main { WebViewCompat.removeWebMessageListener(view,"nappletNative"); view.stopLoading(); view.loadUrl("about:blank"); view.destroy() } } }
