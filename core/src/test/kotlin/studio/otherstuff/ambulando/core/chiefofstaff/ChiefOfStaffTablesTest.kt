@@ -25,6 +25,7 @@ import studio.otherstuff.ambulando.core.transport.TowerAPI
 import studio.otherstuff.ambulando.core.transport.TowerClient
 import studio.otherstuff.ambulando.core.transport.TowerJson
 import studio.otherstuff.ambulando.core.transport.TowerOrigin
+import studio.otherstuff.ambulando.core.store.LocalStore
 import java.net.URI
 import java.nio.file.Files
 
@@ -87,6 +88,12 @@ class ChiefOfStaffTablesTest {
         val requests = mutableListOf<String>()
         /** `table` to the `gte` lower bound sent with the query, when any. */
         val sinceSent = mutableListOf<Pair<String, String?>>()
+        var fault = ""
+        var account = ownerNpub
+        var workspace = ws
+        var channel = channelId
+        fun current() = account == ownerNpub && workspace == ws && channel == channelId
+        val attempts = mutableListOf<HttpRequest>()
         val inserts = mutableListOf<JsonObject>()
         val rows = mutableMapOf<String, MutableList<JsonObject>>()
         init {
@@ -117,6 +124,10 @@ class ChiefOfStaffTablesTest {
                     add(buildJsonObject { put("actor", buildJsonObject { put("actor_id", agentActor); put("npub", agentNpub); put("kind", "agent"); put("display_name", "Rick") }) })
                 }) })
                 sub == "capabilities" -> if (capabilitiesStatus != 200) json(capabilitiesStatus, buildJsonObject { put("code", "app_data_unavailable") }) else json(200, buildJsonObject {
+                    put("app_slug", "ambulando")
+                    put("manifest_version", installedVersion.toString())
+                    put("manifest_sha256", installedSha)
+                    put("read_profile", buildJsonObject { put("version", installedVersion.toString()); put("verified", true) })
                     put("contract", "app-data-v5"); put("storage_manifest_version", installedVersion.toString()); put("storage_manifest_sha256", installedSha); put("ready", true)
                     put("tables", buildJsonArray { pkg.tables.forEach { add(buildJsonObject { put("name", it); put("binding", buildJsonObject { put("state", "active"); put("verified", true) }) }) } })
                 })
@@ -142,11 +153,25 @@ class ChiefOfStaffTablesTest {
                 }
                 request.method == "POST" && sub.startsWith("tables/cos_corrections/rows/") -> {
                     val body = TowerJson.parseToJsonElement(request.body!!.toString(Charsets.UTF_8)).jsonObject
+                    attempts += request
+                    if (fault == "offline") throw java.io.IOException()
                     val key = sub.substringAfterLast('/')
                     if (rows.getValue("cos_corrections").any { it.getValue("id").jsonPrimitive.content == key }) json(409, buildJsonObject { put("code", "conflict") })
                     else {
                         inserts += body
-                        rows.getValue("cos_corrections") += JsonObject(body.getValue("data").jsonObject + mapOf("id" to JsonPrimitive(key), "row_version" to JsonPrimitive("1"), "container_id" to JsonPrimitive(channelId)))
+                        rows.getValue("cos_corrections") += JsonObject(body.getValue("data").jsonObject + mapOf("id" to JsonPrimitive(key), "row_version" to JsonPrimitive("1"), "container_id" to JsonPrimitive(channelId),
+                            "workspace_id" to JsonPrimitive(ws)))
+                        if (fault == "conflict") {
+                            val saved = rows.getValue("cos_corrections")
+                            saved[saved.lastIndex] = JsonObject(saved.last() + ("payload_json" to JsonPrimitive("{}")))
+                            return json(409, buildJsonObject {})
+                        }
+                        if (fault == "lost") throw java.io.IOException()
+                        when (fault) {
+                            "account" -> account = agentNpub
+                            "workspace" -> workspace = scopeId
+                            "channel" -> channel = scopeId
+                        }
                         json(201, buildJsonObject { put("row", buildJsonObject { put("id", key) }) })
                     }
                 }
@@ -301,21 +326,79 @@ class ChiefOfStaffTablesTest {
         val tower = Tower()
         val api = api(tower)
         val correction = ChiefOfStaffCorrection(id = "10000000-0000-4000-8000-0000000000b1", kind = "archive_topic", createdByNpub = ownerNpub, createdAt = "2026-12-07T00:00:00Z", topicId = "topic_x", archived = true)
-        val saved = api.appendChiefOfStaffCorrection(ws, ownerNpub, appNpub, ownerNpub, agentNpub, 1, correction, pkg)
-        assertEquals(3, saved.corrections.size)
-        val insert = tower.inserts.single()
-        assertEquals(channelId, insert.getValue("container_id").jsonPrimitive.content)
-        assertEquals("0", insert.getValue("expected_row_version").jsonPrimitive.content)
-        assertEquals("cos-correction-${correction.id}", insert.getValue("client_mutation_id").jsonPrimitive.content)
-        val data = insert.getValue("data").jsonObject
-        assertEquals(setOf("cohort_id", "epoch", "correction_key", "kind", "topic_key", "payload_json", "author_npub", "authored_at"), data.keys)
-        assertEquals(cohortId, data.getValue("cohort_id").jsonPrimitive.content)
-        assertEquals("2026-12-07T00:00:00Z", TowerJson.parseToJsonElement(data.getValue("payload_json").jsonPrimitive.content).jsonObject.getValue("_orig").jsonObject.getValue("created_at").jsonPrimitive.content)
-        // The same id again (a retry after a lost answer) is already stored: no second insert, still a success.
-        val again = api.appendChiefOfStaffCorrection(ws, ownerNpub, appNpub, ownerNpub, agentNpub, 1, correction, pkg)
-        assertEquals(3, again.corrections.size)
-        assertEquals(1, tower.inserts.size)
-        // And nothing touched the frozen Files.
-        assertTrue(tower.requests.none { it.startsWith("POST") && "/files" in it })
+        val ready = api.read() as CohortLoadResult.Ready
+        val dir = Files.createTempDirectory("correction").toFile()
+        try {
+            suspend fun append(value: ChiefOfStaffCorrection) = LocalStore(dir).use { store ->
+                api.appendChiefOfStaffCorrection(ws, ownerNpub, appNpub, ownerNpub, agentNpub, 1, value, pkg, store, ready, { true })
+            }
+            val saved = append(correction)
+            assertEquals(3, saved.corrections.size)
+            val insert = tower.inserts.single()
+            assertEquals(channelId, insert.getValue("container_id").jsonPrimitive.content)
+            assertEquals("0", insert.getValue("expected_row_version").jsonPrimitive.content)
+            assertEquals("cos-correction-${correction.id}", insert.getValue("client_mutation_id").jsonPrimitive.content)
+            val data = insert.getValue("data").jsonObject
+            assertEquals(setOf("cohort_id", "epoch", "correction_key", "kind", "topic_key", "payload_json", "author_npub", "authored_at"), data.keys)
+            assertEquals(cohortId, data.getValue("cohort_id").jsonPrimitive.content)
+            assertEquals("2026-12-07T00:00:00Z", TowerJson.parseToJsonElement(data.getValue("payload_json").jsonPrimitive.content).jsonObject.getValue("_orig").jsonObject.getValue("created_at").jsonPrimitive.content)
+            // The same id again (a retry after a lost answer) is already stored: no second insert, still a success.
+            val again = append(correction)
+            assertEquals(3, again.corrections.size)
+            assertEquals(1, tower.inserts.size)
+            val changed = runCatching {
+                append(correction.copy(archived = false))
+            }
+            assertTrue(changed.exceptionOrNull() is ChiefOfStaffError.Conflict)
+            // And nothing touched the frozen Files.
+            assertTrue(tower.requests.none { it.startsWith("POST") && "/files" in it })
+        } finally { dir.deleteRecursively() }
+    }
+
+    @Test fun frozenAttemptsReopenAndReconcileOnlyExactRows() = runBlocking {
+        for (failure in listOf("offline", "lost", "account", "workspace", "channel", "conflict")) {
+            val tower = Tower().apply { fault = failure }
+            val api = api(tower)
+            val original = api.read() as CohortLoadResult.Ready
+            val dir = Files.createTempDirectory("pending-correction").toFile()
+            val correction = ChiefOfStaffCorrection(kind = "archive_topic", createdByNpub = ownerNpub,
+                createdAt = "2026-12-07T00:00:00Z", topicId = "topic_x", archived = true)
+            try {
+                suspend fun append(store: LocalStore, ready: CohortLoadResult.Ready, value: ChiefOfStaffCorrection) =
+                    api.appendChiefOfStaffCorrection(ws, ownerNpub, appNpub, ownerNpub, agentNpub, 1, value, pkg,
+                        store, ready, tower::current)
+                LocalStore(dir).use { store ->
+                    val error = runCatching { append(store, original, correction) }.exceptionOrNull()
+                    assertNotNull(failure, error)
+                    if (failure == "conflict") assertTrue(error is ChiefOfStaffError.Conflict)
+                    if (!tower.current()) assertTrue(error is kotlinx.coroutines.CancellationException)
+                }
+                tower.account = ownerNpub
+                tower.workspace = ws
+                tower.channel = channelId
+                tower.fault = ""
+                LocalStore(dir).use { store ->
+                    assertTrue(ChiefOfStaffStore.pendingCorrections(store, agentNpub, original).isEmpty())
+                    val pending = ChiefOfStaffStore.pendingCorrections(store, ownerNpub, original).single()
+                    assertEquals(correction.toJson(), pending.toJson())
+                    for (drift in listOf(original.copy(tableProfileVersion = 4),
+                        original.copy(channel = original.channel.copy(id = scopeId)))) {
+                        assertTrue(runCatching { append(store, drift, pending) }.isFailure)
+                    }
+                    assertEquals(1, tower.attempts.size)
+                    val retry = runCatching { append(store, original, pending) }
+                    if (failure == "conflict") assertTrue(retry.isFailure) else {
+                        retry.getOrThrow()
+                        assertTrue(ChiefOfStaffStore.pendingCorrections(store, ownerNpub, original).isEmpty())
+                    }
+                    assertEquals(if (failure == "offline") 2 else 1, tower.attempts.size)
+                    val first = tower.attempts.first()
+                    assertEquals("POST", first.method)
+                    assertEquals("5", first.header("x-nstack-app-data-manifest-version"))
+                    assertEquals(first.url, tower.attempts.last().url)
+                    assertArrayEquals(first.body, tower.attempts.last().body)
+                }
+            } finally { dir.deleteRecursively() }
+        }
     }
 }

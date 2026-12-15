@@ -2,8 +2,6 @@ package studio.otherstuff.ambulando.core.appdata
 
 import kotlinx.serialization.json.JsonObject
 import studio.otherstuff.ambulando.core.transport.TowerClient
-import studio.otherstuff.ambulando.core.transport.bool
-import studio.otherstuff.ambulando.core.transport.objects
 import studio.otherstuff.ambulando.core.transport.parseJsonObjectOrNull
 import studio.otherstuff.ambulando.core.transport.string
 
@@ -43,26 +41,22 @@ class TypedChiefOfStaffInstaller(
     suspend fun state(): TypedChiefOfStaffState {
         val (status, o) = capabilities(null)
         if (status == 404 && o?.string("code") == "not_installed") return TypedChiefOfStaffState.NotInstalled
-        if (status !in 200..299 || o == null || o.string("contract") != "app-data-v5") return TypedChiefOfStaffState.Unavailable(o?.string("code") ?: "http_$status")
+        if (status !in 200..299 || o == null || !o.isAmbulandoDiscovery()) return TypedChiefOfStaffState.Unavailable(o?.string("code") ?: "http_$status")
         val version = o.string("storage_manifest_version")?.toLongOrNull()
         val sha = o.string("storage_manifest_sha256")
         if (version == null || sha == null) return TypedChiefOfStaffState.Unavailable("malformed_capabilities")
         return when (val r = pkg.resolve(version, sha)) {
-            is TypedChiefOfStaffPackage.Resolution.Current -> verifiedCurrent(r.profile)
+            is TypedChiefOfStaffPackage.Resolution.Current -> verifiedCurrent(r.profile, version, sha)
             is TypedChiefOfStaffPackage.Resolution.Install -> TypedChiefOfStaffState.NeedsApproval(r.profile)
             TypedChiefOfStaffPackage.Resolution.Unsupported -> TypedChiefOfStaffState.Unsupported(version, sha)
         }
     }
 
     /** The profile is approved; its tables must also be present, active and verified when read with that profile. */
-    private suspend fun verifiedCurrent(profile: TypedChiefOfStaffPackage.Profile): TypedChiefOfStaffState {
+    private suspend fun verifiedCurrent(profile: TypedChiefOfStaffPackage.Profile, storage: Long, sha: String): TypedChiefOfStaffState {
         val (status, o) = capabilities(profile.version)
         if (status !in 200..299 || o == null) return TypedChiefOfStaffState.Unavailable(o?.string("code") ?: "http_$status")
-        val tables = o.objects("tables").orEmpty().associateBy { it.string("name") }
-        val ok = o.bool("ready") == true && pkg.tables.all { name ->
-            val t = tables[name]
-            t != null && (t["binding"] as? JsonObject)?.let { it.string("state") == "active" && it.bool("verified") == true } == true
-        }
+        val ok = o.matchesTypedProfile(profile.version, profile.sha256, storage, sha, pkg.tables)
         return if (ok) TypedChiefOfStaffState.Ready(profile.version) else TypedChiefOfStaffState.Unavailable("chief_of_staff_tables_unverified")
     }
 }

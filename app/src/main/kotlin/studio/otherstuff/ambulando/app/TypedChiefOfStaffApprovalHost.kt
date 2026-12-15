@@ -14,6 +14,8 @@ import studio.otherstuff.ambulando.core.workspaces.WorkspaceBoundary
  */
 internal suspend fun AppModel.typedChiefOfStaffTablesOffer(connection: ConnectionRecord, workspace: WorkspaceRecord, boundary: WorkspaceBoundary): TypedChiefOfStaffPackage.Profile? {
     if (!isTypedWorkspace(workspace, boundary) || WorkspaceBoundary.of(connection, workspace) != boundary || (identity.state() as? IdentityState.Unlocked)?.npub != boundary.signerNpub) return null
-    val state = TypedChiefOfStaffInstaller(TowerClient(TowerOrigin(boundary.origin), coreSetupTransport(), identity), boundary.workspaceId, boundary.appNpub, chiefOfStaffTablesPackage).state()
+    val current = typedSession(boundary)
+    if (!current()) return null
+    val state = TypedChiefOfStaffInstaller(TowerClient(TowerOrigin(boundary.origin), coreSetupTransport(), typedSigner(boundary)).guardedBy(current), boundary.workspaceId, boundary.appNpub, chiefOfStaffTablesPackage).state()
     return (state as? TypedChiefOfStaffState.NeedsApproval)?.profile
 }

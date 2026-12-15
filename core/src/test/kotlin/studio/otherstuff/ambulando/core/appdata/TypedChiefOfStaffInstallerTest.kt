@@ -31,6 +31,7 @@ class TypedChiefOfStaffInstallerTest {
     private fun table(name: String) = manifest.getValue("tables").jsonObject.getValue(name).jsonObject
 
     private inner class Host(var version: Long, var sha: String, var tablesActive: Boolean = true) : HttpTransport {
+        var corrupt = false
         val calls = mutableListOf<String>()
         private fun bound(name: String, active: Boolean) = mapOf("name" to name, "profile" to "MR", "binding" to mapOf("state" to if (active) "active" else "missing", "verified" to active))
         override suspend fun send(request: HttpRequest): HttpResponse {
@@ -38,7 +39,9 @@ class TypedChiefOfStaffInstallerTest {
             check(request.method == "GET" && path == "capabilities") { "unexpected $path" }
             val reader = request.headers[TypedInboxInstaller.PROFILE_HEADER]?.toLong()
             val tables = if (reader != null && reader >= profile.version && version >= profile.version) pkg.tables.map { bound(it, tablesActive) } else listOf(bound("resource_view_states", true))
-            return HttpResponse(200, jsonObjectOf("contract" to "app-data-v5", "storage_manifest_version" to version.toString(), "storage_manifest_sha256" to sha, "ready" to tablesActive, "tables" to tables).toString().toByteArray())
+            return HttpResponse(200, jsonObjectOf("contract" to "app-data-v5", "app_slug" to "ambulando",
+                        "manifest_version" to version.toString(), "read_profile" to mapOf("verified" to true, "version" to version.toString()),
+                        "storage_manifest_version" to version.toString(), "storage_manifest_sha256" to sha, "manifest_sha256" to if (corrupt) "wrong" else sha, "ready" to tablesActive, "tables" to tables).toString().toByteArray())
         }
     }
 
@@ -155,11 +158,55 @@ class TypedChiefOfStaffInstallerTest {
                 val reader = request.headers[TypedInboxInstaller.PROFILE_HEADER]?.toLong()
                 val tables = TypedInboxPackage.bundled().tables.map { mapOf("name" to it, "binding" to mapOf("state" to "active", "verified" to true)) }
                     .let { if (reader != null && reader >= 3) it else emptyList() }
-                return HttpResponse(200, jsonObjectOf("contract" to "app-data-v5", "storage_manifest_version" to "4", "storage_manifest_sha256" to profile.sha256, "ready" to true, "tables" to tables).toString().toByteArray())
+                return HttpResponse(200, jsonObjectOf("contract" to "app-data-v5", "app_slug" to "ambulando",
+                    "manifest_version" to "3", "manifest_sha256" to inbox.sha256,
+                    "read_profile" to mapOf("verified" to true, "version" to "3"), "storage_manifest_version" to "4", "storage_manifest_sha256" to profile.sha256, "ready" to true, "tables" to tables).toString().toByteArray())
             }
         }, EventSigner { NostrKeys.sign(it, secret) })
         val withoutSuccessors = TypedInboxInstaller(client, workspace, app, TypedInboxPackage.bundled()).state()
         assertTrue("without knowing the successor the Inbox would stop: $withoutSuccessors", withoutSuccessors is TypedInboxState.Unsupported)
         assertEquals(TypedInboxState.Ready(3), TypedInboxInstaller(client, workspace, app, TypedInboxPackage.bundled(), pkg.inboxSuccessors).state())
+    }
+
+    @Test fun refusesWrongReadHashDespiteActiveBindings() = runBlocking {
+        val host = Host(4, profile.sha256).apply { corrupt = true }
+        assertTrue(installer(host).state() is TypedChiefOfStaffState.Unavailable)
+    }
+
+    @Test fun inboxOnFiveRequiresTheSameStorageAndCurrentSessionUntilTheLastReply() = runBlocking {
+        val v5 = pkg.profiles.single { it.version == 5L }
+        val inboxPackage = TypedInboxPackage.bundled()
+        for (fault in listOf("", "slug", "contract", "read", "digest", "profile", "verified", "storage", "switch")) {
+            var current = true
+            val host = object : HttpTransport {
+                override suspend fun send(request: HttpRequest): HttpResponse {
+                    val selected = request.header(TypedInboxInstaller.PROFILE_HEADER)
+                    val change = if (selected == null) "" else fault
+                    if (selected != null) assertEquals("3", selected)
+                    val storage = if (change == "storage") profile else v5
+                    val response = jsonObjectOf(
+                        "contract" to if (change == "contract") "unknown" else "app-data-v5",
+                        "app_slug" to if (change == "slug") "other" else "ambulando",
+                        "ready" to true,
+                        "manifest_version" to if (change == "read") "5" else "3",
+                        "manifest_sha256" to if (change == "digest") v5.sha256 else inbox.sha256,
+                        "storage_manifest_version" to storage.version.toString(),
+                        "storage_manifest_sha256" to storage.sha256,
+                        "read_profile" to mapOf("version" to if (change == "profile") "4" else "3", "verified" to (change != "verified")),
+                        "tables" to inboxPackage.tables.map { mapOf("name" to it, "binding" to mapOf("state" to "active", "verified" to true)) },
+                    )
+                    if (change == "switch") current = false
+                    return HttpResponse(200, response.toString().encodeToByteArray())
+                }
+            }
+            val client = TowerClient(TowerOrigin("https://typed.example"), host, EventSigner { NostrKeys.sign(it, secret) })
+                .guardedBy { current }
+            val result = runCatching { TypedInboxInstaller(client, workspace, app, inboxPackage, pkg.inboxSuccessors).state() }
+            when (fault) {
+                "" -> assertEquals(TypedInboxState.Ready(3), result.getOrThrow())
+                "switch" -> assertTrue(result.exceptionOrNull() is kotlinx.coroutines.CancellationException)
+                else -> assertTrue(fault, result.getOrThrow() is TypedInboxState.Unavailable)
+            }
+        }
     }
 }

@@ -31,7 +31,9 @@ class TypedInboxApprovalTest {
                 request.method == "POST" && path == "manifest/approve" -> if (!manager) reply(404, jsonObjectOf("code" to "unavailable")) else { installedVersion = profile.version; installedSha = if (readBackDifferent) "d".repeat(64) else profile.sha256; reply(200, jsonObjectOf("manifest_version" to profile.version, "checksum" to profile.sha256, "approved" to true)) }
                 request.method == "GET" && path == "capabilities" -> {
                     val readsInbox = request.headers[TypedInboxInstaller.PROFILE_HEADER] != null && installedVersion >= profile.version
-                    reply(200, jsonObjectOf("contract" to "app-data-v5", "storage_manifest_version" to installedVersion.toString(), "storage_manifest_sha256" to installedSha, "ready" to true,
+                    reply(200, jsonObjectOf("contract" to "app-data-v5", "app_slug" to "ambulando",
+                        "manifest_version" to installedVersion.toString(), "read_profile" to mapOf("verified" to true, "version" to installedVersion.toString()),
+                        "manifest_sha256" to installedSha, "storage_manifest_version" to installedVersion.toString(), "storage_manifest_sha256" to installedSha, "ready" to true,
                         "tables" to (if (readsInbox) pkg.tables else listOf("resource_view_states")).map { mapOf("name" to it, "binding" to mapOf("state" to "active", "verified" to true)) }))
                 }
                 else -> error("unexpected $path")

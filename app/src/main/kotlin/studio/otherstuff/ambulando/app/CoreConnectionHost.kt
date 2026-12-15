@@ -262,8 +262,11 @@ internal suspend fun AppModel.isTypedWorkspace(workspace: WorkspaceRecord, bound
 internal suspend fun AppModel.refreshTypedInboxEvidence(connection: ConnectionRecord, workspace: WorkspaceRecord, boundary: WorkspaceBoundary): TypedInboxState? {
     if (!isTypedWorkspace(workspace, boundary) || WorkspaceBoundary.of(connection, workspace) != boundary) return null
     if ((identity.state() as? IdentityState.Unlocked)?.npub != boundary.signerNpub) return null
-    val state = TypedInboxInstaller(TowerClient(TowerOrigin(boundary.origin), coreSetupTransport(), identity), boundary.workspaceId, boundary.appNpub, typedInboxPackage, typedChiefOfStaffPackage.inboxSuccessors).state()
-    if (state is TypedInboxState.Ready && (identity.state() as? IdentityState.Unlocked)?.npub == boundary.signerNpub) catalog.writer.setState(TYPED_INBOX_EVIDENCE + boundary.id, state.profileVersion.toString())
+    val current = typedSession(boundary)
+    if (!current()) return null
+    val state = TypedInboxInstaller(TowerClient(TowerOrigin(boundary.origin), coreSetupTransport(), typedSigner(boundary)).guardedBy(current), boundary.workspaceId, boundary.appNpub, typedInboxPackage, typedChiefOfStaffPackage.inboxSuccessors).state()
+    if (!current()) return null
+    if (state is TypedInboxState.Ready) catalog.writer.setState(TYPED_INBOX_EVIDENCE + boundary.id, state.profileVersion.toString())
     return state
 }
 

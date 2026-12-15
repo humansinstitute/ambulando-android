@@ -61,10 +61,10 @@ class RoutinesSchema private constructor(
             val version = JsonPrimitive((if (done) r.version else r.baseVersion).toString())
             val sha = JsonPrimitive(if (done) r.sha256 else r.baseSha256)
             verify(discovery["contract"] == JsonPrimitive("app-data-v5") &&
-                discovery["storage_manifest_version"] == version && discovery["storage_manifest_sha256"] == sha, "base_mismatch")
+                discovery["app_slug"] == JsonPrimitive("ambulando") && discovery["storage_manifest_version"] == version && discovery["storage_manifest_sha256"] == sha, "base_mismatch")
             val o = request("GET", "capabilities", read = version.content)
             val profile = o["read_profile"] as? JsonObject
-            verify(o["contract"] == JsonPrimitive("app-data-v5") && o["storage_manifest_version"] == version &&
+            verify(o["contract"] == JsonPrimitive("app-data-v5") && o["app_slug"] == JsonPrimitive("ambulando") && o["storage_manifest_version"] == version &&
                 o["storage_manifest_sha256"] == sha && o["manifest_version"] == version && o["manifest_sha256"] == sha &&
                 profile?.get("verified") == JsonPrimitive(true) && profile["version"] == version, "base_mismatch")
             val expected = TowerJson.parseToJsonElement(if (done) manifest else baseManifest).jsonObject.getValue("tables").jsonObject.keys
@@ -82,7 +82,8 @@ class RoutinesSchema private constructor(
             // A second stage or continuation already proves drift. Never traverse or approve it.
             val present = o["all_head"] == JsonPrimitive(r.version)
             val head = if (present) r.version else r.baseVersion
-            val hashes = if (present) listOf(r.sha256, r.baseSha256) else listOf(r.baseSha256)
+            // Tower selects latest then approved with UNION ALL, including equal heads.
+            val hashes = listOf(if (present) r.sha256 else r.baseSha256, r.baseSha256)
             val snapshot = toJsonElement(listOf(workspace.lowercase(), app, r.baseVersion, head, hashes))
             val rows = if (present) listOf(jsonObjectOf("manifest_version" to r.version, "checksum" to r.sha256)) else emptyList()
             verify(o["approved_head"] == JsonPrimitive(r.baseVersion) && o["all_head"] == JsonPrimitive(head) &&

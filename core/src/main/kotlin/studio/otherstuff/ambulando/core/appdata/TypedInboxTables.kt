@@ -42,10 +42,18 @@ class TypedInboxTables(private val client: TowerClient, workspaceId: String, app
         return JsonObject(body)
     }
 
-    suspend fun write(op: TypedRowOp, mutationId: String): TypedWrite {
+    internal data class Request(val method: String, val path: String, val body: String)
+
+    internal fun prepare(op: TypedRowOp, mutationId: String): Request {
         safe(op.key); safe(mutationId)
         val method = when (op.kind) { "insert" -> "POST"; "update" -> "PATCH"; "delete" -> "DELETE"; else -> error("kind") }
-        val r = client.exchange(method, "$base/tables/${op.table}/rows/${op.key}", null, jsonBody(rowBody(op, mutationId)), extraHeaders = headers)
+        return Request(method, "$base/tables/${op.table}/rows/${op.key}", jsonBody(rowBody(op, mutationId)).decodeToString())
+    }
+
+    suspend fun write(op: TypedRowOp, mutationId: String): TypedWrite = send(prepare(op, mutationId))
+
+    internal suspend fun send(request: Request): TypedWrite {
+        val r = client.exchange(request.method, request.path, null, request.body.encodeToByteArray(), extraHeaders = headers)
         val o = parseJsonObjectOrNull(r.body)
         return when {
             r.status in 200..299 -> TypedWrite.Committed(listOfNotNull(o?.obj("row")), o?.bool("replayed") == true)

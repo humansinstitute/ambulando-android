@@ -17,3 +17,13 @@ Headerless capabilities can select legacy read 1. Use the storage identity to se
 Stage the full manifest over the exact base if absent. Recheck the base and snapshot before approval. NIP-98 covers the exact request URL, method and body bytes. The approval body contains both `manifest_version` and `manifest_sha256`. Verify the returned identity and approved flag and read the installed profile back.
 
 After an uncertain reply, explicit confirmation starts with fresh reads. An already verified installation needs no write. A matching stage needs only the same digest-bound approval. Never queue a schema approval, replay it automatically or fall back to version-only approval. Existing Inbox and Chief of Staff reviews keep their legacy wire format.
+
+## Inventory interoperability
+
+The snapshot input is the compact JSON array `[workspace, app, approved_head, all_head, [latest_checksum, approved_checksum]]` for an installed base. Use the normalized workspace UUID. Tower selects the two heads with `UNION ALL` in descending version order. When the heads coincide, **both entries remain**. The staged rows themselves are ascending. A changed snapshot invalidates the review even when the visible row still matches.
+
+The test resource `staged-manifests.json` contains three responses from Tower’s `stagedManifests` on disposable PostgreSQL. To reproduce them, use the synthetic workspace and application in `NStackSchemaTest`, insert its approved bundled base into the isolated manifest ledger, then append its synthetic target and a copy with the version incremented again. Compute each checksum with Tower’s manifest digest and query `status=staged` after each insertion. This exercises inventory serialization only. The synthetic table is intentionally incomplete and supplies no publishable schema.
+
+## Correction recovery
+
+A correction uses the cohort the user saw. The workspace store keeps the signed request inputs before sending, including the original channel, profile, mutation ID and exact body. A manual retry rechecks the session and reads the row under that profile. Only an exact live row resolves the attempt. A successful readback replaces the saved body with a local digest. Keep conflicting attempts pending. Never transfer a pending correction to another channel or upgrade a version 4 attempt to version 5.

@@ -157,6 +157,26 @@ class Exchange(val status: Int, val body: ByteArray)
 
 /** Signed Tower API client. Each request gets a fresh NIP-98 event over the exact URL and body bytes sent. */
 class TowerClient(val origin: TowerOrigin, val transport: HttpTransport, val signer: EventSigner?, private val typedManifestBase: String? = null) {
+    /** Fence both sides of suspending signing and HTTP, including the last response of a discovery. */
+    fun guardedBy(current: suspend () -> Boolean): TowerClient {
+        suspend fun checkCurrent() {
+            currentCoroutineContext().ensureActive()
+            if (!current()) throw kotlinx.coroutines.CancellationException("Workspace changed")
+        }
+        val guarded = object : HttpTransport {
+            override suspend fun send(request: HttpRequest): HttpResponse {
+                checkCurrent()
+                return transport.send(request).also { checkCurrent() }
+            }
+        }
+        return TowerClient(origin, guarded, signer?.let { delegate ->
+            EventSigner { template ->
+                checkCurrent()
+                delegate.sign(template).also { checkCurrent() }
+            }
+        }, typedManifestBase)
+    }
+
     companion object {
         const val APP_NPUB_HEADER = "x-flightdeck-pg-app-npub"
         const val DESCRIPTOR_PATH = "/.well-known/nstack.json"

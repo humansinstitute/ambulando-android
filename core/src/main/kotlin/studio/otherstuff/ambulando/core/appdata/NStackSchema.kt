@@ -144,7 +144,9 @@ class NStackSchemaApproval(
                 override suspend fun send(request: HttpRequest): HttpResponse {
                     // Signing may suspend while the user switches or locks the workspace.
                     if (!stillCurrent()) throw NStackSchemaException("base_mismatch")
-                    return transport.send(request)
+                    val response = transport.send(request)
+                    if (!stillCurrent()) throw NStackSchemaException("base_mismatch")
+                    return response
                 }
             }
             routines.confirm(TowerClient(origin, guarded, signer, typedManifestBase = base), workspaceId, appNpub, stillCurrent)

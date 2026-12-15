@@ -25,13 +25,16 @@ class InboxTransport(private val client: TowerClient, val workspace: String, val
     }
     suspend fun verify(exactProfile: String? = null) {
         try {
-            val proposed = if (exactProfile != null) exactProfile else {
+            capabilities = null
+            val discovered = run {
                 val discovery = InboxProfiles.discover(requireSuccess(client.exchange("GET", "$base/capabilities", null, null)), installation.pairs)
-                (discovery as? InboxProfiles.Discovery.Verify)?.pair?.read?.version ?: throw AppDataError.Unresolved
+                (discovery as? InboxProfiles.Discovery.Verify)?.pair ?: throw AppDataError.Unresolved
             }
+            val proposed = exactProfile ?: discovered.read.version
             val c = requireSuccess(exchange("GET", "$base/capabilities", profile = proposed))
             InboxProtocol.verify(c, installation.pairs)
-            if (InboxProfiles.verify(c, installation.pairs).read.version != proposed) throw AppDataError.Unresolved
+            val verified = InboxProfiles.verify(c, installation.pairs)
+            if (verified.read.version != proposed || verified.storage != discovered.storage || (exactProfile == null && verified != discovered)) throw AppDataError.Unresolved
             profile = proposed
             capabilities = c
         } catch (_: AppDataFormatError) { throw AppDataError.Unresolved }

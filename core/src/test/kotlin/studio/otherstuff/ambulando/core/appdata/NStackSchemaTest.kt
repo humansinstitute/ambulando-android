@@ -27,7 +27,9 @@ class NStackSchemaTest {
             val path = URI(request.url).path.substringAfter("/apps/$app/"); calls += "${request.method} $path"
             return when {
                 request.method == "GET" && path == "capabilities" && status != 200 -> reply(status, if (code == null) jsonObjectOf() else jsonObjectOf("code" to code!!))
-                request.method == "GET" && path == "capabilities" -> reply(200, jsonObjectOf("contract" to "app-data-v5", "storage_manifest_version" to version.toString(), "storage_manifest_sha256" to sha, "ready" to true,
+                request.method == "GET" && path == "capabilities" -> reply(200, jsonObjectOf("contract" to "app-data-v5", "app_slug" to "ambulando",
+                        "manifest_version" to version.toString(), "read_profile" to mapOf("verified" to true, "version" to version.toString()),
+                        "manifest_sha256" to sha, "storage_manifest_version" to version.toString(), "storage_manifest_sha256" to sha, "ready" to true,
                     "tables" to (inbox.tables + cos.tables + "resource_view_states").map { mapOf("name" to it, "binding" to mapOf("state" to "active", "verified" to true)) }))
                 request.method == "PUT" && path == "manifest" -> if (!manager) reply(404, jsonObjectOf("code" to "unavailable")) else {
                     val expected = parseJsonObjectOrNull(request.body!!)!!["expected_manifest_version"].toString().toLong()
@@ -136,6 +138,11 @@ class NStackSchemaTest {
     private fun fixture(source: String = target.toString(), base: String = v5.sha256, digest: String = pin) =
         RoutinesSchema.reviewed(cos, v5.version, base, next, digest, source, "Only channel grantees can decide")
 
+    // Tower stagedManifests on disposable PostgreSQL, with the synthetic edge above and one further append.
+    private val inventories = TowerJson.parseToJsonElement(
+        checkNotNull(javaClass.getResource("/staged-manifests.json")).readText()
+    ).jsonArray
+
     private inner class ChannelHost(var fault: String = "") : HttpTransport {
         var staged = false
         var done = false
@@ -146,6 +153,11 @@ class NStackSchemaTest {
             fun ok(o: JsonObject) = HttpResponse(200, o.toString().toByteArray())
             val route = request.url.substringAfter("/api/v5/workspaces/$ws/apps/$app/")
             val event = parseJsonObjectOrNull(java.util.Base64.getDecoder().decode(request.header("Authorization")!!.removePrefix("Nostr ")))!!
+            val signed = TowerJson.decodeFromString(studio.otherstuff.ambulando.core.nostr.NostrEvent.serializer(), event.toString())
+            assertTrue(studio.otherstuff.ambulando.core.nostr.SignatureVerifier.verify(signed))
+            assertEquals(27235, signed.kind)
+            assertEquals(1, signed.tags.count { it.first() == "u" })
+            assertEquals(if (request.body == null) 0 else 1, signed.tags.count { it.first() == "payload" })
             val tags = event.getValue("tags").jsonArray
             assertTrue(toJsonElement(listOf("u", request.url)) in tags)
             assertTrue(toJsonElement(listOf("method", request.method)) in tags)
@@ -155,28 +167,30 @@ class NStackSchemaTest {
                     val version = (if (done) next else v5.version).toString()
                     val sha = if (done) pin else if (fault == "base") deckSha else v5.sha256
                     if (request.header(TypedInboxInstaller.PROFILE_HEADER) == null) {
-                        return ok(jsonObjectOf("contract" to "app-data-v5", "manifest_version" to "1",
+                        return ok(jsonObjectOf("contract" to "app-data-v5", "app_slug" to "ambulando", "manifest_version" to "1",
                             "storage_manifest_version" to version, "storage_manifest_sha256" to sha))
                     }
                     assertEquals(version, request.header(TypedInboxInstaller.PROFILE_HEADER))
                     val tables = (if (done) target else before).getValue("tables").jsonObject.keys.map {
                         jsonObjectOf("name" to it, "binding" to mapOf("state" to "active", "verified" to !(done && fault == "binding")))
                     }
-                    ok(jsonObjectOf("contract" to "app-data-v5", "manifest_version" to version, "manifest_sha256" to sha,
+                    ok(jsonObjectOf("contract" to "app-data-v5", "app_slug" to "ambulando", "manifest_version" to version, "manifest_sha256" to sha,
                         "storage_manifest_version" to version, "storage_manifest_sha256" to sha, "tables" to tables,
                         "ready" to !(done && fault == "ready"), "features" to listOf("channel_approval_v1"),
                         "read_profile" to mapOf("verified" to true, "version" to version)))
                 }
                 "manifests?status=staged" -> {
                     if (fault == "denied") return HttpResponse(403, "{}".toByteArray())
-                    val head = if (staged) next else v5.version
-                    val hashes = if (staged) listOf(pin, v5.sha256) else listOf(v5.sha256)
-                    val snapshot = Sha256Hex.of(toJsonElement(listOf(ws, app, v5.version, head, hashes)).toString())
-                    val rows = if (staged) listOf(jsonObjectOf("manifest_version" to next,
-                        "checksum" to if (fault == "occupied") deckSha else pin)) else emptyList()
-                    ok(jsonObjectOf("approved_head" to v5.version, "all_head" to head, "staged" to rows,
-                        "snapshot" to if (fault == "drift" && staged) deckSha else snapshot,
-                        "next_after_version" to if (fault == "more") next else null))
+                    val row = inventories[if (staged) 1 else 0].jsonObject
+                    ok(when {
+                        fault == "extra" && staged -> inventories[2].jsonObject
+                        fault == "occupied" && staged -> JsonObject(row + ("staged" to JsonArray(listOf(
+                            jsonObjectOf("manifest_version" to next, "checksum" to deckSha)))))
+                        fault == "badEmpty" && !staged -> JsonObject(row + ("snapshot" to JsonPrimitive(deckSha)))
+                        fault == "drift" && staged -> JsonObject(row + ("snapshot" to inventories[2].jsonObject.getValue("snapshot")))
+                        fault == "more" -> JsonObject(row + ("next_after_version" to JsonPrimitive(next)))
+                        else -> row
+                    })
                 }
                 "manifest" -> {
                     puts++
@@ -214,6 +228,16 @@ class NStackSchemaTest {
         assertFalse(InboxProfiles.supported.any { it.read.version == "4" })
     }
 
+    @Test fun freshConfirmationUsesTowerInventoryAndExistingStageSkipsPut() = runBlocking {
+        for (existing in listOf(false, true)) {
+            val h = ChannelHost().apply { staged = existing }
+            channel(h).approve(fixture().review)
+            assertEquals(if (existing) 0 else 1, h.puts)
+            assertEquals(1, h.posts.size)
+            assertTrue(h.done)
+        }
+    }
+
     @Test fun switchDuringSigningPreventsDispatch() = runBlocking {
         val h = ChannelHost()
         val switching = EventSigner { template ->
@@ -241,11 +265,12 @@ class NStackSchemaTest {
     }
 
     @Test fun stopBeforeApprovalOnDriftOrLostAuthority() = runBlocking {
-        for (fault in listOf("base", "denied", "occupied", "more", "switch", "drift", "stage")) {
+        for (fault in listOf("base", "denied", "occupied", "extra", "badEmpty", "more", "switch", "drift", "stage")) {
             val h = ChannelHost(fault)
-            h.staged = fault == "occupied"
+            h.staged = fault in listOf("occupied", "extra")
             assertTrue(fault, runCatching { channel(h).approve(fixture().review) }.exceptionOrNull() is NStackSchemaException)
             assertEquals(fault, 0, h.posts.size)
+            if (fault in listOf("base", "denied", "occupied", "extra", "badEmpty", "more")) assertEquals(0, h.puts)
         }
     }
 

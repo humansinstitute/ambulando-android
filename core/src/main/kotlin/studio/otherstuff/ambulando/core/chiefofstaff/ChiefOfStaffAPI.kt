@@ -9,6 +9,7 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import studio.otherstuff.ambulando.core.appdata.TypedChiefOfStaffPackage
 import studio.otherstuff.ambulando.core.appdata.TypedInboxTables
@@ -584,42 +585,85 @@ suspend fun TowerAPI.appendChiefOfStaffCorrection(
     assignmentEpoch: Int,
     correction: ChiefOfStaffCorrection,
     tablesPackage: TypedChiefOfStaffPackage,
+    store: LocalStore,
+    original: CohortLoadResult.Ready,
+    current: suspend () -> Boolean,
     now: Instant = Instant.now(),
 ): ChiefOfStaffCorrections {
     val ws = workspaceId.lowercase()
-    require(correction.kind in ChiefOfStaffContract.CORRECTION_KINDS) { "Unsupported correction kind." }
-    val state = readChiefOfStaffCohort(ws, ownerNpub, appNpub, viewerNpub, agentNpub, assignmentEpoch, tablesPackage)
+    fun conflict(): Nothing = throw ChiefOfStaffError.Conflict("Correction or workspace changed. Refresh before trying again.")
+    require(correction.kind in ChiefOfStaffContract.CORRECTION_KINDS && correction.createdByNpub == viewerNpub)
+    if (!current() || original.assignmentEpoch != assignmentEpoch || original.channel.workspaceId != ws) conflict()
+    // Chief reads the exact installed profile. Never promote a pending read-4 mutation.
+    val profile = tablesPackage.profiles.singleOrNull { it.version == original.tableProfileVersion && it.version == 5L }
+        ?: conflict()
+    val cohortId = ChiefOfStaffContract.cohortId(ownerNpub, agentNpub, assignmentEpoch)
+    if (original.ontology.cohortId != cohortId || original.ontology.workspaceId != ws) conflict()
+    val guarded = client.guardedBy(current)
+    val tables = TypedInboxTables(guarded, ws, appNpub, profile.version)
+    val op = TypedRowOp(
+        table = "cos_corrections", key = ChiefOfStaffTables.rowId(cohortId, correction.id), kind = "insert", expectedRowVersion = "0",
+        data = ChiefOfStaffTables.correctionData(cohortId, assignmentEpoch, correction), container = original.channel.id,
+    )
+    val request = tables.prepare(op, "cos-correction-${correction.id}")
+    val attempt = buildJsonObject {
+        put("origin", client.origin.url); put("account", viewerNpub); put("workspace", ws); put("app", appNpub)
+        put("cohort", cohortId); put("channel", original.channel.id)
+        put("owner", ownerNpub); put("agent", agentNpub); put("scope", original.channel.scopeId)
+        put("read_version", profile.version); put("read_sha256", profile.sha256)
+        put("storage_version", profile.version); put("storage_sha256", profile.sha256)
+        put("method", request.method); put("path", request.path); put("body", request.body)
+        put("correction", correction.toJson())
+    }.toString()
+    val key = "cos-attempt:${correction.id}"
+    val receipt = "verified:" + Sha256Hex.of(attempt)
+    // Insert once under the serialized SQLite writer. A retry may only use the saved bytes.
+    val frozen = store.writer.write {
+        db.run("INSERT OR IGNORE INTO app_state(key,value) VALUES(?,?)", key, attempt)
+        db.textValue("SELECT value FROM app_state WHERE key=?", key)
+    }
+    if (frozen != attempt && frozen != receipt) conflict()
+    val state = TowerAPI(guarded, transfers).readChiefOfStaffCohort(ws, ownerNpub, appNpub, viewerNpub, agentNpub, assignmentEpoch, tablesPackage)
     if (state !is CohortLoadResult.Ready) {
         throw ChiefOfStaffError.NotInitialized("Chief of Staff topic index is not ready for corrections yet.")
     }
+    if (state.tableProfileVersion != profile.version || state.channel.id != op.container ||
+        state.channel.scopeId != original.channel.scopeId || state.assignmentEpoch != assignmentEpoch || !current()) conflict()
     val cur = state.corrections
-    if (cur.corrections.any { it.id == correction.id }) return cur
-    appendCorrectionRow(ws, appNpub, ownerNpub, agentNpub, assignmentEpoch, state, correction)
-    return cur.copy(corrections = cur.corrections + correction, updatedAt = now.toString())
-}
-
-private suspend fun TowerAPI.appendCorrectionRow(
-    workspaceId: String, appNpub: String, ownerNpub: String, agentNpub: String, assignmentEpoch: Int,
-    state: CohortLoadResult.Ready, correction: ChiefOfStaffCorrection,
-) {
-    val cohortId = ChiefOfStaffContract.cohortId(ownerNpub, agentNpub, assignmentEpoch)
-    val tables = TypedInboxTables(client, workspaceId, appNpub, state.tableProfileVersion)
-    val op = TypedRowOp(
-        table = "cos_corrections", key = ChiefOfStaffTables.rowId(cohortId, correction.id), kind = "insert", expectedRowVersion = "0",
-        data = ChiefOfStaffTables.correctionData(cohortId, assignmentEpoch, correction), container = state.channel.id,
-    )
-    when (val outcome = tables.write(op, "cos-correction-${correction.id}")) {
-        is TypedWrite.Committed -> Unit
-        is TypedWrite.Conflict -> {
-            // Same id already stored (a retry after a lost answer) is a success; anything else changed under us.
-            if (tables.read(op.table, op.key) == null) throw ChiefOfStaffError.Conflict("This record changed elsewhere (${outcome.code ?: "conflict"}). Refresh and try again.")
+    val listed = cur.corrections.any { it.id == correction.id }
+    suspend fun matches(): Boolean {
+        val row = tables.read(op.table, op.key) ?: return false
+        if (row["workspace_id"] != JsonPrimitive(ws) || row["id"] != JsonPrimitive(op.key) || row["container_id"] != JsonPrimitive(op.container) ||
+            row["deleted_at"]?.let { it != kotlinx.serialization.json.JsonNull } == true) conflict()
+        for ((field, value) in op.data) {
+            if (field == "authored_at") {
+                // PostgreSQL timestamptz has microsecond precision. payload_json retains the exact original.
+                val stored = row.string(field)?.let { Instant.parse(it) } ?: conflict()
+                val authored = Instant.parse(correction.createdAt)
+                if (stored != authored && (stored.nano % 1000 != 0 ||
+                        java.time.Duration.between(stored, authored).abs() > java.time.Duration.ofNanos(500))) conflict()
+            } else if (row[field] != value) conflict()
         }
-        is TypedWrite.Failed -> when {
-            outcome.status == 404 || outcome.status == 403 -> throw ChiefOfStaffError.Forbidden("You can no longer save to this private topic index.")
-            outcome.transient -> throw ChiefOfStaffError.Offline("The correction could not be saved right now (HTTP ${outcome.status}). Try again.")
-            else -> throw ChiefOfStaffError.Invalid("The correction was rejected (${outcome.code ?: "HTTP ${outcome.status}"}).")
+        if ("topic_key" !in op.data && row["topic_key"]?.let { it != kotlinx.serialization.json.JsonNull } == true) conflict()
+        return true
+    }
+    if (!matches()) {
+        if (listed || frozen == receipt) conflict()
+        val saved = Json.parseToJsonElement(checkNotNull(frozen)).jsonObject
+        val wire = TypedInboxTables.Request(saved.getValue("method").jsonPrimitive.content,
+            saved.getValue("path").jsonPrimitive.content, saved.getValue("body").jsonPrimitive.content)
+        when (val outcome = tables.send(wire)) {
+            is TypedWrite.Committed, is TypedWrite.Conflict -> if (!matches()) conflict()
+            is TypedWrite.Failed -> when {
+                outcome.status == 404 || outcome.status == 403 -> throw ChiefOfStaffError.Forbidden("You can no longer save to this private topic index.")
+                outcome.transient -> throw ChiefOfStaffError.Offline("The correction could not be saved right now (HTTP ${outcome.status}). Try again.")
+                else -> throw ChiefOfStaffError.Invalid("The correction was rejected (${outcome.code ?: "HTTP ${outcome.status}"}).")
+            }
         }
     }
+    if (!current()) conflict()
+    store.writer.setState(key, receipt)
+    return if (listed) cur else cur.copy(corrections = cur.corrections + correction, updatedAt = now.toString())
 }
 
 /**
@@ -634,6 +678,22 @@ data class CachedChiefOfStaffAssignment(
 )
 
 object ChiefOfStaffStore {
+    /** Only offer manual replay in the original partition and cohort. The sender verifies the entire envelope again. */
+    suspend fun pendingCorrections(store: LocalStore, account: String, ready: CohortLoadResult.Ready): List<ChiefOfStaffCorrection> =
+        store.reader.read {
+            query("SELECT value FROM app_state WHERE key GLOB 'cos-attempt:*' AND value LIKE '{%'") { it.text(0) }
+        }.mapNotNull { raw ->
+            runCatching {
+                val saved = Json.parseToJsonElement(checkNotNull(raw)).jsonObject
+                if (saved.string("account") == account && saved.string("cohort") == ready.ontology.cohortId &&
+                    saved.string("channel") == ready.channel.id && saved.string("scope") == ready.channel.scopeId &&
+                    saved["read_version"] == JsonPrimitive(ready.tableProfileVersion)) {
+                    ChiefOfStaffCorrection.parse(saved.getValue("correction").jsonObject)
+                } else null
+            }.getOrNull()
+        }
+
+
     fun assignmentKey(connectionId: String, workspaceId: String, appNpub: String): String =
         "chief-of-staff:assignment:$connectionId:${workspaceId.lowercase()}:$appNpub"
 

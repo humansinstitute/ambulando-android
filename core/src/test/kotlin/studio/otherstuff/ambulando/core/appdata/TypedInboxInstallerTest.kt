@@ -27,6 +27,7 @@ class TypedInboxInstallerTest {
     private val secret = TestKeys.SECRET_HEX.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
 
     private inner class Host(var installedVersion: Long = 2, var installedSha: String = profile.base.sha256!!) : HttpTransport {
+        var corrupt = false
         val calls = mutableListOf<String>(); val headers = mutableListOf<Map<String, String>>()
         private fun reply(status: Int, o: JsonObject) = HttpResponse(status, o.toString().toByteArray())
         private fun table(name: String, active: Boolean = true) = mapOf("name" to name, "profile" to "MR", "binding" to mapOf("state" to if (active) "active" else "missing", "verified" to active))
@@ -36,7 +37,9 @@ class TypedInboxInstallerTest {
                 request.method == "GET" && path == "capabilities" -> {
                     val reader = request.headers[TypedInboxInstaller.PROFILE_HEADER]?.toLong()
                     val tables = if (reader != null && reader >= profile.version && installedVersion >= profile.version) pkg.tables.map { table(it) } else listOf(table("resource_view_states"))
-                    return reply(200, jsonObjectOf("contract" to "app-data-v5", "storage_manifest_version" to installedVersion.toString(), "storage_manifest_sha256" to installedSha, "ready" to true, "tables" to tables))
+                    return reply(200, jsonObjectOf("contract" to "app-data-v5", "app_slug" to "ambulando",
+                        "manifest_version" to installedVersion.toString(), "read_profile" to mapOf("verified" to true, "version" to installedVersion.toString()),
+                        "storage_manifest_version" to installedVersion.toString(), "storage_manifest_sha256" to installedSha, "manifest_sha256" to if (corrupt) "wrong" else installedSha, "ready" to true, "tables" to tables))
                 }
             }
             error("unexpected $path")
@@ -68,4 +71,9 @@ class TypedInboxInstallerTest {
         assertEquals(TypedInboxState.Unsupported(1, "a".repeat(64)), installer(Host(installedVersion = 1, installedSha = "a".repeat(64))).state())
     }
 
+
+    @Test fun refusesWrongReadHashDespiteActiveBindings() = runBlocking {
+        val host = Host(3, profile.sha256).apply { corrupt = true }
+        assertTrue(installer(host).state() is TypedInboxState.Unavailable)
+    }
 }

@@ -3,6 +3,10 @@ package studio.otherstuff.ambulando.core.appdata
 import kotlinx.serialization.json.*
 import org.junit.Assert.*
 import org.junit.Test
+import studio.otherstuff.ambulando.core.transport.*
+import studio.otherstuff.ambulando.core.support.TestKeys
+import studio.otherstuff.ambulando.core.nostr.EventSigner
+import studio.otherstuff.ambulando.core.nostr.NostrKeys
 
 /** Draft identities are fixture inputs; these tests never approve a live read/storage pair. */
 class InboxProfilesTest {
@@ -118,4 +122,17 @@ class InboxProfilesTest {
         assertNotEquals(previous.plan["mutationId"], rebased.plan["mutationId"])
     }
 
+
+    @Test fun discoveryAndReadMustAgreeEvenAcrossSupportedStoragePairs() = kotlinx.coroutines.runBlocking {
+        val transport = object : HttpTransport {
+            override suspend fun send(request: HttpRequest): HttpResponse {
+                val body = if (request.header(AppDataApi.PROFILE_HEADER) == null) caps(one, typedInboxThree) else caps(two, chiefOfStaffFive)
+                return HttpResponse(200, body.toString().encodeToByteArray())
+            }
+        }
+        val client = TowerClient(TowerOrigin("https://typed.example"), transport, EventSigner { NostrKeys.sign(it, ByteArray(32) { 1 }) })
+        val inbox = InboxTransport(client, "00000000-0000-4000-8000-000000000002", TestKeys.syntheticNpub(51))
+        assertTrue(runCatching { inbox.verify() }.exceptionOrNull() is AppDataError.Unresolved)
+        assertNull(inbox.capabilities)
+    }
 }

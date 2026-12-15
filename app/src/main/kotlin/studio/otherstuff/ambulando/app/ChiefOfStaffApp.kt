@@ -117,9 +117,11 @@ internal suspend fun AppModel.loadChiefOfStaffCohort(
     if (workspace.accessRemoved || identityState !is IdentityState.Unlocked || identityState?.npub != c.signerNpub) {
         return CohortLoadResult.Restricted
     }
+    val current = typedSession(runtime.boundary)
     return runtime.engine.perform(chiefOfStaffCohortSyncKey(workspace.id, assignment.assignmentEpoch), priority) {
         withContext(Dispatchers.IO) {
-            towerAPI(c).readChiefOfStaffCohort(
+            val api = towerAPI(c)
+            api.forTypedSession(typedSigner(runtime.boundary), current).readChiefOfStaffCohort(
                 workspaceId = workspace.id,
                 ownerNpub = ownerNpub,
                 appNpub = workspace.appNpub,

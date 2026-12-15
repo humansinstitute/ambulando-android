@@ -756,18 +756,30 @@ internal fun ConnectedChiefOfStaffScreen(model: AppModel) {
     }
 
 
+    var pending by remember(boundaryId, unlocked) { mutableStateOf(emptyList<ChiefOfStaffCorrection>()) }
+    LaunchedEffect(boundaryId, cohort, savingCorrection, unlocked) {
+        val ready = cohort as? CohortLoadResult.Ready
+        if (ready == null || !current()) pending = emptyList()
+        else if (!savingCorrection) {
+            val saved = ChiefOfStaffStore.pendingCorrections(model.store, c.signerNpub, ready)
+            if (current()) pending = saved
+        }
+    }
+
     fun submitCorrection(correction: ChiefOfStaffCorrection) {
         val ready = cohort as? CohortLoadResult.Ready ?: return
         val curAssignment = assignment ?: return
         val ownerNpub = w.ownerNpub ?: return
         val agentNpub = curAssignment.assignedNpub ?: return
         if (savingCorrection || !current()) return
+        val runtime = model.active ?: return
+        val session = model.typedSession(runtime.boundary)
         savingCorrection = true
         correctionNotice = null
         scope.launch {
             try {
                 val updated = withContext(Dispatchers.IO) {
-                    model.towerAPI(c).appendChiefOfStaffCorrection(
+                    model.towerAPI(c).forTypedSession(model.typedSigner(runtime.boundary), session).appendChiefOfStaffCorrection(
                         workspaceId = w.id,
                         ownerNpub = ownerNpub,
                         appNpub = w.appNpub,
@@ -775,6 +787,12 @@ internal fun ConnectedChiefOfStaffScreen(model: AppModel) {
                         agentNpub = agentNpub,
                         assignmentEpoch = ready.assignmentEpoch,
                         correction = correction,
+                        store = runtime.store,
+                        original = ready,
+                        current = {
+                            session() && current() && assignment == curAssignment &&
+                                (cohort as? CohortLoadResult.Ready)?.channel?.id == ready.channel.id
+                        },
                         tablesPackage = chiefOfStaffTablesPackage,
                     )
                 }
@@ -838,6 +856,7 @@ internal fun ConnectedChiefOfStaffScreen(model: AppModel) {
         },
         onOpenEvidence = ::openEvidence,
         onSubmitCorrection = ::submitCorrection,
+        pendingCorrections = pending,
         tablesUpdate = tablesProfile?.let { p ->
             ChiefOfStaffTablesUpdate(version = p.version, canApprove = canApproveTables, onReview = model::requestNStackSchema)
         },
@@ -869,6 +888,7 @@ internal fun ChiefOfStaffTopicsContent(
     tablesUpdate: ChiefOfStaffTablesUpdate? = null,
     /** False while the assignment is neither cached nor answered: "No Chief of Staff assigned" is only for a known absence. */
     assignmentKnown: Boolean = true,
+    pendingCorrections: List<ChiefOfStaffCorrection> = emptyList(),
 ) {
     val amb = Amb.colors
     val browsingKey = (cohort as? CohortLoadResult.Ready)?.ontology?.let { "${it.workspaceId}:${it.cohortId}" }
@@ -949,6 +969,11 @@ internal fun ChiefOfStaffTopicsContent(
             }
         }
 
+        items(pendingCorrections, key = { "pending-${it.id}" }) { correction ->
+            TextButton(enabled = !savingCorrection, onClick = { onSubmitCorrection(correction) }) {
+                Text("Retry ${correction.kind.replace('_', ' ')} from ${correction.createdAt}")
+            }
+        }
         correctionNotice?.let { msg ->
             item("notice") {
                 Text(msg, color = amb.primaryText, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("chiefOfStaff.notice"))

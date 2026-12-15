@@ -1,0 +1,37 @@
+[
+  {
+    "approved_head": 5,
+    "all_head": 5,
+    "staged": [],
+    "snapshot": "c4a09c5266eaeabc1a6672b504c286492bc4e0f5bb5534bc11c59731b5f61a12",
+    "next_after_version": null
+  },
+  {
+    "approved_head": 5,
+    "all_head": 6,
+    "staged": [
+      {
+        "manifest_version": 6,
+        "checksum": "96fd90f4f7ace3e3a97179413f461ab68acf8443dcc1c57f51a746347d5b6a94"
+      }
+    ],
+    "snapshot": "d2005159d33e8ecaf07d020deeef742275c4abfbdefaa2a27fe35ba12987950a",
+    "next_after_version": null
+  },
+  {
+    "approved_head": 5,
+    "all_head": 7,
+    "staged": [
+      {
+        "manifest_version": 6,
+        "checksum": "96fd90f4f7ace3e3a97179413f461ab68acf8443dcc1c57f51a746347d5b6a94"
+      },
+      {
+        "manifest_version": 7,
+        "checksum": "a32853372df935dcf2fd75e55fe3612efc2c1461ccbf1094df0da5752e85995e"
+      }
+    ],
+    "snapshot": "3978adf2dbbbefbc36ec0e13a666d81082c65cb156df19e895959facdeaedfc7",
+    "next_after_version": null
+  }
+]
