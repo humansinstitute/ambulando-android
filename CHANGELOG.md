@@ -1,3 +1,7 @@
+## 0.9.155 (183)
+
+- In a Channel Deck, open the activity filter and tap Select [ ]. Choose threads, tasks, docs and files to mark read, unread or done together. Done completes tasks and dismisses other updates from your personal feed. Unconfirmed items stay selected for retry.
+
 ## 0.9.154 (182)
 
 - Workspace napplets can now find their own JSON Files in channels you can open, and play the video and audio revisions those Files reference in an Ambulando player. Each File is checked with NStack before its name appears, and the app never receives the media. Screening Room is the first napplet to use this.

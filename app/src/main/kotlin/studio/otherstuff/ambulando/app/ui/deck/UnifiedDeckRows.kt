@@ -4,6 +4,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -155,6 +156,8 @@ internal fun UnifiedActivityRow(
     onMarkUnread: (() -> Unit)?,
     convertConversation: (suspend () -> Unit)? = null,
     deleteConversation: (suspend () -> Unit)? = null,
+    checked: Boolean? = null,
+    onCheck: (() -> Unit)? = null,
     onOpen: () -> Unit,
 ) {
     val amb = Amb.colors
@@ -174,7 +177,7 @@ internal fun UnifiedActivityRow(
         }
     }
 
-    val open = { if (!item.isThread && convertConversation != null) run(convertConversation) else onOpen() }
+    val open: () -> Unit = { if (checked != null) onCheck?.invoke() else if (!item.isThread && convertConversation != null) run(convertConversation) else onOpen() }
     val pinType = item.pinResourceType
     val pinned = pinType?.let { pins.isPinned(it, item.recordId) } == true
     val channelName = item.channelId?.let { id -> channelLabels[id]?.let { "# $it" } ?: DeckActivity.UNAVAILABLE_SOURCE }
@@ -196,10 +199,10 @@ internal fun UnifiedActivityRow(
                 Modifier.fillMaxWidth()
                     .testTag(deckTag("item"))
                     .combinedClickable(
-                        enabled = !busy && !removed,
-                        role = Role.Button,
+                        enabled = !busy && !removed && (checked == null || onCheck != null),
+                        role = if (checked == null) Role.Button else Role.Checkbox,
                         onClick = open,
-                        onLongClick = if (hasAnyAction) onToggleExpand else null,
+                        onLongClick = if (checked == null && hasAnyAction) onToggleExpand else null,
                     )
                     .semantics(mergeDescendants = true) {
                         val parts = buildList {
@@ -210,7 +213,8 @@ internal fun UnifiedActivityRow(
                             if (item.isWorking) add("${item.workingActorName ?: "Agent"} is working")
                         }
                         contentDescription = parts.joinToString(", ")
-                        customActions = buildList {
+                        if (checked != null) toggleableState = androidx.compose.ui.state.ToggleableState(checked)
+                        customActions = if (checked != null) emptyList() else buildList {
                             onDone?.let { add(CustomAccessibilityAction("Done with this update") { it(); true }) }
                             if (pinType != null && onSetPinned != null) {
                                 add(CustomAccessibilityAction(if (pinned) "Unpin ${item.title}" else "Pin ${item.title}") {
@@ -225,6 +229,9 @@ internal fun UnifiedActivityRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.Top,
             ) {
+                if (checked != null) {
+                    androidx.compose.material3.Checkbox(checked, onCheckedChange = null, enabled = !removed && onCheck != null)
+                }
                 // Leading unread dot + lightweight kind/status glyph.
                 Row(
                     Modifier.padding(top = 3.dp),
@@ -336,7 +343,7 @@ internal fun UnifiedActivityRow(
                     if (removed) AccessRemovedNote()
                 }
 
-                if (hasAnyAction) {
+                if (checked == null && hasAnyAction) {
                     IconButton(
                         onClick = onToggleExpand,
                         modifier = Modifier.testTag(deckTag("more")),
@@ -556,6 +563,7 @@ internal fun DeckFilterDropdownButton(
     onToggleKind: (DeckActivity.Kind) -> Unit,
     onSetWindowed: (Boolean) -> Unit,
     compact: Boolean,
+    onSelect: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val amb = Amb.colors
@@ -654,6 +662,14 @@ internal fun DeckFilterDropdownButton(
                 },
                 onClick = { onSetWindowed(false); open = false },
             )
+            if (onSelect != null) {
+                androidx.compose.material3.HorizontalDivider()
+                DropdownMenuItem(
+                    modifier = Modifier.testTag("deck.filter.select"),
+                    text = { Text("Select [ ]", fontSize = AmbType.footnote, color = amb.foreground) },
+                    onClick = { open = false; onSelect() },
+                )
+            }
         }
     }
 }

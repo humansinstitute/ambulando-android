@@ -8,6 +8,7 @@ import studio.otherstuff.ambulando.core.transport.ViewStateRecord
  * integrator implements it on the sync engine and durable write queue.
  */
 interface DeckIntents : PinIntents {
+    suspend fun applySelection(action: DeckAction, rows: List<studio.otherstuff.ambulando.core.deck.DeckActivity.Item>, snapshot: DeckInboxSnapshot): Set<String> = rows.map { it.id }.toSet()
     /** Explicitly adopts one saved legacy message; server routing is authoritative. */
     suspend fun openConversation(messageId: String) { error("Conversation conversion unavailable") }
     /** Normal revision-checked soft delete, offered with confirmation by the row. */

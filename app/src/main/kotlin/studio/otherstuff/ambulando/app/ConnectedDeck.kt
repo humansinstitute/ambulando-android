@@ -3,6 +3,10 @@ package studio.otherstuff.ambulando.app
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
+import studio.otherstuff.ambulando.core.deck.DeckActivity
 import kotlinx.serialization.json.*
 import studio.otherstuff.ambulando.app.ui.deck.*
 import studio.otherstuff.ambulando.app.ui.nav.*
@@ -112,6 +116,84 @@ import studio.otherstuff.ambulando.core.workspaces.featureEnabled
                     runtime.sync.refreshFiles(c, w, context.scopeId)
                 }
             }
+        }
+        override suspend fun applySelection(
+            action: DeckAction, rows: List<DeckActivity.Item>, snapshot: DeckInboxSnapshot,
+        ): Set<String> {
+            val runtime = model.active ?: error("Workspace closed")
+            val store = runtime.store
+            val writes = runtime.writes
+            val failed = rows.mapTo(mutableSetOf()) { it.id }
+            val submitted = mutableMapOf<String, DeckActivity.Item>()
+            val existing = store.reader.workspaceWrites(c.id, w.id).filter {
+                it.signerNpub == c.signerNpub && it.origin == c.origin && it.appNpub == w.appNpub
+            }
+            for (row in rows) {
+                if (model.active !== runtime || runtime.connection.id != c.id ||
+                    runtime.connection.signerNpub != c.signerNpub || runtime.connection.origin != c.origin ||
+                    runtime.workspace.id != w.id ||
+                    runtime.workspace.appNpub != w.appNpub || runtime.workspace.accessRemoved || model.viewLocked ||
+                    model.identityState !is studio.otherstuff.ambulando.core.crypto.IdentityState.Unlocked) break
+                if (screen.channelId == null || row.channelId != screen.channelId || row.id in snapshot.removed ||
+                    store.reader.isChannelAccessRemoved(w.id, screen.channelId)) continue
+                if (action.satisfied(row)) {
+                    failed.remove(row.id)
+                    continue
+                }
+                val intent = action.write(row, snapshot.viewState(row)) ?: continue
+                try {
+                    val prior = existing.lastOrNull { item ->
+                        item.kind == intent.kind && item.targetId == intent.targetId &&
+                            intent.payload.all { (key, value) -> item.payloadObject[key] == value }
+                    }
+                    val id = if (prior == null) writes.submit(intent, c, w).id else {
+                        if (prior.state == WriteState.FAILED || prior.state == WriteState.RETRYING) writes.retry(prior.id, c)
+                        prior.id
+                    }
+                    submitted[id] = row
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // Keep this row selected. Other records are independent.
+                }
+            }
+            if (submitted.isEmpty()) return failed
+
+            // Wait once for the batch. Offline changes stay durable and a retry rejoins the same writes.
+            withTimeoutOrNull(20_000L) {
+                store.liveQuery({ it.table == StoreTable.WRITES }) {
+                    store.reader.workspaceWrites(c.id, w.id).any {
+                        it.id in submitted && (it.state == WriteState.SENDING || it.state == WriteState.QUEUED)
+                    }
+                }.first { pending -> !pending }
+            }
+            val feed = mutableMapOf<String, ViewStateRecord>()
+            for ((id, row) in submitted) {
+                if (store.reader.writeItem(id) != null) continue
+                // A retired inbox command may also mean rejection or a stale version. Check the committed record.
+                if (action == DeckAction.DONE && row.kind == DeckActivity.Kind.TASK) {
+                    if (store.reader.task(w.id, row.recordId)?.state == "done") failed.remove(row.id)
+                    runtime.sync.refreshTask(c, w, row.recordId, force = true)
+                } else {
+                    feed[row.id] = snapshot.viewState(row) ?: continue
+                }
+            }
+            // View state is committed immediately after queue retirement, in a separate transaction.
+            if (feed.isNotEmpty()) {
+                var confirmed = emptySet<String>()
+                withTimeoutOrNull(1_000L) {
+                    store.liveQuery({ it.table == StoreTable.VIEW_STATES }) {
+                        feed.filterValues { observed ->
+                            action.confirmed(observed, store.reader.viewState(w.id, observed.resourceType, observed.resourceId))
+                        }.keys
+                    }.first { ids ->
+                        confirmed = ids
+                        ids.size == feed.size
+                    }
+                }
+                failed.removeAll(confirmed)
+            }
+            return failed
         }
         override fun markRead(resources: List<ViewStateRecord>) = model.markViewed(resources)
         override fun changeInbox(state: ViewStateRecord, change: InboxChange) = model.changeInbox(state, change)

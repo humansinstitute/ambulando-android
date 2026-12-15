@@ -38,6 +38,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -239,6 +240,16 @@ fun DeckScreen(
     val shown = remember(matching, windowed) { if (windowed) matching.filter { !it.isDismissed } else matching }
     val dismissedRows = remember(matching, windowed) { if (windowed) matching.filter { it.isDismissed } else emptyList() }
     val pagedShown = remember(shown, windowed, revealed) { if (windowed) shown else shown.take(revealed) }
+    val selection = remember(store, screen, navigation.context, active) { DeckSelection() }
+    val selectionScope = androidx.compose.runtime.rememberCoroutineScope()
+    val visible = remember(selection.selecting, pagedShown, dismissedRows, showDismissed, snapshot.removed) {
+        if (!selection.selecting) emptyList() else
+            (if (showDismissed) pagedShown + dismissedRows else pagedShown).filterNot { it.id in snapshot.removed }
+    }
+    val visibleIds = remember(visible) { visible.mapTo(hashSetOf()) { it.id } }
+    LaunchedEffect(visibleIds) { selection.retain(visibleIds) }
+    androidx.activity.compose.BackHandler(selection.selecting) { selection.cancel() }
+
     val dayBuckets = remember(pagedShown, currentNow) {
         val grouped = LinkedHashMap<String, MutableList<DeckActivity.Item>>()
         for (item in pagedShown) {
@@ -359,15 +370,20 @@ fun DeckScreen(
                         onToggleKind = { kind -> kinds = if (kind in kinds) kinds - kind else kinds + kind },
                         onSetWindowed = { windowed = it },
                         compact = !wide,
+                        onSelect = if (currentChannel == null || selection.selecting) null else ({
+                            expandedRowId = null
+                            undo = null
+                            selection.selecting = true
+                        }),
                     )
-                    if (wide && newThread != null) {
+                    if (!selection.selecting && wide && newThread != null) {
                         Button(onClick = { composing = true }, modifier = Modifier.testTag("deck.newThread.button")) {
                             Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
                             Text("New thread")
                         }
                     }
-                    DeckOptionsOverflow(
+                    if (!selection.selecting) DeckOptionsOverflow(
                         expanded = optionsMenu,
                         onExpand = { optionsMenu = true },
                         onDismiss = { optionsMenu = false },
@@ -468,6 +484,8 @@ fun DeckScreen(
                         onMarkUnread = if (actionable) inboxActions.markUnread(row) else null,
                         convertConversation = if (row.kind == DeckActivity.Kind.CHAT && !row.isThread) ({ intents.openConversation(row.recordId) }) else null,
                         deleteConversation = if (row.kind == DeckActivity.Kind.CHAT && !row.isThread) ({ intents.deleteConversation(row.recordId, row.sourceRowVersion) }) else null,
+                        checked = if (selection.selecting) row.id in selection.ids else null,
+                        onCheck = if (selection.busy) null else ({ selection.toggle(row.id) }),
                         onOpen = { openRecord(row) },
                     )
                 }
@@ -496,6 +514,8 @@ fun DeckScreen(
                         onMarkRead = state?.takeIf { row.isUnread }?.let { vs -> { intents.markRead(listOf(vs)) } },
                         onDone = inboxActions.done(row),
                         onMarkUnread = inboxActions.markUnread(row),
+                        checked = if (selection.selecting) row.id in selection.ids else null,
+                        onCheck = if (selection.busy) null else ({ selection.toggle(row.id) }),
                         onOpen = { openRecord(row) },
                     )
                 }
@@ -550,84 +570,93 @@ fun DeckScreen(
     val bottomInset = if (newThread != null) DeckNewThreadButtonSize + 24.dp else 20.dp
 
     CompositionLocalProvider(LocalDeckTagPrefix provides "deck.inbox", LocalDeckBottomInset provides bottomInset) {
-        BoxWithConstraints(
-            modifier.fillMaxSize().background(amb.background)
-                .testTag(if (isWorkspaceDeck) "deck.workspace" else "deck.channel"),
-        ) {
-            val wide = maxWidth >= 840.dp
-            if (wide) {
-                Box(Modifier.fillMaxSize().testTag("deck.track"), contentAlignment = Alignment.TopCenter) {
-                    Column(Modifier.widthIn(max = 1160.dp).fillMaxSize().padding(horizontal = 24.dp)) {
+        Column(modifier.fillMaxSize()) {
+            if (selection.selecting) {
+                DeckSelectionBar(selection, selection.ids.count { it in visibleIds }) { action ->
+                    selectionScope.launch {
+                        selection.apply(visible) { batch -> intents.applySelection(action, batch, snapshot) }
+                    }
+                }
+            }
+            BoxWithConstraints(
+                Modifier.weight(1f).fillMaxWidth().background(amb.background)
+                    .testTag(if (isWorkspaceDeck) "deck.workspace" else "deck.channel"),
+            ) {
+                val wide = maxWidth >= 840.dp
+                if (wide) {
+                    Box(Modifier.fillMaxSize().testTag("deck.track"), contentAlignment = Alignment.TopCenter) {
+                        Column(Modifier.widthIn(max = 1160.dp).fillMaxSize().padding(horizontal = 24.dp)) {
+                            if (isWorkspaceDeck) {
+                                Spacer(Modifier.height(16.dp))
+                                WorkspaceGreeting(snapshot.viewerName, todayDate, inlineDate = true)
+                                if (briefing != null) {
+                                    Spacer(Modifier.height(12.dp))
+                                    briefing()
+                                }
+                                Spacer(Modifier.height(16.dp))
+                            } else {
+                                Spacer(Modifier.height(14.dp))
+                            }
+                            Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(28.dp)) {
+                                LazyColumn(
+                                    Modifier.weight(0.68f).fillMaxHeight().testTag("deck.activity.list"),
+                                    contentPadding = PaddingValues(bottom = 24.dp),
+                                ) {
+                                    activitySection(true)
+                                }
+                                LazyColumn(
+                                    Modifier.weight(0.32f).fillMaxHeight().testTag("deck.supporting.column"),
+                                    contentPadding = PaddingValues(bottom = 24.dp),
+                                ) {
+                                    item("supporting") { supportingColumnContent {} }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    Box(Modifier.fillMaxSize().testTag("deck.track")) {
+                    LazyColumn(
+                        Modifier.fillMaxSize().testTag("deck.activity.list"),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = bottomInset),
+                    ) {
                         if (isWorkspaceDeck) {
-                            Spacer(Modifier.height(16.dp))
-                            WorkspaceGreeting(snapshot.viewerName, todayDate, inlineDate = true)
+                            item("greeting") {
+                                WorkspaceGreeting(snapshot.viewerName, todayDate, inlineDate = false)
+                                Spacer(Modifier.height(12.dp))
+                            }
                             if (briefing != null) {
-                                Spacer(Modifier.height(12.dp))
-                                briefing()
+                                item("briefing") {
+                                    briefing()
+                                    Spacer(Modifier.height(12.dp))
+                                }
                             }
-                            Spacer(Modifier.height(16.dp))
-                        } else {
-                            Spacer(Modifier.height(14.dp))
-                        }
-                        Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(28.dp)) {
-                            LazyColumn(
-                                Modifier.weight(0.68f).fillMaxHeight().testTag("deck.activity.list"),
-                                contentPadding = PaddingValues(bottom = 24.dp),
-                            ) {
-                                activitySection(true)
-                            }
-                            LazyColumn(
-                                Modifier.weight(0.32f).fillMaxHeight().testTag("deck.supporting.column"),
-                                contentPadding = PaddingValues(bottom = 24.dp),
-                            ) {
-                                item("supporting") { supportingColumnContent {} }
+                            item("supporting.pills") {
+                                DeckSupportingPills(
+                                    isWorkspaceDeck = true,
+                                    goalsCount = goals?.focus?.size,
+                                    pinnedCount = locationPins.size,
+                                    inProgressCount = snapshot.inProgress.totalCount,
+                                    canvasCount = if (canvasEnabled) canvasesQuery.value.canvases.size else null,
+                                    onOpenSheet = { openSheet = it },
+                                )
+                                Spacer(Modifier.height(14.dp))
                             }
                         }
+                        activitySection(false)
+                    }
                     }
                 }
-            } else {
-                Box(Modifier.fillMaxSize().testTag("deck.track")) {
-                LazyColumn(
-                    Modifier.fillMaxSize().testTag("deck.activity.list"),
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = bottomInset),
-                ) {
-                    if (isWorkspaceDeck) {
-                        item("greeting") {
-                            WorkspaceGreeting(snapshot.viewerName, todayDate, inlineDate = false)
-                            Spacer(Modifier.height(12.dp))
-                        }
-                        if (briefing != null) {
-                            item("briefing") {
-                                briefing()
-                                Spacer(Modifier.height(12.dp))
-                            }
-                        }
-                        item("supporting.pills") {
-                            DeckSupportingPills(
-                                isWorkspaceDeck = true,
-                                goalsCount = goals?.focus?.size,
-                                pinnedCount = locationPins.size,
-                                inProgressCount = snapshot.inProgress.totalCount,
-                                canvasCount = if (canvasEnabled) canvasesQuery.value.canvases.size else null,
-                                onOpenSheet = { openSheet = it },
-                            )
-                            Spacer(Modifier.height(14.dp))
-                        }
-                    }
-                    activitySection(false)
-                }
-                }
-            }
 
-            if (!wide && newThread != null && !keyboardUp && !composing) {
-                DeckNewThreadButton(
-                    onClick = { composing = true },
-                    modifier = Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 14.dp),
-                )
-            }
+                if (!selection.selecting && !wide && newThread != null && !keyboardUp && !composing) {
+                    DeckNewThreadButton(
+                        onClick = { composing = true },
+                        modifier = Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 14.dp),
+                    )
+                }
 
-            if (composing && newThread != null) {
-                newThread(openedIds, screen) { composing = false }
+                if (composing && newThread != null) {
+                    newThread(openedIds, screen) { composing = false }
+                }
             }
         }
     }
@@ -810,4 +839,25 @@ internal fun DeckCardFrame(
             )
         }
     }
+}
+
+@Composable
+internal fun DeckSelectionBar(selection: DeckSelection, count: Int, onAction: (DeckAction) -> Unit) {
+    val amb = Amb.colors
+    Column(Modifier.fillMaxWidth().background(amb.card).padding(horizontal = 12.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(if (selection.busy) "Updating…" else "$count selected", Modifier.weight(1f), color = amb.foreground)
+            androidx.compose.material3.TextButton(onClick = selection::cancel, enabled = !selection.busy) { Text("Cancel") }
+        }
+        selection.message?.let { Text(it, color = amb.foreground, fontSize = AmbType.caption) }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+            DeckAction.entries.forEach { action ->
+                androidx.compose.material3.TextButton(
+                    enabled = count > 0 && !selection.busy,
+                    onClick = { onAction(action) },
+                ) { Text(action.label, fontSize = AmbType.footnote) }
+            }
+        }
+    }
+    HorizontalDivider()
 }
