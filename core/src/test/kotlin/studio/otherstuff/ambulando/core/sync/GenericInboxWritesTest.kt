@@ -40,6 +40,30 @@ class GenericInboxWritesTest {
         fun mutations() = tower.requests.filter { URI(it.url).path.contains("/rows/") && it.method != "GET" }
         override fun close() { store.close() }
     }
+    @Test fun chatDoneReplaysOneAtomicMutationAfterRestartWithoutConsumingNewReply() = runBlocking {
+        Rig().use { r ->
+            val type = ViewStateRecord.ResourceType.THREAD
+            r.store.writer.upsertViewStates(ws, listOf(ViewStateRecord(ws, type, u(40), u(30), u(20),
+                100, 1, updatedAt = "", inboxVersion = 0)))
+            val item = r.store.writer.enqueueWrite(r.connection, ws, app, WriteIntent(WriteKind.INBOX_STATE, u(40), buildJsonObject {
+                put("resource_type", "thread"); put("resource_id", u(40)); put("activity_version", "99")
+                put("expected_inbox_version", 0); put("dismissed_activity_version", 99)
+                put("viewed_activity_version", 99); put("unread", false)
+            }))
+            r.tower.dropNextReplyFor = { it.method == "POST" && it.url.contains("/rows/") }
+            try { r.writes.send(item, r.client); fail("expected lost reply") } catch (_: java.io.IOException) { }
+            r.reopen()
+            val done = r.writes.send(r.store.reader.writeItem(item.id)!!, r.client) as WriteOutcome.Done
+            val confirmed = done.ack.viewStates.single()
+            assertEquals(99L, confirmed.viewedActivityVersion)
+            assertEquals(99L, confirmed.inboxDismissedActivityVersion)
+            assertTrue(confirmed.unread)
+            assertEquals(1, r.tower.rowsOf("resource_view_states").size)
+            val requests = r.mutations()
+            assertEquals(2, requests.size)
+            assertArrayEquals(requests.first().body, requests.last().body)
+        }
+    }
     @Test fun lostReplyRetriesExactBytesAndIdAfterQueueReload() = runBlocking {
         Rig().use { r ->
             val item = r.queue()

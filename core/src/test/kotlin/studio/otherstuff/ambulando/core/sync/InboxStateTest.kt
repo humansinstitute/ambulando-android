@@ -213,4 +213,33 @@ class InboxStateTest {
         assertNotNull(cached.inboxUnreadActivityVersion)
     }
 
+
+    @Test fun chatDoneRetriesTheSameBoundedReadAndDismissalTogether() = withStore { store ->
+        val c = store.writer.saveConnection(ConnectionRecord.create(TowerOrigin(Fixtures.ORIGIN), TestKeys.NPUB, null))
+        val thread = ViewStateRecord.ResourceType.THREAD
+        store.writer.upsertViewStates(w, listOf(state(activity = 5, viewed = 1, unread = true).copy(resourceType = thread)))
+        val item = store.writer.enqueueWrite(c, w, TestKeys.NPUB, intent(
+            "resource_type" to JsonPrimitive("thread"), "activity_version" to JsonPrimitive("4"),
+            "optimistic_chat_done" to JsonPrimitive(true), "unread" to JsonPrimitive(false),
+            "dismissed_activity_version" to JsonPrimitive(4), "viewed_activity_version" to JsonPrimitive(4)))
+        val local = store.reader.viewState(w, thread, task)!!
+        assertEquals(4L, local.viewedActivityVersion)
+        assertEquals(5L, local.inboxUnreadActivityVersion)
+        assertTrue(local.unread)
+        assertFalse(local.inboxDismissed)
+        val unavailable = StubTransport { 503 to emptyMap<String, String>() }
+        drain(unavailable, store, c)
+        assertNotNull(store.reader.writeItem(item.id))
+        store.writer.retryWrite(item.id, force = true)
+        val accepted = StubTransport { 200 to mapOf("state" to (reply(1, true).getValue("state") +
+            mapOf("resource_type" to "thread", "activity_version" to 5, "inbox_dismissed" to false))) }
+        drain(accepted, store, c)
+        val (_, body) = sent(accepted)
+        assertEquals(sent(unavailable), sent(accepted))
+        assertEquals(JsonPrimitive(false), body["unread"])
+        assertEquals(JsonPrimitive(4), body["viewed_activity_version"])
+        assertEquals(JsonPrimitive(4), body["dismissed_activity_version"])
+        assertNull(body["optimistic_chat_done"])
+        assertNull(store.reader.writeItem(item.id))
+    }
 }

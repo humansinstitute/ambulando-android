@@ -263,13 +263,14 @@ internal fun deckKicker(item: DeckActivity.Item, channelLabels: Map<String, Stri
 internal class InboxRowActions(
     private val snapshot: DeckInboxSnapshot,
     private val change: (ViewStateRecord, InboxChange) -> Unit,
+    private val channelDeck: Boolean = false,
     private val onDismissed: (DeckActivity.Item) -> Unit,
 ) {
     private fun state(item: DeckActivity.Item): ViewStateRecord? = snapshot.viewState(item)?.takeIf { it.supportsInbox }
 
     fun done(item: DeckActivity.Item): (() -> Unit)? {
         val state = state(item)?.takeIf { !item.isDismissed } ?: return null
-        return { change(state, InboxChange.Dismiss(state.activityVersion)); onDismissed(item) }
+        return { change(state, InboxChange.Dismiss(state.activityVersion, channelDeck && item.kind == DeckActivity.Kind.CHAT)); onDismissed(item) }
     }
 
     fun markUnread(item: DeckActivity.Item): (() -> Unit)? {

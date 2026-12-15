@@ -53,14 +53,15 @@ object InboxCommands {
         val before = linkedMapOf("viewed_activity_version" to decimal(viewed), "inbox_dismissed_activity_version" to decimal(dismissed), "inbox_unread_activity_version" to decimal(unread))
         val next = before.toMutableMap()
         fun max(a: String, b: String) = if (a.toLong() > b.toLong()) a else b
+        // Compose both changes before computing the one row patch and inbox token.
+        if (intent == "view" || (intent == "dismiss" && type == "thread" && input["readThroughDismissal"] == JsonPrimitive(true))) {
+            next["viewed_activity_version"] = decimal(max(viewed, activity))
+            if (unread != null && activity.toLong() >= unread.toLong()) next["inbox_unread_activity_version"] = JsonNull
+        }
         when (intent) {
             "dismiss" -> next["inbox_dismissed_activity_version"] = decimal(dismissed?.let { max(it, activity) } ?: activity)
             "restore" -> next["inbox_dismissed_activity_version"] = JsonNull
             "unread" -> { next["inbox_unread_activity_version"] = decimal(activity); next["inbox_dismissed_activity_version"] = JsonNull }
-            "view" -> {
-                next["viewed_activity_version"] = decimal(max(viewed, activity))
-                if (unread != null && activity.toLong() >= unread.toLong()) next["inbox_unread_activity_version"] = JsonNull
-            }
         }
         val data = next.filter { (k, v) -> before[k] != v }.toMutableMap()
         if (data.isEmpty()) return buildJsonObject { put("op", "noop"); put("reason", "inbox_unchanged") }

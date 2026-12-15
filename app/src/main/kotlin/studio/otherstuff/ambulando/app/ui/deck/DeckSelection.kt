@@ -57,6 +57,14 @@ internal class DeckSelection {
     }
 }
 
+internal fun JsonObjectBuilder.dismissThrough(activity: Long, markRead: Boolean) {
+    if (markRead) {
+        put("viewed_activity_version", activity)
+        put("unread", false)
+    }
+    put("dismissed_activity_version", activity)
+}
+
 // A task completion never generates a personal dismissal, even when permission is denied.
 internal fun DeckAction.write(row: DeckActivity.Item, state: ViewStateRecord?): WriteIntent? {
     if (this == DeckAction.DONE && row.kind == DeckActivity.Kind.TASK) {
@@ -72,7 +80,7 @@ internal fun DeckAction.write(row: DeckActivity.Item, state: ViewStateRecord?): 
         } else {
             put("activity_version", state.activityVersion.toString())
             if (this@write == DeckAction.UNREAD) put("unread", true)
-            else put("dismissed_activity_version", state.activityVersion)
+            else dismissThrough(state.activityVersion, state.resourceType == ViewStateRecord.ResourceType.THREAD)
         }
     }
     return if (this == DeckAction.READ) WriteIntent(WriteKind.VIEW_MARK, null, buildJsonObject {
@@ -81,7 +89,7 @@ internal fun DeckAction.write(row: DeckActivity.Item, state: ViewStateRecord?): 
 }
 
 internal fun DeckAction.satisfied(row: DeckActivity.Item): Boolean = when (this) {
-    DeckAction.DONE -> if (row.kind == DeckActivity.Kind.TASK) row.taskState?.lowercase() in setOf("done", "complete", "completed") else row.isDismissed
+    DeckAction.DONE -> if (row.kind == DeckActivity.Kind.TASK) row.taskState?.lowercase() in setOf("done", "complete", "completed") else row.isDismissed && (row.kind != DeckActivity.Kind.CHAT || !row.isUnread)
     DeckAction.READ -> !row.isUnread
     DeckAction.UNREAD -> row.isUnread && !row.isDismissed
 }
@@ -91,6 +99,9 @@ internal fun DeckAction.confirmed(observed: ViewStateRecord, current: ViewStateR
     return when (this) {
         DeckAction.READ -> current.viewedActivityVersion >= observed.activityVersion && current.inboxUnreadActivityVersion == null
         DeckAction.UNREAD -> current.inboxUnreadActivityVersion == observed.activityVersion && !current.inboxDismissed
-        DeckAction.DONE -> (current.inboxDismissedActivityVersion ?: -1) >= observed.activityVersion
+        DeckAction.DONE -> (current.inboxDismissedActivityVersion ?: -1) >= observed.activityVersion &&
+            (observed.resourceType != ViewStateRecord.ResourceType.THREAD ||
+                (current.viewedActivityVersion >= observed.activityVersion &&
+                    (current.inboxUnreadActivityVersion?.let { it > observed.activityVersion } ?: true)))
     }
 }

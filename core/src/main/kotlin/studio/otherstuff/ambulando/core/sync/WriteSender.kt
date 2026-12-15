@@ -573,6 +573,7 @@ class WriteSender(
                 // `dismissed_activity_version` may be an explicit null (restore); an absent key leaves the dismissal alone.
                 p["dismissed_activity_version"]?.let { fields["dismissed_activity_version"] = it }
                 p["unread"]?.let { fields["unread"] = it }
+                p["viewed_activity_version"]?.let { fields["viewed_activity_version"] = it }
                 val r = send("PUT", base + "/resource-view-states/" + type + "/" + TowerAPI.uuid(id) + "/inbox", JsonObject(fields))
                 if (ok(r)) record(r.body, "state", ViewStateRecord::parse)?.let { return WriteOutcome.Done(WriteAcknowledgement(viewStates = listOf(it), viewStatesAuthoritative = true)) }
                 if (r.status == 409) {

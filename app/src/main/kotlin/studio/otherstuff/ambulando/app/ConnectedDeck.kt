@@ -294,12 +294,15 @@ private fun AppModel.enqueueInboxChange(state: ViewStateRecord, change: InboxCha
     val sent = submit(WriteIntent(WriteKind.INBOX_STATE, state.resourceId, buildJsonObject {
         put("resource_type", state.resourceType.wire); put("resource_id", state.resourceId); put("activity_version", state.activityVersion.toString()); put("expected_inbox_version", maxOf(0L, version))
         when (change) {
-            is InboxChange.Dismiss -> put("dismissed_activity_version", change.throughActivityVersion)
+            is InboxChange.Dismiss -> {
+                dismissThrough(change.throughActivityVersion, change.markRead)
+                if (change.markRead) put("optimistic_chat_done", true)
+            }
             InboxChange.Restore -> put("dismissed_activity_version", JsonNull)
             InboxChange.MarkUnread -> put("unread", true)
         }
     }))
-    if (sent) act { store.writer.applyInboxLocally(id, state.resourceType, state.resourceId, change, state.activityVersion, state.inboxVersion) }
+    if (sent && !(change is InboxChange.Dismiss && change.markRead)) act { store.writer.applyInboxLocally(id, state.resourceType, state.resourceId, change, state.activityVersion, state.inboxVersion) }
 }
 
 /** Called by a successfully rendered current preview, never by listing, download, or navigation. */

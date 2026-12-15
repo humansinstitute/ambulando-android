@@ -259,7 +259,7 @@ fun DeckScreen(
         grouped.entries.map { it.key to it.value.toList() }
     }
 
-    val inboxActions = remember(snapshot) { InboxRowActions(snapshot, intents::changeInbox) { undo = it } }
+    val inboxActions = remember(snapshot, currentChannel, intents) { InboxRowActions(snapshot, intents::changeInbox, channelDeck = currentChannel != null) { undo = it } }
     val undoCard = undo?.takeIf { u -> snapshot.items.any { it.id == u.id && it.isDismissed } }
 
     fun markAll(of: Set<DeckActivity.Kind>) {

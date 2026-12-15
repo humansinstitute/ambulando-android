@@ -19,7 +19,7 @@ class HomeRoutingTest {
         assertFalse(AppSection.HOME in AppSection.visible(true, true, true))
         assertTrue(AppSection.DECK in AppSection.visible(false, false))
         assertEquals(AppSection.DECK, AppSection.fromKey("home"))
-        assertEquals("Docs", AppSection.DOCS.title)
+        assertEquals("Artefacts", AppSection.DOCS.title)
     }
 
     @Test fun chatOpenedFromDeckOrLegacyHomeStaysOnDecksStackAndRestores() {

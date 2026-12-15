@@ -16,6 +16,7 @@ import org.robolectric.RobolectricTestRunner
 import studio.otherstuff.ambulando.app.ui.deck.*
 import studio.otherstuff.ambulando.app.ui.theme.AmbulandoTheme
 import studio.otherstuff.ambulando.core.deck.DeckActivity
+import studio.otherstuff.ambulando.core.store.InboxChange
 import studio.otherstuff.ambulando.core.store.WriteKind
 import studio.otherstuff.ambulando.core.transport.ViewStateRecord
 
@@ -98,5 +99,28 @@ class DeckSelectionTest {
         assertTrue(DeckAction.DONE.confirmed(v, v.copy(inboxDismissedActivityVersion = 4)))
         assertTrue(DeckAction.READ.confirmed(v, v.copy(viewedActivityVersion = 4)))
         assertTrue(DeckAction.UNREAD.confirmed(v, v.copy(inboxUnreadActivityVersion = 4)))
+    }
+
+    @Test fun channelChatDoneUsesDisplayedVersionAndRequiresBothConfirmations() {
+        val chat = rows.single { it.kind == DeckActivity.Kind.CHAT }
+        val shown = ViewStateRecord("w", ViewStateRecord.ResourceType.THREAD, "id", "scope", "channel",
+            4, 1, updatedAt = "", inboxVersion = 7, inboxUnreadActivityVersion = 4)
+        val snapshot = DeckInboxSnapshot(listOf(chat), mapOf("thread:id" to shown))
+        val changes = mutableListOf<InboxChange>()
+        for (channel in listOf(false, true)) {
+            InboxRowActions(snapshot, { _, change -> changes.add(change) }, channel) {}.done(chat)!!.invoke()
+            assertEquals(InboxChange.Dismiss(4, channel), changes.last())
+        }
+        val payload = DeckAction.DONE.write(chat, shown)!!.payload
+        assertEquals(JsonPrimitive(false), payload["unread"])
+        assertEquals(JsonPrimitive(4), payload["viewed_activity_version"])
+        assertEquals(JsonPrimitive(4), payload["dismissed_activity_version"])
+        val dismissed = shown.copy(inboxDismissedActivityVersion = 4)
+        assertFalse(DeckAction.DONE.confirmed(shown, dismissed))
+        assertFalse(DeckAction.DONE.confirmed(shown, dismissed.copy(viewedActivityVersion = 4)))
+        val newer = dismissed.copy(activityVersion = 5, viewedActivityVersion = 4, inboxUnreadActivityVersion = 5)
+        assertTrue(DeckAction.DONE.confirmed(shown, newer))
+        assertTrue(newer.unread)
+        assertFalse(DeckAction.DONE.confirmed(shown, newer.copy(inboxLocal = true)))
     }
 }

@@ -53,4 +53,25 @@ class InboxCommandsTest {
         }
     }
 
+
+    @Test fun threadDoneUpdatesBothPositionsInOnePatchAndProtectsLaterUnread() {
+        val id = java.util.UUID.randomUUID().toString()
+        for (marker in listOf(4, 5)) {
+            val plan = InboxCommands.plan(buildJsonObject {
+                put("resourceType", "thread"); put("resourceId", id); put("scopeId", id); put("channelId", id)
+                put("intent", "dismiss"); put("readThroughDismissal", true)
+                put("activityVersion", "4"); put("observedInboxVersion", 2)
+                putJsonObject("existing") {
+                    put("resource_type", "thread"); put("resource_id", id); put("row_version", 9)
+                    put("inbox_version", 2); put("inbox_unread_activity_version", marker)
+                    put("viewed_activity_version", 1)
+                }
+            })
+            val data = plan.getValue("data").jsonObject
+            assertEquals(JsonPrimitive("4"), data["viewed_activity_version"])
+            assertEquals(JsonPrimitive("4"), data["inbox_dismissed_activity_version"])
+            assertEquals(JsonPrimitive(3), data["inbox_version"])
+            assertEquals(if (marker == 4) JsonNull else null, data["inbox_unread_activity_version"])
+        }
+    }
 }

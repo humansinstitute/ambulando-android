@@ -1,3 +1,7 @@
+## 0.9.157 (185)
+
+- Done on a Channel Deck chat now marks the displayed activity read and dismisses it, whether you choose one chat or several. Later replies stay unread.
+
 ## 0.9.155 (183)
 
 - In a Channel Deck, open the activity filter and tap Select [ ]. Choose threads, tasks, docs and files to mark read, unread or done together. Done completes tasks and dismisses other updates from your personal feed. Unconfirmed items stay selected for retry.

@@ -1,5 +1,7 @@
 package studio.otherstuff.ambulando.core.store
 
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -159,6 +161,15 @@ suspend fun StoreWriter.enqueueWrite(
         id, connection.id, connection.origin, connection.signerNpub, workspaceId, appNpub, intent.kind.wire, intent.targetId, intent.groupKey,
         payload, WriteState.QUEUED.wire, stamp, stamp,
     )
+    // Single Done projects immediately in the queue transaction. Bulk keeps unconfirmed rows selectable.
+    val p = intent.payload
+    if (intent.kind == WriteKind.INBOX_STATE && p["optimistic_chat_done"] == JsonPrimitive(true)) {
+        require(p["resource_type"] == JsonPrimitive("thread"))
+        val through = p.getValue("viewed_activity_version").jsonPrimitive.long
+        require(p["dismissed_activity_version"] == JsonPrimitive(through) && p["unread"] == JsonPrimitive(false))
+        applyInboxInTransaction(workspaceId, ViewStateRecord.ResourceType.THREAD, requireNotNull(intent.targetId),
+            InboxChange.Dismiss(through, markRead = true), through, p.getValue("expected_inbox_version").jsonPrimitive.long)
+    }
     emit(StoreTable.WRITES, workspaceId)
     WriteItem(id, connection.id, connection.origin, connection.signerNpub, workspaceId, appNpub, intent.kind, intent.targetId, intent.groupKey,
         payload, null, WriteState.QUEUED, 0, null, null, null, stamp)

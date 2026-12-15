@@ -41,6 +41,8 @@ internal class GenericInboxWrites(private val store: LocalStore, private val ins
                 val observed = p["expected_inbox_version"] ?: return permanent("This older queued action has no observed inbox token; refresh and try again.")
                 put("observedInboxVersion", JsonPrimitive(InboxCommands.counter(observed)))
                 put("intent", if (item.kind == WriteKind.VIEW_MARK) "view" else if (p.bool("unread") == true) "unread" else if (p["dismissed_activity_version"] == JsonNull) "restore" else "dismiss")
+                if (type == ViewStateRecord.ResourceType.THREAD && p.bool("unread") == false &&
+                    p["viewed_activity_version"] == p["dismissed_activity_version"]) put("readThroughDismissal", true)
                 put("mutationId", newRequestId())
             }
             suspend fun sourceReady(): Boolean {

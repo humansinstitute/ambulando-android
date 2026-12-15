@@ -354,7 +354,7 @@ internal fun WriteTx.upsertViewStatesInTransaction(
 /** What the viewer did to a card's personal inbox state; applied locally at once, then sent to Tower. */
 sealed class InboxChange {
     /** Done with this card: dismiss it through the activity version it showed. */
-    data class Dismiss(val throughActivityVersion: Long) : InboxChange()
+    data class Dismiss(val throughActivityVersion: Long, val markRead: Boolean = false) : InboxChange()
     /** Bring back a card dismissed a moment ago, without changing whether it is read (Undo). */
     data object Restore : InboxChange()
     /** Mark unread: Tower also clears any dismissal in the same step. */
@@ -369,13 +369,25 @@ suspend fun StoreWriter.applyInboxLocally(
     workspaceId: String, type: ViewStateRecord.ResourceType, id: String, change: InboxChange,
     observedActivity: Long? = null, observedToken: Long? = null,
 ) = write {
+    applyInboxInTransaction(workspaceId, type, id, change, observedActivity, observedToken)
+}
+
+internal fun WriteTx.applyInboxInTransaction(
+    workspaceId: String, type: ViewStateRecord.ResourceType, id: String, change: InboxChange,
+    observedActivity: Long?, observedToken: Long?,
+) {
     val token = "COALESCE(CASE WHEN resource_type = 'file' THEN $FILE_TOKEN_SQL END, activity_version)"
     val observed = observedActivity?.takeIf { it >= 0 }?.toString() ?: token
     val (sets, changed) = when (change) {
         is InboxChange.Dismiss -> {
             require(change.throughActivityVersion >= 0)
             val v = change.throughActivityVersion
-            "inbox_dismissed = ($v >= $token), inbox_dismissed_activity_version = MAX(COALESCE(inbox_dismissed_activity_version, 0), $v)" to
+            val read = if (change.markRead) {
+                require(type == ViewStateRecord.ResourceType.THREAD)
+                "viewed_activity_version = MAX(viewed_activity_version, $v), " +
+                    "inbox_unread_activity_version = CASE WHEN inbox_unread_activity_version > $v THEN inbox_unread_activity_version END, "
+            } else ""
+            read + "inbox_dismissed = ($v >= $token), inbox_dismissed_activity_version = MAX(COALESCE(inbox_dismissed_activity_version, 0), $v)" to
                 "(inbox_dismissed_activity_version IS NULL OR inbox_dismissed_activity_version < $v)"
         }
         InboxChange.Restore -> "inbox_dismissed = 0, inbox_dismissed_activity_version = NULL" to "inbox_dismissed_activity_version IS NOT NULL"
