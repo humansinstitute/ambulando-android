@@ -8,7 +8,7 @@ Functional tests do not show that the two look alike, so changes to Chat or Deck
 | Swift | Android |
 |---|---|
 | `ConversationCard`, `MessageRow`, `ReactionBar`, replies bar, `DaySeparator` | `ui/chat/MessageCard.kt`, `ChatActions.kt` (`ChatMessageControls`, `ChatMessageReactions`) |
-| ⋮ menu (React, Get it done, Branch, Copy, FD Ref, Edit, Delete) | `MessageMenu` in `ThreadActions.kt`; Edit and Delete live only in the menu |
+| ⋮ menu (React, Get it done, Branch, Copy, Copy reference, Edit, Delete) | `MessageMenu` in `ThreadActions.kt`; Edit and Delete live only in the menu |
 | Composer: filled field, 30dp arrow-up send | `ConnectedChat` composer, `ui/chat/ChatComposer.kt` |
 | `DeckInboxCard` rows, type toggles, Search, read menu | `ui/deck/DeckRows.kt`, `DeckCards.kt` |
 | `AppLauncherCard`, Recent rows | `DeckRows.kt`, `DeckCards.kt` |

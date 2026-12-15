@@ -57,10 +57,11 @@ class ChiefTagMenuTest {
             val own = MessageRecord(w.id, "77777777-7777-4777-8777-777777777777", "99999999-9999-4999-8999-999999999999", body = "Original", senderNpub = npub, createdAt = "")
             var message by androidx.compose.runtime.mutableStateOf(own)
             compose.setContent { AmbulandoTheme { CompositionLocalProvider(LocalAppServices provides AppServices(null, {}, {}, {}, { _, _ -> }, unlocked = true, sample = true)) {
-                Box(Modifier.fillMaxSize()) { MessageMenu(model, message, message.id, null, null, true, "test", "Message actions") }
+                Box(Modifier.fillMaxSize()) { MessageMenu(model, message, message.id, "mock-reference", null, true, "test", "Message actions") }
             } } }
             compose.onNodeWithTag("test.actions").performClick()
             compose.onNodeWithTag("test.menu.tagChiefOfStaff").assertDoesNotExist()
+            compose.onNodeWithTag("test.menu.ref").assertTextEquals("Copy reference")
             compose.onNodeWithTag("test.menu.copy").performClick()
             compose.runOnIdle {
                 model.chiefOfStaffAssignment = studio.otherstuff.ambulando.core.chiefofstaff.ChiefOfStaffAssignment(
@@ -81,6 +82,7 @@ class ChiefTagMenuTest {
             // SampleTower resolves candidate profiles to Orbit; the Nostr profile must beat the stale assignment name.
             compose.onNodeWithText("Tag: Orbit (sample agent)").assertIsDisplayed()
             compose.onNodeWithTag("test.menu.tagChiefOfStaff").assertHasClickAction()
+            compose.onNodeWithTag("test.menu.ref").assertTextEquals("Copy reference")
             compose.onNodeWithTag("test.menu.copy").performClick()
             compose.runOnIdle { message = own.copy(threadId = "original", effectiveThreadId = "branch") }
             compose.onNodeWithTag("test.actions").performClick()

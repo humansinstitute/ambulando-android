@@ -43,7 +43,7 @@ class ThreadMenuFlowTest {
             val root = runBlocking { model.store.reader.channelFeed(SampleIds.STUDIO, SampleIds.GENERAL, 300).first { it.message.body == text }.message }
             compose.waitUntil(20_000) { compose.onAllNodesWithTag("thread.actions").fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithTag("thread.actions").performClick()
-            compose.onNodeWithTag("thread.menu.ref").assertIsDisplayed()
+            compose.onNodeWithTag("thread.menu.ref").assertIsDisplayed().assertTextEquals("Copy reference")
             compose.waitForIdle()
             captureTextReview("android-build10-thread-menu")
             compose.onNodeWithTag("thread.menu.ref").performClick()

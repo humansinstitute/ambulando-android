@@ -180,7 +180,7 @@ import studio.otherstuff.ambulando.core.transport.MessageRecord
                     if (url != null) services.openUrl(url) else failure = "This workspace has no supported HTTPS Autopilot address for this session."
                 }
             }, modifier = Modifier.testTag("$prefix.menu.autopilot"))
-            if (reference != null) DropdownMenuItem({ Text("FD Ref") }, onClick = { expanded = false; copy(reference) },
+            if (reference != null) DropdownMenuItem({ Text("Copy reference") }, onClick = { expanded = false; copy(reference) },
                 modifier = Modifier.testTag("$prefix.menu.ref"))
             if (onRename != null) DropdownMenuItem({ Text("Rename thread") }, enabled = writable, onClick = { expanded = false; onRename() },
                 modifier = Modifier.testTag("$prefix.menu.rename"))

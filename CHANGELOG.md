@@ -1,3 +1,7 @@
+## 0.9.158 (186)
+
+- Choose Copy reference in a message or thread menu to copy its existing chat reference.
+
 ## 0.9.157 (185)
 
 - Done on a Channel Deck chat now marks the displayed activity read and dismisses it, whether you choose one chat or several. Later replies stay unread.
