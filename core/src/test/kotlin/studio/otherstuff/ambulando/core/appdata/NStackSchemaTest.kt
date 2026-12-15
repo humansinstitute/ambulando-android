@@ -1,7 +1,8 @@
 package studio.otherstuff.ambulando.core.appdata
 
 import kotlinx.coroutines.runBlocking
-import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.*
+import studio.otherstuff.ambulando.core.nostr.Sha256Hex
 import org.junit.Assert.*
 import org.junit.Test
 import studio.otherstuff.ambulando.core.nostr.EventSigner
@@ -123,5 +124,150 @@ class NStackSchemaTest {
         assertTrue(NStackSchemaPrompt.shouldPrompt(later, sha, now + NStackSchemaPrompt.REMIND_LATER_MS))
         assertTrue(NStackSchemaPrompt.shouldPrompt(later, "b".repeat(64), now + 1000))
         assertTrue(NStackSchemaPrompt.shouldPrompt("garbage", sha, now))
+    }
+
+    // Synthetic edge only. No release number or production pin.
+    private val before = TowerJson.parseToJsonElement(v5.manifestJson).jsonObject
+    private val next = v5.version + 1
+    private val target = JsonObject(before + mapOf("version" to JsonPrimitive(next),
+        "tables" to JsonObject(before.getValue("tables").jsonObject + ("fixture" to
+            jsonObjectOf("policy" to mapOf("approval" to mapOf("kind" to "decision")))))))
+    private val pin = AppSchemaManifestDigest.of(target.toString())
+    private fun fixture(source: String = target.toString(), base: String = v5.sha256, digest: String = pin) =
+        RoutinesSchema.reviewed(cos, v5.version, base, next, digest, source, "Only channel grantees can decide")
+
+    private inner class ChannelHost(var fault: String = "") : HttpTransport {
+        var staged = false
+        var done = false
+        var current = true
+        var puts = 0
+        val posts = mutableListOf<String>()
+        override suspend fun send(request: HttpRequest): HttpResponse {
+            fun ok(o: JsonObject) = HttpResponse(200, o.toString().toByteArray())
+            val route = request.url.substringAfter("/api/v5/workspaces/$ws/apps/$app/")
+            val event = parseJsonObjectOrNull(java.util.Base64.getDecoder().decode(request.header("Authorization")!!.removePrefix("Nostr ")))!!
+            val tags = event.getValue("tags").jsonArray
+            assertTrue(toJsonElement(listOf("u", request.url)) in tags)
+            assertTrue(toJsonElement(listOf("method", request.method)) in tags)
+            request.body?.let { assertTrue(toJsonElement(listOf("payload", Sha256Hex.of(it))) in tags) }
+            return when (route) {
+                "capabilities" -> {
+                    val version = (if (done) next else v5.version).toString()
+                    val sha = if (done) pin else if (fault == "base") deckSha else v5.sha256
+                    if (request.header(TypedInboxInstaller.PROFILE_HEADER) == null) {
+                        return ok(jsonObjectOf("contract" to "app-data-v5", "manifest_version" to "1",
+                            "storage_manifest_version" to version, "storage_manifest_sha256" to sha))
+                    }
+                    assertEquals(version, request.header(TypedInboxInstaller.PROFILE_HEADER))
+                    val tables = (if (done) target else before).getValue("tables").jsonObject.keys.map {
+                        jsonObjectOf("name" to it, "binding" to mapOf("state" to "active", "verified" to !(done && fault == "binding")))
+                    }
+                    ok(jsonObjectOf("contract" to "app-data-v5", "manifest_version" to version, "manifest_sha256" to sha,
+                        "storage_manifest_version" to version, "storage_manifest_sha256" to sha, "tables" to tables,
+                        "ready" to !(done && fault == "ready"), "features" to listOf("channel_approval_v1"),
+                        "read_profile" to mapOf("verified" to true, "version" to version)))
+                }
+                "manifests?status=staged" -> {
+                    if (fault == "denied") return HttpResponse(403, "{}".toByteArray())
+                    val head = if (staged) next else v5.version
+                    val hashes = if (staged) listOf(pin, v5.sha256) else listOf(v5.sha256)
+                    val snapshot = Sha256Hex.of(toJsonElement(listOf(ws, app, v5.version, head, hashes)).toString())
+                    val rows = if (staged) listOf(jsonObjectOf("manifest_version" to next,
+                        "checksum" to if (fault == "occupied") deckSha else pin)) else emptyList()
+                    ok(jsonObjectOf("approved_head" to v5.version, "all_head" to head, "staged" to rows,
+                        "snapshot" to if (fault == "drift" && staged) deckSha else snapshot,
+                        "next_after_version" to if (fault == "more") next else null))
+                }
+                "manifest" -> {
+                    puts++
+                    assertEquals("PUT", request.method)
+                    assertEquals(jsonObjectOf("expected_manifest_version" to v5.version, "manifest" to target),
+                        parseJsonObjectOrNull(request.body!!))
+                    staged = true
+                    if (fault == "switch") current = false
+                    if (fault == "lostPut") throw java.io.IOException()
+                    ok(jsonObjectOf("manifest_version" to next, "checksum" to if (fault == "stage") "" else pin, "approved" to false))
+                }
+                "manifest/approve" -> {
+                    assertEquals("POST", request.method)
+                    posts += request.body!!.decodeToString()
+                    assertEquals(jsonObjectOf("manifest_version" to next, "manifest_sha256" to pin), parseJsonObjectOrNull(request.body!!))
+                    if (fault == "offline") throw java.io.IOException()
+                    done = true
+                    if (fault == "lostPost") throw java.io.IOException()
+                    ok(jsonObjectOf("manifest_version" to if (fault == "version") v5.version else next,
+                        "checksum" to if (fault == "digest") null else pin, "approved" to true))
+                }
+                else -> error(route)
+            }
+        }
+    }
+
+    private fun channel(h: ChannelHost, pkg: RoutinesSchema? = fixture()) =
+        NStackSchemaApproval(origin, h, signer, ws, app, inbox, cos, pkg) { h.current }
+
+    @Test fun signingFixtureCannotAdmitUnreviewedConsumers() {
+        assertNull(RoutinesSchema.bundled)
+        assertEquals(TypedInboxPackage.Resolution.Unsupported, inbox.resolve(next, pin, cos.inboxSuccessors))
+        assertEquals(TypedChiefOfStaffPackage.Resolution.Unsupported, cos.resolve(next, pin))
+        assertFalse(InboxProfiles.supported.any { it.storage == InboxProfiles.Identity(next.toString(), pin) })
+        assertFalse(InboxProfiles.supported.any { it.read.version == "4" })
+    }
+
+    @Test fun switchDuringSigningPreventsDispatch() = runBlocking {
+        val h = ChannelHost()
+        val switching = EventSigner { template ->
+            val event = signer.sign(template)
+            if (template.tags.contains(listOf("method", "POST"))) h.current = false
+            event
+        }
+        val approval = NStackSchemaApproval(origin, h, switching, ws, app, inbox, cos, fixture()) { h.current }
+        assertTrue(runCatching { approval.approve(fixture().review) }.exceptionOrNull() is NStackSchemaException)
+        assertEquals(1, h.puts)
+        assertTrue(h.posts.isEmpty())
+    }
+
+    @Test fun onlyBundledExactReviewCanReachStage() = runBlocking {
+        val pkg = fixture()
+        val reader = NStackSchemaReader(TowerClient(origin, ChannelHost(), signer), ws, app, inbox, cos, pkg)
+        assertEquals(pkg.review, (reader.relate(v5.version, v5.sha256) as NStackSchemaState.Known).pending)
+        assertThrows(IllegalArgumentException::class.java) { fixture(base = deckSha) }
+        assertThrows(IllegalArgumentException::class.java) { fixture(digest = "") }
+        assertThrows(IllegalArgumentException::class.java) { fixture(source = before.toString()) }
+        val h = ChannelHost()
+        assertTrue(runCatching { channel(h, null).approve(pkg.review) }.isFailure)
+        assertTrue(runCatching { channel(h).approve(pkg.review.copy(channelPermissions = "changed")) }.isFailure)
+        assertEquals(0, h.puts)
+    }
+
+    @Test fun stopBeforeApprovalOnDriftOrLostAuthority() = runBlocking {
+        for (fault in listOf("base", "denied", "occupied", "more", "switch", "drift", "stage")) {
+            val h = ChannelHost(fault)
+            h.staged = fault == "occupied"
+            assertTrue(fault, runCatching { channel(h).approve(fixture().review) }.exceptionOrNull() is NStackSchemaException)
+            assertEquals(fault, 0, h.posts.size)
+        }
+    }
+
+    @Test fun requireVerifiedReplyAndBindings() = runBlocking {
+        for (fault in listOf("digest", "version", "binding", "ready")) {
+            val h = ChannelHost(fault)
+            assertTrue(fault, runCatching { channel(h).approve(fixture().review) }.exceptionOrNull() is NStackSchemaException)
+            assertEquals(fault, 1, h.posts.size)
+        }
+    }
+
+    @Test fun explicitRetryReconcilesAndSignsTheIdenticalDigest() = runBlocking {
+        for (fault in listOf("lostPut", "offline", "lostPost")) {
+            val h = ChannelHost(fault)
+            val review = fixture().review
+            assertTrue(fault, runCatching { channel(h).approve(review) }.exceptionOrNull() is java.io.IOException)
+            h.fault = ""
+            val result = channel(h).approve(review) as NStackSchemaState.Known
+            assertEquals(pin, result.installedSha256)
+            assertEquals(1, h.puts)
+            assertEquals(if (fault == "offline") 2 else 1, h.posts.size)
+            assertEquals(1, h.posts.distinct().size)
+        }
     }
 }

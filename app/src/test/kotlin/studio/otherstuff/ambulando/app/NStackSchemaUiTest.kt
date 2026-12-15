@@ -81,4 +81,19 @@ class NStackSchemaUiTest {
         show(NStackSchemaUi(null, canApprove = false))
         rule.onNodeWithTag("nstackSchema.loading").assertIsDisplayed()
     }
+
+    @Test fun channelReviewExplainsExecutionBoundaryAndCancelNeverApproves() {
+        val base = cos.profiles.maxBy { it.version }
+        val p = NStackSchemaReview(NStackSchemaKind.ROUTINES, base.version + 1, "f".repeat(64),
+            base.version, base.sha256, listOf("fixture"), listOf("existing"), emptySet(), emptySet(),
+            channelPermissions = "Granted reviewers only")
+        val entry = NStackSchemaEntry(p.version, p.sha256, p.kind, NStackSchemaStatus.PENDING, p.adds)
+        val view = NStackSchemaView.Typed(NStackSchemaState.Known(base.version, base.sha256, listOf(entry), p))
+        val calls = mutableListOf<String>()
+        show(NStackSchemaUi(view, canApprove = true, reviewOpen = true), calls)
+        rule.onNodeWithTag("nstackSchema.routines").assertExists()
+        rule.onNodeWithTag("nstackSchema.checksum").assertExists()
+        rule.onNodeWithTag("nstackSchema.cancel").performClick()
+        assertEquals(listOf("dismiss"), calls)
+    }
 }

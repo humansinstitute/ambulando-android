@@ -86,7 +86,7 @@ class TowerOrigin(value: String) {
          */
         val CORE_WORKSPACE_PATH = Regex("^/api/v5/workspaces(?:/[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}(?:/(?:capabilities|installations|authority|authority-change))?)?$")
         val TYPED_MANIFEST_APPROVAL_PATH = Regex(
-            "^/api/v5/workspaces/[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}/apps/npub1[023456789acdefghjklmnpqrstuvwxyz]+/manifest(?:/approve)?$",
+            "^/api/v5/workspaces/[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}/apps/npub1[023456789acdefghjklmnpqrstuvwxyz]+/manifest(?:s|/approve)?$",
         )
         val APP_DATA_PATH = Regex(
             "^/api/v5/workspaces/[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}/apps/npub1[023456789acdefghjklmnpqrstuvwxyz]+/" +
@@ -97,13 +97,13 @@ class TowerOrigin(value: String) {
     /** Absolute URL for an exact API path plus optional query items (encoded once, here). */
     /**
      * @param typedManifestBase the exact App Data base of ONE workspace and application (`/api/v5/workspaces/{id}/apps/{npub}`);
-     * with it, exactly `{base}/manifest` and `{base}/manifest/approve` are admitted. Null for every general client. Only the
+     * with it, exactly `{base}/manifest` and `{base}/manifest/approve` plus staged inventory are admitted. Null for every general client. Only the
      * explicit owner review of a reviewed manifest (TypedInboxApproval, TypedChiefOfStaffApproval) builds a client with it; registration, any other
      * app, any other workspace and any other path stay refused.
      */
     fun url(path: String, query: List<Pair<String, String>> = emptyList(), typedManifestBase: String? = null): String {
         val allowed = path.startsWith("/api/v4/") ||
-            APP_DATA_PATH.matches(path) || CORE_WORKSPACE_PATH.matches(path) || (typedManifestBase != null && (path == "$typedManifestBase/manifest" || path == "$typedManifestBase/manifest/approve") && TYPED_MANIFEST_APPROVAL_PATH.matches(path)) ||
+            APP_DATA_PATH.matches(path) || CORE_WORKSPACE_PATH.matches(path) || (typedManifestBase != null && (path == "$typedManifestBase/manifests" || path == "$typedManifestBase/manifest" || path == "$typedManifestBase/manifest/approve") && TYPED_MANIFEST_APPROVAL_PATH.matches(path)) ||
             path == "/.well-known/nstack.json" ||
             path in AUTOPILOT_ACTIVATION_PATHS ||
             AUTOPILOT_PIPELINE_RUN_PATH.matches(path) ||
@@ -224,6 +224,9 @@ class TowerClient(val origin: TowerOrigin, val transport: HttpTransport, val sig
     ): HttpRequest {
         val signer = signer ?: throw IdentityError.Locked
         currentCoroutineContext().ensureActive()
+        if (typedManifestBase != null && path == "$typedManifestBase/manifests") {
+            require(method == "GET" && query == listOf("status" to "staged") && jsonBody == null)
+        }
         val url = origin.url(path, query, typedManifestBase)
         val headers = LinkedHashMap<String, String>()
         headers["Authorization"] = NIP98.authorization(url, method, jsonBody, signer)

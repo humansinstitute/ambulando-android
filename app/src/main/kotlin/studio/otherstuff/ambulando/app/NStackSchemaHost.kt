@@ -40,7 +40,9 @@ internal suspend fun AppModel.nstackSchemaView(connection: ConnectionRecord, wor
  */
 internal suspend fun AppModel.approveNStackSchema(connection: ConnectionRecord, workspace: WorkspaceRecord, boundary: WorkspaceBoundary, review: NStackSchemaReview): NStackSchemaState {
     check(bound(connection, workspace, boundary) && isTypedWorkspace(workspace, boundary)) { "Workspace changed" }
-    val state = NStackSchemaApproval(TowerOrigin(boundary.origin), coreSetupTransport(), identity, boundary.workspaceId, boundary.appNpub, schemaInboxPackage, chiefOfStaffTablesPackage).approve(review)
+    val state = NStackSchemaApproval(TowerOrigin(boundary.origin), coreSetupTransport(), identity, boundary.workspaceId, boundary.appNpub, schemaInboxPackage, chiefOfStaffTablesPackage) {
+        activeBoundaryId == boundary.id && bound(connection, workspace, boundary) && isTypedWorkspace(workspace, boundary)
+    }.approve(review)
     // Both manifests contain the Inbox tables, so the Inbox evidence is valid after either update.
     refreshTypedInboxEvidence(connection, workspace, boundary)
     entries.firstOrNull { it.id == boundary.id }?.let { kickTypedInboxDrain(it) }

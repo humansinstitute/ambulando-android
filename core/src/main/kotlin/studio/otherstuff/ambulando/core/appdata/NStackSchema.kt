@@ -2,6 +2,8 @@ package studio.otherstuff.ambulando.core.appdata
 
 import kotlinx.serialization.json.JsonObject
 import studio.otherstuff.ambulando.core.nostr.EventSigner
+import studio.otherstuff.ambulando.core.transport.HttpRequest
+import studio.otherstuff.ambulando.core.transport.HttpResponse
 import studio.otherstuff.ambulando.core.transport.HttpTransport
 import studio.otherstuff.ambulando.core.transport.TowerClient
 import studio.otherstuff.ambulando.core.transport.TowerOrigin
@@ -9,7 +11,7 @@ import studio.otherstuff.ambulando.core.transport.parseJsonObjectOrNull
 import studio.otherstuff.ambulando.core.transport.string
 
 /** The reviewed schema updates this build can apply to a typed workspace's NStack App Data. */
-enum class NStackSchemaKind(val title: String) { INBOX("Personal Inbox tables"), CHIEF_OF_STAFF("Chief of Staff topic index tables") }
+enum class NStackSchemaKind(val title: String) { INBOX("Personal Inbox tables"), CHIEF_OF_STAFF("Chief of Staff topic index tables"), ROUTINES("Routines channel tables") }
 
 enum class NStackSchemaStatus {
     /** The workspace's installed manifest is exactly this one (version and checksum read from NStack). */
@@ -34,6 +36,7 @@ data class NStackSchemaReview(
     val adds: List<String>, val keeps: List<String>, val ownerPermissions: Set<String>, val chiefOfStaffPermissions: Set<String>,
     /** `table.column` entries added to tables that already exist (a column-only update adds no tables). */
     val addedColumns: List<String> = emptyList(),
+    val channelPermissions: String? = null,
 )
 
 sealed interface NStackSchemaState {
@@ -69,7 +72,7 @@ object NStackSchemaPrompt {
  * Reads where a typed workspace's NStack schema stands (read-only `capabilities`) and relates it to the bundled chain
  * (Deck base → Inbox → Chief of Staff). NStack has no manifest history read, so applied earlier versions are implied by the chain.
  */
-class NStackSchemaReader(private val client: TowerClient, workspaceId: String, appNpub: String, private val inbox: TypedInboxPackage, private val cos: TypedChiefOfStaffPackage) {
+class NStackSchemaReader(private val client: TowerClient, workspaceId: String, appNpub: String, private val inbox: TypedInboxPackage, private val cos: TypedChiefOfStaffPackage, private val routines: RoutinesSchema? = RoutinesSchema.bundled) {
     private val base = "/api/v5/workspaces/${workspaceId.lowercase()}/apps/$appNpub"
 
     private class Link(val version: Long, val sha: String, val baseVersion: Long, val baseSha: String, val kind: NStackSchemaKind, val tables: List<String>, val columns: List<String>, val review: NStackSchemaReview)
@@ -83,7 +86,9 @@ class NStackSchemaReader(private val client: TowerClient, workspaceId: String, a
             val s = cos.summary(p)
             Link(p.version, p.sha256, p.base.version, p.base.sha256 ?: "", NStackSchemaKind.CHIEF_OF_STAFF, s.addedTables, s.addedColumns,
                 NStackSchemaReview(NStackSchemaKind.CHIEF_OF_STAFF, p.version, p.sha256, p.base.version, p.base.sha256 ?: "", s.addedTables, s.preservedTables, s.ownerPermissions, s.chiefOfStaffPermissions, s.addedColumns))
-        }
+        } + listOfNotNull(routines?.review?.let {
+            Link(it.version, it.sha256, it.baseVersion, it.baseSha256, it.kind, it.adds, it.addedColumns, it)
+        })
 
     suspend fun read(): NStackSchemaState {
         val r = client.exchange("GET", "$base/capabilities", null, null)
@@ -127,14 +132,30 @@ class NStackSchemaReader(private val client: TowerClient, workspaceId: String, a
 class NStackSchemaApproval(
     private val origin: TowerOrigin, private val transport: HttpTransport, private val signer: EventSigner?,
     private val workspaceId: String, private val appNpub: String, private val inbox: TypedInboxPackage, private val cos: TypedChiefOfStaffPackage,
+    private val routines: RoutinesSchema? = RoutinesSchema.bundled,
+    private val stillCurrent: suspend () -> Boolean = { true },
 ) {
     suspend fun approve(review: NStackSchemaReview): NStackSchemaState {
-        val reader = NStackSchemaReader(TowerClient(origin, transport, signer), workspaceId, appNpub, inbox, cos)
+        val reader = NStackSchemaReader(TowerClient(origin, transport, signer), workspaceId, appNpub, inbox, cos, routines)
+        if (review.kind == NStackSchemaKind.ROUTINES) {
+            if (routines == null || routines.review != review || signer == null) throw NStackSchemaException("base_mismatch")
+            val base = "/api/v5/workspaces/${workspaceId.lowercase()}/apps/$appNpub"
+            val guarded = object : HttpTransport {
+                override suspend fun send(request: HttpRequest): HttpResponse {
+                    // Signing may suspend while the user switches or locks the workspace.
+                    if (!stillCurrent()) throw NStackSchemaException("base_mismatch")
+                    return transport.send(request)
+                }
+            }
+            routines.confirm(TowerClient(origin, guarded, signer, typedManifestBase = base), workspaceId, appNpub, stillCurrent)
+            return reader.relate(review.version, review.sha256)
+        }
         val now = reader.read()
         val current = (now as? NStackSchemaState.Known)?.pending
-        if (current == null || current.kind != review.kind || current.version != review.version || current.sha256 != review.sha256) throw NStackSchemaException("base_mismatch")
+        if (current != review || !stillCurrent()) throw NStackSchemaException("base_mismatch")
         try {
             when (review.kind) {
+                NStackSchemaKind.ROUTINES -> throw NStackSchemaException("base_mismatch")
                 NStackSchemaKind.INBOX -> {
                     val profile = inbox.profiles.single { it.version == review.version && it.sha256 == review.sha256 }
                     TypedInboxApproval(origin, transport, signer, workspaceId, appNpub, inbox).let { it.approve(it.stage(profile)) }
