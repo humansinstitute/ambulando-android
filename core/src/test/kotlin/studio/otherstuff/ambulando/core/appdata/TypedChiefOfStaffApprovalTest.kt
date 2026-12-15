@@ -53,7 +53,7 @@ class TypedChiefOfStaffApprovalTest {
         val h = Host(); val a = approval(h)
         val review = a.stage(profile)
         assertEquals(listOf("GET capabilities", "PUT manifest"), h.calls); assertEquals("3", h.stagedBody!!["expected_manifest_version"]!!.toString()); assertFalse(review.alreadyApproved)
-        assertEquals(TypedChiefOfStaffState.Ready(4), a.approve(review))
+        assertEquals(TypedChiefOfStaffState.Ready(4, profile.sha256, 4, profile.sha256), a.approve(review))
         assertEquals(listOf("GET capabilities", "PUT manifest", "POST manifest/approve", "GET capabilities", "GET capabilities"), h.calls)
     }
 

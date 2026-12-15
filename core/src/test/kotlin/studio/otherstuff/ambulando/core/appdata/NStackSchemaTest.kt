@@ -145,6 +145,7 @@ class NStackSchemaTest {
 
     private inner class ChannelHost(var fault: String = "") : HttpTransport {
         var staged = false
+        val pendingVersions = mutableSetOf<Long>()
         var done = false
         var current = true
         var puts = 0
@@ -164,8 +165,8 @@ class NStackSchemaTest {
             request.body?.let { assertTrue(toJsonElement(listOf("payload", Sha256Hex.of(it))) in tags) }
             return when (route) {
                 "capabilities" -> {
-                    val version = (if (done) next else v5.version).toString()
-                    val sha = if (done) pin else if (fault == "base") deckSha else v5.sha256
+                    val version = (if (done && fault == "superseded") next + 1 else if (done) next else v5.version).toString()
+                    val sha = if (done && fault in listOf("superseded", "wrongActiveHash")) deckSha else if (done) pin else if (fault == "base") deckSha else v5.sha256
                     if (request.header(TypedInboxInstaller.PROFILE_HEADER) == null) {
                         return ok(jsonObjectOf("contract" to "app-data-v5", "app_slug" to "ambulando", "manifest_version" to "1",
                             "storage_manifest_version" to version, "storage_manifest_sha256" to sha))
@@ -207,7 +208,12 @@ class NStackSchemaTest {
                     posts += request.body!!.decodeToString()
                     assertEquals(jsonObjectOf("manifest_version" to next, "manifest_sha256" to pin), parseJsonObjectOrNull(request.body!!))
                     if (fault == "offline") throw java.io.IOException()
-                    done = true
+                    if (fault == "append") {
+                        pendingVersions += next
+                        pendingVersions += next + 1
+                        pendingVersions.remove(parseJsonObjectOrNull(request.body!!)!!.getValue("manifest_version").jsonPrimitive.long)
+                    }
+                    done = fault != "pending"
                     if (fault == "lostPost") throw java.io.IOException()
                     ok(jsonObjectOf("manifest_version" to if (fault == "version") v5.version else next,
                         "checksum" to if (fault == "digest") null else pin, "approved" to true))
@@ -274,8 +280,33 @@ class NStackSchemaTest {
         }
     }
 
+    @Test fun aStageAppendedAfterFinalReadIsNeverApprovedByThisReview() = runBlocking {
+        val h = ChannelHost("append")
+        val review = fixture().review
+        val result = channel(h).approve(review) as NStackSchemaState.Known
+        assertEquals(next, result.installedVersion)
+        assertEquals(pin, result.installedSha256)
+        assertEquals(setOf(next + 1), h.pendingVersions)
+        channel(h).approve(review)
+        assertEquals(1, h.posts.size)
+    }
+
+    @Test fun historicalApprovalCannotProveTheActiveHead() = runBlocking {
+        for (fault in listOf("superseded", "pending")) {
+            val h = ChannelHost(fault)
+            val review = fixture().review
+            suspend fun checkHead() {
+                val error = runCatching { channel(h).approve(review) }.exceptionOrNull()
+                assertEquals("schema_$fault", (error as NStackSchemaException).code)
+            }
+            checkHead()
+            if (fault == "superseded") checkHead()
+            assertEquals(1, h.posts.size)
+        }
+    }
+
     @Test fun requireVerifiedReplyAndBindings() = runBlocking {
-        for (fault in listOf("digest", "version", "binding", "ready")) {
+        for (fault in listOf("digest", "version", "binding", "ready", "wrongActiveHash")) {
             val h = ChannelHost(fault)
             assertTrue(fault, runCatching { channel(h).approve(fixture().review) }.exceptionOrNull() is NStackSchemaException)
             assertEquals(fault, 1, h.posts.size)

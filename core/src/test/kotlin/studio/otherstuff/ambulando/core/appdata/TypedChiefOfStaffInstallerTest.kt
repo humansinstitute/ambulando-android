@@ -81,8 +81,8 @@ class TypedChiefOfStaffInstallerTest {
 
     @Test fun installedVersionFourStaysReadyAndVersionFiveIsReadyToo() = runBlocking {
         val v5 = pkg.profiles.first { it.version == 5L }
-        assertEquals(TypedChiefOfStaffState.Ready(4), installer(Host(4, profile.sha256)).state())
-        assertEquals(TypedChiefOfStaffState.Ready(5), installer(Host(5, v5.sha256)).state())
+        assertEquals(TypedChiefOfStaffState.Ready(4, profile.sha256, 4, profile.sha256), installer(Host(4, profile.sha256)).state())
+        assertEquals(TypedChiefOfStaffState.Ready(5, v5.sha256, 5, v5.sha256), installer(Host(5, v5.sha256)).state())
         assertTrue(pkg.resolve(4, profile.sha256) is TypedChiefOfStaffPackage.Resolution.Current)
         // Version 5 still contains the Inbox tables: the Inbox resolves through the whole chain back to its own version 3.
         val successors = pkg.inboxSuccessors
@@ -148,7 +148,7 @@ class TypedChiefOfStaffInstallerTest {
     }
 
     @Test fun approvedAndVerifiedIsReadyWithTheProfileVersionButUnverifiedTablesAreNotReady() = runBlocking {
-        assertEquals(TypedChiefOfStaffState.Ready(4), installer(Host(4, profile.sha256)).state())
+        assertEquals(TypedChiefOfStaffState.Ready(4, profile.sha256, 4, profile.sha256), installer(Host(4, profile.sha256)).state())
         assertEquals(TypedChiefOfStaffState.Unavailable("chief_of_staff_tables_unverified"), installer(Host(4, profile.sha256, tablesActive = false)).state())
     }
 

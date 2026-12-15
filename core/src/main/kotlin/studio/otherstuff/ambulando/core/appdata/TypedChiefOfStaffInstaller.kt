@@ -8,7 +8,8 @@ import studio.otherstuff.ambulando.core.transport.string
 /** Where a typed workspace stands for the Chief of Staff tables, from its own App Data installation only. */
 sealed interface TypedChiefOfStaffState {
     /** The Chief of Staff tables are installed and verified; rows are read with [profileVersion]. */
-    data class Ready(val profileVersion: Long) : TypedChiefOfStaffState
+    @kotlinx.serialization.Serializable
+    data class Ready(val profileVersion: Long, val readSha: String, val storageVersion: Long, val storageSha: String) : TypedChiefOfStaffState
     /** The installed manifest is the reviewed base (Inbox version 3): the workspace manager may review and approve [profile]. */
     data class NeedsApproval(val profile: TypedChiefOfStaffPackage.Profile) : TypedChiefOfStaffState
     /** Ambulando App Data is not installed on this workspace, or it has not reached the Inbox version this profile extends. */
@@ -57,6 +58,6 @@ class TypedChiefOfStaffInstaller(
         val (status, o) = capabilities(profile.version)
         if (status !in 200..299 || o == null) return TypedChiefOfStaffState.Unavailable(o?.string("code") ?: "http_$status")
         val ok = o.matchesTypedProfile(profile.version, profile.sha256, storage, sha, pkg.tables)
-        return if (ok) TypedChiefOfStaffState.Ready(profile.version) else TypedChiefOfStaffState.Unavailable("chief_of_staff_tables_unverified")
+        return if (ok) TypedChiefOfStaffState.Ready(profile.version, profile.sha256, storage, sha) else TypedChiefOfStaffState.Unavailable("chief_of_staff_tables_unverified")
     }
 }

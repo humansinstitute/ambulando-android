@@ -26,6 +26,10 @@ import studio.otherstuff.ambulando.core.transport.TowerClient
 import studio.otherstuff.ambulando.core.transport.TowerJson
 import studio.otherstuff.ambulando.core.transport.TowerOrigin
 import studio.otherstuff.ambulando.core.store.LocalStore
+import studio.otherstuff.ambulando.core.store.state
+import studio.otherstuff.ambulando.core.store.setState
+import studio.otherstuff.ambulando.core.appdata.AppSchemaInstallationStatus
+import studio.otherstuff.ambulando.core.appdata.TypedChiefOfStaffState
 import java.net.URI
 import java.nio.file.Files
 
@@ -89,6 +93,7 @@ class ChiefOfStaffTablesTest {
         /** `table` to the `gte` lower bound sent with the query, when any. */
         val sinceSent = mutableListOf<Pair<String, String?>>()
         var fault = ""
+        var storage: AppSchemaInstallationStatus? = null
         var account = ownerNpub
         var workspace = ws
         var channel = channelId
@@ -128,7 +133,7 @@ class ChiefOfStaffTablesTest {
                     put("manifest_version", installedVersion.toString())
                     put("manifest_sha256", installedSha)
                     put("read_profile", buildJsonObject { put("version", installedVersion.toString()); put("verified", true) })
-                    put("contract", "app-data-v5"); put("storage_manifest_version", installedVersion.toString()); put("storage_manifest_sha256", installedSha); put("ready", true)
+                    put("contract", "app-data-v5"); put("storage_manifest_version", (storage?.version ?: installedVersion).toString()); put("storage_manifest_sha256", storage?.sha256 ?: installedSha); put("ready", true)
                     put("tables", buildJsonArray { pkg.tables.forEach { add(buildJsonObject { put("name", it); put("binding", buildJsonObject { put("state", "active"); put("verified", true) }) }) } })
                 })
                 sub.startsWith("tables/cos_job_status/rows/") -> if (phase == null) json(404, buildJsonObject { put("code", "unavailable") }) else json(200, buildJsonObject { put("row", statusRow(phase!!)) })
@@ -161,9 +166,11 @@ class ChiefOfStaffTablesTest {
                         inserts += body
                         rows.getValue("cos_corrections") += JsonObject(body.getValue("data").jsonObject + mapOf("id" to JsonPrimitive(key), "row_version" to JsonPrimitive("1"), "container_id" to JsonPrimitive(channelId),
                             "workspace_id" to JsonPrimitive(ws)))
-                        if (fault == "conflict") {
+                        if (fault == "conflict" || fault == "historical") {
                             val saved = rows.getValue("cos_corrections")
-                            saved[saved.lastIndex] = JsonObject(saved.last() + ("payload_json" to JsonPrimitive("{}")))
+                            val receipt = saved.last()
+                            saved[saved.lastIndex] = JsonObject(receipt + mapOf("payload_json" to JsonPrimitive("{}"), "row_version" to JsonPrimitive("2")))
+                            if (fault == "historical") return json(200, buildJsonObject { put("replayed", true); put("row", receipt) })
                             return json(409, buildJsonObject {})
                         }
                         if (fault == "lost") throw java.io.IOException()
@@ -204,6 +211,11 @@ class ChiefOfStaffTablesTest {
         assertEquals(first.ontology.evidence, offline.ontology.evidence)
         assertEquals(first.corrections.corrections, offline.corrections.corrections)
         assertEquals(first.channel.id, offline.channel.id)
+        assertEquals(first.identity, offline.identity)
+        assertNotNull(offline.identity)
+        val legacy = TowerJson.parseToJsonElement(cache.snapshot!!.encode()).jsonObject - "identity"
+        val oldSnapshot = CosRowSnapshot.decode(JsonObject(legacy).toString())!!
+        assertNull(cohortFromSnapshot(oldSnapshot, ws, ownerNpub, appNpub, agentNpub, 1)!!.identity)
 
         // The server renames one topic and adds another (both with a newer changed_at).
         tower.sinceSent.clear()
@@ -355,8 +367,66 @@ class ChiefOfStaffTablesTest {
         } finally { dir.deleteRecursively() }
     }
 
+    @Test fun independentStoragePinsSurviveUpgradeAndLegacyRecordsCannotSend() = runBlocking {
+        val read = AppSchemaInstallationStatus(true, profile.version, profile.sha256)
+        val newer = AppSchemaInstallationStatus(true, profile.version + 1, Sha256Hex.of("fixture storage"))
+        val compatible = pkg.withSuccessor(TypedChiefOfStaffState.Ready(profile.version, profile.sha256, newer.version, newer.sha256!!))
+        for (mode in listOf("upgrade", "different", "legacy", "legacyLost", "wrongStorage", "wrongRead", "wrongBody")) {
+            val tower = Tower().apply {
+                fault = if (mode == "legacyLost") "lost" else "offline"
+                if (mode == "different") storage = newer
+            }
+            val api = api(tower)
+            suspend fun load() = api.readChiefOfStaffCohort(ws, ownerNpub, appNpub, ownerNpub, agentNpub, 1,
+                tablesPackage = compatible) as CohortLoadResult.Ready
+            val correction = ChiefOfStaffCorrection(kind = "archive_topic", createdByNpub = ownerNpub,
+                createdAt = "2026-12-07T00:00:00Z", topicId = "topic_x", archived = true)
+            val key = "cos-attempt:${correction.id}"
+            val dir = Files.createTempDirectory("paired-correction").toFile()
+            suspend fun append(store: LocalStore, ready: CohortLoadResult.Ready) =
+                api.appendChiefOfStaffCorrection(ws, ownerNpub, appNpub, ownerNpub, agentNpub, 1, correction,
+                    compatible, store, ready, tower::current)
+            try {
+                val saved = LocalStore(dir).use { store ->
+                    val ready = load()
+                    assertTrue(runCatching { append(store, ready.copy(identity = null)) }.isFailure)
+                    assertNull(store.reader.state(key))
+                    assertTrue(runCatching { append(store, ready) }.isFailure)
+                    val frozen = TowerJson.parseToJsonElement(store.reader.state(key)!!).jsonObject
+                    val storage = tower.storage ?: read
+                    assertEquals(JsonPrimitive(storage.version), frozen["storage_version"])
+                    assertEquals(JsonPrimitive(storage.sha256), frozen["storage_sha256"])
+                    assertEquals(JsonPrimitive(read.version), frozen["read_version"])
+                    assertEquals(JsonPrimitive(read.sha256), frozen["read_sha256"])
+                    val altered = when (mode) {
+                        "legacy", "legacyLost" -> frozen - "format"
+                        "wrongStorage" -> frozen + ("storage_sha256" to JsonPrimitive("0".repeat(64)))
+                        "wrongRead" -> frozen + ("read_sha256" to JsonPrimitive(newer.sha256))
+                        "wrongBody" -> frozen + ("body" to JsonPrimitive("{}"))
+                        else -> frozen
+                    }
+                    JsonObject(altered).toString().also { store.writer.setState(key, it) }
+                }
+                tower.storage = newer
+                tower.fault = ""
+                LocalStore(dir).use { store ->
+                    val result = runCatching { append(store, load()) }
+                    if (mode in listOf("different", "upgrade", "legacyLost")) {
+                        result.getOrThrow()
+                        assertEquals("verified:" + Sha256Hex.of(saved), store.reader.state(key))
+                    } else {
+                        assertTrue(mode, result.exceptionOrNull() is ChiefOfStaffError.Conflict)
+                        assertEquals(saved, store.reader.state(key))
+                    }
+                    assertEquals(mode, if (mode in listOf("different", "upgrade")) 2 else 1, tower.attempts.size)
+                    assertArrayEquals(tower.attempts.first().body, tower.attempts.last().body)
+                }
+            } finally { dir.deleteRecursively() }
+        }
+    }
+
     @Test fun frozenAttemptsReopenAndReconcileOnlyExactRows() = runBlocking {
-        for (failure in listOf("offline", "lost", "account", "workspace", "channel", "conflict")) {
+        for (failure in listOf("offline", "lost", "account", "workspace", "channel", "conflict", "historical")) {
             val tower = Tower().apply { fault = failure }
             val api = api(tower)
             val original = api.read() as CohortLoadResult.Ready
@@ -370,7 +440,7 @@ class ChiefOfStaffTablesTest {
                 LocalStore(dir).use { store ->
                     val error = runCatching { append(store, original, correction) }.exceptionOrNull()
                     assertNotNull(failure, error)
-                    if (failure == "conflict") assertTrue(error is ChiefOfStaffError.Conflict)
+                    if (failure == "conflict" || failure == "historical") assertTrue(error is ChiefOfStaffError.Conflict)
                     if (!tower.current()) assertTrue(error is kotlinx.coroutines.CancellationException)
                 }
                 tower.account = ownerNpub
@@ -387,7 +457,7 @@ class ChiefOfStaffTablesTest {
                     }
                     assertEquals(1, tower.attempts.size)
                     val retry = runCatching { append(store, original, pending) }
-                    if (failure == "conflict") assertTrue(retry.isFailure) else {
+                    if (failure == "conflict" || failure == "historical") assertTrue(retry.isFailure) else {
                         retry.getOrThrow()
                         assertTrue(ChiefOfStaffStore.pendingCorrections(store, ownerNpub, original).isEmpty())
                     }

@@ -36,10 +36,11 @@ class TypedInboxInstallerTest {
             when {
                 request.method == "GET" && path == "capabilities" -> {
                     val reader = request.headers[TypedInboxInstaller.PROFILE_HEADER]?.toLong()
+                    val selected = (reader ?: installedVersion).toString()
                     val tables = if (reader != null && reader >= profile.version && installedVersion >= profile.version) pkg.tables.map { table(it) } else listOf(table("resource_view_states"))
                     return reply(200, jsonObjectOf("contract" to "app-data-v5", "app_slug" to "ambulando",
-                        "manifest_version" to installedVersion.toString(), "read_profile" to mapOf("verified" to true, "version" to installedVersion.toString()),
-                        "storage_manifest_version" to installedVersion.toString(), "storage_manifest_sha256" to installedSha, "manifest_sha256" to if (corrupt) "wrong" else installedSha, "ready" to true, "tables" to tables))
+                        "manifest_version" to selected, "read_profile" to mapOf("verified" to true, "version" to selected),
+                        "storage_manifest_version" to installedVersion.toString(), "storage_manifest_sha256" to installedSha, "manifest_sha256" to if (corrupt) "wrong" else if (reader == profile.version) profile.sha256 else installedSha, "ready" to true, "tables" to tables))
                 }
             }
             error("unexpected $path")
@@ -71,6 +72,20 @@ class TypedInboxInstallerTest {
         assertEquals(TypedInboxState.Unsupported(1, "a".repeat(64)), installer(Host(installedVersion = 1, installedSha = "a".repeat(64))).state())
     }
 
+
+    @Test fun verifiedInboxThreeReadsOnStorageFive() = runBlocking {
+        val chief = TypedChiefOfStaffPackage.bundled()
+        val storage = chief.profiles.single { it.version == 5L }
+        val host = Host(storage.version, storage.sha256)
+        val client = TowerClient(TowerOrigin("https://typed.example"), host, EventSigner { NostrKeys.sign(it, secret) })
+        val reader = TypedInboxInstaller(client, workspace, app, pkg, chief.inboxSuccessors)
+        assertEquals(TypedInboxState.Ready(3), reader.state())
+        assertEquals("3", host.headers.last()[TypedInboxInstaller.PROFILE_HEADER])
+        host.corrupt = true
+        assertTrue(reader.state() is TypedInboxState.Unavailable)
+        host.installedSha = profile.sha256
+        assertTrue(reader.state() is TypedInboxState.Unsupported)
+    }
 
     @Test fun refusesWrongReadHashDespiteActiveBindings() = runBlocking {
         val host = Host(3, profile.sha256).apply { corrupt = true }

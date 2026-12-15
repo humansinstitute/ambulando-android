@@ -16,11 +16,12 @@ class TypedChiefOfStaffPackage private constructor(
     val ownerPermissions: Set<String>,
     val chiefOfStaffPermissions: Set<String>,
     val tables: List<String>,
+    successors: List<TypedChiefOfStaffState.Ready> = emptyList(),
 ) {
     class Profile(val version: Long, val sha256: String, val base: AppSchemaInstallationStatus, val manifestJson: String)
 
     sealed interface Resolution {
-        /** The installed manifest is this profile: the Chief of Staff tables exist. */
+        /** The installed manifest supports this verified read profile: the Chief of Staff tables exist. */
         data class Current(val profile: Profile) : Resolution
         /** The manager may review and approve this profile over the observed installed state (the Inbox version 3 manifest). */
         data class Install(val profile: Profile) : Resolution
@@ -28,8 +29,22 @@ class TypedChiefOfStaffPackage private constructor(
         data object Unsupported : Resolution
     }
 
+    // One exact storage lineage per immutable read profile. No production successors yet.
+    internal val readPairs = profiles.map {
+        TypedChiefOfStaffState.Ready(it.version, it.sha256, it.version, it.sha256)
+    } + successors
+
+    internal fun withSuccessor(pair: TypedChiefOfStaffState.Ready): TypedChiefOfStaffPackage {
+        require(pair.profileVersion == 5L && profiles.any { it.version == pair.profileVersion && it.sha256 == pair.readSha })
+        require(pair.storageVersion > readPairs.maxOf { it.storageVersion } && pair.storageSha.matches(Regex("[0-9a-f]{64}")))
+        return TypedChiefOfStaffPackage(profiles, ownerPermissions, chiefOfStaffPermissions, tables,
+            readPairs.filter { it.storageVersion != it.profileVersion } + pair)
+    }
+
     fun resolve(installedVersion: Long, installedSha256: String): Resolution {
-        profiles.firstOrNull { it.version == installedVersion && it.sha256 == installedSha256 }?.let { return Resolution.Current(it) }
+        readPairs.singleOrNull { it.storageVersion == installedVersion && it.storageSha == installedSha256 }?.let { pair ->
+            return Resolution.Current(profiles.single { it.version == pair.profileVersion && it.sha256 == pair.readSha })
+        }
         profiles.firstOrNull { it.base.version == installedVersion && it.base.sha256 == installedSha256 }?.let { return Resolution.Install(it) }
         return Resolution.Unsupported
     }

@@ -5,6 +5,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import org.junit.Assert.assertEquals
@@ -92,6 +93,7 @@ class NStackSchemaUiTest {
         val calls = mutableListOf<String>()
         show(NStackSchemaUi(view, canApprove = true, reviewOpen = true), calls)
         rule.onNodeWithTag("nstackSchema.routines").assertExists()
+        rule.onNodeWithText("Later stages need separate approval", substring = true).assertExists()
         rule.onNodeWithTag("nstackSchema.checksum").assertExists()
         rule.onNodeWithTag("nstackSchema.cancel").performClick()
         assertEquals(listOf("dismiss"), calls)

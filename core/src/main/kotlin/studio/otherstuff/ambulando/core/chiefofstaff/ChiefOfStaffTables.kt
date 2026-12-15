@@ -60,6 +60,7 @@ internal object ChiefOfStaffTables {
             val ontologyVersion: String,
             val corrections: JsonObject,
             val correctionsVersion: String,
+            val identity: TypedChiefOfStaffState.Ready? = null,
         ) : Read
     }
 
@@ -103,7 +104,7 @@ internal object ChiefOfStaffTables {
         // A row still on `files`/`imported` means the one-off migration from the old index File was started but not finished.
         if (status.string("storage_phase") != "active") return Read.Unavailable(IndexUnavailableReason.NOT_MIGRATED)
 
-        val held = cache?.load()?.takeIf { it.profileVersion == profileVersion && it.channelId == channelId && it.cohortId == cohortId }
+        val held = cache?.load()?.takeIf { it.identity == state && it.profileVersion == profileVersion && it.channelId == channelId && it.cohortId == cohortId }
         val delta = held != null && !forceFull && now >= held.fullAt && now - held.fullAt < FULL_REFRESH_MILLIS
         val merged = LinkedHashMap<String, Map<String, JsonObject>>()
         val high = LinkedHashMap<String, String>()
@@ -132,11 +133,11 @@ internal object ChiefOfStaffTables {
         if (after.status !in 200..299 || statusAfter?.string("storage_phase") != "active") return Read.Unavailable(IndexUnavailableReason.UNAVAILABLE, "storage_changed_during_read")
 
         // Nothing changed since the last read: the stored copy is already right (it can be megabytes, so it is not rewritten).
-        if (changed) cache?.save(CosRowSnapshot(profileVersion, cohortId, channelId, channelRaw, if (delta) held!!.fullAt else now, status, merged, high))
+        if (changed) cache?.save(CosRowSnapshot(profileVersion, cohortId, channelId, channelRaw, if (delta) held!!.fullAt else now, status, merged, high, state))
         return assemble(
             profileVersion, status, merged.getValue("cos_topics").values, merged.getValue("cos_evidence").values,
             merged.getValue("cos_corrections").values, coverage, workspaceId, ownerNpub, appNpub, agentNpub, cohortId, assignmentEpoch,
-        )
+        ).copy(identity = state)
     }
 
     /** The documents the parser and UI work with, from a local row copy only (no network). */
@@ -144,7 +145,7 @@ internal object ChiefOfStaffTables {
         assemble(
             snapshot.profileVersion, snapshot.status, snapshot.rows("cos_topics"), snapshot.rows("cos_evidence"), snapshot.rows("cos_corrections"),
             snapshot.rows("cos_coverage"), workspaceId, ownerNpub, appNpub, agentNpub, snapshot.cohortId, assignmentEpoch,
-        )
+        ).copy(identity = snapshot.identity)
 
     private val DELTA_TABLES = listOf("cos_topics" to "changed_at", "cos_evidence" to "changed_at", "cos_corrections" to "authored_at")
 

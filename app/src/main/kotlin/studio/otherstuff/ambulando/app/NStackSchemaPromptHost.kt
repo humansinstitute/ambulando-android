@@ -70,7 +70,7 @@ internal fun NStackSchemaPromptHost(model: AppModel, suppressed: Boolean, openSc
                 Text("Adds: ${(if (p.adds.isEmpty()) p.addedColumns else p.adds).joinToString(", ")}.", style = MaterialTheme.typography.bodySmall)
                 Text("Keeps: existing data is unchanged.", style = MaterialTheme.typography.bodySmall)
                 if (p.kind == NStackSchemaKind.ROUTINES) {
-                    Text("Channel permissions for Routines — ${p.channelPermissions}. Schema approval does not authorise execution.",
+                    Text("Channel permissions for Routines — ${p.channelPermissions}. Approval covers only version ${p.version} with the reviewed checksum. Later stages need separate approval. Schema approval does not authorise execution.",
                         style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("nstackSchema.routines"))
                 } else Text("Permits: you and your assigned Chief of Staff, on your private channel only; nobody else.", style = MaterialTheme.typography.bodySmall)
             }

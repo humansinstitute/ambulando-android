@@ -7,6 +7,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
+import studio.otherstuff.ambulando.core.appdata.TypedChiefOfStaffState
 import studio.otherstuff.ambulando.core.store.LocalStore
 import studio.otherstuff.ambulando.core.store.setState
 import studio.otherstuff.ambulando.core.store.state
@@ -30,11 +31,13 @@ class CosRowSnapshot(
     val status: JsonObject,
     val tables: Map<String, Map<String, JsonObject>>,
     val high: Map<String, String>,
+    val identity: TypedChiefOfStaffState.Ready? = null,
 ) {
     fun rows(table: String): Collection<JsonObject> = tables[table]?.values ?: emptyList()
 
     fun encode(): String = buildJsonObject {
         put("v", 1)
+        identity?.let { put("identity", TowerJson.encodeToJsonElement(TypedChiefOfStaffState.Ready.serializer(), it)) }
         put("profile_version", profileVersion)
         put("cohort_id", cohortId)
         put("channel_id", channelId)
@@ -52,6 +55,7 @@ class CosRowSnapshot(
                 val o = TowerJson.parseToJsonElement(raw) as? JsonObject ?: return null
                 if ((o["v"] as? JsonPrimitive)?.longOrNull != 1L) return null
                 CosRowSnapshot(
+                    identity = o["identity"]?.let { TowerJson.decodeFromJsonElement(TypedChiefOfStaffState.Ready.serializer(), it) },
                     profileVersion = (o["profile_version"] as? JsonPrimitive)?.longOrNull ?: return null,
                     cohortId = o.string("cohort_id") ?: return null,
                     channelId = o.string("channel_id") ?: return null,

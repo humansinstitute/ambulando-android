@@ -17,6 +17,7 @@ import studio.otherstuff.ambulando.core.appdata.TypedRowOp
 import studio.otherstuff.ambulando.core.appdata.TypedWrite
 import studio.otherstuff.ambulando.core.chat.members
 import studio.otherstuff.ambulando.core.nostr.Sha256Hex
+import studio.otherstuff.ambulando.core.appdata.TypedChiefOfStaffState
 import studio.otherstuff.ambulando.core.store.LocalStore
 import studio.otherstuff.ambulando.core.store.setState
 import studio.otherstuff.ambulando.core.store.state
@@ -81,6 +82,7 @@ sealed interface CohortLoadResult {
         val correctionsVersionId: String,
         /** The reviewed table profile the rows were read (and corrections are written) with. */
         val tableProfileVersion: Long,
+        val identity: TypedChiefOfStaffState.Ready? = null,
     ) : CohortLoadResult {
         val applied: ChiefOfStaffAppliedOntology
             get() = ontology.applyCorrections(corrections.corrections)
@@ -555,7 +557,7 @@ internal fun readyFrom(read: ChiefOfStaffTables.Read.Active, channel: ChannelRec
         jobStatus = ChiefOfStaffJobStatus.parse(read.jobStatus, expected), jobStatusVersionId = read.jobStatusVersion,
         ontology = ChiefOfStaffOntology.parse(read.ontology, expected), ontologyVersionId = read.ontologyVersion,
         corrections = ChiefOfStaffCorrections.parse(read.corrections, expected), correctionsVersionId = read.correctionsVersion,
-        tableProfileVersion = read.profileVersion,
+        tableProfileVersion = read.profileVersion, identity = read.identity,
     )
 
 /** The index as the local row copy last held it, or null when the copy is for another cohort or cannot be parsed. */
@@ -594,40 +596,51 @@ suspend fun TowerAPI.appendChiefOfStaffCorrection(
     fun conflict(): Nothing = throw ChiefOfStaffError.Conflict("Correction or workspace changed. Refresh before trying again.")
     require(correction.kind in ChiefOfStaffContract.CORRECTION_KINDS && correction.createdByNpub == viewerNpub)
     if (!current() || original.assignmentEpoch != assignmentEpoch || original.channel.workspaceId != ws) conflict()
-    // Chief reads the exact installed profile. Never promote a pending read-4 mutation.
-    val profile = tablesPackage.profiles.singleOrNull { it.version == original.tableProfileVersion && it.version == 5L }
-        ?: conflict()
+    // Pre-identity snapshots remain readable but cannot supply a new write boundary.
+    val observed = original.identity ?: conflict()
+    val allowed = tablesPackage.readPairs.filter { it.profileVersion == 5L }
+    if (observed !in allowed || observed.profileVersion != original.tableProfileVersion) conflict()
     val cohortId = ChiefOfStaffContract.cohortId(ownerNpub, agentNpub, assignmentEpoch)
     if (original.ontology.cohortId != cohortId || original.ontology.workspaceId != ws) conflict()
     val guarded = client.guardedBy(current)
-    val tables = TypedInboxTables(guarded, ws, appNpub, profile.version)
+    val tables = TypedInboxTables(guarded, ws, appNpub, observed.profileVersion)
     val op = TypedRowOp(
         table = "cos_corrections", key = ChiefOfStaffTables.rowId(cohortId, correction.id), kind = "insert", expectedRowVersion = "0",
         data = ChiefOfStaffTables.correctionData(cohortId, assignmentEpoch, correction), container = original.channel.id,
     )
     val request = tables.prepare(op, "cos-correction-${correction.id}")
-    val attempt = buildJsonObject {
+    fun envelope(pair: TypedChiefOfStaffState.Ready, legacy: Boolean = false) = buildJsonObject {
         put("origin", client.origin.url); put("account", viewerNpub); put("workspace", ws); put("app", appNpub)
         put("cohort", cohortId); put("channel", original.channel.id)
         put("owner", ownerNpub); put("agent", agentNpub); put("scope", original.channel.scopeId)
-        put("read_version", profile.version); put("read_sha256", profile.sha256)
-        put("storage_version", profile.version); put("storage_sha256", profile.sha256)
+        if (!legacy) put("format", 2)
+        put("read_version", pair.profileVersion); put("read_sha256", pair.readSha)
+        put("storage_version", pair.storageVersion); put("storage_sha256", pair.storageSha)
         put("method", request.method); put("path", request.path); put("body", request.body)
         put("correction", correction.toJson())
     }.toString()
     val key = "cos-attempt:${correction.id}"
-    val receipt = "verified:" + Sha256Hex.of(attempt)
+    val attempt = envelope(observed)
     // Insert once under the serialized SQLite writer. A retry may only use the saved bytes.
     val frozen = store.writer.write {
         db.run("INSERT OR IGNORE INTO app_state(key,value) VALUES(?,?)", key, attempt)
         db.textValue("SELECT value FROM app_state WHERE key=?", key)
     }
-    if (frozen != attempt && frozen != receipt) conflict()
+    // Old records copied the read pin into both slots. Only a live match can settle them.
+    val legacy = envelope(allowed.single { it.storageVersion == it.profileVersion }, legacy = true)
+    val settled = frozen?.startsWith("verified:") == true
+    val ambiguous = frozen == legacy
+    fun matchesFrozen(value: String) = frozen == if (settled) "verified:" + Sha256Hex.of(value) else value
+    // Require exact original bytes and a reviewed path to the currently observed storage.
+    val eligible = allowed.filter { it.storageVersion <= observed.storageVersion }
+    if (!matchesFrozen(legacy) && eligible.none { matchesFrozen(envelope(it)) }) conflict()
     val state = TowerAPI(guarded, transfers).readChiefOfStaffCohort(ws, ownerNpub, appNpub, viewerNpub, agentNpub, assignmentEpoch, tablesPackage)
     if (state !is CohortLoadResult.Ready) {
         throw ChiefOfStaffError.NotInitialized("Chief of Staff topic index is not ready for corrections yet.")
     }
-    if (state.tableProfileVersion != profile.version || state.channel.id != op.container ||
+    val live = state.identity ?: conflict()
+    if (live !in allowed || live.storageVersion < observed.storageVersion || state.tableProfileVersion != observed.profileVersion ||
+        state.channel.id != op.container ||
         state.channel.scopeId != original.channel.scopeId || state.assignmentEpoch != assignmentEpoch || !current()) conflict()
     val cur = state.corrections
     val listed = cur.corrections.any { it.id == correction.id }
@@ -648,7 +661,8 @@ suspend fun TowerAPI.appendChiefOfStaffCorrection(
         return true
     }
     if (!matches()) {
-        if (listed || frozen == receipt) conflict()
+        if (ambiguous) throw ChiefOfStaffError.Conflict("The original storage version is unknown. This correction remains pending and was not resent.")
+        if (listed || settled) conflict()
         val saved = Json.parseToJsonElement(checkNotNull(frozen)).jsonObject
         val wire = TypedInboxTables.Request(saved.getValue("method").jsonPrimitive.content,
             saved.getValue("path").jsonPrimitive.content, saved.getValue("body").jsonPrimitive.content)
@@ -662,7 +676,7 @@ suspend fun TowerAPI.appendChiefOfStaffCorrection(
         }
     }
     if (!current()) conflict()
-    store.writer.setState(key, receipt)
+    if (!settled) store.writer.setState(key, "verified:" + Sha256Hex.of(checkNotNull(frozen)))
     return if (listed) cur else cur.copy(corrections = cur.corrections + correction, updatedAt = now.toString())
 }
 

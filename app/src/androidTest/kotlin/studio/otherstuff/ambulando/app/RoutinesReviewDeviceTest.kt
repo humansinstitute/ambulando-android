@@ -33,6 +33,7 @@ class RoutinesReviewDeviceTest {
             }
         }
         compose.onNodeWithTag("nstackSchema.review").performClick()
+        compose.onNodeWithText("Later stages need separate approval", substring = true).performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("does not authorise execution", substring = true).performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("assigned Chief of Staff", substring = true).assertDoesNotExist()
         compose.onNodeWithText(p.sha256, substring = true).performScrollTo().assertIsDisplayed()

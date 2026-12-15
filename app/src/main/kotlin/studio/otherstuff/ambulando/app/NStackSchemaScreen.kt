@@ -48,7 +48,9 @@ internal interface NStackSchemaActions {
 /** Plain words for every refusal; the code stays visible beside it. */
 internal fun nstackSchemaMessage(code: String): String = when (code) {
     "unavailable" -> "Tower does not let you approve this update; only the workspace owner or a manager can. ($code)"
-    "base_mismatch" -> "This workspace's data is no longer the version this update was reviewed for, so nothing was approved. Retry to see the current state. ($code)"
+    "base_mismatch" -> "The workspace or schema no longer matches this review. Refresh to check the active version. ($code)"
+    "schema_superseded" -> "A newer schema is active. Refresh to see the current version. ($code)"
+    "schema_pending" -> "The reviewed version is still pending. Refresh before trying again. ($code)"
     "manifest_conflict", "approval_order_conflict" -> "This workspace's data changed while you were reviewing. Close this and review again. ($code)"
     "approved_readback_mismatch", "staged_manifest_mismatch", "approved_manifest_mismatch" -> "Tower's answer did not match the reviewed update, so it was not treated as applied. ($code)"
     else -> "Tower refused the update ($code)."
@@ -113,7 +115,7 @@ private fun Known(s: NStackSchemaState.Known, ui: NStackSchemaUi, actions: NStac
     }
     val waiting = s.entries.filter { it.status == NStackSchemaStatus.PENDING || it.status == NStackSchemaStatus.WAITING_FOR_EARLIER }
     Text("Waiting for approval", style = MaterialTheme.typography.titleSmall)
-    if (waiting.isEmpty()) Text("Nothing is waiting. This workspace has every schema this build knows.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("nstackSchema.none"))
+    if (waiting.isEmpty()) Text("This build has no further updates to offer. Other versions may still be pending.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("nstackSchema.none"))
     for (e in waiting) {
         Column(Modifier.testTag("nstackSchema.pending.${e.version}"), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text("Version ${e.version}: ${e.kind?.title}", style = MaterialTheme.typography.bodyMedium)
@@ -137,7 +139,7 @@ private fun ReviewDialog(p: NStackSchemaReview, ui: NStackSchemaUi, actions: NSt
                 Text(if (p.adds.isEmpty()) "Adds: ${p.addedColumns.size} fields for your $what to this workspace's Ambulando data (version ${p.baseVersion} to ${p.version}): ${p.addedColumns.joinToString(", ")}. No table is added. It cannot be removed afterwards." else "Adds: ${p.adds.size} tables for your $what to this workspace's Ambulando data (version ${p.baseVersion} to ${p.version}): ${p.adds.joinToString(", ")}. It cannot be removed afterwards.", style = MaterialTheme.typography.bodySmall)
                 Text("Keeps: existing data is unchanged (${p.keeps.joinToString(", ")}).", style = MaterialTheme.typography.bodySmall)
                 if (p.kind == NStackSchemaKind.ROUTINES) {
-                    Text("Channel permissions for Routines — ${p.channelPermissions}. Schema approval does not authorise execution.",
+                    Text("Channel permissions for Routines — ${p.channelPermissions}. Approval covers only version ${p.version} with the reviewed checksum. Later stages need separate approval. Schema approval does not authorise execution.",
                         style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("nstackSchema.routines"))
                 } else Text("Permits, on your private channel only: you (${p.ownerPermissions.sorted().joinToString(", ")}); your assigned Chief of Staff (${p.chiefOfStaffPermissions.sorted().joinToString(", ")}); nobody else, including workspace admins and groups. Content is stored as plaintext readable by the NStack operator.", style = MaterialTheme.typography.bodySmall)
                 Text("Exact content: version ${p.version}, checksum ${p.sha256}, over version ${p.baseVersion} (${p.baseSha256}).", style = MaterialTheme.typography.labelSmall, modifier = Modifier.testTag("nstackSchema.checksum"))
@@ -186,7 +188,7 @@ internal fun NStackSchemaPage(model: AppModel, session: AdministrationSession, w
                     catch (e: Exception) { studio.otherstuff.ambulando.core.transport.ConnectionFailure.userMessage(e) ?: "Could not approve the update." }
                     if (!current()) return@launch
                     busy = false
-                    if (failure == null) { reviewOpen = false; notice = "Version ${p.version} is approved and read back from NStack."; attempt++ } else error = failure
+                    if (failure == null) { reviewOpen = false; notice = "NStack confirmed version ${p.version} as active."; attempt++ } else error = failure
                 }
             }
         }

@@ -61,7 +61,11 @@ class TypedChiefOfStaffApproval(origin: TowerOrigin, transport: HttpTransport, s
         when (val state = installer().state()) {
             is TypedChiefOfStaffState.NeedsApproval -> if (state.profile.version != profile.version || state.profile.sha256 != profile.sha256) throw TypedChiefOfStaffApprovalException("base_mismatch")
             // Ready on this profile (a replay) or on the exact bundled profile it extends (version 4 under version 5).
-            is TypedChiefOfStaffState.Ready -> if (state.profileVersion != profile.version && !(state.profileVersion == profile.base.version && pkg.baseProfileOf(profile) != null)) throw TypedChiefOfStaffApprovalException("base_mismatch")
+            is TypedChiefOfStaffState.Ready -> {
+                val replay = state.storageVersion == profile.version && state.storageSha == profile.sha256
+                val base = state.storageVersion == profile.base.version && state.storageSha == profile.base.sha256 && pkg.baseProfileOf(profile) != null
+                if (!replay && !base) throw TypedChiefOfStaffApprovalException("base_mismatch")
+            }
             else -> throw TypedChiefOfStaffApprovalException("base_mismatch")
         }
         val body = jsonObjectOf("expected_manifest_version" to profile.base.version, "manifest" to TowerJson.parseToJsonElement(profile.manifestJson))

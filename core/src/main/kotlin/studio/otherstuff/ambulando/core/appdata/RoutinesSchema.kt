@@ -57,6 +57,9 @@ class RoutinesSchema private constructor(
         }
         suspend fun installed(): Boolean {
             val discovery = request("GET", "capabilities")
+            val active = discovery.string("storage_manifest_version")?.toLongOrNull()
+            if (discovery["contract"] == JsonPrimitive("app-data-v5") && discovery["app_slug"] == JsonPrimitive("ambulando") &&
+                active != null && active > r.version) throw NStackSchemaException("schema_superseded")
             val done = discovery["storage_manifest_version"] == JsonPrimitive(r.version.toString())
             val version = JsonPrimitive((if (done) r.version else r.baseVersion).toString())
             val sha = JsonPrimitive(if (done) r.sha256 else r.baseSha256)
@@ -104,6 +107,6 @@ class RoutinesSchema private constructor(
         verify(staged(), "staged_manifest_mismatch")
         exact(request("POST", "manifest/approve", jsonObjectOf("manifest_version" to r.version,
             "manifest_sha256" to r.sha256)), true)
-        verify(installed(), "approved_readback_mismatch")
+        verify(installed(), "schema_pending")
     }
 }
