@@ -58,21 +58,27 @@ class OutboxActionsTest {
         compose.onNodeWithTag("chat.outbox.first.actions").performClick()
         compose.onNodeWithTag("chat.outbox.retry.first").assertDoesNotExist()
         compose.onNodeWithTag("chat.outbox.first.edit").assertDoesNotExist()
-        compose.onNodeWithTag("chat.outbox.first.cancel").assertDoesNotExist()
-        compose.onNodeWithTag("chat.outbox.first.copy").performClick()
+        compose.onNodeWithText("Remove from local queue").performClick()
+        compose.onNodeWithText("may already have been delivered", substring = true).assertExists()
+        compose.onNodeWithText("Keep message").performClick()
+        compose.runOnIdle { assertEquals(emptyList<String>(), cancelled) }
+        compose.onNodeWithTag("chat.outbox.first.actions").performClick()
+        compose.onNodeWithTag("chat.outbox.first.cancel").performClick()
+        compose.onNodeWithTag("chat.outbox.first.confirmCancel").performClick()
+        compose.runOnIdle { assertEquals(listOf("first"), cancelled) }
 
         compose.onNodeWithTag("chat.outbox.second.actions").performClick()
         compose.onNodeWithTag("chat.outbox.second.edit").performClick()
         compose.onNodeWithTag("chat.outbox.second.actions").performClick()
         compose.onNodeWithTag("chat.outbox.second.cancel").performClick()
-        compose.runOnIdle { assertEquals(emptyList<String>(), cancelled) }
+        compose.runOnIdle { assertEquals(listOf("first"), cancelled) }
         compose.onNodeWithText("Keep message").performClick()
         compose.onNodeWithTag("chat.outbox.second.actions").performClick()
         compose.onNodeWithTag("chat.outbox.second.cancel").performClick()
-        compose.runOnIdle { assertEquals(emptyList<String>(), cancelled) }
+        compose.runOnIdle { assertEquals(listOf("first"), cancelled) }
         compose.onNodeWithTag("chat.outbox.second.confirmCancel").performClick()
         compose.runOnIdle {
-            assertEquals(listOf("second"), cancelled)
+            assertEquals(listOf("first", "second"), cancelled)
             assertEquals(listOf("second"), edited)
         }
     }

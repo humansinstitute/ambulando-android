@@ -49,17 +49,19 @@ internal fun OutboxActions(
     val body = remember(item.body) { MentionCodec.decode(item.body).text }
     val mutable = item.state != OutboxState.SENDING
     val canEdit = item.canRestoreDraft && onEdit != null
-    val canCancel = item.canCancelSend && onCancel != null
+    val localOnly = item.canRemoveLocally
+    val canCancel = (item.canCancelSend || localOnly) && onCancel != null
+    val removalLabel = if (localOnly) "Remove from local queue" else "Cancel send"
     val canRetry = mutable && canSend
     val inlineRetry = canRetry && inlineRetryTag != null &&
         (item.state == OutboxState.FAILED || item.state == OutboxState.RETRYING)
     var expanded by remember(item.id) { mutableStateOf(false) }
-    var confirming by remember(item.id, canCancel) { mutableStateOf(false) }
+    var confirmation by remember(item.id, canCancel, localOnly) { mutableStateOf<OutboxItem?>(null) }
     var busy by remember(item.id) { mutableStateOf(false) }
     fun submit(action: suspend (OutboxItem) -> Unit) {
         if (busy) return
         expanded = false
-        confirming = false
+        confirmation = null
         busy = true
         actionScope.launch {
             try { action(item) } finally { busy = false }
@@ -93,20 +95,23 @@ internal fun OutboxActions(
                 modifier = Modifier.testTag("$tag.edit"),
             )
             if (canCancel) DropdownMenuItem(
-                text = { Text("Cancel send", color = Amb.colors.destructive) },
-                onClick = { expanded = false; confirming = true },
+                text = { Text(removalLabel, color = Amb.colors.destructive) },
+                onClick = { expanded = false; confirmation = item },
                 modifier = Modifier.testTag("$tag.cancel"),
             )
         }
     }
-    if (confirming && canCancel) AlertDialog(
-        onDismissRequest = { confirming = false },
-        title = { Text("Cancel this send?") },
-        text = { Text("Remove this saved message and its queued attachments from this device?") },
-        dismissButton = { TextButton(onClick = { confirming = false }) { Text("Keep message") } },
+    val selected = confirmation
+    if (selected != null && canCancel && selected.request.contentEquals(item.request)) AlertDialog(
+        onDismissRequest = { confirmation = null },
+        title = { Text(if (localOnly) "Remove from local queue?" else "Cancel this send?") },
+        text = { Text(if (localOnly)
+            "This message may already have been delivered. Removing it stops retries on this device. It won’t delete anything on the server. A delivered message can still appear in chat."
+        else "Remove this saved message and its queued attachments from this device?") },
+        dismissButton = { TextButton(onClick = { confirmation = null }) { Text("Keep message") } },
         confirmButton = {
-            TextButton(onClick = { submit(onCancel) }, modifier = Modifier.testTag("$tag.confirmCancel")) {
-                Text("Cancel send", color = Amb.colors.destructive)
+            TextButton(onClick = { submit { onCancel(selected) } }, modifier = Modifier.testTag("$tag.confirmCancel")) {
+                Text(removalLabel, color = Amb.colors.destructive)
             }
         },
     )

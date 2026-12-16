@@ -288,6 +288,35 @@ class ChatStoreTests {
         }
     }
 
+    @Test fun confirmedRemovalSurvivesRestartAndAllowsLateDelivery() = runBlocking {
+        val dir = tempDir()
+        val h = harness(dir)
+        val request = byteArrayOf(1, 2, 3)
+        val first = h.enqueue("uncertain")
+        val later = h.enqueue("later")
+        h.store.use { store ->
+            store.writer.saveDraft(h.target(), Draft("keep", emptyList()))
+            store.writer.freezeOutbox(first.id, request)
+            assertEquals(OutboxRemoval.SendMayHaveStarted, store.writer.discardOutbox(first.id, false, byteArrayOf(9)))
+            assertTrue(store.writer.claimOutboxSend(first.id, request))
+            assertEquals(OutboxRemoval.SendMayHaveStarted, store.writer.discardOutbox(first.id, false, request))
+            store.writer.resetInterruptedSends()
+            assertEquals(OutboxRemoval.SendMayHaveStarted, store.writer.discardOutbox(first.id, true, request))
+            assertTrue(store.writer.discardOutbox(first.id, false, request.copyOf()) is OutboxRemoval.Removed)
+            assertFalse(store.writer.claimOutboxSend(first.id, request))
+        }
+        StoreFixtures.store(dir).use { store ->
+            store.writer.resetInterruptedSends()
+            assertEquals(listOf(later.id), store.reader.outbox(h.target()).map { it.id })
+            assertEquals("keep", store.reader.draft(h.target())?.text)
+            val ack = message(Fixtures.newId(), "uncertain", "2026-01-01T00:00:00Z", clientRequestId = first.id)
+            store.writer.upsertMessages(listOf(ack))
+            assertEquals(ack.id, store.reader.sentMessage(W, first.id)?.id)
+            assertEquals(OutboxRemoval.Missing, store.writer.discardOutbox(first.id, false, request))
+            assertNotNull(store.reader.outboxItem(later.id))
+        }
+    }
+
     @Test fun acknowledgementAndSyncedCopyRetireTheOutboxRow() = runBlocking {
         val h = harness()
         h.store.use { store ->

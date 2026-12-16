@@ -23,14 +23,15 @@ A Tower without the descriptor capability (Home) is never sent a v5 request, not
 table. Typed is only ever a definite answer on first contact: a successfully parsed descriptor without the capability (an unreadable, malformed or rejected descriptor is unresolved), 404 `not_installed`,
 or a valid manifest that does not contain the family's table (so a manifest that activates only `resource_view_states` leaves
 pins and scope order typed). On first contact 401/403/404 `unavailable`, 429, 5xx (including 503) and offline leave the workspace
-unresolved (`AppDataError.Unresolved`): the write gate stays closed and nothing is sent through the typed route.
+unresolved (`AppDataError.Unresolved`). The runtime holds those families without a typed fallback. Chat and uploads
+still require the usual workspace access, identity and catch-up checks. Discovery has a five-second timeout and the
+workspace scheduler retries after 1, 4 and 16 seconds. Successful recovery wakes queued writes for that workspace.
 
 Once a family has been generic it is never returned to typed. A refusal (401/403/404), the capability disappearing, `not_installed`,
 a removed table, an unverified or inactive binding or a changed table shape make it `HELD`: reads and writes of that family wait
 (retryable) and use neither route until a later answer confirms it generic again. A table that is present but not active and
 verified, or differently shaped, holds even on first contact. A transport failure, 429 or 5xx keeps the earlier decision. Lookups name the workspace and
-application and answer typed for any other. Routes are resolved before the first read or send of a runtime (the write gate
-opens afterwards) and the last answer is kept in the partition (`appdata.routes:<workspace>`), so an offline restart does not
+application and answer typed for any other. The runtime keeps the last answer in the partition (`appdata.routes:<workspace>`), so an offline restart does not
 guess.
 
 ## Transport (`core/appdata`)

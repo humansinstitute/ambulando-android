@@ -241,13 +241,13 @@ class WorkspaceRuntime(
     private val transfers: ObjectTransfers? = env.transfers?.let { BoundaryTransfers(it, boundary) }
 
     /**
-     * Which of this boundary's families NStack App Data serves. Typed until the Tower advertises App Data and this exact
-     * workspace answers for the family; remembered in the partition so a restart offline keeps the last answer.
+     * Which of this boundary's families NStack App Data serves. Held until discovery establishes the route for this exact
+     * workspace. The partition remembers the last answer across offline restarts.
      */
     val appData = AppDataCapabilities(boundary, object : AppDataRouteStore {
         override suspend fun load(): String? = store.reader.state(StoreStateKeys.appDataRoutes(boundary.workspaceId))
         override suspend fun save(value: String) { store.writer.setState(StoreStateKeys.appDataRoutes(boundary.workspaceId), value) }
-    })
+    }, holdUntilResolved = application == null)
 
     val largeTransfers = (if(application!=null) application.largeTransfers else env.configureTransfers?.let {
         studio.otherstuff.ambulando.core.appdata.WorkspaceTransfers(boundary,
@@ -350,6 +350,11 @@ class WorkspaceRuntime(
                         onValidated()
                         if (foreground) startForegroundUpdates()
                     }
+                    if (validated && !remembered && force && application == null && !appData.hasRoutes) {
+                        engine.enqueue("app-data-routes-retry", SyncPriority.BACKGROUND, force = true) {
+                            resolveRoutes(lease, 0)
+                        }
+                    }
                     if (!validated || remembered) {
                         try {
                             // A cached membership is not enough on its own: the exact workspace and application must be listed now, and the saved
@@ -362,8 +367,10 @@ class WorkspaceRuntime(
                                 env.discovery.discover(connection, SyncPriority.BACKGROUND, true)
                                 return@validation
                             }
-                            // Routes are settled before the first read or send, so no personal write is ever sent to the wrong transport.
-                            if (application == null) engine.perform("app-data-routes", SyncPriority.VISIBLE) { appData.resolve(sync.api(connection), force = true) }
+                            // Unknown families stay HELD. Chat and storage still require the full access check below.
+                            if (application == null) engine.perform("app-data-routes", SyncPriority.VISIBLE) {
+                                resolveRoutes(lease, 0)
+                            }
                             activity.check(lease)
                             sync.refreshWorkspace(connection, workspace, SyncPriority.VISIBLE)
                             val caught = LocalStages.trace(Stage.CATCH_UP) {
@@ -473,6 +480,27 @@ class WorkspaceRuntime(
             boundary, connection, workspace, store, env.identity, readTransport, directTransport, engine,
             workspaceChanged = { env.discovery.discover(connection, SyncPriority.USER, true) }, stillInFront = stillInFront,
         )
+    }
+
+    private suspend fun resolveRoutes(lease: Long, attempt: Int) {
+        activity.check(lease)
+        val resolved = try {
+            kotlinx.coroutines.withTimeoutOrNull(5_000L) {
+                appData.resolve(sync.api(connection), force = true)
+                true
+            } ?: false
+        } catch (_: studio.otherstuff.ambulando.core.appdata.AppDataError.Unresolved) {
+            false
+        }
+        activity.check(lease)
+        if (resolved) {
+            if (canSend && validated) writes.kick(connection, force = true)
+            return
+        }
+        val wait = listOf(1_000L, 4_000L, 16_000L).getOrNull(attempt) ?: return
+        engine.enqueue("app-data-routes-retry", SyncPriority.BACKGROUND, delayMillis = wait) {
+            resolveRoutes(lease, attempt + 1)
+        }
     }
 
     /** Waits for the latest [start] to finish (background windows and tests). */

@@ -156,7 +156,7 @@ class AccountAgentsDeviceTest {
                 "machine":"Test Mac","status":"offline","request":""}"""
             val transport = Server(identity, owner, namespace, key, json)
             fun agents() = OwnedAgents(root, "https://example.invalid", owner, identity, transport) { true }
-            val account = AccountAgents(agents(), engine)
+            val account = AccountAgents(requireNotNull(studio.otherstuff.ambulando.core.nostr.NostrKeys.npub(owner)), agents(), engine)
             runBlocking { account.agents.sync(); transport.offline = true; account.reload() }
             Assert.assertEquals(namespace == AgentSlots.V2, account.rows!!.single().migrated)
             val selected = mutableStateOf(false)

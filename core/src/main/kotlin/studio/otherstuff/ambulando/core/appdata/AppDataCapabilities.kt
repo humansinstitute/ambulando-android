@@ -3,6 +3,8 @@ package studio.otherstuff.ambulando.core.appdata
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import studio.otherstuff.ambulando.core.transport.TowerAPI
 import studio.otherstuff.ambulando.core.transport.parseJsonObjectOrNull
 import studio.otherstuff.ambulando.core.transport.string
@@ -25,7 +27,7 @@ interface AppDataRouteStore {
  *
  * Typed is only ever a definite answer on first contact (no capability on a readable descriptor, `not_installed`, a valid manifest
  * without the family's table). A family that was generic is never returned to typed: refusal, removal, drift or an unverified
- * binding make it [AppDataRoute.HELD]. A transport failure keeps whatever was known; with nothing known the runtime's write gate waits. Every lookup also checks the workspace and application against this runtime's boundary, so a capability
+ * binding make it [AppDataRoute.HELD]. A transport failure keeps whatever was known; with nothing known, dependent families wait. Every lookup also checks the workspace and application against this runtime's boundary, so a capability
  * resolved for one workspace can never route another's requests.
  */
 class AppDataCapabilities(
@@ -33,23 +35,30 @@ class AppDataCapabilities(
     private val store: AppDataRouteStore? = null,
     private val now: () -> Long = System::currentTimeMillis,
     private val ttlMillis: Long = 10 * 60_000,
+    private val holdUntilResolved: Boolean = false,
 ) {
     /** Why a family is on its route; for diagnostics and tests, never for control flow. */
     data class Decision(val route: AppDataRoute, val reason: String)
 
     private data class State(val decisions: Map<AppDataFamily, Decision>, val resolvedAt: Long, val loaded: Boolean)
 
+    // Validation and delayed recovery can overlap. Serialize the entire read/decide/save cycle
+    // for this boundary, so a late answer cannot commit using a pre-generic snapshot.
+    private val resolution = Mutex()
     private val state = AtomicReference(State(emptyMap(), 0, false))
 
-    /** The route for [family] in this workspace and application; typed unless both match the boundary and it resolved generic. */
+    internal val hasRoutes: Boolean get() = state.get().decisions.isNotEmpty()
+
+    /** Only this boundary can use its negotiated routes or hold a family pending discovery. */
     fun route(family: AppDataFamily, workspaceId: String, appNpub: String): AppDataRoute {
         if (!workspaceId.equals(boundary.workspaceId, ignoreCase = true) || appNpub != boundary.appNpub) return AppDataRoute.TYPED
-        return state.get().decisions[family]?.route ?: AppDataRoute.TYPED
+        return state.get().decisions[family]?.route
+            ?: if (holdUntilResolved) AppDataRoute.HELD else AppDataRoute.TYPED
     }
 
     fun decision(family: AppDataFamily): Decision? = state.get().decisions[family]
 
-    /** Forget everything (identity change, disconnect): the next lookup is typed until a resolve succeeds. */
+    /** Forget everything (identity change, disconnect): return to the initial routing policy. */
     fun reset() { state.set(State(emptyMap(), 0, false)) }
 
     /** Loads the persisted routes once, so an offline start keeps using the route the workspace last resolved to. */
@@ -61,10 +70,14 @@ class AppDataCapabilities(
     }
 
     /**
-     * Resolves the routes for this boundary. Does nothing while the previous resolution is fresh unless [force]. Never
-     * throws for an ordinary failure; a cancellation propagates.
+     * Resolves the routes for this boundary. Does nothing while the previous resolution is fresh unless [force]. An unresolved
+     * first contact raises AppDataError.Unresolved. Cancellation propagates.
      */
-    suspend fun resolve(api: TowerAPI, force: Boolean = false) {
+    suspend fun resolve(api: TowerAPI, force: Boolean = false) = resolution.withLock {
+        resolveLocked(api, force)
+    }
+
+    private suspend fun resolveLocked(api: TowerAPI, force: Boolean) {
         restore()
         val current = state.get()
         if (!force && current.decisions.isNotEmpty() && current.resolvedAt != 0L && now() - current.resolvedAt < ttlMillis) return
@@ -113,8 +126,8 @@ class AppDataCapabilities(
     }
 
     /**
-     * Resolution could not complete. With an earlier answer that answer stays; with none, throws so the runtime keeps its
-     * write gate closed instead of sending personal writes through the typed route on a guess.
+     * Resolution could not complete. With an earlier answer that answer stays; with none, throws so the runtime can retry
+     * while keeping dependent families held.
      */
     private fun unresolved(previous: Map<AppDataFamily, Decision>) {
         if (previous.isEmpty()) throw AppDataError.Unresolved

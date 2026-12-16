@@ -301,8 +301,8 @@ class OutboxSender(
         return item
     }
 
-    /** Cancels one unsubmitted send, or transfers it and its staged bytes to an empty composer. */
-    suspend fun discard(id: String, restoreDraft: Boolean): OutboxRemoval {
+    /** Drops a confirmed local retry, cancels one unsubmitted send, or transfers it and its staged bytes to an empty composer. */
+    suspend fun discard(id: String, restoreDraft: Boolean, confirmedRequest: ByteArray? = null): OutboxRemoval {
         if (restoreDraft) {
             val item = store.reader.outboxItem(id) ?: return OutboxRemoval.Missing
             val staged = withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -310,7 +310,7 @@ class OutboxSender(
             }
             if (!staged) return OutboxRemoval.CannotRestore
         }
-        val result = store.writer.discardOutbox(id, restoreDraft)
+        val result = store.writer.discardOutbox(id, restoreDraft, confirmedRequest)
         if (!restoreDraft && result is OutboxRemoval.Removed) {
             withContext(NonCancellable + kotlinx.coroutines.Dispatchers.IO) { removeStaged(result.attachments) }
         }

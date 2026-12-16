@@ -93,5 +93,9 @@ internal fun activeFailureCategory(key: String): Stage = when {
     key.startsWith("tree-create:") -> Stage.ACTIVE_FAILED_TREE_CREATE
     key.startsWith("tree-view:") -> Stage.ACTIVE_FAILED_TREE_VIEW
     key.startsWith("canvas-edit:") -> Stage.ACTIVE_FAILED_CANVAS_EDIT
+    key.startsWith("attachment-export:") -> Stage.ACTIVE_FAILED_EXPORT
+    key.startsWith("backup:") || key.startsWith("abort:") -> Stage.ACTIVE_FAILED_VOICE
+    key.startsWith("rename-artefact:") -> Stage.ACTIVE_FAILED_FILES
+    key.startsWith("managed-ai-credit:") || key.startsWith("managed-ai-usage:") -> Stage.ACTIVE_FAILED_AGENTS
     else -> Stage.ACTIVE_FAILED_OTHER
 }

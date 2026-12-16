@@ -116,6 +116,7 @@ class OutboxItem(
 
     // A frozen request can already have reached the server, including QUEUED rows recovered after interruption.
     val canCancelSend: Boolean get() = state != OutboxState.SENDING && request == null
+    val canRemoveLocally: Boolean get() = state != OutboxState.SENDING && request != null
     val canRestoreDraft: Boolean get() = canCancelSend && artefactContext == null &&
         attachments.all { it.staged.isNotEmpty() && (it.isText || it.mimeType.startsWith("image/")) }
 
@@ -379,10 +380,11 @@ sealed interface OutboxRemoval {
     data object CannotRestore : OutboxRemoval
 }
 
-/** Removes one unsubmitted send. A restore creates a draft and transfers its staged attachments in the same write. */
-suspend fun StoreWriter.discardOutbox(id: String, restoreDraft: Boolean): OutboxRemoval = write {
+/** A frozen send requires confirmation of those exact bytes. Claim and removal serialize in this write. A restore creates a draft and transfers its staged attachments in the same write. */
+suspend fun StoreWriter.discardOutbox(id: String, restoreDraft: Boolean, confirmedRequest: ByteArray? = null): OutboxRemoval = write {
     val item = db.outboxRow(id) ?: return@write OutboxRemoval.Missing
-    if (!item.canCancelSend) return@write OutboxRemoval.SendMayHaveStarted
+    if (item.state == OutboxState.SENDING || !item.request.contentEquals(confirmedRequest) ||
+        (restoreDraft && item.request != null)) return@write OutboxRemoval.SendMayHaveStarted
     if (restoreDraft) {
         if (!item.canRestoreDraft) return@write OutboxRemoval.CannotRestore
         if (db.draftRow(item.target) != null) return@write OutboxRemoval.DraftOccupied

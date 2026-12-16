@@ -544,7 +544,10 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
         return try {
             val result = inLane(item.target.draftKey) {
                 val owner = outboxOwner(item)
-                owner.outbox.discard(item.id, restoreDraft)
+                val removal = owner.outbox.discard(item.id, restoreDraft, item.request)
+                // A delayed retry may have been holding later messages in this conversation.
+                if (removal is OutboxRemoval.Removed && owner.canSend) owner.outbox.kick(owner.connection)
+                removal
             }
             notice = when (result) {
                 is OutboxRemoval.Removed -> return result

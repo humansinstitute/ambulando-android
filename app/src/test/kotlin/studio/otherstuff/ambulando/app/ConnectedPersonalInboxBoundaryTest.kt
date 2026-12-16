@@ -100,7 +100,10 @@ class ConnectedPersonalInboxBoundaryTest {
                 calls++
                 val body = if (denied) studio.otherstuff.ambulando.core.transport.jsonObjectOf("code" to "permission_denied")
                 else studio.otherstuff.ambulando.core.transport.jsonObjectOf(
-                    "contract" to "app-data-v5", "storage_manifest_version" to profile.version.toString(),
+                    "contract" to "app-data-v5", "app_slug" to "ambulando",
+                    "manifest_version" to profile.version.toString(), "manifest_sha256" to profile.sha256,
+                    "read_profile" to mapOf("verified" to true, "version" to profile.version.toString()),
+                    "storage_manifest_version" to profile.version.toString(),
                     "storage_manifest_sha256" to profile.sha256, "ready" to true,
                     "tables" to pkg.tables.map { mapOf("name" to it, "binding" to mapOf("state" to "active", "verified" to true)) },
                 )

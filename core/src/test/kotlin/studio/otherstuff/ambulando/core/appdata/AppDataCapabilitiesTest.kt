@@ -1,6 +1,10 @@
 package studio.otherstuff.ambulando.core.appdata
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -29,6 +33,41 @@ class AppDataCapabilitiesTest {
         var value: String? = null
         override suspend fun load() = value
         override suspend fun save(value: String) { this.value = value }
+    }
+
+    @Test fun overlappingValidationAndRetryCannotDowngradeGenericRoutes() = runBlocking {
+        val memory = Memory()
+        val caps = AppDataCapabilities(boundary, memory, holdUntilResolved = true)
+        val older = FakeAppDataTower(ws, app, advertised = false)
+        val newer = FakeAppDataTower(ws, app)
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val slow = api(object : HttpTransport {
+            override suspend fun send(request: HttpRequest): HttpResponse {
+                val response = older.send(request)
+                entered.complete(Unit)
+                release.await()
+                return response
+            }
+        })
+        val fresh = api(newer)
+        withTimeout(10_000) {
+            val validation = launch { caps.resolve(slow, force = true) }
+            entered.await()
+            val recovery = launch(start = CoroutineStart.UNDISPATCHED) { caps.resolve(fresh, force = true) }
+            assertTrue(newer.requests.isEmpty())
+            release.complete(Unit)
+            validation.join()
+            recovery.join()
+        }
+        val restarted = AppDataCapabilities(boundary, memory, holdUntilResolved = true)
+        restarted.restore()
+        for (family in AppDataFamily.entries) {
+            assertEquals(AppDataRoute.GENERIC, caps.route(family, ws, app))
+            assertEquals(AppDataRoute.GENERIC, restarted.route(family, ws, app))
+        }
+        caps.resolve(api(older), force = true)
+        for (family in AppDataFamily.entries) assertEquals(AppDataRoute.HELD, caps.route(family, ws, app))
     }
 
     @Test fun everyFamilyIsTypedBeforeAnythingIsResolved() {

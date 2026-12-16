@@ -21,6 +21,8 @@ import studio.otherstuff.ambulando.core.store.LocalStore
 import studio.otherstuff.ambulando.core.store.WorkspaceStorePool
 import studio.otherstuff.ambulando.core.store.WriteIntent
 import studio.otherstuff.ambulando.core.store.WriteKind
+import studio.otherstuff.ambulando.core.store.ChatTarget
+import studio.otherstuff.ambulando.core.store.sentMessage
 import studio.otherstuff.ambulando.core.store.pin
 import studio.otherstuff.ambulando.core.store.waitFor
 import studio.otherstuff.ambulando.core.store.workspaces
@@ -143,13 +145,17 @@ class AppDataRuntimeTests {
         assertTrue(appData.rowsOf("personal_pins").isEmpty())
     }
 
-    @Test fun anUnresolvedWorkspaceKeepsItsWriteGateClosedAndSendsNothingTyped() = test {
+    @Test fun unresolvedRoutesHoldPinsButAllowVerifiedChat() = test {
         val c = connect()
         val ws = workspace(c, second)
         repeat(40) { appData!!.failures.addLast(Triple({ r: HttpRequest -> r.url.endsWith("/capabilities") }, 503, "app_data_unavailable")) }
         val rs = runtimes.enable(c, ws)
-        kotlinx.coroutines.delay(2_500)
-        assertTrue("write gate must wait for route resolution", !rs.canSend)
+        waitFor(30_000) { rs.canSend }
+        assertEquals(null, rs.validationIssue.value)
+        assertEquals(AppDataRoute.HELD, rs.appData.route(AppDataFamily.PERSONAL_PIN, second, ws.appNpub))
+        val file = rs.outbox.stage(byteArrayOf(1, 8, 3, 9), "test.png")
+        val row = rs.outbox.send("verified chat", emptyList(), ChatTarget(c.id, second, SampleIds.NOTES), c, ws, listOf(file))!!
+        waitFor(15_000) { rs.store.reader.sentMessage(second, row.id) != null }
         rs.writes.submit(WriteIntent(WriteKind.PIN_SET, u(42), buildJsonObject {
             put("resource_type", "task"); put("pinned", true); put("expected_row_version", 0); put("mutation_id", "88888888-8888-4888-8888-888888888888")
         }), c, ws)
@@ -157,6 +163,15 @@ class AppDataRuntimeTests {
         assertTrue("an unresolved workspace must not use the typed route: $typedPins", typedPins.isEmpty())
         assertTrue(appData!!.rowsOf("personal_pins").isEmpty())
         assertEquals(null, rs.appData.decision(AppDataFamily.PERSONAL_PIN))
+    }
+
+    @Test fun transientDiscoveryRecoversWithoutManualRefresh() = test {
+        val c = connect()
+        val ws = workspace(c, second)
+        appData!!.failures.addLast(Triple({ r: HttpRequest -> r.url.endsWith("/capabilities") }, 503, "app_data_unavailable"))
+        val rs = runtimes.enable(c, ws)
+        waitFor(15_000) { rs.canSend && rs.appData.route(AppDataFamily.PERSONAL_PIN, second, ws.appNpub) == AppDataRoute.GENERIC }
+        assertTrue(appData.v5Requests().count { it.url.endsWith("/capabilities") } >= 2)
     }
 
     @Test fun aTowerWithoutTheCapabilityIsNeverSentAnyV5RequestByEitherWorkspace() = test(advertised = false) {

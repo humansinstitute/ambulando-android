@@ -1,3 +1,8 @@
+## 0.9.160 (188)
+
+- Use Message actions to stop retrying a signed message on this device. It may already have been delivered and can still appear in chat.
+- Chat and uploads can resume after workspace verification while Android retries App Data discovery. Personal changes that need those routes stay queued.
+
 ## 0.9.159 (187)
 
 - Check your shared credit from an owned agent’s overview. With a compatible Mac host, allow spending for 24 hours, 7 days, 21 days or forever, renew the previous term or revoke permission. Changes need host confirmation.
