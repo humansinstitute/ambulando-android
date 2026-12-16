@@ -413,7 +413,7 @@ class RoutineClient(
             val deviceName = library.devices.firstOrNull { it.id == proposal.draft.deviceId }?.name
             return RoutineTestRunResult.RequiresEnrolledDevice(
                 deviceName = deviceName,
-                reason = "This Routine uses a local Mac manual/schedule trigger. Trigger Test Run from ${deviceName ?: "the enrolled Mac device"} (or add an approved API trigger for your account to trigger remotely from Android).",
+                reason = "Test runs for this Routine start on ${deviceName ?: "its Routine Mac"}: open the Routine in Ambulando there and use Test run under Run on this Mac. To start runs from Android, approve an API trigger for your account and turn on automatic runs on that Mac.",
             )
         }
         requireVerifiedProfile()

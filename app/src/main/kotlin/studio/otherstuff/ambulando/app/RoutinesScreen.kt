@@ -74,6 +74,7 @@ import studio.otherstuff.ambulando.core.routines.RoutineReference
 import studio.otherstuff.ambulando.core.routines.RoutineRunRecord
 import studio.otherstuff.ambulando.core.routines.RoutineSchedule
 import studio.otherstuff.ambulando.core.routines.RoutineStepDraft
+import studio.otherstuff.ambulando.core.routines.RoutineStepResultRecord
 import studio.otherstuff.ambulando.core.routines.RoutineStepKind
 import studio.otherstuff.ambulando.core.routines.RoutineStepPreview
 import studio.otherstuff.ambulando.core.routines.RoutineStore
@@ -318,14 +319,14 @@ internal fun RoutinesScreen(model: AppModel, screen: ScreenScope, routineId: Str
                         run { b, c ->
                             c.assignProposal(p, replaceCurrent = replace)
                             reload(b, c)
-                            notice = NoticeTone.SUCCESS to "Version ${p.versionNo} assigned to its Routine device."
+                            notice = NoticeTone.SUCCESS to if (p.draft.schedule != null) "Version ${p.versionNo} assigned. Turn on its schedule on the Routine Mac to start daily runs." else "Version ${p.versionNo} assigned to its Routine device."
                         }
                     },
                     onTestRun = { p ->
                         run { b, c ->
                             val lib = library
                             notice = when (val r = c.requestTestRun(lib, routine, p)) {
-                                is RoutineTestRunResult.Admitted -> { reload(b, c); NoticeTone.SUCCESS to "Test run admitted. Results appear in Run history." }
+                                is RoutineTestRunResult.Admitted -> { reload(b, c); NoticeTone.SUCCESS to "Test run admitted. It runs while automatic runs are on for this Routine on its Mac. Results appear in Run history." }
                                 is RoutineTestRunResult.RequiresEnrolledDevice -> NoticeTone.INFO to r.reason
                                 is RoutineTestRunResult.Blocked -> NoticeTone.WARNING to r.reason
                             }
@@ -464,7 +465,7 @@ private fun RoutineDetail(
             }
             Switch(checked = routine.isEnabled, onCheckedChange = onToggle, enabled = enabled && routine.state != "archived", modifier = Modifier.testTag("routines.enabled"))
         }
-        Text(if (routine.isEnabled) "Enabled · scheduled runs fire on the Routine device" else "Paused · no scheduled runs", style = MaterialTheme.typography.labelMedium, color = amb.mutedForeground)
+        Text(routineStatusLabel(routine.isEnabled, draft?.schedule != null), style = MaterialTheme.typography.labelMedium, color = amb.mutedForeground)
         draft?.schedule?.let { Text("Schedule: ${it.summaryLabel()}", style = MaterialTheme.typography.bodyMedium) }
         val deviceName = library.devices.firstOrNull { it.id == (draft?.deviceId ?: routine.assignedDeviceId) }?.name
         Text("Routine device: ${deviceName ?: "Not available"}", style = MaterialTheme.typography.bodyMedium)
@@ -509,26 +510,55 @@ private fun RoutineDetail(
     }
 }
 
+/** One row of a run's step list: a recorded result, or a defined step the run never reached. */
+internal data class RunStepRow(val key: String, val title: String, val agentNpub: String?, val record: RoutineStepResultRecord?)
+
+/** Steps in execution order of the run's definition; recorded steps the current definition no longer has follow by key. */
+internal fun runStepRows(run: RoutineRunRecord, draft: RoutineDraft?): List<RunStepRow> {
+    val recorded = run.steps.associateBy { it.stepKey }
+    val ordered = draft?.let { d -> (RoutineValidator.validate(d.copy(summary = d.summary.ifBlank { "x" })) as? RoutinePlanResult.Valid)?.plan?.topologicalOrder ?: d.steps }.orEmpty()
+    val finished = run.state in setOf("succeeded", "failed", "cancelled", "abandoned")
+    val rows = ordered.mapNotNull { step ->
+        val record = recorded[step.key]
+        if (record == null && !finished) null else RunStepRow(step.key, step.title, record?.agentNpub ?: step.agentNpub, record)
+    }
+    val extra = run.steps.filter { r -> ordered.none { it.key == r.stepKey } }.map { RunStepRow(it.stepKey, it.stepKey, it.agentNpub, it) }
+    return rows + extra
+}
+
+internal fun runStateLabel(state: String): String = when (state) {
+    "succeeded", "completed" -> "Succeeded"
+    "failed" -> "Failed"
+    "claimed" -> "Running"
+    "admitted", "queued" -> "Queued"
+    else -> state.replaceFirstChar { it.uppercase() }
+}
+
 @Composable
 private fun RunCard(run: RoutineRunRecord, draft: RoutineDraft?, agents: List<RoutineAgentOption>) {
     val amb = Amb.colors
-    var expanded by remember(run.id) { mutableStateOf(false) }
+    var expanded by remember(run.id) { mutableStateOf(run.state == "failed") }
     val failed = run.state == "failed" || !run.error.isNullOrBlank()
+    val rows = runStepRows(run, draft)
     Column(Modifier.fillMaxWidth().ambCard(amb).clickable { expanded = !expanded }.testTag("routines.run.${run.id}"), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("${run.triggerKind.replaceFirstChar { it.uppercase() }} · ${run.queuedAt.take(16).replace('T', ' ')}", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-            StateBadge(run.state.replaceFirstChar { it.uppercase() }, !failed && run.state in setOf("succeeded", "completed"))
+            StateBadge(runStateLabel(run.state), !failed && run.state in setOf("succeeded", "completed"))
         }
-        run.error?.takeIf { it.isNotBlank() }?.let { Text(it, color = amb.destructive, style = MaterialTheme.typography.bodySmall) }
+        run.error?.takeIf { it.isNotBlank() }?.let { error ->
+            val where = run.failedStep?.let { key -> rows.firstOrNull { it.key == key }?.title ?: key }
+            Text(listOfNotNull(where, error).joinToString(": ") + (run.errorCode?.let { " ($it)" } ?: ""), color = amb.destructive, style = MaterialTheme.typography.bodySmall)
+        }
         if (expanded) {
-            if (run.steps.isEmpty()) Text("No step results recorded.", style = MaterialTheme.typography.bodySmall, color = amb.mutedForeground)
-            run.steps.forEach { step ->
-                val def = draft?.steps?.firstOrNull { it.key == step.stepKey }
-                val who = def?.let { "${it.title} · ${agentLabel(agents, it.agentNpub)}" } ?: step.stepKey
-                Column(Modifier.fillMaxWidth().padding(top = 4.dp).testTag("routines.stepResult.${step.stepKey}")) {
-                    Text("$who — ${step.state}", style = MaterialTheme.typography.labelLarge)
-                    step.error?.takeIf { it.isNotBlank() }?.let { Text(it, color = amb.destructive, style = MaterialTheme.typography.bodySmall) }
-                    if (step.result.isNotBlank()) Text(step.result, style = MaterialTheme.typography.bodySmall)
+            if (rows.isEmpty()) Text("No step results recorded.", style = MaterialTheme.typography.bodySmall, color = amb.mutedForeground)
+            rows.forEach { row ->
+                val step = row.record
+                Column(Modifier.fillMaxWidth().padding(top = 4.dp).testTag("routines.stepResult.${row.key}")) {
+                    val state = step?.state?.let(::runStateLabel) ?: "Not run"
+                    Text("${row.title} · ${agentLabel(agents, row.agentNpub.orEmpty())} — $state", style = MaterialTheme.typography.labelLarge)
+                    step?.error?.takeIf { it.isNotBlank() }?.let { Text(it + (step.errorCode?.let { c -> " ($c)" } ?: ""), color = amb.destructive, style = MaterialTheme.typography.bodySmall) }
+                    if (step != null && step.result.isNotBlank()) Text(step.result, style = MaterialTheme.typography.bodySmall)
+                    if (step != null && step.files.isNotEmpty()) Text("${step.files.size} file${if (step.files.size == 1) "" else "s"}", style = MaterialTheme.typography.labelSmall, color = amb.mutedForeground)
                 }
             }
         } else if (run.steps.isNotEmpty()) {
@@ -799,4 +829,15 @@ private fun Picker(label: String, value: String, options: List<Pair<String, Stri
             }
         }
     }
+}
+
+/**
+ * The Mac Agent Host only runs a schedule after a person turns it on for that approved version on the Routine Mac
+ * ("Enable Agent Host schedule"); approval and assignment alone do not start daily runs. A paused Routine skips due
+ * runs and does not catch them up later.
+ */
+internal fun routineStatusLabel(enabled: Boolean, scheduled: Boolean): String = when {
+    !enabled -> if (scheduled) "Paused · scheduled runs are skipped" else "Paused"
+    scheduled -> "Enabled · daily runs start once the schedule is turned on for this version on the Routine Mac"
+    else -> "Enabled · runs on demand on the Routine Mac"
 }

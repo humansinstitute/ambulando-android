@@ -100,6 +100,11 @@ data class RoutineStepResultRecord(
     val error: String?,
     val startedAt: String,
     val finishedAt: String?,
+    val errorCode: String? = null,
+    /** The agent that actually ran the step, as recorded by the engine (may differ from a later edit). */
+    val agentNpub: String? = null,
+    val files: List<String> = emptyList(),
+    val dir: String? = null,
 )
 
 data class RoutineRunRecord(
@@ -119,6 +124,8 @@ data class RoutineRunRecord(
     val error: String?,
     val steps: List<RoutineStepResultRecord>,
     val fromLedger: Boolean = false,
+    val errorCode: String? = null,
+    val failedStep: String? = null,
 )
 
 data class RoutineLedgerHistoryItem(
@@ -136,6 +143,10 @@ data class RoutineLedgerHistoryItem(
     val error: String?,
     val steps: List<RoutineStepResultRecord>,
     val rawResult: JsonObject?,
+    val errorCode: String? = null,
+    val failedStep: String? = null,
+    /** The verified ledger item exactly as Tower returned it; the local cache stores this and re-verifies on load. */
+    val raw: JsonObject? = null,
 )
 
 data class RoutineHistoryPage(
@@ -473,6 +484,8 @@ fun RoutineLedgerHistoryItem.toRunRecord(): RoutineRunRecord = RoutineRunRecord(
     error = error,
     steps = steps,
     fromLedger = true,
+    errorCode = errorCode,
+    failedStep = failedStep,
 )
 
 internal fun parseLedgerHistoryItem(
@@ -516,13 +529,17 @@ internal fun parseLedgerHistoryItem(
         }
     }
 
+    // Same reading as Mac Core `RoutineLedgerRun.parse` and the engine's committed `execution_results` payload.
     val topError = item.string("error") ?: resultObj?.string("error")
+    val errorCode = resultObj?.string("error_code")
+    val failedStep = resultObj?.string("failed_step")
     val stepsObj = resultObj?.get("steps") as? JsonObject
-    val stepResults = stepsObj?.entries.orEmpty().map { (stepKey, value) ->
+    val stepResults = stepsObj?.entries.orEmpty().sortedBy { it.key }.map { (stepKey, value) ->
         val obj = value as? JsonObject
         val stepError = obj?.string("error")
-        val stepState = obj?.string("state") ?: if (!stepError.isNullOrBlank()) "failed" else "completed"
-        val stepResultText = obj?.string("result") ?: (value as? JsonPrimitive)?.takeIf { it.isString }?.content ?: ""
+        val stepResultText = obj?.string("result") ?: (value as? JsonPrimitive)?.takeIf { it.isString }?.content
+        val stepState = obj?.string("state")
+            ?: if (stepError != null) "failed" else if (stepResultText != null) "succeeded" else "unknown"
         val dataJson = obj?.get("data")?.takeIf { it !is JsonNull }?.let { RoutineCanonicalJson.encode(it) }
         RoutineStepResultRecord(
             id = "$occurrenceId:$stepKey",
@@ -530,21 +547,27 @@ internal fun parseLedgerHistoryItem(
             stepKey = stepKey,
             attempt = 1,
             state = stepState,
-            result = stepResultText,
+            result = stepResultText.orEmpty(),
             dataJson = dataJson,
             error = stepError,
             startedAt = recordedAt,
             finishedAt = if (completionId != null) recordedAt else null,
+            errorCode = obj?.string("error_code"),
+            agentNpub = obj?.string("agent"),
+            files = (obj?.get("files") as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content }.orEmpty(),
+            dir = obj?.string("dir"),
         )
     }
 
-    val anyStepFailed = stepResults.any { it.state == "failed" || !it.error.isNullOrBlank() }
+    val resultState = resultObj?.string("state")?.takeIf { it.isNotBlank() }
     val derivedState = when {
-        !topError.isNullOrBlank() || anyStepFailed -> "failed"
-        completionId != null -> "completed"
+        resultState != null -> resultState
+        !topError.isNullOrBlank() -> "failed"
+        completionId != null -> "succeeded"
         claimId != null -> "claimed"
         else -> "admitted"
     }
+    val failed = derivedState == "failed" || !topError.isNullOrBlank() || stepResults.any { it.state == "failed" || !it.error.isNullOrBlank() }
     return RoutineLedgerHistoryItem(
         occurrenceId = occurrenceId,
         channelId = channelId,
@@ -556,9 +579,12 @@ internal fun parseLedgerHistoryItem(
         claimId = claimId,
         parentOccurrenceId = parentOccurrenceId,
         completionId = completionId,
-        state = derivedState,
+        state = if (failed) "failed" else derivedState,
         error = topError ?: stepResults.firstOrNull { !it.error.isNullOrBlank() }?.error,
         steps = stepResults,
         rawResult = resultObj,
+        errorCode = errorCode,
+        failedStep = failedStep,
+        raw = item,
     )
 }

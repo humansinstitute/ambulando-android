@@ -54,49 +54,13 @@ object RoutineStore {
                 )
             },
         )
+        // Ledger items are cached exactly as Tower returned them and re-verified by the same parser on load.
         val historyObj = JsonObject(
             library.ledgerHistory.mapValues { (_, page) ->
                 JsonObject(
                     linkedMapOf(
                         "channel_id" to JsonPrimitive(page.channelId),
-                        "items" to JsonArray(
-                            page.items.map { item ->
-                                JsonObject(
-                                    linkedMapOf(
-                                        "channel_id" to JsonPrimitive(item.channelId),
-                                        "claim_id" to (item.claimId?.let { JsonPrimitive(it) } ?: JsonNull),
-                                        "completion_id" to (item.completionId?.let { JsonPrimitive(it) } ?: JsonNull),
-                                        "decision_id" to (item.decisionId?.let { JsonPrimitive(it) } ?: JsonNull),
-                                        "error" to (item.error?.let { JsonPrimitive(it) } ?: JsonNull),
-                                        "occurrence_id" to JsonPrimitive(item.occurrenceId),
-                                        "parent_occurrence_id" to (item.parentOccurrenceId?.let { JsonPrimitive(it) } ?: JsonNull),
-                                        "recorded_at" to JsonPrimitive(item.recordedAt),
-                                        "routine_id" to JsonPrimitive(item.routineId),
-                                        "state" to JsonPrimitive(item.state),
-                                        "steps" to JsonArray(
-                                            item.steps.map { step ->
-                                                JsonObject(
-                                                    linkedMapOf(
-                                                        "attempt" to JsonPrimitive(step.attempt),
-                                                        "data_json" to (step.dataJson?.let { JsonPrimitive(it) } ?: JsonNull),
-                                                        "error" to (step.error?.let { JsonPrimitive(it) } ?: JsonNull),
-                                                        "finished_at" to (step.finishedAt?.let { JsonPrimitive(it) } ?: JsonNull),
-                                                        "id" to JsonPrimitive(step.id),
-                                                        "result" to JsonPrimitive(step.result),
-                                                        "run_id" to JsonPrimitive(step.runId),
-                                                        "started_at" to JsonPrimitive(step.startedAt),
-                                                        "state" to JsonPrimitive(step.state),
-                                                        "step_key" to JsonPrimitive(step.stepKey),
-                                                    ),
-                                                )
-                                            },
-                                        ),
-                                        "trigger_kind" to JsonPrimitive(item.triggerKind),
-                                        "version_id" to JsonPrimitive(item.versionId),
-                                    ),
-                                )
-                            },
-                        ),
+                        "items" to JsonArray(page.items.mapNotNull { it.raw }),
                         "next_cursor" to (page.nextCursor?.let { JsonPrimitive(it) } ?: JsonNull),
                     ),
                 )
@@ -139,39 +103,8 @@ object RoutineStore {
             }.orEmpty()
             val history = (root["history"] as? JsonObject)?.mapValues { (channelId, pageEl) ->
                 val pageObj = pageEl.jsonObject
-                val items = (pageObj["items"] as? JsonArray)?.map { itemEl ->
-                    val o = itemEl.jsonObject
-                    val steps = (o["steps"] as? JsonArray)?.map { sEl ->
-                        val s = sEl.jsonObject
-                        RoutineStepResultRecord(
-                            id = s.string("id") ?: "",
-                            runId = s.string("run_id") ?: "",
-                            stepKey = s.string("step_key") ?: "",
-                            attempt = studio.otherstuff.ambulando.core.transport.flexibleLong(s["attempt"])?.toInt() ?: 1,
-                            state = s.string("state") ?: "completed",
-                            result = s.string("result") ?: "",
-                            dataJson = s.string("data_json"),
-                            error = s.string("error"),
-                            startedAt = s.string("started_at") ?: "",
-                            finishedAt = s.string("finished_at"),
-                        )
-                    }.orEmpty()
-                    RoutineLedgerHistoryItem(
-                        occurrenceId = o.string("occurrence_id") ?: "",
-                        channelId = o.string("channel_id") ?: channelId,
-                        routineId = o.string("routine_id") ?: "",
-                        versionId = o.string("version_id") ?: "",
-                        decisionId = o.string("decision_id"),
-                        triggerKind = o.string("trigger_kind") ?: "manual",
-                        recordedAt = o.string("recorded_at") ?: "",
-                        claimId = o.string("claim_id"),
-                        parentOccurrenceId = o.string("parent_occurrence_id"),
-                        completionId = o.string("completion_id"),
-                        state = o.string("state") ?: "admitted",
-                        error = o.string("error"),
-                        steps = steps,
-                        rawResult = null,
-                    )
+                val items = (pageObj["items"] as? JsonArray)?.mapNotNull { itemEl ->
+                    runCatching { parseLedgerHistoryItem(workspaceId, appNpub, channelId, itemEl.jsonObject) }.getOrNull()
                 }.orEmpty()
                 RoutineHistoryPage(channelId, items, pageObj.string("next_cursor"))
             }.orEmpty()
