@@ -1,3 +1,9 @@
+## 0.9.164 (192)
+
+- Create and edit Routines on Android. Add agent steps, let later steps use earlier final replies in parallel or joined, choose the final reply and schedule daily runs.
+- A separate reviewer in the channel approves each version. A channel custodian assigns it to your Routine Mac, and the schedule is turned on there. Each Routine shows whether it is active and whether its schedule is armed, and you can pause or resume it here.
+- Run history shows each step's result or error, including which step failed and steps that did not run. Routine references in chat open the Routine.
+
 ## 0.9.163 (191)
 
 - Unread and read status now catches up when you return to Ambulando or come back online, so a conversation you read or marked unread on your Mac shows the same way on your phone, even if the live update was missed. Reads and Mark unread you made on the phone that have not been sent yet are kept.
