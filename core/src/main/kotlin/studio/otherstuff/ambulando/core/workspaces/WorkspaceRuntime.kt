@@ -47,6 +47,7 @@ import studio.otherstuff.ambulando.core.sync.WorkspaceActivity
 import studio.otherstuff.ambulando.core.sync.WorkspaceEventStreamTransport
 import studio.otherstuff.ambulando.core.sync.WorkspaceHttpTransport
 import studio.otherstuff.ambulando.core.sync.WorkspaceSync
+import studio.otherstuff.ambulando.core.sync.catchUpInboxAfterResume
 import studio.otherstuff.ambulando.core.sync.WriteSender
 import studio.otherstuff.ambulando.core.sync.catchUpEventsAndWait
 import studio.otherstuff.ambulando.core.sync.refreshAttentionPreference
@@ -562,6 +563,15 @@ class WorkspaceRuntime(
     suspend fun resumeWrites() {
         if (closed || !validated || !activity.isOpen || workspace.accessRemoved) return
         openWrites(activity.currentGeneration)
+    }
+
+    /**
+     * Foreground resume or network return: re-read this boundary's read/unread state (see [catchUpInboxAfterResume]). Skipped
+     * while paused, closed, not yet validated or after access loss; [visible] is the workspace in front.
+     */
+    suspend fun catchUpInboxAfterResume(visible: Boolean) {
+        if (closed || !validated || !activity.isOpen || workspace.accessRemoved) return
+        sync.catchUpInboxAfterResume(connection, workspace, visible)
     }
 
     private suspend fun openWrites(lease: Long) {

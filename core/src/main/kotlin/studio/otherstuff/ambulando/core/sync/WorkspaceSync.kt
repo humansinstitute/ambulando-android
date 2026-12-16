@@ -84,6 +84,9 @@ class WorkspaceSync(
         }
     }
 
+    /** Monotonic time of the last forced inbox catch-up per workspace, for [catchUpInboxAfterResume] spacing. */
+    internal val inboxResumeAt: MutableMap<String, Long> = java.util.concurrent.ConcurrentHashMap()
+
     /** Personal App Data families whose reads deferred on [AppDataError.Unresolved] and need a full catch-up on recovery. */
     internal val deferredAppData: MutableSet<studio.otherstuff.ambulando.core.appdata.AppDataFamily> =
         java.util.Collections.synchronizedSet(java.util.EnumSet.noneOf(studio.otherstuff.ambulando.core.appdata.AppDataFamily::class.java))
@@ -222,6 +225,8 @@ class WorkspaceSync(
 
         /** Most inbox records fetched individually because they are not in local lists yet. */
         const val INBOX_HYDRATION_LIMIT = 30
+        /** Resume signals (foreground start, the network callback right after it) within this window share one inbox read. */
+        const val INBOX_RESUME_SPACING_MILLIS = 5_000L
 
         // Surfaces (core.surfaces SurfaceSync)
         fun contextTreeKey(w: String, s: String): String = "context:$w:$s"

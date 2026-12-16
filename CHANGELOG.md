@@ -1,3 +1,7 @@
+## 0.9.163 (191)
+
+- Unread and read status now catches up when you return to Ambulando or come back online, so a conversation you read or marked unread on your Mac shows the same way on your phone, even if the live update was missed. Reads and Mark unread you made on the phone that have not been sent yet are kept.
+
 ## 0.9.160 (188)
 
 - Use Message actions to stop retrying a signed message on this device. It may already have been delivered and can still appear in chat.

@@ -279,6 +279,30 @@ suspend fun WorkspaceSync.refreshInbox(
     }
 }
 
+/**
+ * Foreground resume and network return: re-read the viewer's read/unread state now. Another device's read or Mark unread
+ * may never arrive as a live `resource_view_state` hint, and an ordinary refresh can sit behind a failure backoff left by
+ * an earlier offline attempt, so this bypasses that backoff for the inbox key only.
+ *
+ * - Local reads and Mark unread not yet confirmed survive an older snapshot (the store keeps the higher read position and
+ *   a local inbox change until the server's inbox version passes it).
+ * - Offline, the read fails without touching cached state; the next resume or network return tries again. A failed
+ *   catch-up is never suppressed by [WorkspaceSync.INBOX_RESUME_SPACING_MILLIS].
+ * - Signals arriving together (foreground start, then the network callback) share one read.
+ * - Nothing is read for a workspace whose access is gone or whose identity cannot read.
+ */
+suspend fun WorkspaceSync.catchUpInboxAfterResume(
+    connection: ConnectionRecord, workspace: WorkspaceRecord, visible: Boolean, nowMillis: Long = System.nanoTime() / 1_000_000,
+) {
+    if (workspace.accessRemoved) return
+    try { identity.requireReader(connection.signerNpub) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { return }
+    val key = WorkspaceSync.inboxKey(workspace.id)
+    val last = inboxResumeAt[workspace.id]
+    if (last != null && nowMillis - last in 0 until WorkspaceSync.INBOX_RESUME_SPACING_MILLIS && engine.failureCount(key) == 0) return
+    inboxResumeAt[workspace.id] = nowMillis
+    refreshInbox(connection, workspace, if (visible) SyncPriority.VISIBLE else SyncPriority.BACKGROUND, force = true)
+}
+
 // MARK: Reactions
 
 /** Reactions for the newest messages of one conversation (`scope` is a channel or thread id). */

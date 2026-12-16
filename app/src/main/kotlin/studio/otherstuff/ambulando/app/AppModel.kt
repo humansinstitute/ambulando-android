@@ -1328,12 +1328,20 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
         wikiContextEpoch++
     }
 
-    /** Resumes every enabled runtime (unlock, foreground, network return). Validation and catch-up precede any send. */
+    /**
+     * Resumes every enabled runtime (unlock, foreground, network return). Validation and catch-up precede any send. In front,
+     * each also re-reads its read/unread state, since another device's change may not have arrived as a live hint; the
+     * workspace in view goes first, and the network callback that follows a foreground start shares the same read.
+     */
     fun resumeEnabled(force: Boolean = false) {
         if (identityState == null) return
         viewModelScope.launch {
-            for (entry in enabledEntries) {
-                try { ensureRuntime(entry, force); entry.runtime?.resumeWrites(); kickTypedInboxDrain(entry) } catch (e: CancellationException) { throw e } catch (_: Exception) { }
+            val front = activeEntry
+            for (entry in listOfNotNull(front?.takeIf { it.enabled }) + enabledEntries.filter { it !== front }) {
+                try {
+                    ensureRuntime(entry, force); entry.runtime?.resumeWrites(); kickTypedInboxDrain(entry)
+                    if (foreground) entry.runtime?.catchUpInboxAfterResume(visible = entry === front)
+                } catch (e: CancellationException) { throw e } catch (_: Exception) { }
             }
         }
     }

@@ -34,6 +34,17 @@ A file card takes its personal state like a task, thread or document, with one d
 
 Resurfacing follows the source activity token Tower supplies for the file. There is no client-side source history, snapshot capture or comment-count approximation: a client cannot promise to count retained or deleted comment history beyond what the existing source projection reports.
 
+## Cross-device catch-up on resume
+
+Another device's read or Mark unread normally arrives as a live `resource_view_state` hint. A hint can be missed (for example, a backend path that saves the row without emitting the event, or a stream closed while Android is in the background), so every foreground start, unlock and network return also re-reads each enabled workspace's view-state snapshot (`WorkspaceRuntime.catchUpInboxAfterResume` → `WorkspaceSync.catchUpInboxAfterResume`). The workspace in view is read first at visible priority, others in the background.
+
+- The read uses the existing inbox job key and bypasses only that key's failure backoff, so an offline spell earlier cannot leave the inbox stale for minutes after the network returns.
+- Signals that arrive together (the foreground start and the network callback that follows it) share one read within `INBOX_RESUME_SPACING_MILLIS`. A failed read is never suppressed.
+- The store keeps a higher local read position and any unconfirmed local inbox change (`inbox_local`, CAS `inbox_version`), so an older snapshot cannot undo a pending read or Mark unread.
+- Offline, the read fails without touching cached state; nothing is read for a paused, unvalidated or access-removed runtime, or while the identity cannot read. Rendering never waits for it.
+
+`InboxResumeCatchUpTest` covers the stale backoff, both directions of another device's change, pending local read and Mark unread, offline and reconnect, spacing, access loss and a locked identity. It is synthetic transport evidence, not a two-device check against a live backend.
+
 ## Validation boundaries
 
 Frozen `inbox-commands.v1.json` and `inbox-joins.v1.json` are copied byte-for-byte from sol and pinned by SHA256. Local queue/transport tests cover uncertain retries, imported-row insertion races, independent token conflicts, CAS rebases, no-op writes and unchanged-watermark override clearing. Source-join tests cover scope/time boundaries and neutral missing/unauthorized sources.
