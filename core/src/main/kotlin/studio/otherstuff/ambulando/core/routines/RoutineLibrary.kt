@@ -1,0 +1,564 @@
+package studio.otherstuff.ambulando.core.routines
+
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.jsonObject
+import studio.otherstuff.ambulando.core.appdata.TypedRowOp
+import studio.otherstuff.ambulando.core.nostr.NostrKeys
+import studio.otherstuff.ambulando.core.nostr.Sha256Hex
+import studio.otherstuff.ambulando.core.transport.flexibleLong
+import studio.otherstuff.ambulando.core.transport.isUUID
+import studio.otherstuff.ambulando.core.transport.string
+
+data class RoutineRecord(
+    val id: String,
+    val channelId: String,
+    val name: String,
+    val description: String,
+    val state: String,
+    val assignedDeviceId: String?,
+    val maxConcurrentRuns: Int,
+    val missedSchedule: String,
+    val rowVersion: Long,
+    val updatedAt: String,
+    val raw: JsonObject,
+) {
+    val isEnabled: Boolean get() = state == "active"
+}
+
+data class RoutineVersionRecord(
+    val id: String,
+    val routineId: String,
+    val channelId: String,
+    val versionNo: Int,
+    val supersedesVersionId: String?,
+    val summary: String,
+    val assignedDeviceId: String,
+    val definitionSha256: String,
+    val permissionsSha256: String,
+    val stepCount: Int,
+    val triggerCount: Int,
+    val state: String,
+    val createdByActorId: String,
+    val createdAt: String,
+    val raw: JsonObject,
+)
+
+data class RoutineProposal(
+    val routineId: String,
+    val versionId: String,
+    val versionNo: Int,
+    val channelId: String,
+    val digest: String,
+    val payload: JsonObject,
+    val draft: RoutineDraft,
+    val authorActorId: String,
+    val decisionId: String?,
+    val decisionActorId: String?,
+    val decisionCreatedAt: String?,
+    val grantId: String?,
+    val isLatestProposed: Boolean,
+) {
+    /**
+     * Preserves v6 `channel_approval_v1` rules: only a separate human reviewer granted
+     * `routine_assignments` on this channel can approve the latest proposed edition.
+     * No self-approval bypass.
+     */
+    val canApprove: Boolean get() = isLatestProposed && grantId != null && decisionId == null
+
+    fun decisionOperation(id: String): TypedRowOp {
+        val grant = grantId ?: throw RoutineClientException("review_denied")
+        if (!canApprove) throw RoutineClientException("review_denied")
+        return TypedRowOp(
+            table = "routine_decisions",
+            key = id,
+            kind = "insert",
+            expectedRowVersion = "0",
+            data = JsonObject(
+                linkedMapOf(
+                    "grant_id" to JsonPrimitive(grant),
+                    "payload_sha256" to JsonPrimitive(digest),
+                    "version_id" to JsonPrimitive(versionId),
+                ),
+            ),
+            container = channelId,
+        )
+    }
+}
+
+data class RoutineStepResultRecord(
+    val id: String,
+    val runId: String,
+    val stepKey: String,
+    val attempt: Int,
+    val state: String,
+    val result: String,
+    val dataJson: String?,
+    val error: String?,
+    val startedAt: String,
+    val finishedAt: String?,
+)
+
+data class RoutineRunRecord(
+    val id: String,
+    val routineId: String,
+    val versionId: String,
+    val channelId: String,
+    val approvalId: String?,
+    val occurrenceId: String?,
+    val deviceId: String?,
+    val triggerKind: String,
+    val state: String,
+    val queuedAt: String,
+    val startedAt: String?,
+    val finishedAt: String?,
+    val summary: String,
+    val error: String?,
+    val steps: List<RoutineStepResultRecord>,
+    val fromLedger: Boolean = false,
+)
+
+data class RoutineLedgerHistoryItem(
+    val occurrenceId: String,
+    val channelId: String,
+    val routineId: String,
+    val versionId: String,
+    val decisionId: String?,
+    val triggerKind: String,
+    val recordedAt: String,
+    val claimId: String?,
+    val parentOccurrenceId: String?,
+    val completionId: String?,
+    val state: String,
+    val error: String?,
+    val steps: List<RoutineStepResultRecord>,
+    val rawResult: JsonObject?,
+)
+
+data class RoutineHistoryPage(
+    val channelId: String,
+    val items: List<RoutineLedgerHistoryItem>,
+    val nextCursor: String?,
+)
+
+data class WorkspaceRoutineDevice(
+    val id: String,
+    val name: String,
+    val fingerprint: String,
+    val npub: String,
+    val groups: Set<String>,
+    val revoked: Boolean,
+    val lastSeenAt: String? = null,
+    val status: String? = null,
+) {
+    companion object {
+        fun parse(row: JsonObject): WorkspaceRoutineDevice {
+            val id = row.string("binding_id") ?: throw RoutineClientException("invalid_device")
+            if (id != id.lowercase() || !isUUID(id) || row.string("executor_id") != id || row.string("device_suite") != "nostr-v1") {
+                throw RoutineClientException("invalid_device")
+            }
+            val name = row.string("name")?.takeIf { it.isNotBlank() } ?: throw RoutineClientException("invalid_device")
+            val key = row.string("public_key") ?: throw RoutineClientException("invalid_device")
+            val npub = row.string("signer_npub") ?: throw RoutineClientException("invalid_device")
+            if (NostrKeys.publicKeyHex(npub) != key) throw RoutineClientException("invalid_device")
+            val keyBytes = decodeHexStrict(key) ?: throw RoutineClientException("invalid_device")
+            val fingerprint = row.string("verified_fingerprint") ?: throw RoutineClientException("invalid_device")
+            if (Sha256Hex.of(keyBytes) != fingerprint) throw RoutineClientException("invalid_device")
+            val revoked = (row["revoked"] as? JsonPrimitive)?.booleanOrNull ?: throw RoutineClientException("invalid_device")
+            val rawGroups = (row["group_ids"] as? JsonArray) ?: throw RoutineClientException("invalid_device")
+            val groups = rawGroups.map { el ->
+                val value = (el as? JsonPrimitive)?.takeIf { it.isString }?.content ?: throw RoutineClientException("invalid_device")
+                if (value != value.lowercase() || !isUUID(value)) throw RoutineClientException("invalid_device")
+                value
+            }.toSet()
+            return WorkspaceRoutineDevice(id = id, name = name, fingerprint = fingerprint, npub = npub, groups = groups, revoked = revoked)
+        }
+
+        private fun decodeHexStrict(hex: String): ByteArray? {
+            if (hex.length % 2 != 0 || !hex.all { it in '0'..'9' || it in 'a'..'f' }) return null
+            return ByteArray(hex.length / 2) { idx -> hex.substring(idx * 2, idx * 2 + 2).toInt(16).toByte() }
+        }
+    }
+}
+
+data class RoutineLibrary(
+    val workspaceId: String,
+    val viewerActorId: String?,
+    val routines: List<RoutineRecord>,
+    val versionsByRoutine: Map<String, List<RoutineVersionRecord>>,
+    val proposals: Map<String, RoutineProposal>,
+    val draftsByVersion: Map<String, RoutineDraft>,
+    val runs: List<RoutineRunRecord>,
+    val ledgerHistory: Map<String, RoutineHistoryPage>,
+    val devices: List<WorkspaceRoutineDevice>,
+    val rawTables: Map<String, List<JsonObject>>,
+) {
+    fun latestVersion(routineId: String): RoutineVersionRecord? = versionsByRoutine[routineId]?.firstOrNull()
+
+    fun editableDraft(routineId: String): RoutineDraft? {
+        val latest = latestVersion(routineId) ?: return null
+        return proposals[latest.id]?.draft ?: draftsByVersion[latest.id]
+    }
+
+    fun combinedRunsForRoutine(routineId: String, channelId: String): List<RoutineRunRecord> {
+        val tableRuns = runs.filter { it.routineId == routineId && it.channelId == channelId }
+        val tableOccurrences = tableRuns.mapNotNullTo(hashSetOf()) { it.occurrenceId }
+        val ledgerRuns = ledgerHistory[channelId]?.items.orEmpty()
+            .filter { it.routineId == routineId && it.occurrenceId !in tableOccurrences }
+            .map { it.toRunRecord() }
+        return (tableRuns + ledgerRuns).sortedByDescending { it.queuedAt }
+    }
+
+    fun allCombinedRuns(): List<RoutineRunRecord> {
+        val tableOccurrences = runs.mapNotNullTo(hashSetOf()) { it.occurrenceId }
+        val ledgerRuns = ledgerHistory.values.flatMap { it.items }
+            .filter { it.occurrenceId !in tableOccurrences }
+            .map { it.toRunRecord() }
+        return (runs + ledgerRuns).sortedByDescending { it.queuedAt }
+    }
+
+    companion object {
+        val TABLE_NAMES = listOf(
+            "routines",
+            "routine_versions",
+            "routine_steps",
+            "routine_triggers",
+            "routine_editions",
+            "routine_assignments",
+            "routine_decisions",
+            "routine_runs",
+            "step_results",
+            "artifact_refs",
+            "devices",
+        )
+
+        fun build(
+            workspaceId: String,
+            tables: Map<String, List<JsonObject>>,
+            viewerActorId: String?,
+            devices: List<WorkspaceRoutineDevice> = emptyList(),
+            ledgerHistory: Map<String, RoutineHistoryPage> = emptyMap(),
+        ): RoutineLibrary {
+            val live = linkedMapOf<String, List<JsonObject>>()
+            for ((name, records) in tables) {
+                val ids = hashSetOf<String>()
+                for (row in records) {
+                    val ws = row.string("workspace_id")
+                    val id = row.string("id")
+                    val deleted = row["deleted_at"]
+                    val container = row.string("container_id")
+                    if (ws != workspaceId || (deleted != null && deleted !is JsonNull) || id == null || !isUUID(id) || !ids.add(id)) {
+                        throw RoutineClientException("routine_scope_mismatch")
+                    }
+                    if (name != "devices" && (container == null || !isUUID(container))) {
+                        throw RoutineClientException("routine_scope_mismatch")
+                    }
+                }
+                live[name] = records
+            }
+
+            val deviceRowsById = live["devices"].orEmpty().associateBy { it.string("id")!! }
+            val enrichedDevices = devices.map { device ->
+                val row = deviceRowsById[device.id]
+                device.copy(
+                    lastSeenAt = row?.string("last_seen_at") ?: device.lastSeenAt,
+                    status = row?.string("status") ?: device.status,
+                )
+            }
+
+            val routineRowsById = live["routines"].orEmpty().associateBy { it.string("id")!! }
+            val routines = live["routines"].orEmpty().map { row ->
+                RoutineRecord(
+                    id = row.string("id")!!,
+                    channelId = row.string("container_id")!!,
+                    name = row.string("name") ?: "",
+                    description = row.string("description") ?: "",
+                    state = row.string("state") ?: "active",
+                    assignedDeviceId = row.string("assigned_device_id"),
+                    maxConcurrentRuns = flexibleLong(row["max_concurrent_runs"])?.toInt() ?: 1,
+                    missedSchedule = row.string("missed_schedule") ?: RoutineMissedPolicy.CATCH_UP_ONCE,
+                    rowVersion = flexibleLong(row["row_version"]) ?: 1L,
+                    updatedAt = row.string("updated_at") ?: row.string("created_at") ?: "",
+                    raw = row,
+                )
+            }.sortedByDescending { it.updatedAt }
+
+            val versionRecords = live["routine_versions"].orEmpty().mapNotNull { row ->
+                val routineId = row.string("routine_id") ?: return@mapNotNull null
+                val parent = routineRowsById[routineId] ?: return@mapNotNull null
+                val channelId = row.string("container_id") ?: return@mapNotNull null
+                if (parent.string("container_id") != channelId) return@mapNotNull null
+                RoutineVersionRecord(
+                    id = row.string("id")!!,
+                    routineId = routineId,
+                    channelId = channelId,
+                    versionNo = flexibleLong(row["version_no"])?.toInt() ?: 1,
+                    supersedesVersionId = row.string("supersedes_version_id"),
+                    summary = row.string("summary") ?: "",
+                    assignedDeviceId = row.string("assigned_device_id") ?: "",
+                    definitionSha256 = row.string("definition_sha256") ?: "",
+                    permissionsSha256 = row.string("permissions_sha256") ?: "",
+                    stepCount = flexibleLong(row["step_count"])?.toInt() ?: 0,
+                    triggerCount = flexibleLong(row["trigger_count"])?.toInt() ?: 0,
+                    state = row.string("state") ?: "draft",
+                    createdByActorId = row.string("created_by_actor_id") ?: "",
+                    createdAt = row.string("created_at") ?: "",
+                    raw = row,
+                )
+            }
+            val versionsByRoutine = versionRecords.groupBy { it.routineId }
+                .mapValues { (_, list) -> list.sortedByDescending { it.versionNo } }
+
+            val versionsById = versionRecords.associateBy { it.id }
+            val assignments = live["routine_assignments"].orEmpty()
+            val decisions = live["routine_decisions"].orEmpty()
+            val stepsByVersion = live["routine_steps"].orEmpty().groupBy { it.string("version_id") ?: "" }
+            val triggersByVersion = live["routine_triggers"].orEmpty().groupBy { it.string("version_id") ?: "" }
+
+            val proposals = linkedMapOf<String, RoutineProposal>()
+            val draftsByVersion = linkedMapOf<String, RoutineDraft>()
+
+            for (edition in live["routine_editions"].orEmpty()) {
+                val versionId = edition.string("id") ?: continue
+                val channelId = edition.string("container_id") ?: continue
+                val payload = edition["payload"] as? JsonObject ?: continue
+                val routineId = payload.string("routine_id") ?: continue
+                val parentRow = routineRowsById[routineId] ?: continue
+                if (parentRow.string("container_id") != channelId) continue
+                val author = edition.string("created_by_actor_id") ?: continue
+                if (!isUUID(author)) continue
+                val header = versionsById[versionId] ?: continue
+                if (header.channelId != channelId || header.routineId != routineId || header.createdByActorId != author) continue
+                val headerMatchesPayload = listOf("version_no", "summary", "assigned_device_id", "inputs_json", "outputs_json")
+                    .all { field -> header.raw[field] == payload[field] }
+                if (!headerMatchesPayload) continue
+                val digest = header.definitionSha256
+                if (RoutineCodec.definitionSha256(payload) != digest) continue
+                val parsedDraft = runCatching {
+                    RoutineCodec.decodeEditionPayload(
+                        payload = payload,
+                        channelId = channelId,
+                        expectedDigest = digest,
+                        routineRowVersion = flexibleLong(parentRow["row_version"]),
+                        strictValidation = true,
+                    )
+                }.getOrNull() ?: continue
+
+                val sameRoutineVersions = versionsByRoutine[routineId].orEmpty()
+                val isLatestProposed = header.state == "proposed" &&
+                    sameRoutineVersions.all { it.id == versionId || it.versionNo < header.versionNo }
+
+                val channelGrants = assignments.filter {
+                    it.string("container_id") == channelId && it.string("grantee_id") == viewerActorId
+                }
+                val grantId = if (isLatestProposed && viewerActorId != null && viewerActorId != author && channelGrants.size == 1) {
+                    channelGrants.single().string("id")
+                } else null
+
+                val matchingDecisions = decisions.filter {
+                    it.string("container_id") == channelId && it.string("version_id") == versionId
+                }
+                if (!matchingDecisions.all { it.string("payload_sha256") == digest }) continue
+                val decisionRow = matchingDecisions.firstOrNull()
+
+                val proposal = RoutineProposal(
+                    routineId = routineId,
+                    versionId = versionId,
+                    versionNo = header.versionNo,
+                    channelId = channelId,
+                    digest = digest,
+                    payload = payload,
+                    draft = parsedDraft,
+                    authorActorId = author,
+                    decisionId = decisionRow?.string("id"),
+                    decisionActorId = decisionRow?.string("created_by_actor_id"),
+                    decisionCreatedAt = decisionRow?.string("created_at"),
+                    grantId = grantId,
+                    isLatestProposed = isLatestProposed,
+                )
+                proposals[versionId] = proposal
+                draftsByVersion[versionId] = parsedDraft
+            }
+
+            // Reconstruct draft versions (where routine_editions is omitted per v6 contract).
+            for (version in versionRecords) {
+                if (version.id in draftsByVersion) continue
+                val parentRow = routineRowsById[version.routineId] ?: continue
+                val versionSteps = stepsByVersion[version.id].orEmpty().filter { it.string("container_id") == version.channelId }
+                val versionTriggers = triggersByVersion[version.id].orEmpty().filter { it.string("container_id") == version.channelId }
+                runCatching {
+                    RoutineCodec.decodeDraftTables(parentRow, version.raw, versionSteps, versionTriggers)
+                }.getOrNull()?.let { draftsByVersion[version.id] = it }
+            }
+
+            val stepResultsByRun = live["step_results"].orEmpty().groupBy { it.string("run_id") ?: "" }
+            val runs = live["routine_runs"].orEmpty().mapNotNull { row ->
+                val routineId = row.string("routine_id") ?: return@mapNotNull null
+                val channelId = row.string("container_id") ?: return@mapNotNull null
+                if (routineRowsById[routineId]?.string("container_id") != channelId) return@mapNotNull null
+                val runId = row.string("id")!!
+                val steps = stepResultsByRun[runId].orEmpty()
+                    .filter { it.string("container_id") == channelId }
+                    .map { sr ->
+                        val dataObj = RoutineCanonicalJson.parseObjectOrNull(sr.string("data_json"))
+                        RoutineStepResultRecord(
+                            id = sr.string("id")!!,
+                            runId = runId,
+                            stepKey = sr.string("step_key") ?: "",
+                            attempt = flexibleLong(sr["attempt"])?.toInt() ?: 1,
+                            state = sr.string("state") ?: "unknown",
+                            result = sr.string("result") ?: "",
+                            dataJson = sr.string("data_json"),
+                            error = sr.string("error") ?: dataObj?.string("error"),
+                            startedAt = sr.string("started_at") ?: "",
+                            finishedAt = sr.string("finished_at"),
+                        )
+                    }.sortedBy { it.startedAt }
+                val firstStepError = steps.firstOrNull { !it.error.isNullOrBlank() || it.state == "failed" }?.let {
+                    it.error ?: "Step '${it.stepKey}' failed"
+                }
+                RoutineRunRecord(
+                    id = runId,
+                    routineId = routineId,
+                    versionId = row.string("version_id") ?: "",
+                    channelId = channelId,
+                    approvalId = row.string("approval_id"),
+                    occurrenceId = row.string("occurrence_id"),
+                    deviceId = row.string("device_id"),
+                    triggerKind = row.string("trigger_kind") ?: "manual",
+                    state = row.string("state") ?: "queued",
+                    queuedAt = row.string("queued_at") ?: row.string("created_at") ?: "",
+                    startedAt = row.string("started_at"),
+                    finishedAt = row.string("finished_at"),
+                    summary = row.string("summary") ?: "",
+                    error = row.string("error") ?: firstStepError,
+                    steps = steps,
+                    fromLedger = false,
+                )
+            }.sortedByDescending { it.queuedAt }
+
+            return RoutineLibrary(
+                workspaceId = workspaceId,
+                viewerActorId = viewerActorId,
+                routines = routines,
+                versionsByRoutine = versionsByRoutine,
+                proposals = proposals,
+                draftsByVersion = draftsByVersion,
+                runs = runs,
+                ledgerHistory = ledgerHistory,
+                devices = enrichedDevices,
+                rawTables = live,
+            )
+        }
+    }
+}
+
+fun RoutineLedgerHistoryItem.toRunRecord(): RoutineRunRecord = RoutineRunRecord(
+    id = occurrenceId,
+    routineId = routineId,
+    versionId = versionId,
+    channelId = channelId,
+    approvalId = decisionId,
+    occurrenceId = occurrenceId,
+    deviceId = null,
+    triggerKind = triggerKind,
+    state = state,
+    queuedAt = recordedAt,
+    startedAt = recordedAt,
+    finishedAt = if (completionId != null) recordedAt else null,
+    summary = error ?: steps.lastOrNull()?.result?.take(140) ?: state,
+    error = error,
+    steps = steps,
+    fromLedger = true,
+)
+
+internal fun parseLedgerHistoryItem(
+    workspaceId: String,
+    appNpub: String,
+    channelId: String,
+    item: JsonObject,
+): RoutineLedgerHistoryItem {
+    val admission = item["admission"] as? JsonObject ?: throw RoutineClientException("invalid_history")
+    val occurrenceId = admission.string("occurrence_id") ?: throw RoutineClientException("routine_scope_mismatch")
+    if (admission.string("workspace_id") != workspaceId ||
+        admission.string("channel_id") != channelId ||
+        admission.string("app_npub") != appNpub ||
+        !isUUID(occurrenceId)
+    ) {
+        throw RoutineClientException("routine_scope_mismatch")
+    }
+    val routineId = admission.string("subject_id") ?: ""
+    val versionId = admission.string("version_id") ?: ""
+    val decisionId = admission.string("decision_id")
+    val triggerKind = admission.string("kind") ?: "manual"
+    val recordedAt = admission.string("recorded_at") ?: ""
+    val claimId = item.string("claim_id")
+    val parentOccurrenceId = item.string("parent_occurrence_id")
+    val completionId = item.string("completion")
+    val resultEl = item["result"]
+    val resultObj = resultEl as? JsonObject
+
+    if (resultEl != null && resultEl !is JsonNull) {
+        if (resultObj == null) throw RoutineClientException("invalid_history")
+        val intent = item["intent"] as? JsonObject ?: throw RoutineClientException("invalid_history")
+        if (intent.string("action") != "complete" || completionId == null || !isUUID(completionId)) {
+            throw RoutineClientException("invalid_history")
+        }
+        val fieldsMatch = listOf("channel_id", "subject_id", "version_id", "decision_id", "occurrence_id").all { key ->
+            val v = intent.string(key)
+            v != null && intent[key] == admission[key]
+        }
+        if (!fieldsMatch || RoutineCanonicalJson.sha256(resultObj) != intent.string("result_sha256")) {
+            throw RoutineClientException("invalid_history")
+        }
+    }
+
+    val topError = item.string("error") ?: resultObj?.string("error")
+    val stepsObj = resultObj?.get("steps") as? JsonObject
+    val stepResults = stepsObj?.entries.orEmpty().map { (stepKey, value) ->
+        val obj = value as? JsonObject
+        val stepError = obj?.string("error")
+        val stepState = obj?.string("state") ?: if (!stepError.isNullOrBlank()) "failed" else "completed"
+        val stepResultText = obj?.string("result") ?: (value as? JsonPrimitive)?.takeIf { it.isString }?.content ?: ""
+        val dataJson = obj?.get("data")?.takeIf { it !is JsonNull }?.let { RoutineCanonicalJson.encode(it) }
+        RoutineStepResultRecord(
+            id = "$occurrenceId:$stepKey",
+            runId = occurrenceId,
+            stepKey = stepKey,
+            attempt = 1,
+            state = stepState,
+            result = stepResultText,
+            dataJson = dataJson,
+            error = stepError,
+            startedAt = recordedAt,
+            finishedAt = if (completionId != null) recordedAt else null,
+        )
+    }
+
+    val anyStepFailed = stepResults.any { it.state == "failed" || !it.error.isNullOrBlank() }
+    val derivedState = when {
+        !topError.isNullOrBlank() || anyStepFailed -> "failed"
+        completionId != null -> "completed"
+        claimId != null -> "claimed"
+        else -> "admitted"
+    }
+    return RoutineLedgerHistoryItem(
+        occurrenceId = occurrenceId,
+        channelId = channelId,
+        routineId = routineId,
+        versionId = versionId,
+        decisionId = decisionId,
+        triggerKind = triggerKind,
+        recordedAt = recordedAt,
+        claimId = claimId,
+        parentOccurrenceId = parentOccurrenceId,
+        completionId = completionId,
+        state = derivedState,
+        error = topError ?: stepResults.firstOrNull { !it.error.isNullOrBlank() }?.error,
+        steps = stepResults,
+        rawResult = resultObj,
+    )
+}

@@ -13,8 +13,19 @@ class RoutinesSchema private constructor(
     private val baseManifest: String,
 ) {
     companion object {
-        // Deliberately empty until the release inventory and consumer projections are reviewed together.
-        val bundled: RoutinesSchema? = null
+        const val VERSION = 6L
+        const val SHA256 = "687eda7ca74f4dc323fb5510400b199b7c4d39afc58ce043bd33050fa91e724c"
+        private const val RESOURCE_PATH = "app-schema/ambulando-routines-v6.json"
+        private const val CHANNEL_PERMISSIONS =
+            "Channel members with Routine read/write can author drafts and proposals; only separate authorised human reviewers granted channel routine_assignments can approve versions; execution requires separate device enrollment and assignment."
+
+        val bundled: RoutinesSchema? by lazy {
+            val source = RoutinesSchema::class.java.classLoader?.getResourceAsStream(RESOURCE_PATH)
+                ?.bufferedReader()?.use { it.readText() } ?: return@lazy null
+            val cos = TypedChiefOfStaffPackage.bundled()
+            val v5 = cos.profiles.maxBy { it.version }
+            reviewed(cos, v5.version, v5.sha256, VERSION, SHA256, source, CHANNEL_PERMISSIONS)
+        }
 
         internal fun reviewed(
             cos: TypedChiefOfStaffPackage, baseVersion: Long, baseSha: String,

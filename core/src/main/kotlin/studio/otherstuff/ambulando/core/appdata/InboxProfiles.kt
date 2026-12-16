@@ -20,9 +20,11 @@ object InboxProfiles {
     private val chiefOfStaffStorage4 = Identity("4", "68a182d539eebf124b346edcf2c269afe5c083d63c6e982bd5ed6177f9809ea5")
     /** Reviewed Typed Chief of Staff storage manifest 5 (column-only over version 4: topic keywords, last human activity, source author kind). */
     private val chiefOfStaffStorage5 = Identity("5", "088ba18c34087c594741212f2fc410a7da47decceb75d54f10b76b9ed7837abd")
+    /** Reviewed Routines channel storage manifest 6 (extends Chief of Staff v5; keeps both release-2 tables byte for byte). */
+    private val routinesStorage6 = Identity("6", RoutinesSchema.SHA256)
     /**
-     * Exact release compatibility: profile 2 reads against storage 2, or against the reviewed additive storage 3/4 manifests
-     * (Deck v3, Typed Personal Inbox v3, and Chief of Staff v4). Profile 2 stays immutable and is always the proposed read,
+     * Exact release compatibility: profile 2 reads against storage 2, or against the reviewed additive storage 3/4/5/6 manifests
+     * (Deck v3, Typed Personal Inbox v3, Chief of Staff v4/v5, and Routines v6). Profile 2 stays immutable and is always the proposed read,
      * so a frozen attempt keeps its header. No 3/3 or 4/4 read profile is admitted; future pairs are injected only in fixtures.
      */
     val supported: List<Pair> = listOf(
@@ -30,6 +32,7 @@ object InboxProfiles {
         Pair(profile2, typedInboxStorage3),
         Pair(profile2, chiefOfStaffStorage4),
         Pair(profile2, chiefOfStaffStorage5),
+        Pair(profile2, routinesStorage6),
         Pair(profile2, profile2),
     )
     private fun fail(): Nothing = throw AppDataFormatError("inbox_profile_mismatch")

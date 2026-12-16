@@ -52,10 +52,12 @@ class WorkspaceDestinationsTest {
         assertEquals(listOf(WorkRoute.Loops(w)),RouteState.decode(encoded,w)!!.stacks["home"])
         assertTrue(RouteState.decode(encoded,"other")!!.stacks["home"]!!.isEmpty())
     }
-    @Test fun loopsExplainsStubWithoutClaimingRunningWork() {
-        compose.setContent { AmbulandoTheme { LoopsScreen() } }
-        compose.onNodeWithText("Regular work and routines we delegate to our agents.").assertIsDisplayed()
-        compose.onNodeWithText("Preview · No work is scheduled or running from this page.").assertIsDisplayed()
-        compose.onNodeWithText("Example: a weekly review of progress toward your goals.").assertIsDisplayed()
+    @Test fun routineReferenceRouteRestoresTheRoutineAndDropsInvalidIds() {
+        val id="11111111-1111-4111-8111-111111111111"
+        val stacks=SectionStacks()
+        stacks.push(AppSection.HOME,WorkRoute.Loops(w,id))
+        assertEquals(listOf(WorkRoute.Loops(w,id)),RouteState.decode(RouteState.encode("home",stacks.snapshot()),w)!!.stacks["home"])
+        val bad=RouteState.encode("home",mapOf("home" to listOf(WorkRoute.Loops(w,"not-a-uuid"))))
+        assertEquals(listOf(WorkRoute.Loops(w)),RouteState.decode(bad,w)!!.stacks["home"])
     }
 }

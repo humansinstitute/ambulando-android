@@ -40,7 +40,8 @@ sealed interface WorkRoute {
     data class PersonalInbox(override val workspaceId: String, val openCapture: Boolean = false) : WorkRoute
     /** The viewer's personal goals, and one goal (the File that holds it). */
     data class Reminders(override val workspaceId: String) : WorkRoute
-    data class Loops(override val workspaceId: String) : WorkRoute
+    /** Routines; [routineId] opens one Routine directly (from a `mention:routine:<id>` reference). */
+    data class Loops(override val workspaceId: String, val routineId: String? = null) : WorkRoute
     data class Goals(override val workspaceId: String) : WorkRoute
     data class Goal(override val workspaceId: String, val fileId: String) : WorkRoute
     /** Workspace Chief of Staff searchable topic reference and durable corrections. */

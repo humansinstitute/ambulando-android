@@ -50,7 +50,12 @@ class TypedChiefOfStaffPackage private constructor(
     }
 
     /** Installed state -> the Inbox state it extends. These contain the Inbox tables, so the Inbox keeps working once one is approved. */
-    val inboxSuccessors: Map<AppSchemaInstallationStatus, AppSchemaInstallationStatus> get() = profiles.associate { AppSchemaInstallationStatus(true, it.version, it.sha256) to inboxBase(it) }
+    val inboxSuccessors: Map<AppSchemaInstallationStatus, AppSchemaInstallationStatus>
+        get() = profiles.associate { AppSchemaInstallationStatus(true, it.version, it.sha256) to inboxBase(it) } +
+            readPairs.filter { it.storageVersion != it.profileVersion }.associate { pair ->
+                val profile = profiles.single { it.version == pair.profileVersion && it.sha256 == pair.readSha }
+                AppSchemaInstallationStatus(true, pair.storageVersion, pair.storageSha) to inboxBase(profile)
+            }
 
     /** The Inbox state a profile ultimately extends: later profiles (version 5) extend an earlier one of this package (version 4). */
     private fun inboxBase(profile: Profile): AppSchemaInstallationStatus {
@@ -62,8 +67,12 @@ class TypedChiefOfStaffPackage private constructor(
     fun baseProfileOf(profile: Profile): Profile? = profiles.firstOrNull { it.version == profile.base.version && it.sha256 == profile.base.sha256 }
 
     companion object {
-        fun bundled(): TypedChiefOfStaffPackage = javaClass.classLoader!!.getResourceAsStream("app-schema/ambulando-typed-chief-of-staff-v1.json")
-            ?.bufferedReader()?.use { parse(it.readText()) } ?: error("Typed Chief of Staff schema is missing from this app")
+        fun bundled(): TypedChiefOfStaffPackage {
+            val base = javaClass.classLoader!!.getResourceAsStream("app-schema/ambulando-typed-chief-of-staff-v1.json")
+                ?.bufferedReader()?.use { parse(it.readText()) } ?: error("Typed Chief of Staff schema is missing from this app")
+            val v5 = base.profiles.single { it.version == 5L }
+            return base.withSuccessor(TypedChiefOfStaffState.Ready(v5.version, v5.sha256, RoutinesSchema.VERSION, RoutinesSchema.SHA256))
+        }
 
         fun parse(source: String): TypedChiefOfStaffPackage {
             require(source.toByteArray().size <= 1_000_000) { "Typed Chief of Staff schema is too large" }

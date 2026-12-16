@@ -101,6 +101,7 @@ fun MentionType.badge(): String = when (this) {
     MentionType.CHAT -> "CHAT"
     MentionType.CHANNEL -> "CHAN"
     MentionType.SCOPE -> "SCOPE"
+    MentionType.ROUTINE -> "ROUTINE"
 }
 
 /**

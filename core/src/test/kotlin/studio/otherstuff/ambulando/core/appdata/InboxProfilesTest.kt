@@ -62,12 +62,18 @@ class InboxProfilesTest {
             InboxProfiles.Pair(two, chiefOfStaffFive),
             InboxProfiles.verify(caps(two, chiefOfStaffFive)),
         )
+        val routinesSix = InboxProfiles.Identity("6", RoutinesSchema.SHA256)
+        assertEquals(
+            InboxProfiles.Pair(two, routinesSix),
+            InboxProfiles.verify(caps(two, routinesSix)),
+        )
         assertEquals(
             listOf(
                 InboxProfiles.Pair(two, three),
                 InboxProfiles.Pair(two, typedInboxThree),
                 InboxProfiles.Pair(two, chiefOfStaffFour),
                 InboxProfiles.Pair(two, chiefOfStaffFive),
+                InboxProfiles.Pair(two, routinesSix),
                 InboxProfiles.Pair(two, two),
             ),
             InboxProfiles.supported,

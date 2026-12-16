@@ -39,7 +39,7 @@ object RouteState {
             is WorkRoute.ScreeningRoom -> { put("t", "screening-room") }
             is WorkRoute.PersonalInbox -> { put("t", "personal-inbox") }
             is WorkRoute.Reminders -> { put("t", "reminders") }
-            is WorkRoute.Loops -> { put("t", "loops") }
+            is WorkRoute.Loops -> { put("t", "loops"); route.routineId?.let { put("a", it) } }
             is WorkRoute.Goals -> { put("t", "goals") }
             is WorkRoute.Goal -> { put("t", "goal"); put("a", route.fileId) }
             is WorkRoute.ChiefOfStaff -> { put("t", "chief-of-staff") }
@@ -67,7 +67,7 @@ object RouteState {
             "screening-room" -> WorkRoute.ScreeningRoom(w)
             "personal-inbox" -> WorkRoute.PersonalInbox(w)
             "reminders" -> WorkRoute.Reminders(w)
-            "loops" -> WorkRoute.Loops(w)
+            "loops" -> WorkRoute.Loops(w, a?.takeIf { studio.otherstuff.ambulando.core.transport.isUUID(it) }?.lowercase())
             "goals" -> WorkRoute.Goals(w)
             "goal" -> a?.let { WorkRoute.Goal(w, it) }
             "chief-of-staff" -> WorkRoute.ChiefOfStaff(w)

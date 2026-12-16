@@ -369,7 +369,7 @@ class ChiefOfStaffTablesTest {
 
     @Test fun independentStoragePinsSurviveUpgradeAndLegacyRecordsCannotSend() = runBlocking {
         val read = AppSchemaInstallationStatus(true, profile.version, profile.sha256)
-        val newer = AppSchemaInstallationStatus(true, profile.version + 1, Sha256Hex.of("fixture storage"))
+        val newer = AppSchemaInstallationStatus(true, pkg.readPairs.maxOf { it.storageVersion } + 1, Sha256Hex.of("fixture storage"))
         val compatible = pkg.withSuccessor(TypedChiefOfStaffState.Ready(profile.version, profile.sha256, newer.version, newer.sha256!!))
         for (mode in listOf("upgrade", "different", "legacy", "legacyLost", "wrongStorage", "wrongRead", "wrongBody")) {
             val tower = Tower().apply {

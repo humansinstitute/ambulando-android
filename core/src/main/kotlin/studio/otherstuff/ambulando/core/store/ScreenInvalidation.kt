@@ -83,4 +83,10 @@ object ScreenInvalidation {
     /** Personal Inbox captures, proposals, selections, handoffs and local capture outbox. */
     fun personalInbox(w: String): (ChangeKey) -> Boolean =
         tables(w, setOf(StoreTable.PERSONAL_INBOX, StoreTable.MESSAGES, StoreTable.CHANNELS, StoreTable.MEMBERS, StoreTable.AGENTS))
+
+    /** Routines library, builder drafts, channels, and workspace agents/members. */
+    fun routines(w: String): (ChangeKey) -> Boolean {
+        val base = tables(w, setOf(StoreTable.ROUTINES, StoreTable.CHANNELS, StoreTable.MEMBERS, StoreTable.AGENTS, StoreTable.WORKSPACES))
+        return { key -> key.table == StoreTable.PROFILES || base(key) }
+    }
 }

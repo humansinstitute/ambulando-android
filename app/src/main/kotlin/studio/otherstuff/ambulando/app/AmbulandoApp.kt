@@ -219,6 +219,8 @@ import studio.otherstuff.ambulando.core.docs.DocumentRender
             "task" -> openRecord(WorkRoute.Task(w.id, id))
             "document", "doc" -> openRecord(WorkRoute.Doc(w.id, id))
             "file" -> openRecord(WorkRoute.File(w.id, id))
+            "routine" -> if (studio.otherstuff.ambulando.core.transport.isUUID(id)) openRecord(WorkRoute.Loops(w.id, id.lowercase()))
+                else model.act { error("This Routine reference is not valid.") }
             "thread" -> openRecord(WorkRoute.Thread(w.id, null, id))
             // The web's thread reference: `chat:<channelId>#<messageId>` opens that message's conversation.
             "chat", "message", "chat_message" -> model.act {
@@ -545,7 +547,7 @@ import studio.otherstuff.ambulando.core.docs.DocumentRender
                 is WorkRoute.DailyMetrics -> DailyMetricsScreen(model)
                 is WorkRoute.ScreeningRoom -> ScreeningRoomScreen(model)
                 is WorkRoute.PersonalInbox -> ConnectedPersonalInboxScreen(model, screen, openCaptureInitial = route.openCapture)
-                is WorkRoute.Loops -> LoopsScreen()
+                is WorkRoute.Loops -> RoutinesScreen(model, screen, route.routineId)
                 is WorkRoute.Goals -> GoalsScreen(model)
                 is WorkRoute.Reminders -> ReminderListScreen(model, screen, intents)
                 is WorkRoute.Goal -> GoalScreen(model, route.fileId)

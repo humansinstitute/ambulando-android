@@ -26,6 +26,9 @@ enum class StoreTable {
     /** Personal Inbox captures, preparations, proposals, selections, handoffs and durable outbox. */
     PERSONAL_INBOX,
 
+    /** Cached Routines library (App Data v6 tables, devices, ledger history) and the local builder draft. */
+    ROUTINES,
+
     /** A live permission change invalidated verified personal briefing evidence. */
     BRIEFING_AUTHORITY,
 

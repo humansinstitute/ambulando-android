@@ -41,8 +41,8 @@ class NStackSchemaTest {
             }
         }
     }
-    private fun reader(h: Host) = NStackSchemaReader(TowerClient(origin, h, signer), ws, app, inbox, cos)
-    private fun approval(h: Host) = NStackSchemaApproval(origin, h, signer, ws, app, inbox, cos)
+    private fun reader(h: Host, routines: RoutinesSchema? = null) = NStackSchemaReader(TowerClient(origin, h, signer), ws, app, inbox, cos, routines)
+    private fun approval(h: Host, routines: RoutinesSchema? = null) = NStackSchemaApproval(origin, h, signer, ws, app, inbox, cos, routines)
 
     @Test fun deckBaseOffersTheInboxUpdateFirstAndHoldsTheTopicIndexBehindIt() = runBlocking {
         val s = reader(Host(2, deckSha)).read() as NStackSchemaState.Known
@@ -227,11 +227,30 @@ class NStackSchemaTest {
         NStackSchemaApproval(origin, h, signer, ws, app, inbox, cos, pkg) { h.current }
 
     @Test fun signingFixtureCannotAdmitUnreviewedConsumers() {
-        assertNull(RoutinesSchema.bundled)
+        val bundled = checkNotNull(RoutinesSchema.bundled)
+        assertEquals(RoutinesSchema.VERSION, bundled.review.version)
+        assertEquals(RoutinesSchema.SHA256, bundled.review.sha256)
+        assertEquals(v5.version, bundled.review.baseVersion)
+        assertEquals(v5.sha256, bundled.review.baseSha256)
+        assertTrue(bundled.review.adds.containsAll(listOf("routines", "routine_versions", "routine_steps", "routine_triggers", "routine_editions", "routine_assignments", "routine_decisions", "routine_runs", "step_results")))
+        // Reviewed v6 storage is admitted cleanly by v2, v3, and v5 consumers.
+        assertTrue(InboxProfiles.supported.any { it.read == InboxProfiles.profile2 && it.storage == InboxProfiles.Identity("6", RoutinesSchema.SHA256) })
+        assertTrue(inbox.resolve(RoutinesSchema.VERSION, RoutinesSchema.SHA256, cos.inboxSuccessors) is TypedInboxPackage.Resolution.Current)
+        assertTrue(cos.resolve(RoutinesSchema.VERSION, RoutinesSchema.SHA256) is TypedChiefOfStaffPackage.Resolution.Current)
+        // Unreviewed synthetic pin at v6 MUST remain rejected across all consumers.
+        assertNotEquals(RoutinesSchema.SHA256, pin)
         assertEquals(TypedInboxPackage.Resolution.Unsupported, inbox.resolve(next, pin, cos.inboxSuccessors))
         assertEquals(TypedChiefOfStaffPackage.Resolution.Unsupported, cos.resolve(next, pin))
         assertFalse(InboxProfiles.supported.any { it.storage == InboxProfiles.Identity(next.toString(), pin) })
         assertFalse(InboxProfiles.supported.any { it.read.version == "4" })
+        // Bundled NStackSchemaReader offers Routines v6 pending over v5 and marks v6 applied current.
+        val defaultReader = NStackSchemaReader(TowerClient(origin, ChannelHost(), signer), ws, app, inbox, cos)
+        val atV5 = defaultReader.relate(v5.version, v5.sha256) as NStackSchemaState.Known
+        assertEquals(NStackSchemaKind.ROUTINES, atV5.pending?.kind)
+        assertEquals(RoutinesSchema.SHA256, atV5.pending?.sha256)
+        val atV6 = defaultReader.relate(RoutinesSchema.VERSION, RoutinesSchema.SHA256) as NStackSchemaState.Known
+        assertNull(atV6.pending)
+        assertEquals(NStackSchemaStatus.APPLIED_CURRENT, atV6.entries.last().status)
     }
 
     @Test fun freshConfirmationUsesTowerInventoryAndExistingStageSkipsPut() = runBlocking {
