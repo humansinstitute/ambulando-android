@@ -92,6 +92,12 @@ class UnifiedDeckDeviceTest {
             compose.onNodeWithTag("deck.filter.button").performClick()
             compose.onNodeWithTag("deck.filter.window.all").performClick()
             compose.onNodeWithTag("deck.inbox.search").performClick().performTextInput("test")
+            if (args.getString("verifyIme") == "true") {
+                compose.waitUntil(15_000) {
+                    compose.onAllNodesWithTag("deck.fab.new").fetchSemanticsNodes().isEmpty()
+                }
+                assertTrue(bounds("deck.pill.active").bottom < active.bottom)
+            }
             compose.waitForIdle()
             shoot(tag, "search")
             bounds("deck.pill.pinned")
