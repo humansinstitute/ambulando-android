@@ -138,14 +138,47 @@ class RoutineClient(
                     .getOrNull()?.let { historyByChannel[channelId] = it }
             }
         }
+        // Only Routines with an approved version can be assigned; an unreachable head stays "not checked".
+        val approvedRoutines = RoutineLibrary.build(workspaceId, rawTables, viewerActorId).let { lib ->
+            lib.routines.filter { r -> lib.versionsByRoutine[r.id].orEmpty().any { lib.proposals[it.id]?.decisionId != null } }
+        }
+        val heads = linkedMapOf<String, RoutineAssignmentHead?>()
+        for (routine in approvedRoutines) {
+            currentCoroutineContext().ensureActive()
+            runCatching { RoutineAssignmentHead.parse(inspectHead(routine.channelId, routine.id), routine.channelId, routine.id) }
+                .onSuccess { heads[routine.id] = it }
+        }
         return RoutineLibrary.build(
             workspaceId = workspaceId,
             tables = rawTables,
             viewerActorId = viewerActorId,
             devices = devices,
             ledgerHistory = historyByChannel,
+            assignmentHeads = heads,
         )
     }
+
+    /** The latest `/execution` event for a Routine (`inspect` needs only channel read access). */
+    private suspend fun inspectHead(channelId: String, routineId: String): JsonElement {
+        val (status, resp) = routinePost(inspectBody(channelId, routineId))
+        if (status != 200) throw RoutineClientException("routine_ledger_unavailable")
+        val obj = parseJsonObjectOrNull(resp) ?: throw RoutineClientException("routine_ledger_unavailable")
+        return obj["head"] ?: JsonNull
+    }
+
+    private fun inspectBody(channelId: String, routineId: String): ByteArray = RoutineCanonicalJson.encode(
+        JsonObject(
+            mapOf(
+                "intent" to JsonObject(
+                    linkedMapOf(
+                        "action" to JsonPrimitive("inspect"),
+                        "channel_id" to JsonPrimitive(channelId),
+                        "subject_id" to JsonPrimitive(routineId),
+                    ),
+                ),
+            ),
+        ),
+    ).encodeToByteArray()
 
     suspend fun fetchDevices(): List<WorkspaceRoutineDevice> {
         requireVerifiedProfile()
@@ -338,19 +371,7 @@ class RoutineClient(
         if (current.authorActorId == reviewer) throw RoutineClientException("review_changed")
 
         val deviceId = current.draft.deviceId
-        val inspectBody = RoutineCanonicalJson.encode(
-            JsonObject(
-                mapOf(
-                    "intent" to JsonObject(
-                        linkedMapOf(
-                            "action" to JsonPrimitive("inspect"),
-                            "channel_id" to JsonPrimitive(current.channelId),
-                            "subject_id" to JsonPrimitive(current.routineId),
-                        ),
-                    ),
-                ),
-            ),
-        ).encodeToByteArray()
+        val inspectBody = inspectBody(current.channelId, current.routineId)
         val (inspectStatus, inspectResp) = routinePost(inspectBody)
         if (inspectStatus != 200) throw RoutineClientException("routine_ledger_unavailable")
         val head = parseJsonObjectOrNull(inspectResp)?.get("head") ?: JsonNull

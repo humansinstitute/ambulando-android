@@ -100,4 +100,54 @@ class RoutineLibraryApprovalTest {
         val forged = JsonObject(item + mapOf("result" to JsonObject(result + mapOf("state" to JsonPrimitive("succeeded")))))
         assertThrows(RoutineClientException::class.java) { parseLedgerHistoryItem(ws, "npub1app", channel, forged) }
     }
+
+    private val decision = "d4000000-0000-4000-8000-000000000004"
+
+    private fun head(action: String, decisionId: String? = decision) = RoutineAssignmentHead.parse(
+        JsonObject(mapOf("id" to JsonPrimitive("e7000000-0000-4000-8000-000000000007"), "intent" to JsonObject(listOfNotNull(
+            "action" to action, "channel_id" to channel, "subject_id" to routineId, "version_id" to versionId,
+            decisionId?.let { "decision_id" to it }).toMap().mapValues { JsonPrimitive(it.value) }))),
+        channel, routineId,
+    )
+
+    private fun scheduledRun(kind: String, version: String = versionId) = RoutineLedgerHistoryItem(
+        "99999999-9999-4999-8999-99999999999${kind.length % 10}", channel, routineId, version, decision, kind, "2026-12-16T22:00:00Z",
+        null, null, null, "admitted", null, emptyList(), null,
+    )
+
+    private fun readiness(decided: Boolean, heads: Map<String, RoutineAssignmentHead?>?, vararg runs: RoutineLedgerHistoryItem) =
+        RoutineReadiness.of(
+            RoutineLibrary.build(ws, tables(decided), reviewer, emptyList(),
+                mapOf(channel to RoutineHistoryPage(channel, runs.toList(), null)), heads ?: emptyMap()),
+            RoutineLibrary.build(ws, tables(decided), reviewer).routines.single(),
+        )
+
+    @Test fun activeIsNotArmedUntilTheAssignedVersionHasAScheduledRun() {
+        assertEquals(RoutineReadiness.Stage.AWAITING_APPROVAL, readiness(false, mapOf(routineId to null)).stage)
+        assertEquals(RoutineReadiness.Stage.ASSIGNMENT_UNKNOWN, readiness(true, null).stage)
+        assertEquals(RoutineReadiness.Stage.AWAITING_ASSIGNMENT, readiness(true, mapOf(routineId to null)).stage)
+        assertEquals(RoutineReadiness.Stage.AWAITING_ASSIGNMENT, readiness(true, mapOf(routineId to head("cancel"))).stage)
+        assertEquals(RoutineReadiness.Stage.OLDER_VERSION_ASSIGNED,
+            readiness(true, mapOf(routineId to head("assign", "d9000000-0000-4000-8000-000000000009"))).stage)
+        val assigned = readiness(true, mapOf(routineId to head("assign")), scheduledRun("manual"))
+        assertTrue(assigned.active)
+        assertTrue(assigned.scheduled)
+        assertEquals(RoutineReadiness.Stage.AWAITING_MAC_SCHEDULE, assigned.stage)
+        assertFalse(assigned.isArmed)
+        // A scheduled run of another version is no evidence for this one.
+        assertEquals(RoutineReadiness.Stage.AWAITING_MAC_SCHEDULE,
+            readiness(true, mapOf(routineId to head("complete")), scheduledRun("schedule", "f0000000-0000-4000-8000-00000000000f")).stage)
+        val armed = readiness(true, mapOf(routineId to head("complete")), scheduledRun("schedule"))
+        assertEquals(RoutineReadiness.Stage.ARMED, armed.stage)
+        assertEquals("2026-12-16T22:00:00Z", armed.lastScheduledRunAt)
+    }
+
+    @Test fun anInspectedHeadForAnotherRoutineIsRefused() {
+        assertThrows(RoutineClientException::class.java) {
+            RoutineAssignmentHead.parse(JsonObject(mapOf("id" to JsonPrimitive("e7000000-0000-4000-8000-000000000007"),
+                "intent" to JsonObject(mapOf("action" to JsonPrimitive("assign"), "subject_id" to JsonPrimitive("e8000000-0000-4000-8000-000000000008"))))),
+                channel, routineId)
+        }
+        assertNull(RoutineAssignmentHead.parse(JsonNull, channel, routineId))
+    }
 }

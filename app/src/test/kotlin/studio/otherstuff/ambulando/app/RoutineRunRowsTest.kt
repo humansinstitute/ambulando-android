@@ -2,8 +2,10 @@ package studio.otherstuff.ambulando.app
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import studio.otherstuff.ambulando.core.routines.RoutineDraft
+import studio.otherstuff.ambulando.core.routines.RoutineReadiness
 import studio.otherstuff.ambulando.core.routines.RoutineRunRecord
 import studio.otherstuff.ambulando.core.routines.RoutineStepResultRecord
 import studio.otherstuff.ambulando.core.routines.RoutineValidator
@@ -42,10 +44,30 @@ class RoutineRunRowsTest {
         assertEquals("Succeeded", runStateLabel("succeeded"))
     }
 
+    private fun readiness(stage: RoutineReadiness.Stage, active: Boolean = true, scheduled: Boolean = true) =
+        RoutineReadiness(stage, active, scheduled, approved = null, assignedVersionNo = null, deviceName = "Studio Mac",
+            lastScheduledRunAt = if (stage == RoutineReadiness.Stage.ARMED) "2026-12-16T22:00:00Z" else null)
+
     @Test
-    fun statusLabelSaysScheduleNeedsMacActivation() {
-        assertEquals("Enabled · daily runs start once the schedule is turned on for this version on the Routine Mac", routineStatusLabel(enabled = true, scheduled = true))
-        assertEquals("Paused · scheduled runs are skipped", routineStatusLabel(enabled = false, scheduled = true))
-        assertEquals("Enabled · runs on demand on the Routine Mac", routineStatusLabel(enabled = true, scheduled = false))
+    fun activeAndArmedAreReportedSeparately() {
+        assertEquals("Active · not confirmed armed: no scheduled run recorded yet", readinessHeadline(readiness(RoutineReadiness.Stage.AWAITING_MAC_SCHEDULE)))
+        assertEquals("Not armed", readinessBadge(readiness(RoutineReadiness.Stage.AWAITING_MAC_SCHEDULE)))
+        assertEquals("Active · armed on Studio Mac", readinessHeadline(readiness(RoutineReadiness.Stage.ARMED)))
+        assertEquals("Armed", readinessBadge(readiness(RoutineReadiness.Stage.ARMED)))
+        assertEquals("Paused · armed on Studio Mac, scheduled runs are skipped", readinessHeadline(readiness(RoutineReadiness.Stage.ARMED, active = false)))
+        assertEquals("Paused", readinessBadge(readiness(RoutineReadiness.Stage.ARMED, active = false)))
+        assertEquals("Active · not armed: approved version not assigned to Studio Mac", readinessHeadline(readiness(RoutineReadiness.Stage.AWAITING_ASSIGNMENT)))
+    }
+
+    @Test
+    fun checklistOrdersApprovalAssignmentMacScheduleThenPauseResume() {
+        val steps = readinessSteps(readiness(RoutineReadiness.Stage.AWAITING_MAC_SCHEDULE))
+        assertEquals(listOf("1. Approved by a separate reviewer", "2. Assigned to Studio Mac by a channel custodian",
+            "3. Schedule turned on on Studio Mac", "4. Active or paused here"), steps.map { it.title })
+        assertEquals(listOf(false, true, false, null), steps.map { it.done }) // approved = null in this fixture
+        assertTrue(steps[2].detail.contains("Enable Agent Host schedule"))
+        assertEquals(true, readinessSteps(readiness(RoutineReadiness.Stage.ARMED))[2].done)
+        assertEquals(null, readinessSteps(readiness(RoutineReadiness.Stage.ASSIGNMENT_UNKNOWN))[1].done)
+        assertEquals(3, readinessSteps(readiness(RoutineReadiness.Stage.ON_DEMAND, scheduled = false)).size)
     }
 }

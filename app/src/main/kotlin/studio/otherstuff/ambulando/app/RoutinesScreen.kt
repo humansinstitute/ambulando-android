@@ -70,6 +70,7 @@ import studio.otherstuff.ambulando.core.routines.RoutinePlanResult
 import studio.otherstuff.ambulando.core.routines.RoutineProfileStatus
 import studio.otherstuff.ambulando.core.routines.RoutineProposal
 import studio.otherstuff.ambulando.core.routines.RoutineRecord
+import studio.otherstuff.ambulando.core.routines.RoutineReadiness
 import studio.otherstuff.ambulando.core.routines.RoutineReference
 import studio.otherstuff.ambulando.core.routines.RoutineRunRecord
 import studio.otherstuff.ambulando.core.routines.RoutineSchedule
@@ -306,7 +307,7 @@ internal fun RoutinesScreen(model: AppModel, screen: ScreenScope, routineId: Str
                     enabled = ready && !working,
                     offerReplace = notice?.second == routineMessage(RoutineClientException("assignment_changed")),
                     onEdit = { d -> openBuilder(d) },
-                    onToggle = { on -> run { b, c -> c.setRoutineEnabled(routine, on); reload(b, c); notice = NoticeTone.SUCCESS to if (on) "Routine enabled." else "Routine paused. Scheduled runs stop until you enable it." } },
+                    onToggle = { on -> run { b, c -> c.setRoutineEnabled(routine, on); reload(b, c); notice = NoticeTone.SUCCESS to toggleNotice(on) } },
                     onPropose = { d ->
                         run { b, c ->
                             c.saveRoutine(d, proposed = true)
@@ -319,7 +320,7 @@ internal fun RoutinesScreen(model: AppModel, screen: ScreenScope, routineId: Str
                         run { b, c ->
                             c.assignProposal(p, replaceCurrent = replace)
                             reload(b, c)
-                            notice = NoticeTone.SUCCESS to if (p.draft.schedule != null) "Version ${p.versionNo} assigned. Turn on its schedule on the Routine Mac to start daily runs." else "Version ${p.versionNo} assigned to its Routine device."
+                            notice = NoticeTone.SUCCESS to if (p.draft.schedule != null) "Version ${p.versionNo} assigned. Next, on the Routine Mac open this Routine and choose Run on this Mac › Enable Agent Host schedule. Until then it is active but not armed." else "Version ${p.versionNo} assigned to its Routine device."
                         }
                     },
                     onTestRun = { p ->
@@ -401,7 +402,8 @@ private fun RoutineList(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(routine.name, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    StateBadge(if (routine.isEnabled) "Enabled" else routine.state.replaceFirstChar { it.uppercase() }, routine.isEnabled)
+                    val readiness = library?.let { RoutineReadiness.of(it, routine) }
+                    StateBadge(readiness?.let { readinessBadge(it) } ?: routine.state.replaceFirstChar { it.uppercase() }, readiness?.let { it.active && it.isArmed } == true)
                 }
                 draft?.schedule?.let { Text(it.summaryLabel(), style = MaterialTheme.typography.bodySmall, color = amb.mutedForeground) }
                 draft?.steps?.let { steps ->
@@ -463,9 +465,12 @@ private fun RoutineDetail(
                 Text(routine.name, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.semantics { heading() })
                 if (routine.description.isNotBlank()) Text(routine.description, style = MaterialTheme.typography.bodySmall, color = amb.mutedForeground)
             }
+            Text(if (routine.isEnabled) "Active" else "Paused", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(end = 8.dp))
             Switch(checked = routine.isEnabled, onCheckedChange = onToggle, enabled = enabled && routine.state != "archived", modifier = Modifier.testTag("routines.enabled"))
         }
-        Text(routineStatusLabel(routine.isEnabled, draft?.schedule != null), style = MaterialTheme.typography.labelMedium, color = amb.mutedForeground)
+        val readiness = RoutineReadiness.of(library, routine)
+        Text(readinessHeadline(readiness), style = MaterialTheme.typography.labelMedium, color = amb.mutedForeground, modifier = Modifier.testTag("routines.readiness"))
+        ReadinessChecklist(readiness)
         draft?.schedule?.let { Text("Schedule: ${it.summaryLabel()}", style = MaterialTheme.typography.bodyMedium) }
         val deviceName = library.devices.firstOrNull { it.id == (draft?.deviceId ?: routine.assignedDeviceId) }?.name
         Text("Routine device: ${deviceName ?: "Not available"}", style = MaterialTheme.typography.bodyMedium)
@@ -831,13 +836,92 @@ private fun Picker(label: String, value: String, options: List<Pair<String, Stri
     }
 }
 
-/**
- * The Mac Agent Host only runs a schedule after a person turns it on for that approved version on the Routine Mac
- * ("Enable Agent Host schedule"); approval and assignment alone do not start daily runs. A paused Routine skips due
- * runs and does not catch them up later.
- */
-internal fun routineStatusLabel(enabled: Boolean, scheduled: Boolean): String = when {
-    !enabled -> if (scheduled) "Paused · scheduled runs are skipped" else "Paused"
-    scheduled -> "Enabled · daily runs start once the schedule is turned on for this version on the Routine Mac"
-    else -> "Enabled · runs on demand on the Routine Mac"
+internal fun toggleNotice(active: Boolean): String =
+    if (active) "Routine active. Scheduled runs resume from the next due time where the schedule is turned on on the Routine Mac."
+    else "Routine paused. The Routine Mac skips scheduled runs while paused and does not catch them up."
+
+private fun macName(r: RoutineReadiness) = r.deviceName ?: "the Routine Mac"
+
+internal fun readinessBadge(r: RoutineReadiness): String = when {
+    !r.active -> "Paused"
+    r.stage == RoutineReadiness.Stage.ARMED -> "Armed"
+    r.stage == RoutineReadiness.Stage.ON_DEMAND -> "On demand"
+    else -> "Not armed"
+}
+
+/** One line that never lets "active" read as "will run": active/paused is this Routine's switch, armed is the Mac. */
+internal fun readinessHeadline(r: RoutineReadiness): String {
+    val armed = when (r.stage) {
+        RoutineReadiness.Stage.AWAITING_APPROVAL -> "not armed: waiting for approval"
+        RoutineReadiness.Stage.AWAITING_ASSIGNMENT, RoutineReadiness.Stage.OLDER_VERSION_ASSIGNED -> "not armed: approved version not assigned to ${macName(r)}"
+        RoutineReadiness.Stage.ASSIGNMENT_UNKNOWN -> "not confirmed armed: assignment not checked yet"
+        RoutineReadiness.Stage.AWAITING_MAC_SCHEDULE -> "not confirmed armed: no scheduled run recorded yet"
+        RoutineReadiness.Stage.ARMED -> "armed on ${macName(r)}"
+        RoutineReadiness.Stage.ON_DEMAND -> "assigned to ${macName(r)}, runs on demand"
+    }
+    return when {
+        r.active -> "Active · $armed"
+        r.stage == RoutineReadiness.Stage.ARMED -> "Paused · armed on ${macName(r)}, scheduled runs are skipped"
+        else -> "Paused · $armed"
+    }
+}
+
+internal data class ReadinessStep(val title: String, val done: Boolean?, val detail: String)
+
+/** The order of hands a scheduled Routine passes through before it runs. `done == null` means Android cannot tell yet. */
+internal fun readinessSteps(r: RoutineReadiness): List<ReadinessStep> {
+    val stage = r.stage
+    val approvedNo = r.approved?.versionNo
+    val assigned = stage == RoutineReadiness.Stage.AWAITING_MAC_SCHEDULE || stage == RoutineReadiness.Stage.ARMED || stage == RoutineReadiness.Stage.ON_DEMAND
+    val steps = mutableListOf(
+        ReadinessStep(
+            "1. Approved by a separate reviewer",
+            approvedNo != null,
+            if (approvedNo != null) "Version $approvedNo approved." else "A person granted Routine review in this channel, other than the author, approves the proposed version.",
+        ),
+        ReadinessStep(
+            "2. Assigned to ${macName(r)} by a channel custodian",
+            if (stage == RoutineReadiness.Stage.ASSIGNMENT_UNKNOWN) null else assigned,
+            when (stage) {
+                RoutineReadiness.Stage.AWAITING_APPROVAL -> "After approval, someone who manages this channel assigns the approved version to the Routine Mac (Assign to device here, or on the Mac)."
+                RoutineReadiness.Stage.ASSIGNMENT_UNKNOWN -> "Could not check the assignment. Refresh when online."
+                RoutineReadiness.Stage.OLDER_VERSION_ASSIGNED -> "${macName(r)} holds ${r.assignedVersionNo?.let { "version $it" } ?: "an earlier version"}. Assign version $approvedNo to replace it."
+                RoutineReadiness.Stage.AWAITING_ASSIGNMENT -> "A channel custodian assigns version $approvedNo to the Routine Mac (Assign to device here, or on the Mac)."
+                else -> "Version $approvedNo is assigned."
+            },
+        ),
+    )
+    if (r.scheduled) steps += ReadinessStep(
+        "3. Schedule turned on on ${macName(r)}",
+        stage == RoutineReadiness.Stage.ARMED,
+        if (stage == RoutineReadiness.Stage.ARMED) "Armed. Last scheduled run recorded ${r.lastScheduledRunAt.orEmpty().take(16).replace('T', ' ')}."
+        else "On ${macName(r)}, open this Routine, then Run on this Mac › Enable Agent Host schedule. The Mac keeps this setting itself, so Android shows the schedule as armed only after its first scheduled run of this version. Each newly approved version is turned on again.",
+    )
+    steps += ReadinessStep(
+        "${if (r.scheduled) 4 else 3}. Active or paused here",
+        null,
+        "Use the switch above to pause or resume. Paused: the Mac skips scheduled runs and does not catch them up. Active does not arm the schedule by itself.",
+    )
+    return steps
+}
+
+@Composable
+private fun ReadinessChecklist(r: RoutineReadiness) {
+    val amb = Amb.colors
+    Column(Modifier.fillMaxWidth().ambCard(amb).testTag("routines.readinessSteps"), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(if (r.scheduled) "Before daily runs start" else "Before it can run", style = MaterialTheme.typography.titleSmall)
+        readinessSteps(r).forEach { step ->
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    when (step.done) { true -> "✓"; false -> "○"; null -> "·" },
+                    color = if (step.done == true) amb.success else amb.mutedForeground,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Column {
+                    Text(step.title, style = MaterialTheme.typography.bodyMedium)
+                    Text(step.detail, style = MaterialTheme.typography.bodySmall, color = amb.mutedForeground)
+                }
+            }
+        }
+    }
 }

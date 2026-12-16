@@ -66,8 +66,10 @@ object RoutineStore {
                 )
             },
         )
+        val headsObj = JsonObject(library.assignmentHeads.mapValues { (_, head) -> head?.raw ?: JsonNull })
         val snapshot = JsonObject(
             linkedMapOf(
+                "assignment_heads" to headsObj,
                 "devices" to devicesArr,
                 "history" to historyObj,
                 "tables" to tablesObj,
@@ -108,7 +110,13 @@ object RoutineStore {
                 }.orEmpty()
                 RoutineHistoryPage(channelId, items, pageObj.string("next_cursor"))
             }.orEmpty()
-            RoutineLibrary.build(workspaceId, rawTables, viewerActorId, devices, history)
+            val routineChannels = rawTables["routines"].orEmpty().associate { (it.string("id") ?: "") to (it.string("container_id") ?: "") }
+            val heads = linkedMapOf<String, RoutineAssignmentHead?>()
+            (root["assignment_heads"] as? JsonObject)?.forEach { (routineId, head) ->
+                val channelId = routineChannels[routineId] ?: return@forEach
+                runCatching { RoutineAssignmentHead.parse(head, channelId, routineId) }.onSuccess { heads[routineId] = it }
+            }
+            RoutineLibrary.build(workspaceId, rawTables, viewerActorId, devices, history, heads)
         }.getOrNull()
     }
 

@@ -206,6 +206,11 @@ data class RoutineLibrary(
     val ledgerHistory: Map<String, RoutineHistoryPage>,
     val devices: List<WorkspaceRoutineDevice>,
     val rawTables: Map<String, List<JsonObject>>,
+    /**
+     * The `/execution` head per Routine id, as last inspected. A key with a null value means Tower reported no
+     * assignment; a missing key means it was not checked.
+     */
+    val assignmentHeads: Map<String, RoutineAssignmentHead?> = emptyMap(),
 ) {
     fun latestVersion(routineId: String): RoutineVersionRecord? = versionsByRoutine[routineId]?.firstOrNull()
 
@@ -252,6 +257,7 @@ data class RoutineLibrary(
             viewerActorId: String?,
             devices: List<WorkspaceRoutineDevice> = emptyList(),
             ledgerHistory: Map<String, RoutineHistoryPage> = emptyMap(),
+            assignmentHeads: Map<String, RoutineAssignmentHead?> = emptyMap(),
         ): RoutineLibrary {
             val live = linkedMapOf<String, List<JsonObject>>()
             for ((name, records) in tables) {
@@ -462,6 +468,7 @@ data class RoutineLibrary(
                 ledgerHistory = ledgerHistory,
                 devices = enrichedDevices,
                 rawTables = live,
+                assignmentHeads = assignmentHeads.filterKeys { id -> routines.any { it.id == id } },
             )
         }
     }
