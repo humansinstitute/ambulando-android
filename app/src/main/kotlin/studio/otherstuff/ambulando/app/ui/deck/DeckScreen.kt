@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -355,14 +357,30 @@ fun DeckScreen(
                 }
             }
         } else {
-            // Channel / Scope Deck toolbar: prominent search, Show/From filter, + New thread (wide), options.
             item("channel.toolbar") {
+                val options: @Composable () -> Unit = {
+                    if (!selection.selecting) DeckOptionsOverflow(
+                        expanded = optionsMenu,
+                        onExpand = { optionsMenu = true },
+                        onDismiss = { optionsMenu = false },
+                        channel = currentChannel,
+                        channelLabel = channelDisplayName,
+                        pins = pins,
+                        onTogglePinChannel = currentChannel?.let { ch ->
+                            { on -> intents.setPinned(on, PinRecord.ResourceType.CHANNEL, ch.id) }
+                        },
+                        onChannelOptions = onChannelOptions,
+                        onMarkAll = ::markAll,
+                    )
+                }
+                val inline = !wide && LocalDensity.current.fontScale <= 1.3f
                 Row(
                     Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(if (wide) 8.dp else 4.dp),
                 ) {
-                    UnifiedDeckSearchField(search, searchPlaceholder, { search = it }, Modifier.weight(1f))
+                    UnifiedDeckSearchField(search, searchPlaceholder, { search = it }, Modifier.weight(1f), compact = inline)
+                    if (inline) DeckScopeSegments(filterScope, { filterScopeName = it.name }, compact = true)
                     DeckFilterDropdownButton(
                         kinds = kinds,
                         windowed = windowed,
@@ -383,46 +401,23 @@ fun DeckScreen(
                             Text("New thread")
                         }
                     }
-                    if (!selection.selecting) DeckOptionsOverflow(
-                        expanded = optionsMenu,
-                        onExpand = { optionsMenu = true },
-                        onDismiss = { optionsMenu = false },
-                        channel = currentChannel,
-                        channelLabel = channelDisplayName,
-                        pins = pins,
-                        onTogglePinChannel = currentChannel?.let { ch ->
-                            { on -> intents.setPinned(on, PinRecord.ResourceType.CHANNEL, ch.id) }
-                        },
-                        onChannelOptions = onChannelOptions,
-                        onMarkAll = ::markAll,
-                    )
+                    if (wide) options()
                 }
-            }
-            if (!wide) {
-                item("channel.supporting") {
-                    DeckSupportingPills(
-                        isWorkspaceDeck = false,
-                        goalsCount = null,
-                        pinnedCount = locationPins.size,
-                        inProgressCount = snapshot.inProgress.totalCount,
-                        canvasCount = null,
-                        onOpenSheet = { openSheet = it },
-                        modifier = Modifier.padding(top = 8.dp),
-                    )
-                }
-            }
-            item("channel.segments") {
+                if (!inline && !wide) DeckScopeSegments(filterScope, { filterScopeName = it.name })
                 Row(
-                    Modifier.fillMaxWidth().padding(top = 8.dp),
+                    Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    DeckScopeSegments(filterScope, { filterScopeName = it.name })
+                    if (wide) DeckScopeSegments(filterScope, { filterScopeName = it.name })
+                    Box(Modifier.weight(1f)) {
+                        if (!wide) dayBuckets.firstOrNull()?.let { ActivityDayHeading(it.first) }
+                    }
                     Text(
                         if (windowed) "Last ${DeckActivity.WINDOW_DAYS} days" else "All activity",
                         fontSize = AmbType.caption,
                         color = amb.mutedForeground,
                     )
+                    if (!wide) options()
                 }
             }
         }
@@ -465,7 +460,9 @@ fun DeckScreen(
             }
         } else {
             dayBuckets.forEach { (dayLabel, dayItems) ->
-                item(key = "day:$dayLabel") { ActivityDayHeading(dayLabel) }
+                if (wide || isWorkspaceDeck || dayLabel != dayBuckets.first().first) {
+                    item(key = "day:$dayLabel") { ActivityDayHeading(dayLabel) }
+                }
                 items(dayItems, key = { it.id }) { row ->
                     val state = snapshot.viewState(row)
                     val actionable = windowed
@@ -614,44 +611,57 @@ fun DeckScreen(
                         }
                     }
                 } else {
-                    Box(Modifier.fillMaxSize().testTag("deck.track")) {
-                    LazyColumn(
-                        Modifier.fillMaxSize().testTag("deck.activity.list"),
-                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = bottomInset),
-                    ) {
-                        if (isWorkspaceDeck) {
-                            item("greeting") {
-                                WorkspaceGreeting(snapshot.viewerName, todayDate, inlineDate = false)
-                                Spacer(Modifier.height(12.dp))
-                            }
-                            if (briefing != null) {
-                                item("briefing") {
-                                    briefing()
-                                    Spacer(Modifier.height(12.dp))
+                    Column(Modifier.fillMaxSize().imePadding().testTag("deck.track")) {
+                        Box(Modifier.weight(1f).fillMaxWidth()) {
+                            LazyColumn(
+                                Modifier.fillMaxSize().testTag("deck.activity.list"),
+                                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = bottomInset),
+                            ) {
+                                if (isWorkspaceDeck) {
+                                    item("greeting") {
+                                        WorkspaceGreeting(snapshot.viewerName, todayDate, inlineDate = false)
+                                        Spacer(Modifier.height(12.dp))
+                                    }
+                                    if (briefing != null) {
+                                        item("briefing") {
+                                            briefing()
+                                            Spacer(Modifier.height(12.dp))
+                                        }
+                                    }
+                                    item("supporting.pills") {
+                                        DeckSupportingPills(
+                                            isWorkspaceDeck = true,
+                                            goalsCount = goals?.focus?.size,
+                                            pinnedCount = locationPins.size,
+                                            inProgressCount = snapshot.inProgress.totalCount,
+                                            canvasCount = if (canvasEnabled) canvasesQuery.value.canvases.size else null,
+                                            onOpenSheet = { openSheet = it },
+                                        )
+                                        Spacer(Modifier.height(14.dp))
+                                    }
                                 }
+                                activitySection(false)
                             }
-                            item("supporting.pills") {
-                                DeckSupportingPills(
-                                    isWorkspaceDeck = true,
-                                    goalsCount = goals?.focus?.size,
-                                    pinnedCount = locationPins.size,
-                                    inProgressCount = snapshot.inProgress.totalCount,
-                                    canvasCount = if (canvasEnabled) canvasesQuery.value.canvases.size else null,
-                                    onOpenSheet = { openSheet = it },
+
+                            if (!selection.selecting && newThread != null && !keyboardUp && !composing) {
+                                DeckNewThreadButton(
+                                    onClick = { composing = true },
+                                    modifier = Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 14.dp),
                                 )
-                                Spacer(Modifier.height(14.dp))
                             }
                         }
-                        activitySection(false)
+                        if (!isWorkspaceDeck) {
+                            DeckSupportingPills(
+                                isWorkspaceDeck = false,
+                                goalsCount = null,
+                                pinnedCount = locationPins.size,
+                                inProgressCount = snapshot.inProgress.totalCount,
+                                canvasCount = null,
+                                onOpenSheet = { openSheet = it },
+                                modifier = Modifier.navigationBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp),
+                            )
+                        }
                     }
-                    }
-                }
-
-                if (!selection.selecting && !wide && newThread != null && !keyboardUp && !composing) {
-                    DeckNewThreadButton(
-                        onClick = { composing = true },
-                        modifier = Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 14.dp),
-                    )
                 }
 
                 if (composing && newThread != null) {

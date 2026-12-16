@@ -45,6 +45,60 @@ class UnifiedDeckDeviceTest {
         }
     }
 
+    @Test fun compactChannelControlsStayAboveNavigation() {
+        val args = InstrumentationRegistry.getArguments()
+        val tag = args.getString("visualTag") ?: "default"
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val intent = Intent(context, MainActivity::class.java)
+            .putExtra(AppEnvironment.SAMPLE_EXTRA, true)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        ActivityScenario.launch<MainActivity>(intent).use {
+            val app = context.applicationContext as AmbulandoApplication
+            compose.waitUntil(30_000) { app.activeModel?.workspaces?.size == 2 }
+            val model = app.activeModel!!
+            compose.runOnIdle { model.selectWorkspace(model.workspaces.first { it.id == SampleIds.STUDIO }) }
+            compose.waitUntil(30_000) { model.workspace?.id == SampleIds.STUDIO && model.channels.any { it.id == SampleIds.GENERAL } }
+
+            compose.runOnIdle {
+                model.selectContext(SampleIds.SCOPE_AMBULANDO, SampleIds.GENERAL)
+                model.section = AppSection.DECK
+            }
+            compose.waitUntil(20_000) { compose.onAllNodesWithTag("deck.channel").fetchSemanticsNodes().isNotEmpty() }
+            fun bounds(tag: String) = compose.onNodeWithTag(tag).assertIsDisplayed().fetchSemanticsNode().boundsInWindow
+            val pinned = bounds("deck.pill.pinned")
+            val active = bounds("deck.pill.active")
+            assertTrue(kotlin.math.abs(pinned.width - active.width) <= 1f)
+            assertEquals(pinned.top, active.top)
+            assertTrue(bounds("deck.fab.new").bottom <= active.top)
+            assertTrue(bounds("deck.activity.list").bottom <= active.top)
+            bounds("deck.inbox.readMenu")
+            shoot(tag, "compact")
+            compose.onNodeWithTag("deck.activity.list").performTouchInput { swipeUp() }
+            compose.waitForIdle()
+            assertEquals(pinned, bounds("deck.pill.pinned"))
+            assertEquals(active, bounds("deck.pill.active"))
+            shoot(tag, "scrolled")
+            for (name in listOf("pinned", "active")) {
+                compose.onNodeWithTag("deck.pill.$name").performClick()
+                compose.waitUntil(10_000) { compose.onAllNodesWithTag("deck.sheet.$name").fetchSemanticsNodes().isNotEmpty() }
+                shoot(tag, name)
+                androidx.test.espresso.Espresso.pressBack()
+                compose.waitUntil(10_000) { compose.onAllNodesWithTag("deck.sheet.$name").fetchSemanticsNodes().isEmpty() }
+            }
+            compose.onNodeWithTag("deck.activity.list").performScrollToIndex(0)
+            compose.onNodeWithTag("deck.scope.unread").performClick().assertIsSelected()
+            compose.onNodeWithTag("deck.scope.mine").performClick().assertIsSelected()
+            compose.onNodeWithTag("deck.scope.all").performClick().assertIsSelected()
+            compose.onNodeWithTag("deck.filter.button").performClick()
+            compose.onNodeWithTag("deck.filter.window.all").performClick()
+            compose.onNodeWithTag("deck.inbox.search").performClick().performTextInput("test")
+            compose.waitForIdle()
+            shoot(tag, "search")
+            bounds("deck.pill.pinned")
+            bounds("deck.pill.active")
+        }
+    }
+
     @Test fun workspaceAndChannelDeckFlowAndVisualCapture() {
         val args = InstrumentationRegistry.getArguments()
         val tag = args.getString("visualTag") ?: "default"

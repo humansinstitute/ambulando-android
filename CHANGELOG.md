@@ -1,3 +1,7 @@
+## 0.9.165 (193)
+
+- On phones, search and filter channel and scope Deck updates in one row. Pinned and In progress stay at the bottom with live counts as you scroll. Tap either to open its list.
+
 ## 0.9.164 (192)
 
 - Create and edit Routines on Android. Add agent steps, let later steps use earlier final replies in parallel or joined, choose the final reply and schedule daily runs.

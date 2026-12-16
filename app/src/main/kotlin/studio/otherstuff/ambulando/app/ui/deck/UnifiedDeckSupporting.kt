@@ -8,6 +8,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -141,19 +143,23 @@ internal fun DeckSupportingPills(
     modifier: Modifier = Modifier,
 ) {
     Row(
-        modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).testTag("deck.supporting.bar"),
+        modifier.fillMaxWidth()
+            .then(if (isWorkspaceDeck) Modifier.horizontalScroll(rememberScrollState()) else Modifier.height(IntrinsicSize.Min))
+            .testTag("deck.supporting.bar"),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (isWorkspaceDeck && goalsCount != null) {
             DeckCountPill("Goals", goalsCount, "deck.pill.goals") { onOpenSheet(DeckSupportingSheet.GOALS) }
         }
-        DeckCountPill("Pinned", pinnedCount, "deck.pill.pinned") { onOpenSheet(DeckSupportingSheet.PINNED) }
+        val pill = if (isWorkspaceDeck) Modifier else Modifier.weight(1f).fillMaxHeight()
+        DeckCountPill("Pinned", pinnedCount, "deck.pill.pinned", modifier = pill) { onOpenSheet(DeckSupportingSheet.PINNED) }
         DeckCountPill(
             label = if (isWorkspaceDeck) "Active" else "In progress",
             count = inProgressCount,
             tag = "deck.pill.active",
             accentCount = inProgressCount > 0,
+            modifier = pill,
         ) { onOpenSheet(DeckSupportingSheet.ACTIVE) }
         if (isWorkspaceDeck && canvasCount != null) {
             DeckCountPill("Canvases", canvasCount, "deck.pill.canvas") { onOpenSheet(DeckSupportingSheet.CANVASES) }
@@ -167,12 +173,13 @@ private fun DeckCountPill(
     count: Int,
     tag: String,
     accentCount: Boolean = false,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     val amb = Amb.colors
     val shape = RoundedCornerShape(Amb.radiusControl)
     Row(
-        Modifier.heightIn(min = Amb.touchTarget)
+        modifier.heightIn(min = Amb.touchTarget)
             .background(amb.muted, shape)
             .border(0.8.dp, amb.border, shape)
             .clickable(role = Role.Button, onClick = onClick)
@@ -180,9 +187,9 @@ private fun DeckCountPill(
             .testTag(tag)
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
     ) {
-        Text(label, fontSize = AmbType.footnote, fontWeight = FontWeight.Medium, color = amb.foreground, maxLines = 1)
+        Text(label, Modifier.weight(1f, fill = false), fontSize = AmbType.footnote, fontWeight = FontWeight.Medium, color = amb.foreground)
         Text(
             "$count",
             fontSize = AmbType.caption,

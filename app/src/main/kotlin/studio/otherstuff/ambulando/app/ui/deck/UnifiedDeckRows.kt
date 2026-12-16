@@ -520,6 +520,7 @@ internal fun DeckScopeSegments(
     selectedScope: DeckActivity.FilterScope,
     onSelect: (DeckActivity.FilterScope) -> Unit,
     modifier: Modifier = Modifier,
+    compact: Boolean = false,
 ) {
     val amb = Amb.colors
     val outerShape = RoundedCornerShape(Amb.radiusControl)
@@ -531,13 +532,13 @@ internal fun DeckScopeSegments(
         DeckActivity.FilterScope.entries.forEach { option ->
             val on = option == selectedScope
             Box(
-                Modifier.heightIn(min = 36.dp)
+                Modifier.defaultMinSize(minWidth = if (compact) 48.dp else 0.dp, minHeight = if (compact) 48.dp else 36.dp)
                     .background(if (on) amb.raised else Color.Transparent, RoundedCornerShape(4.dp))
                     .then(if (on) Modifier.border(0.5.dp, amb.borderStrong, RoundedCornerShape(4.dp)) else Modifier)
                     .clickable(role = Role.Tab) { onSelect(option) }
                     .semantics { selected = on; contentDescription = "Filter ${option.label}" }
                     .testTag("deck.scope.${option.wire}")
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                    .padding(horizontal = if (compact) 6.dp else 12.dp, vertical = 6.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
@@ -586,9 +587,10 @@ internal fun DeckFilterDropdownButton(
                 .clickable(role = Role.Button) { open = true }
                 .semantics { contentDescription = "Activity filter: $summary, $windowLabel" }
                 .testTag("deck.filter.button")
+                .defaultMinSize(minWidth = Amb.touchTarget)
                 .padding(horizontal = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
         ) {
             Icon(Icons.Outlined.FilterList, contentDescription = null, tint = amb.secondaryForeground, modifier = Modifier.size(16.dp))
             if (!compact) {
@@ -688,6 +690,7 @@ internal fun UnifiedDeckSearchField(
     placeholder: String,
     onChange: (String) -> Unit,
     modifier: Modifier = Modifier,
+    compact: Boolean = false,
 ) {
     val amb = Amb.colors
     val shape = RoundedCornerShape(Amb.radiusControl)
@@ -702,14 +705,14 @@ internal fun UnifiedDeckSearchField(
             .testTag(deckTag("search")),
         decorationBox = { inner ->
             Row(
-                Modifier.fillMaxWidth().heightIn(min = 38.dp)
+                Modifier.fillMaxWidth().heightIn(min = if (compact) 48.dp else 38.dp)
                     .background(amb.muted, shape)
                     .border(0.8.dp, amb.border, shape)
-                    .padding(horizontal = 10.dp),
+                    .padding(horizontal = if (compact) 6.dp else 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(Icons.Outlined.Search, null, Modifier.size(16.dp), tint = amb.mutedForeground)
+                if (!compact || value.isEmpty()) Icon(Icons.Outlined.Search, null, Modifier.size(16.dp), tint = amb.mutedForeground)
                 Box(Modifier.weight(1f)) {
                     if (value.isEmpty()) Text(placeholder, fontSize = AmbType.footnote, color = amb.mutedForeground, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     inner()
