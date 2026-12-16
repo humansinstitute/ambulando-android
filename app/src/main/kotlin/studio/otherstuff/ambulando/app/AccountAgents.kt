@@ -21,7 +21,7 @@ import java.time.Instant
 import java.util.Date
 
 /** The account's own agents at the selected NStack origin (v2 owner profiles with the v1 fallback). */
-internal class AccountAgents(val agents: OwnedAgents, private val engine: studio.otherstuff.ambulando.core.sync.SyncEngine) {
+internal class AccountAgents(val ownerNpub: String, val agents: OwnedAgents, private val engine: studio.otherstuff.ambulando.core.sync.SyncEngine) {
     var rows by mutableStateOf<List<OwnedAgent>?>(null)
     var unavailable by mutableStateOf(false)
     private val jobKey = "account-agents:${agents.id}"
@@ -55,7 +55,7 @@ internal class AccountAgents(val agents: OwnedAgents, private val engine: studio
         c.signerNpub != unlocked.npub || model.activeEntry?.enabled != true) return null
     val owner = NostrKeys.publicKeyHex(c.signerNpub) ?: return null
     val account = remember(model, c.origin, owner, unlocked) {
-        AccountAgents(OwnedAgents(model.environment.baseDir, c.origin, owner, model.identity, model.transport) {
+        AccountAgents(c.signerNpub, OwnedAgents(model.environment.baseDir, c.origin, owner, model.identity, model.transport) {
             model.identityState === unlocked && model.connection?.origin == c.origin &&
                 model.connection?.signerNpub == c.signerNpub && model.activeEntry?.enabled == true
         }, model.sharedEngine)
@@ -107,7 +107,7 @@ internal fun OwnedAgent.lastSeen() = hosts.maxOfOrNull { it.lastSeen }
     val colors = Amb.colors
     Column(Modifier.padding(horizontal = 20.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(agent.statusLine(now), color = colors.foreground, modifier = Modifier.testTag("agents.owned.status"))
-        Text("Profile " + agent.state.label().lowercase() + if (agent.migrated) "" else " · older host", color = colors.mutedForeground, fontSize = AmbType.footnote)
+        Text((if (agent.current?.spendingChange == true) "Spending request " else "Profile ") + agent.state.label().lowercase() + if (agent.migrated) "" else " · older host", color = colors.mutedForeground, fontSize = AmbType.footnote)
         agent.lastSeen()?.let { Text("Last seen " + DateFormat.getDateTimeInstance().format(Date.from(it)), color = colors.mutedForeground, fontSize = AmbType.footnote) }
         if (account.unavailable) Text("Sync unavailable. Saved edits stay on this device until reconnect.", color = colors.mutedForeground, fontSize = AmbType.footnote)
         Text(agent.profile?.about?.ifBlank { null } ?: "No description provided.", color = colors.foreground)

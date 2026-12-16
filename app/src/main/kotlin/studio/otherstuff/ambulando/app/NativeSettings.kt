@@ -355,7 +355,7 @@ internal fun connectionTransportLabel(origin: String): String = try {
     if (studio.otherstuff.ambulando.core.transport.TowerOrigin(origin).isFips) "Shared FIPS + NIP-98" else "HTTPS + NIP-98"
 } catch (_: Exception) { "Invalid connection endpoint" }
 
-@Composable private fun ManagedAiCreditSettings(model: AppModel, npub: String, open: () -> Unit) {
+@Composable internal fun ManagedAiCreditSettings(model: AppModel, npub: String, agentControls: (@Composable () -> Unit)? = null, open: (() -> Unit)? = null) {
     var request by remember { mutableIntStateOf(0) }
     var loading by remember { mutableStateOf(false) }
     var balance by remember { mutableStateOf<ManagedAiCredit?>(null) }
@@ -377,8 +377,16 @@ internal fun connectionTransportLabel(origin: String): String = try {
             loading = false
         }
     }
-    FormGroup("Managed Tinfoil", "Available credit for managed inference on your account.") {
-        SettingsAction("AI Usage & Billing", tag = "settings.billing", onClick = open)
+    val footer = if (open == null) {
+        "Credit is shared across your account. Only the host can confirm permission changes."
+    } else "Available credit for managed inference on your account."
+    FormGroup("Managed Tinfoil", footer) {
+        if (open == null) {
+            SettingsValue("Credit profile", "You (owner)")
+            agentControls?.invoke()
+        } else {
+            SettingsAction("AI Usage & Billing", tag = "settings.billing", onClick = open)
+        }
         FormDivider()
         balance?.let {
             SettingsValue("Available credit", it.available, "settings.managedAi.balance")

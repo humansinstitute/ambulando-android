@@ -19,7 +19,7 @@ Detail sections use one order and appear only with matching authority or capabil
 | Autopilot | an HTTPS personal-agent launcher or reported installation capabilities | Capabilities and Open in Autopilot |
 | Advanced | always | Public key. For Mine: agent key, profile format, each verified host binding with protocol and presence, instructions |
 
-Edit authority comes only from a verified host binding in the owner's own namespace. Workspace identity, roles, directory entries and profile metadata never grant it. Android has no host adoption or permission API.
+Edit authority comes only from a verified host binding in the owner's own namespace. Workspace identity, roles, directory entries and profile metadata never grant it. Android does not create or adopt agents. Spending uses the optional v2 extension below.
 
 ## Account boundary
 
@@ -27,7 +27,7 @@ The selected connection's canonical NStack origin and unlocked direct signer ide
 
 ## Wire contract
 
-Both namespaces use the existing owner private-record API: `GET /api/v4/user/private/<namespace>` from the first page, following every `next_after` with a newly signed exact NIP-98 URL. Writes use `PUT .../<key>` with a body containing only `expected_revision` and `ciphertext`, NIP-44 sealed to the owner. Every record is the Swift `AccountAgent` Codable JSON with `v` = 1 and the same 14 fields: `v`, `owner`, `key`, `revision`, `host`, `agent`, `name`, `displayName`, `about`, `instructions`, `base`, `status`, `request`, `machine`. Readers tolerate unknown fields. Writers add none.
+Both namespaces use the existing owner private-record API: `GET /api/v4/user/private/<namespace>` from the first page, following every `next_after` with a newly signed exact NIP-98 URL. Writes use `PUT .../<key>` with a body containing only `expected_revision` and `ciphertext`, NIP-44 sealed to the owner. Every record is the Swift `AccountAgent` Codable JSON with `v` = 1 and the same 14 base fields: `v`, `owner`, `key`, `revision`, `host`, `agent`, `name`, `displayName`, `about`, `instructions`, `base`, `status`, `request`, `machine`. Readers tolerate unknown fields. Ordinary profile writes add none.
 
 | Namespace | Key | Writer | Meaning |
 | --- | --- | --- | --- |
@@ -65,3 +65,11 @@ The app keeps an atomic ciphertext cache and one sealed outbox file per edit slo
 - JVM: `./gradlew :core:test --tests '*AgentProfilesTest' --tests '*AgentMailboxTest' --tests '*OwnedAgentEditTest'`. These cover the shared fixture, migration hold and explicit replacement, delivered-legacy review, offline save, lost reply, competing-device 409, receipt states, multi-host gating, owner rejection, origin and account partitions, lock, and the directory merge, filters, section gating and workspace access removal.
 - Device: `AccountAgentsDeviceTest` covers a cached offline edit and reopen through to the host receipt for both a v1 and a v2 host, and filter switching with the phone and tablet panes. `AgentsNavigationDeviceTest` opens the unified screen. Run these with `-PisolatedArtefactTest=true` so an installed release build and its data are untouched.
 - The optional live test in `AgentMailboxTest` uses `AMBULANDO_AGENT_TEST_ORIGIN`. Private records have no delete operation.
+
+## Managed spending on a compatible v2 host
+
+An owner can check personal credit independently of spending authority. Neither the account balance nor a profile edit grants permission. A unique fresh host snapshot may include `spending` with owner hex `payer`, a 64-character lowercase hex `authority` digest and `state` (off, active, expired, revoked or insufficient_credit). Optional fields are `duration` in seconds, `expiresAt` in Unix seconds and the successful command UUID in `request`. Unknown or absent permission evidence disables controls. Legacy grants without a known term have no automatic renewal.
+
+An explicit action copies the unchanged host profile into the normal encrypted pending p_ envelope. It omits spending and includes only one `spendingRequest` with integer v=1, matching owner, host, agent, request UUID and decimal-string revision, payer equal to owner, the current authority, action (approve, renew or revoke), duration (86400, 604800, 1814400 or 0 for forever, also 0 for revoke), and createdAt in Unix seconds. The owner signs the encrypted compare-and-set using NIP-98. Profile edits strip both extensions. A command cannot change profile text. Pending requests expire after 180 seconds and are never silently rebased. Only the nested host receipt confirms success.
+
+The Mac host validates the grant, payer, model scope and current authority at execution. A notification cursor or heartbeat alone must not change authority. Commands do not extend prior limits by inference. The Android display uses the last reported state, with expiration inclusive at the first instant of the deadline. A disconnected device cannot confirm revocation.

@@ -1,0 +1,47 @@
+{
+  "receipt" : {
+    "about" : "Writes briefs",
+    "agent" : "cbfe5523429d8f83c97fe1813bc59e86726e267456f863fa9a26cf46ad438c1a",
+    "base" : "1111111111111111111111111111111111111111111111111111111111111111",
+    "displayName" : "Ada",
+    "host" : "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d",
+    "instructions" : "Be brief.",
+    "key" : "s_cef27279697b476b9275dda4c22f8151b2a0c5e4b7eb769a3a6cebbea0ad",
+    "machine" : "Studio Mac",
+    "name" : "ada",
+    "owner" : "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "request" : "",
+    "revision" : "2",
+    "spending" : {
+      "authority" : "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "duration" : 604800,
+      "expiresAt" : 1800604800,
+      "payer" : "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "request" : "4f73442d-91b2-44d5-b3da-73f5a81b5aef",
+      "state" : "active"
+    },
+    "status" : "online",
+    "v" : 1
+  },
+  "snapshot" : {
+    "about" : "Writes briefs",
+    "agent" : "cbfe5523429d8f83c97fe1813bc59e86726e267456f863fa9a26cf46ad438c1a",
+    "base" : "1111111111111111111111111111111111111111111111111111111111111111",
+    "displayName" : "Ada",
+    "host" : "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d",
+    "instructions" : "Be brief.",
+    "key" : "s_cef27279697b476b9275dda4c22f8151b2a0c5e4b7eb769a3a6cebbea0ad",
+    "machine" : "Studio Mac",
+    "name" : "ada",
+    "owner" : "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "request" : "",
+    "revision" : "1",
+    "spending" : {
+      "authority" : "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "payer" : "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "state" : "off"
+    },
+    "status" : "online",
+    "v" : 1
+  }
+}

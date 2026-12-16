@@ -84,6 +84,100 @@ class AgentProfilesTest {
     private suspend fun opened(identity: IdentityService, owner: String, item: JsonObject) =
         Json.parseToJsonElement(identity.nip44(owner, owner, item.getValue("ciphertext").jsonPrimitive.content, true)).jsonObject
 
+    @Test fun sharedSpendingCommandIsBoundToTheExactAuthority() {
+        val source = javaClass.getResource("/agents/spending-v2.json")!!.readText()
+        val data = Json.parseToJsonElement(source).jsonObject
+        val snapshot = Json.decodeFromJsonElement<AgentRecord>(data.getValue("snapshot"))
+        val edit = Json.decodeFromJsonElement<AgentRecord>(data.getValue("command"))
+        listOf(snapshot, edit).forEach { it.validate(AgentSlots.V2) }
+        val command = requireNotNull(edit.command())
+        val now = Instant.ofEpochSecond(1800000000)
+        val swift = Json.parseToJsonElement(javaClass.getResource("/agents/spending-swift.json")!!.readText()).jsonObject
+        assertEquals(snapshot, Json.decodeFromJsonElement<AgentRecord>(swift.getValue("snapshot")))
+        val receipt = Json.decodeFromJsonElement<AgentRecord>(swift.getValue("receipt"))
+        receipt.validate(AgentSlots.V2)
+        val grant = requireNotNull(receipt.permission())
+        assertEquals(command.request, grant.request)
+        assertEquals(SpendingTerm.WEEK, grant.term)
+        assertEquals(SpendingState.ACTIVE, grant.status(now))
+        assertEquals(SpendingState.EXPIRED, grant.status(now.plusSeconds(604800)))
+        assertTrue(command.validFor(edit, snapshot, now))
+        assertEquals(edit.spendingRequest, Json.encodeToJsonElement(command))
+        assertFalse(command.copy(payer = otherHost).validFor(edit, snapshot, now))
+        assertFalse(command.copy(duration = -1).validFor(edit, snapshot, now))
+        assertFalse(command.copy(revision = "2").validFor(edit, snapshot, now))
+        assertFalse(command.validFor(edit, snapshot.copy(base = otherHost), now))
+        assertFalse(command.validFor(edit, snapshot.copy(spending = null), now))
+    }
+
+    @Test fun spendingRequiresExplicitHostEvidenceAndExpiresAtTheBoundary() {
+        val owner = "a".repeat(64)
+        val snapshot = record(owner, "snapshot")
+        assertNull(snapshot.permission())
+        val now = Instant.ofEpochSecond(1700000000)
+        for (term in SpendingTerm.entries) {
+            val until = term.expiresAt(now)
+            val permission = AgentSpending(owner, base, "active", term.seconds, until?.epochSecond)
+            fun read(value: AgentSpending) = snapshot.copy(spending = Json.encodeToJsonElement(value)).permission()
+            assertEquals(permission, read(permission))
+            assertNull(read(permission.copy(payer = otherHost)))
+            assertNull(read(permission.copy(state = "unknown")))
+            assertEquals(SpendingState.INSUFFICIENT_CREDIT, permission.copy(state = "insufficient_credit").status(now))
+            assertEquals(SpendingState.REVOKED, permission.copy(state = "revoked").status(now.plusSeconds(2000000)))
+            if (until == null) assertEquals(SpendingState.ACTIVE, permission.status(now.plusSeconds(2000000)))
+            else {
+                assertNull(read(permission.copy(expiresAt = null)))
+                assertEquals(SpendingState.ACTIVE, permission.status(until.minusNanos(1)))
+                assertEquals(SpendingState.EXPIRED, permission.status(until))
+            }
+        }
+    }
+
+    @Test fun encryptedSpendingSurvivesRestartAndReceiptWithoutReplayingOnProfileEdit() = runBlocking {
+        val identity = makeIdentity(directory = root)
+        val owner = identity.publicKeyHex()
+        val server = PrivateRecordsFixture(owner)
+        fun client() = AgentProfileMailbox(root, "https://test.invalid", owner, identity, server) { true }
+        val ns = AgentSlots.V2
+        val snapshot = record(owner, "snapshot")
+        var permission = AgentSpending(owner, base, "off")
+        suspend fun report() = publish(identity, server, ns, snapshot.copy(spending = Json.encodeToJsonElement(permission)))
+        report()
+        val mailbox = client()
+        mailbox.sync()
+        for (action in SpendingAction.entries) {
+            val row = mailbox.read().single()
+            mailbox.changeSpending(row, action, SpendingTerm.DAY.takeIf { action == SpendingAction.APPROVE })
+            assertTrue(client().read().single().queued)
+            report() // a host heartbeat alone does not invalidate the request
+            client().sync()
+            val pending = mailbox.read().single()
+            assertEquals(ProfileState.PENDING, pending.state)
+            val edit = requireNotNull(pending.edit)
+            val command = requireNotNull(edit.command())
+            val start = Instant.ofEpochSecond(command.createdAt)
+            assertTrue(command.validFor(edit, snapshot.copy(spending = Json.encodeToJsonElement(permission)), start.plusSeconds(179)))
+            assertFalse(command.validFor(edit, snapshot.copy(spending = Json.encodeToJsonElement(permission)), start.plusSeconds(180)))
+            assertFalse(command.validFor(edit, snapshot.copy(spending = Json.encodeToJsonElement(permission.copy(authority = otherHost))), start))
+            assertEquals(action.name.lowercase(), command.action)
+            assertEquals(if (action == SpendingAction.REVOKE) 0L else 86400L, command.duration)
+            assertNull(edit.spending)
+            assertEquals(snapshot.name, edit.name)
+            permission = permission.copy(request = command.request, duration = 86400,
+                state = if (action == SpendingAction.REVOKE) "revoked" else "active",
+                expiresAt = command.createdAt + 86400)
+            report()
+            mailbox.sync()
+            assertEquals(ProfileState.UP_TO_DATE, mailbox.read().single().state)
+        }
+        val row = mailbox.read().single()
+        mailbox.save(row, requireNotNull(row.profile))
+        mailbox.sync()
+        val wire = opened(identity, owner, server.puts.last().second)
+        assertFalse(wire.containsKey("spendingRequest"))
+        assertFalse(wire.containsKey("spending"))
+    }
+
     @Test fun sharedWireFixtureKeysAndRecords() = runBlocking {
         assertEquals(AgentSlots.V2, fixture.getValue("namespace").jsonPrimitive.content)
         assertEquals(fixture.getValue("profileKey").jsonPrimitive.content, AgentSlots.profile(agent))

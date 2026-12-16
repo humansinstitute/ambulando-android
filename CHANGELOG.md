@@ -1,3 +1,7 @@
+## 0.9.159 (187)
+
+- Check your shared credit from an owned agent’s overview. With a compatible Mac host, allow spending for 24 hours, 7 days, 21 days or forever, renew the previous term or revoke permission. Changes need host confirmation.
+
 ## 0.9.158 (186)
 
 - Choose Copy reference in a message or thread menu to copy its existing chat reference.

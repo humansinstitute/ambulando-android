@@ -49,9 +49,23 @@ class ManagedAiCreditTests {
         assertFalse(sent)
     }
 
-    private fun projected(owner: String) =
+    @Test fun balanceDoesNotOverrideAccountAdmission() = runBlocking {
+        for ((state, admission) in listOf(
+            "insufficient_credit" to ManagedAiCredit.Admission.INSUFFICIENT_CREDIT,
+            "debt" to ManagedAiCredit.Admission.DEBT,
+        )) {
+            val result = reader(projected(npub, state)).read(npub, signer)
+            assertEquals(ManagedAiCredit("USD 21.00", admission), result)
+        }
+        for (state in listOf("expired", "revoked", "")) {
+            val account = reader(projected(npub, state))
+            assertTrue(runCatching { account.read(npub, signer) }.exceptionOrNull() is ManagedAiCreditError)
+        }
+    }
+
+    private fun projected(owner: String, state: String = "ok") =
         """{"version":1,"currency":"USD","owner":{"kind":"person","npub":"$owner"},
-           "available":{"pico_usd":"21000000000000","display":"USD 21.00"},"admission":{"state":"ok"}}"""
+           "available":{"pico_usd":"21000000000000","display":"USD 21.00"},"admission":{"state":"$state"}}"""
 
     private fun reader(body: String, status: Int = 200, receive: (HttpRequest) -> Unit = {}) =
         ManagedAiCreditReader(object : HttpTransport {

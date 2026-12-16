@@ -191,8 +191,12 @@ private fun LazyListScope.agentSections(
         AgentSection.OVERVIEW -> item(key = "overview") {
             GroupedHeader(section.label)
             val owned = entry.owned
-            if (owned != null && account != null) OwnedAgentOverview(account, owned)
-            else GroupedRow(true, true) { Text("Mention this agent in a shared channel.") }
+            if (owned != null && account != null) {
+                OwnedAgentOverview(account, owned)
+                key(account, owned.agent) {
+                    ManagedAiCreditSettings(model, account.ownerNpub, agentControls = { AgentSpendingControls(account, owned) })
+                }
+            } else GroupedRow(true, true) { Text("Mention this agent in a shared channel.") }
         }
         AgentSection.ACCESS -> item(key = "access") {
             GroupedHeader(section.label)

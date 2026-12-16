@@ -33,6 +33,7 @@ internal data class AgentRecord(
     val host: String, val agent: String, val name: String, val displayName: String,
     val about: String, val instructions: String, val base: String, val status: String,
     val request: String, val machine: String,
+    val spending: JsonElement? = null, val spendingRequest: JsonElement? = null,
 ) {
     fun validate(namespace: String = AgentSlots.V1) {
         require(v == 1 && revision.toLong() > 0 && revision.toLong().toString() == revision)

@@ -5,6 +5,7 @@ import kotlinx.serialization.json.Json
 import studio.otherstuff.ambulando.core.transport.*
 import java.io.File
 import java.time.Instant
+import kotlinx.serialization.json.encodeToJsonElement
 import java.util.UUID
 
 /** A host's own verified snapshot and receipt (`s_`) for one agent. Status here is the host's, not the edit's. */
@@ -35,7 +36,12 @@ class AgentProfileRow internal constructor(
     /** The values the owner should see: the pending desire until the host's receipt, otherwise the host's. */
     val profile: OwnedAgentEdit? get() = if (state == ProfileState.PENDING) edit?.edit else hostProfile ?: edit?.edit
     /** The unapplied desired values kept for review after a conflict or failure. */
-    val draft: OwnedAgentEdit? get() = edit?.takeIf { state != ProfileState.UP_TO_DATE }?.edit
+    val draft: OwnedAgentEdit? get() = edit?.takeIf { !spendingChange && state != ProfileState.UP_TO_DATE }?.edit
+    val spending get() = target?.record?.permission()
+    val spendingChange get() = edit?.spendingRequest != null
+    fun canChangeSpending(now: Instant) = spending != null && !legacyHeld && !collision &&
+        target?.offline(now) == false && target!!.lastSeen <= now.plusSeconds(30) &&
+        (state == ProfileState.UP_TO_DATE || (spendingChange && state != ProfileState.PENDING))
     val request get() = edit?.request
 }
 
@@ -64,6 +70,12 @@ class AgentProfileMailbox(
             val state = when {
                 edit == null -> ProfileState.UP_TO_DATE
                 host == null -> ProfileState.CONFLICT
+                edit.spendingRequest != null -> when {
+                    host.permission()?.request.equals(edit.request, ignoreCase = true) -> ProfileState.UP_TO_DATE
+                    collision || hosts.size != 1 -> ProfileState.CONFLICT
+                    hosts.single().offline(Instant.now()) || edit.command()?.validFor(edit, host, Instant.now()) != true -> ProfileState.FAILED
+                    else -> ProfileState.PENDING
+                }
                 host.request == edit.request && host.status == "applied" -> ProfileState.UP_TO_DATE
                 host.request == edit.request && host.status == "rejected" -> ProfileState.FAILED
                 host.request == edit.request && host.status == "conflict" -> ProfileState.CONFLICT
@@ -88,13 +100,42 @@ class AgentProfileMailbox(
         check(row.target?.record?.base == target.base && fresh.remoteRevision == row.remoteRevision &&
             fresh.request == row.request && fresh.state != ProfileState.PENDING && !fresh.collision)
         // Only the four allowlisted fields change; host, machine and base are copied from the verified snapshot.
-        val edit = target.copy(key = AgentSlots.profile(row.agent), revision = Math.addExact(row.remoteRevision, 1L).toString(),
+        val edit = target.copy(spending = null, spendingRequest = null, key = AgentSlots.profile(row.agent), revision = Math.addExact(row.remoteRevision, 1L).toString(),
             name = profile.name, displayName = profile.displayName, about = profile.about,
             instructions = profile.instructions, status = "pending", request = UUID.randomUUID().toString())
         val sealed = channel.seal(edit)
         channel.guard()
         channel.queue(sealed)
     }
+
+    /** Explicit owner intent only. Ordinary profile saves never carry either extension. */
+    suspend fun changeSpending(row: AgentProfileRow, action: SpendingAction, term: SpendingTerm? = null) =
+        channel.lock.withLock {
+            channel.guard()
+            val now = Instant.now()
+            val fresh = rows(channel.cached(), emptySet()).single { it.agent == row.agent }
+            check(row.canChangeSpending(now) && fresh.canChangeSpending(now))
+            val snapshot = requireNotNull(fresh.target).record
+            val permission = requireNotNull(fresh.spending)
+            check(row.spending == permission && row.target?.host == snapshot.host &&
+                row.target?.record?.base == snapshot.base && row.remoteRevision == fresh.remoteRevision &&
+                row.request == fresh.request)
+            val duration = when (action) {
+                SpendingAction.APPROVE -> requireNotNull(term).seconds
+                SpendingAction.RENEW -> requireNotNull(permission.term).seconds
+                SpendingAction.REVOKE -> 0L
+            }
+            val revision = Math.addExact(fresh.remoteRevision, 1L).toString()
+            val id = UUID.randomUUID().toString()
+            val command = SpendingRequest(1, owner, snapshot.host, row.agent, owner, permission.authority,
+                id, revision, action.name.lowercase(), duration, now.epochSecond)
+            val record = snapshot.copy(key = AgentSlots.profile(row.agent), revision = revision,
+                status = "pending", request = id, spending = null, spendingRequest = Json.encodeToJsonElement(command))
+            check(command.validFor(record, snapshot, now))
+            val sealed = channel.seal(record)
+            channel.guard()
+            channel.queue(sealed)
+        }
 
     suspend fun discard(row: AgentProfileRow) = channel.lock.withLock {
         channel.guard()
