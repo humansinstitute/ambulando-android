@@ -550,8 +550,14 @@ private suspend fun WorkspaceSync.materialize(
             store.writer.replaceReactions(w, listOf(refresh.messageId), list)
         }
         EventPlan.Refresh.Inbox -> {
-            store.writer.upsertViewStates(w, api.viewStates(w, app), complete = true)
-            engine.recovered(WorkspaceSync.inboxKey(w))
+            try {
+                store.writer.upsertViewStates(w, api.viewStates(w, app), complete = true)
+                clearDeferredAppData(studio.otherstuff.ambulando.core.appdata.AppDataFamily.RESOURCE_VIEW_STATE)
+                engine.recovered(WorkspaceSync.inboxKey(w))
+            } catch (_: studio.otherstuff.ambulando.core.appdata.AppDataError.Unresolved) {
+                // Keep cached view states intact and let verified workspace catch-up proceed; recovery runs a full snapshot.
+                deferAppData(studio.otherstuff.ambulando.core.appdata.AppDataFamily.RESOURCE_VIEW_STATE)
+            }
         }
         EventPlan.Refresh.Notifications -> refreshNotifications(connection, workspace, SyncPriority.VISIBLE)
         // Scopes/channels are re-listed as their own coalescing job (also run on every foreground resume).
@@ -581,7 +587,16 @@ private suspend fun WorkspaceSync.materialize(
                 store.writer.replaceContextReferences(w, refresh.scopeId, refresh.componentId, references)
             }
         }
-        EventPlan.Refresh.Pins -> store.writer.upsertPins(connection.id, w, api.personalPins(w, app).pins, complete = true)
+        EventPlan.Refresh.Pins -> {
+            try {
+                store.writer.upsertPins(connection.id, w, api.personalPins(w, app).pins, complete = true)
+                clearDeferredAppData(studio.otherstuff.ambulando.core.appdata.AppDataFamily.PERSONAL_PIN)
+                engine.recovered(WorkspaceSync.pinsKey(w))
+            } catch (_: studio.otherstuff.ambulando.core.appdata.AppDataError.Unresolved) {
+                // Keep cached pins intact and let verified workspace catch-up proceed; recovery runs a full pin refresh.
+                deferAppData(studio.otherstuff.ambulando.core.appdata.AppDataFamily.PERSONAL_PIN)
+            }
+        }
         EventPlan.Refresh.Agents -> store.writer.replaceWorkspaceAgents(w, api.workspaceAgents(w, app))
         is EventPlan.Refresh.AgentActivity -> {
             if (store.reader.listSyncComplete(w, WorkspaceSync.agentActivityKey(w, refresh.channelId)) == null) return

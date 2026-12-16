@@ -236,7 +236,14 @@ suspend fun WorkspaceSync.refreshInbox(
         identity.requireReader(connection.signerNpub)
         val api = api(connection)
         val w = workspace.id
-        val states = api.viewStates(w, workspace.appNpub)
+        val states = try {
+            api.viewStates(w, workspace.appNpub)
+        } catch (_: studio.otherstuff.ambulando.core.appdata.AppDataError.Unresolved) {
+            // Preserve cached view states without raising a global workspace banner; recovery refreshes once confirmed.
+            deferAppData(studio.otherstuff.ambulando.core.appdata.AppDataFamily.RESOURCE_VIEW_STATE)
+            return@enqueueRead
+        }
+        clearDeferredAppData(studio.otherstuff.ambulando.core.appdata.AppDataFamily.RESOURCE_VIEW_STATE)
         checkCancelled()
         val retainedFiles = if (appData?.decision(studio.otherstuff.ambulando.core.appdata.AppDataFamily.RESOURCE_VIEW_STATE)?.route == studio.otherstuff.ambulando.core.appdata.AppDataRoute.GENERIC) {
             val present = states.mapTo(HashSet()) { it.id }

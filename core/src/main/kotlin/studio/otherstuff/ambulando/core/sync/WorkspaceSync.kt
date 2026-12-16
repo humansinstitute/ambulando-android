@@ -70,6 +70,10 @@ class WorkspaceSync(
     val appData: studio.otherstuff.ambulando.core.appdata.AppDataCapabilities? = null,
     val largeTransfers:studio.otherstuff.ambulando.core.appdata.WorkspaceTransfers? = null,
     val inboxInstallation: studio.otherstuff.ambulando.core.appdata.InboxInstallation = studio.otherstuff.ambulando.core.appdata.InboxInstallation(),
+    /** Set on a workspace runtime: notified when a personal family read defers on [AppDataError.Unresolved]. */
+    val onAppDataDeferred: (studio.otherstuff.ambulando.core.appdata.AppDataFamily) -> Unit = {},
+    /** Set on a workspace runtime: notified when a personal family read succeeds after a deferral. */
+    val onAppDataRecovered: (studio.otherstuff.ambulando.core.appdata.AppDataFamily) -> Unit = {},
 ) {
     /** Per-channel list job keys (`tasks:$w:$c`, `docs:$w:$c`, `files:$w:$c`) that Tower denied with 403/404; skipped on routine refreshes until forced or structure/access changes. */
     internal val inaccessibleChannelLists: MutableSet<String> = java.util.Collections.synchronizedSet(HashSet())
@@ -79,6 +83,22 @@ class WorkspaceSync(
             inaccessibleChannelLists.removeAll { it.contains(":$workspaceId:") }
         }
     }
+
+    /** Personal App Data families whose reads deferred on [AppDataError.Unresolved] and need a full catch-up on recovery. */
+    internal val deferredAppData: MutableSet<studio.otherstuff.ambulando.core.appdata.AppDataFamily> =
+        java.util.Collections.synchronizedSet(java.util.EnumSet.noneOf(studio.otherstuff.ambulando.core.appdata.AppDataFamily::class.java))
+
+    internal fun deferAppData(family: studio.otherstuff.ambulando.core.appdata.AppDataFamily) {
+        deferredAppData.add(family)
+        onAppDataDeferred(family)
+    }
+
+    internal fun clearDeferredAppData(family: studio.otherstuff.ambulando.core.appdata.AppDataFamily, notify: Boolean = true) {
+        if (deferredAppData.remove(family) && notify) onAppDataRecovered(family)
+    }
+
+    internal fun deferredAppDataSnapshot(): Set<studio.otherstuff.ambulando.core.appdata.AppDataFamily> =
+        synchronized(deferredAppData) { deferredAppData.toSet() }
     /** A Tower API over [origin], signed by the identity (or unsigned for the public descriptor). */
     fun api(origin: TowerOrigin, signed: Boolean = true): TowerAPI =
         TowerAPI(TowerClient(origin, transport, if (signed) identity else null), transfers).also { it.appData = appData; it.inboxInstallation = inboxInstallation }

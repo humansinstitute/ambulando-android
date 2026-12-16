@@ -210,7 +210,14 @@ suspend fun WorkspaceSync.ensureThread(connection: ConnectionRecord, workspace: 
 suspend fun WorkspaceSync.refreshPins(connection: ConnectionRecord, workspace: WorkspaceRecord, priority: SyncPriority = SyncPriority.VISIBLE, force: Boolean = false) {
     engine.enqueueRead(WorkspaceSync.pinsKey(workspace.id), priority, force) {
         identity.requireReader(connection.signerNpub)
-        val result = api(connection).personalPins(workspace.id, workspace.appNpub)
+        val result = try {
+            api(connection).personalPins(workspace.id, workspace.appNpub)
+        } catch (_: studio.otherstuff.ambulando.core.appdata.AppDataError.Unresolved) {
+            // Preserve cached pins without failing unrelated workspace surfaces; recovery refreshes once confirmed.
+            deferAppData(studio.otherstuff.ambulando.core.appdata.AppDataFamily.PERSONAL_PIN)
+            return@enqueueRead
+        }
+        clearDeferredAppData(studio.otherstuff.ambulando.core.appdata.AppDataFamily.PERSONAL_PIN)
         checkCancelled()
         store.writer.upsertPins(connection.id, workspace.id, result.pins, complete = true)
     }

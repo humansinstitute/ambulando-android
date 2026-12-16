@@ -44,6 +44,8 @@ import studio.otherstuff.ambulando.core.sync.setNotificationInbox
     var profiles by remember { mutableStateOf(true) }
     var hosted by remember { mutableStateOf(false) }
     var topup by remember { mutableStateOf(false) }
+    var showQueue by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    if (showQueue) { LocalQueueScreen(model, onBack = { showQueue = false }); return }
     if (topup) { studio.otherstuff.ambulando.app.ui.onboarding.TopupFlow(model, onClose = { topup = false }); return }
     if (hosted) { studio.otherstuff.ambulando.app.ui.onboarding.InvitedOnboardingFlow(model, model.connection?.origin, onConnected = { hosted = false }, onClose = { hosted = false }); return }
     LaunchedEffect(model) { background = model.identity.backgroundReadEnabled(); profiles = studio.otherstuff.ambulando.core.profiles.ProfileSync.isEnabled(model.catalog) }
@@ -231,6 +233,9 @@ import studio.otherstuff.ambulando.core.sync.setNotificationInbox
                         }
                     }
                     if (selected == PreferencePage.Advanced) {
+                        FormGroup("Local queue", "Inspect pending or stalled messages and failed uploads saved on this device, even while offline or when workspace refresh fails.") {
+                            SettingsAction("See queue", tag = "settings.advanced.queue") { showQueue = true }
+                        }
                         FormGroup("Advanced") {
                             studio.otherstuff.ambulando.app.fips.BundledFipsControls()
                             Text("FIPS can use Ambulando’s bundled VPN or the explicitly selected enrolled Nostr Browser provider, with native peer approval. Notifications are read from NStack's inbox.", fontSize = AmbType.caption, color = amb.mutedForeground, modifier = Modifier.padding(16.dp))

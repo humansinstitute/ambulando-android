@@ -49,6 +49,16 @@ class AppDataCapabilities(
 
     internal val hasRoutes: Boolean get() = state.get().decisions.isNotEmpty()
 
+    /** True when first contact is still unresolved or any family is currently [AppDataRoute.HELD]. */
+    internal val needsResolution: Boolean
+        get() {
+            val decisions = state.get().decisions
+            return (holdUntilResolved && decisions.isEmpty()) || decisions.values.any { it.route == AppDataRoute.HELD }
+        }
+
+    internal fun heldFamilies(): Set<AppDataFamily> =
+        AppDataFamily.entries.filterTo(LinkedHashSet()) { route(it, boundary.workspaceId, boundary.appNpub) == AppDataRoute.HELD }
+
     /** Only this boundary can use its negotiated routes or hold a family pending discovery. */
     fun route(family: AppDataFamily, workspaceId: String, appNpub: String): AppDataRoute {
         if (!workspaceId.equals(boundary.workspaceId, ignoreCase = true) || appNpub != boundary.appNpub) return AppDataRoute.TYPED

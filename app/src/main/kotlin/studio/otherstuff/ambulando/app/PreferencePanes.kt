@@ -25,7 +25,7 @@ internal enum class PreferencePage(val group: String, val title: String, val hin
     Voice("System", "Ambulando Voice", "Garmin watch setup"),
     Connection("System", "Connection", "NStack status, retry, disconnect and diagnostics"),
     Background("System", "Background", "Refresh while locked"),
-    Advanced("System", "Advanced", "FIPS, VPN and Nostr Browser"),
+    Advanced("System", "Advanced", "Queue, FIPS, VPN and Nostr Browser"),
     About("System", "About", "Version, build and platform");
 
     val icon get() = when (this) {
@@ -51,6 +51,7 @@ internal enum class PreferencePage(val group: String, val title: String, val hin
             Notifications -> "sound alerts"
             Connection -> "history export clear transport"
             Navigation -> "sidebar drawer"
+            Advanced -> "see queue outbox uploads stuck failed"
             else -> ""
         }
         return query.trim().split(' ').all { "$group $title $hint $aliases".contains(it, ignoreCase = true) }

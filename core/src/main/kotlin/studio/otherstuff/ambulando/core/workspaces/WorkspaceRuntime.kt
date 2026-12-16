@@ -17,10 +17,12 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import studio.otherstuff.ambulando.core.appdata.AppDataCapabilities
+import studio.otherstuff.ambulando.core.appdata.AppDataFamily
 import studio.otherstuff.ambulando.core.appdata.AppDataRouteStore
 import studio.otherstuff.ambulando.core.chat.ComposerUploadTransfer
 import studio.otherstuff.ambulando.core.chat.ComposerUploads
 import studio.otherstuff.ambulando.core.chat.OutboxSender
+import studio.otherstuff.ambulando.core.chat.refreshDirectory
 import studio.otherstuff.ambulando.core.crypto.IdentityService
 import studio.otherstuff.ambulando.core.crypto.IdentityState
 import studio.otherstuff.ambulando.core.docs.DocumentSaveRunner
@@ -256,7 +258,8 @@ class WorkspaceRuntime(
             check(activity.isOpen && !workspace.accessRemoved)
         }
     })?.also { env.configureTransfers?.invoke(boundary,it.panel) }
-    val sync = WorkspaceSync(store, engine, env.identity, readTransport, transfers = transfers, discoveryHook = env.discovery, appData = appData, inboxInstallation = env.inboxInstallation, largeTransfers = largeTransfers)
+    private val deferredRecoveryArmed = java.util.concurrent.atomic.AtomicBoolean(true)
+    val sync = WorkspaceSync(store, engine, env.identity, readTransport, transfers = transfers, discoveryHook = env.discovery, appData = appData, inboxInstallation = env.inboxInstallation, largeTransfers = largeTransfers, onAppDataDeferred = ::onAppDataDeferred, onAppDataRecovered = { deferredRecoveryArmed.set(true) })
     val stream = LiveStream(sync, WorkspaceEventStreamTransport(BoundaryGuardEventTransport(env.events, boundary), activity))
     val outbox = OutboxSender(store, engine, env.identity, writeTransport, env.attachmentsStaging, transfers, boundary = boundary)
     val writes = WriteSender(store, engine, env.identity, writeTransport, env.uploadsStaging, transfers, boundary = boundary, appData = appData, inboxInstallation = env.inboxInstallation,
@@ -332,6 +335,12 @@ class WorkspaceRuntime(
         if (!force && enabled && activity.isOpen && starting?.isActive == true) return@withLock
         enabled = true
         if (workspace.accessRemoved) { activity.pause(); writeActivity.pause(); return@withLock }
+        // Load persisted App Data routes before returning or opening remembered updates, so a cold
+        // start with known routes never briefly sees HELD and a previously held workspace stays held.
+        if (application == null) {
+            try { appData.restore() } catch (c: CancellationException) { throw c } catch (_: Exception) {}
+        }
+        if (force) deferredRecoveryArmed.set(true)
         if (!activity.isOpen) synchronized(gate) { if (!closed) activity.resume() }
         val lease = activity.currentGeneration
         starting?.cancel()
@@ -350,7 +359,7 @@ class WorkspaceRuntime(
                         onValidated()
                         if (foreground) startForegroundUpdates()
                     }
-                    if (validated && !remembered && force && application == null && !appData.hasRoutes) {
+                    if (validated && !remembered && force && needsAppDataResolution) {
                         engine.enqueue("app-data-routes-retry", SyncPriority.BACKGROUND, force = true) {
                             resolveRoutes(lease, 0)
                         }
@@ -482,8 +491,32 @@ class WorkspaceRuntime(
         )
     }
 
+    /** True when App Data routes are unresolved, held, or have deferred family reads awaiting confirmation. */
+    val needsAppDataResolution: Boolean
+        get() = application == null && (appData.needsResolution || sync.deferredAppDataSnapshot().isNotEmpty())
+
+    /** Re-arms bounded App Data route discovery on explicit refresh when families are unresolved, held or deferred. */
+    suspend fun retryAppDataRoutes() {
+        if (closed || !enabled || !needsAppDataResolution) return
+        val lease = activity.lease() ?: return
+        deferredRecoveryArmed.set(true)
+        engine.enqueue("app-data-routes-retry", SyncPriority.BACKGROUND, force = true) {
+            resolveRoutes(lease, 0)
+        }
+    }
+
+    private fun onAppDataDeferred(family: AppDataFamily) {
+        if (application != null || closed || !validated) return
+        val lease = activity.lease() ?: return
+        if (!deferredRecoveryArmed.compareAndSet(true, false)) return
+        engine.post("app-data-routes-retry", SyncPriority.BACKGROUND, delayMillis = 1_000L) {
+            resolveRoutes(lease, 0)
+        }
+    }
+
     private suspend fun resolveRoutes(lease: Long, attempt: Int) {
         activity.check(lease)
+        val heldBefore = appData.heldFamilies()
         val resolved = try {
             kotlinx.coroutines.withTimeoutOrNull(5_000L) {
                 appData.resolve(sync.api(connection), force = true)
@@ -493,9 +526,25 @@ class WorkspaceRuntime(
             false
         }
         activity.check(lease)
-        if (resolved) {
+        val heldAfter = appData.heldFamilies()
+        val recovered = heldBefore - heldAfter
+        val readyDeferred = sync.deferredAppDataSnapshot() - heldAfter
+        val toRefresh = readyDeferred + if (attempt > 0) recovered else emptySet()
+        if (recovered.isNotEmpty()) deferredRecoveryArmed.set(true)
+        for (family in toRefresh) {
+            sync.clearDeferredAppData(family, notify = false)
+            when (family) {
+                AppDataFamily.PERSONAL_PIN -> sync.refreshPins(connection, workspace, SyncPriority.BACKGROUND, force = true)
+                AppDataFamily.RESOURCE_VIEW_STATE -> sync.refreshInbox(connection, workspace, SyncPriority.BACKGROUND, force = true)
+                AppDataFamily.SCOPE_ORDER -> sync.refreshDirectory(connection, workspace, SyncPriority.BACKGROUND, force = true)
+            }
+        }
+        if (resolved && heldAfter.isEmpty()) {
             if (canSend && validated) writes.kick(connection, force = true)
             return
+        }
+        if (recovered.isNotEmpty() && canSend && validated) {
+            writes.kick(connection, force = true)
         }
         val wait = listOf(1_000L, 4_000L, 16_000L).getOrNull(attempt) ?: return
         engine.enqueue("app-data-routes-retry", SyncPriority.BACKGROUND, delayMillis = wait) {

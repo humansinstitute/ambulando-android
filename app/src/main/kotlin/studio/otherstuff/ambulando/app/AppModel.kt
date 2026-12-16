@@ -565,6 +565,71 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
         }
     }
 
+    /** Removes one queued/stalled send from any accessible workspace of the active unlocked account (See queue). */
+    internal suspend fun removeQueuedSend(item: OutboxItem): OutboxRemoval {
+        return try {
+            val result = inLane(item.target.draftKey) {
+                val owner = ownerOf(item.target)
+                check(identityState is IdentityState.Unlocked &&
+                    item.signerNpub == identityState?.npub && item.signerNpub == owner.connection.signerNpub &&
+                    item.origin == owner.connection.origin && item.appNpub == owner.workspace.appNpub &&
+                    !owner.workspace.accessRemoved) {
+                    "Unlock the original account to manage this queued send."
+                }
+                val removal = owner.outbox.discard(item.id, restoreDraft = false, confirmedRequest = item.request)
+                if (removal is OutboxRemoval.Removed && owner.canSend) owner.outbox.kick(owner.connection)
+                removal
+            }
+            when (result) {
+                is OutboxRemoval.Removed -> Unit
+                OutboxRemoval.Missing -> notice = "This send is no longer in the queue."
+                OutboxRemoval.SendMayHaveStarted -> notice = "This message may already be sending or delivered. The saved send is kept."
+                OutboxRemoval.DraftOccupied -> notice = "Finish your current draft first. Both messages are kept."
+                OutboxRemoval.CannotRestore -> notice = "This message’s attachments or context could not be restored. The saved send is kept."
+            }
+            result
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            notice = ConnectionFailure.userMessage(e)
+            OutboxRemoval.SendMayHaveStarted
+        }
+    }
+
+    /** Removes one non-active failed/interrupted composer upload while preserving surrounding draft text. */
+    internal fun removeQueuedComposerUpload(upload: ComposerUpload): Boolean {
+        if (upload.isActive) return false
+        val owner = runtimeFor(upload.target.connectionId, upload.target.workspaceId) ?: return false
+        if (identityState !is IdentityState.Unlocked || identityState?.npub != owner.connection.signerNpub || owner.workspace.accessRemoved) return false
+        if (upload.appNpub != owner.workspace.appNpub) return false
+        return owner.uploads.removeFailedOrPersisted(upload.id, upload.target, upload.token)
+    }
+
+    /** Removes one non-active queued/failed file upload write for the active unlocked account. */
+    internal suspend fun removeQueuedFileUpload(item: WriteItem): Boolean {
+        return try {
+            val owner = runtimeFor(item.connectionId, item.workspaceId) ?: return false
+            check(identityState is IdentityState.Unlocked &&
+                item.signerNpub == identityState?.npub && item.signerNpub == owner.connection.signerNpub &&
+                item.origin == owner.connection.origin && item.appNpub == owner.workspace.appNpub &&
+                !owner.workspace.accessRemoved) {
+                "Unlock the original account to manage this queued upload."
+            }
+            val current = owner.store.reader.writeItem(item.id) ?: return false
+            if (current.kind != WriteKind.FILE_UPLOAD || current.state == WriteState.SENDING) {
+                notice = "This upload is active right now and cannot be removed."
+                return false
+            }
+            owner.writes.discard(current)
+            true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            notice = ConnectionFailure.userMessage(e)
+            false
+        }
+    }
+
     /** The target's stored draft once every composer command queued before this call has been applied. */
     internal suspend fun settledDraft(target: ChatTarget): Draft? = inLane(target.draftKey) { ownerOf(target).store.reader.draft(target) }
     /** Test seam: runs on the lane after a Send has claimed its commit and before its authority re-check and enqueue. */
@@ -1474,7 +1539,12 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
         if (identityState !is IdentityState.Unlocked || w.accessRemoved) return
         val boundary = rt.boundary
         act {
-            rt.resumeWrites()
+            if (force && !rt.validated) {
+                rt.start(foreground, force = true)
+            } else {
+                rt.resumeWrites()
+                if (force) rt.retryAppDataRoutes()
+            }
             val ctx = context
             rt.sync.refreshWorkspace(c, w, force = force)
             ctx.channelId?.let { rt.sync.catchUpChannel(c, w, it, force = force) }

@@ -244,6 +244,58 @@ class ComposerUploads(
     fun notice(target: ChatTarget): String? = _notices.value[target.draftKey]
     fun clearNotice(target: ChatTarget) { _notices.value = _notices.value - target.draftKey }
 
+    /**
+     * Read-only local snapshot of pending and failed composer uploads for one boundary, including
+     * interrupted uploads still referenced by a local draft after an app restart. Makes no network calls.
+     */
+    suspend fun inspectPending(connectionId: String, workspaceId: String, appNpub: String): List<ComposerUpload> {
+        val live = _items.value.filter {
+            it.target.connectionId == connectionId && it.target.workspaceId == workspaceId &&
+                it.appNpub == appNpub && it.phase !is ComposerUpload.Phase.Done
+        }
+        val liveIds = live.mapTo(HashSet()) { it.id }
+        val records = withContext(io) {
+            staging.listFiles().orEmpty()
+                .filter { it.name.startsWith("paste-") && it.extension == "json" }
+                .mapNotNull { readRecord(it.nameWithoutExtension.removePrefix("paste-")) }
+                .filter {
+                    it.id !in liveIds && it.objectId == null && it.appNpub == appNpub &&
+                        it.target.connectionId == connectionId && it.target.workspaceId == workspaceId
+                }
+        }
+        val restored = ArrayList<ComposerUpload>()
+        for (record in records) {
+            val target = record.target.chat()
+            val kind = UploadToken.Kind.entries.firstOrNull { it.raw == record.kind } ?: continue
+            val token = UploadToken.make(kind, record.id)
+            val draftText = store.reader.draft(target)?.text ?: continue
+            if (token !in draftText) continue
+            val present = withContext(io) { File(staging, record.staged).isFile }
+            restored += ComposerUpload(
+                id = record.id, target = target, appNpub = record.appNpub, kind = kind,
+                filename = record.filename, mimeType = record.mimeType,
+                phase = ComposerUpload.Phase.Failed(if (present) "Upload was interrupted." else "This pasted item is no longer on this device."),
+                retryable = present, sizeBytes = record.sizeBytes, sha256 = record.sha256,
+                prepared = record.prepared,
+            )
+        }
+        return live + restored
+    }
+
+    /** Safely removes a non-active failed/interrupted upload, including one only persisted on disk after restart. */
+    fun removeFailedOrPersisted(id: String, target: ChatTarget, token: String): Boolean {
+        val current = item(id)
+        if (current != null) {
+            if (current.isActive) return false
+            remove(id)
+            return true
+        }
+        if (!isUUID(id)) return false
+        deliver(token, "", target, completing = null)
+        discardFiles(id)
+        return true
+    }
+
     private fun update(id: String, change: (ComposerUpload) -> ComposerUpload) {
         _items.value = _items.value.map { if (it.id == id) change(it) else it }
     }

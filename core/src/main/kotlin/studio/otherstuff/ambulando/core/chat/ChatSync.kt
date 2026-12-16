@@ -154,7 +154,14 @@ suspend fun WorkspaceSync.refreshDirectory(
         val members = api.members(workspace.id, workspace.appNpub)
         checkCancelled()
         store.writer.replaceMembers(workspace.id, members)
-        val order = api.scopeOrder(workspace.id, workspace.appNpub)
+        val order = try {
+            api.scopeOrder(workspace.id, workspace.appNpub)
+        } catch (_: studio.otherstuff.ambulando.core.appdata.AppDataError.Unresolved) {
+            // Members already refreshed above; preserve cached scope order until App Data confirms this family.
+            deferAppData(studio.otherstuff.ambulando.core.appdata.AppDataFamily.SCOPE_ORDER)
+            return@enqueueRead
+        }
+        clearDeferredAppData(studio.otherstuff.ambulando.core.appdata.AppDataFamily.SCOPE_ORDER)
         checkCancelled()
         val encoded = Json.encodeToString(ListSerializer(String.serializer()), order)
         if (store.reader.state(WorkspaceSync.scopeOrderKey(workspace.id)) != encoded) store.writer.setState(WorkspaceSync.scopeOrderKey(workspace.id), encoded)

@@ -23,9 +23,7 @@ A Tower without the descriptor capability (Home) is never sent a v5 request, not
 table. Typed is only ever a definite answer on first contact: a successfully parsed descriptor without the capability (an unreadable, malformed or rejected descriptor is unresolved), 404 `not_installed`,
 or a valid manifest that does not contain the family's table (so a manifest that activates only `resource_view_states` leaves
 pins and scope order typed). On first contact 401/403/404 `unavailable`, 429, 5xx (including 503) and offline leave the workspace
-unresolved (`AppDataError.Unresolved`). The runtime holds those families without a typed fallback. Chat and uploads
-still require the usual workspace access, identity and catch-up checks. Discovery has a five-second timeout and the
-workspace scheduler retries after 1, 4 and 16 seconds. Successful recovery wakes queued writes for that workspace.
+unresolved (`AppDataError.Unresolved`). The runtime holds those families without a typed fallback, restores any previously persisted routes before starting remembered updates, and keeps cached personal records intact. Chat, uploads, member directory reads, Home refresh and unrelated event replay still proceed after the usual workspace access, identity and catch-up checks, without raising a workspace-wide error banner for held App Data families or unapproved Inbox storage profiles. Discovery has a five-second timeout and the workspace scheduler retries unresolved or held families after 1, 4 and 16 seconds (and again on manual Refresh). Successful recovery wakes queued writes and refreshes deferred personal families for that workspace.
 
 Once a family has been generic it is never returned to typed. A refusal (401/403/404), the capability disappearing, `not_installed`,
 a removed table, an unverified or inactive binding or a changed table shape make it `HELD`: reads and writes of that family wait
