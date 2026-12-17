@@ -95,6 +95,10 @@ import studio.otherstuff.ambulando.core.docs.DocumentRender
         if (navKey != null && workspace != null && restoreSavedRoutes) {
             studio.otherstuff.ambulando.app.ui.nav.RouteState.decode(navStore.reader.state(navKey), workspace.id)?.let { saved ->
                 if (stacks.snapshot().values.all { it.isEmpty() }) {
+                    if (saved.restoreHome) {
+                        model.selectContext(null, null)
+                        model.section = AppSection.DECK
+                    }
                     val migrated = saved.stacks.toMutableMap()
                     val legacyHome = migrated.remove(AppSection.HOME.key).orEmpty()
                     if (legacyHome.isNotEmpty() && migrated[AppSection.DECK.key].isNullOrEmpty()) migrated[AppSection.DECK.key] = legacyHome
@@ -310,7 +314,7 @@ import studio.otherstuff.ambulando.core.docs.DocumentRender
         fun destinationHere(name: String) {
             val entry = model.activeEntry ?: return
             when (name) {
-                "home" -> goHome()
+                "home", "reminders" -> goHome()
                 "inbox" -> {
                     stacks.resetContextBound()
                     model.section = AppSection.DECK
@@ -328,14 +332,6 @@ import studio.otherstuff.ambulando.core.docs.DocumentRender
                     model.selectContext(null, null); model.section = AppSection.DECK
                     stacks.popToRoot(AppSection.DECK)
                     services.open(if (name == "goals") WorkRoute.Goals(entry.workspace.id) else WorkRoute.Loops(entry.workspace.id))
-                    sidebar = false
-                }
-                "reminders" -> {
-                    // This route owns its personal-channel query; changing shared context triggers a full workspace refresh.
-                    stacks.resetContextBound()
-                    model.section = AppSection.DECK
-                    stacks.popToRoot(AppSection.DECK)
-                    services.open(WorkRoute.Reminders(entry.workspace.id))
                     sidebar = false
                 }
             }
@@ -442,8 +438,7 @@ import studio.otherstuff.ambulando.core.docs.DocumentRender
                     is WorkRoute.PersonalInbox -> "inbox"
                     is WorkRoute.Goals, is WorkRoute.Goal -> "goals"
                     is WorkRoute.Loops -> "loops"
-                    is WorkRoute.Reminders -> "reminders"
-                    else -> if (model.section == AppSection.AGENTS) "agents" else if (model.section == AppSection.TOOLBOX) "apps" else if ((model.section == AppSection.DECK || model.section == AppSection.HOME) && model.context.isHome) "home" else if (model.section == AppSection.TASKS && model.context.channelId?.let { id -> model.channels.firstOrNull { it.id == id }?.let { studio.otherstuff.ambulando.core.transport.Reminders.isSelf(it, w?.id ?: "", c.signerNpub) } } == true) "reminders" else ""
+                    else -> if (model.section == AppSection.AGENTS) "agents" else if (model.section == AppSection.TOOLBOX) "apps" else if ((model.section == AppSection.DECK || model.section == AppSection.HOME) && model.context.isHome) "home" else ""
                 }, boundaryId = model.activeBoundaryId,
                 // The permanent tablet sidebar already renders chrome.sections.
                 showAgentsShortcut = model.showAgents && androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp < TabletMinWidth,
@@ -463,7 +458,6 @@ import studio.otherstuff.ambulando.core.docs.DocumentRender
                         model.sidebarDestination = entry.id to name; model.openWorkspace(entry, null, null)
                     } else destinationHere(name)
                 }
-                override fun reminders() { destinationHere("reminders") }
                 override fun openChiefOfStaffDm() {
                     if (model.viewLocked) return
                     val entry = model.activeEntry ?: return
@@ -549,7 +543,6 @@ import studio.otherstuff.ambulando.core.docs.DocumentRender
                 is WorkRoute.PersonalInbox -> ConnectedPersonalInboxScreen(model, screen, openCaptureInitial = route.openCapture)
                 is WorkRoute.Loops -> RoutinesScreen(model, screen, route.routineId, route.link, route.action)
                 is WorkRoute.Goals -> GoalsScreen(model)
-                is WorkRoute.Reminders -> ReminderListScreen(model, screen, intents)
                 is WorkRoute.Goal -> GoalScreen(model, route.fileId)
                 is WorkRoute.ChiefOfStaff -> ConnectedChiefOfStaffScreen(model)
                 is WorkRoute.File -> NativeFiles(model, route.fileId)

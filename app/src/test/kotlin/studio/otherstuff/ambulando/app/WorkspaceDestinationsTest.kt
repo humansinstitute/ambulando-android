@@ -36,16 +36,14 @@ class WorkspaceDestinationsTest {
         compose.setContent { AmbulandoTheme { SidebarContent(state(),actions) } }
         compose.onNodeWithTag("sidebar.home").assertIsNotSelected()
         compose.onNodeWithTag("sidebar.goals").assertIsSelected()
-        for(name in listOf("home","goals","reminders","loops")) compose.onNodeWithTag("sidebar.$name").performClick()
-        assertEquals(listOf("home","goals","reminders","loops").map { w to it }, actions.opened)
+        for(name in listOf("home","goals","loops")) compose.onNodeWithTag("sidebar.$name").performClick()
+        assertEquals(listOf("home","goals","loops").map { w to it }, actions.opened)
     }
     @Test fun workspaceGoalsAndLoopsRestoreAndBackReturnsToHome() {
         val stacks=SectionStacks()
         stacks.push(AppSection.HOME,WorkRoute.Goals(w)); stacks.push(AppSection.HOME,WorkRoute.Goal(w,"file"))
         assertTrue(stacks.pop(AppSection.HOME)); assertEquals(WorkRoute.Goals(w),stacks.of(AppSection.HOME).last())
         assertTrue(stacks.pop(AppSection.HOME)); assertTrue(stacks.of(AppSection.HOME).isEmpty())
-        stacks.push(AppSection.HOME,WorkRoute.Reminders(w))
-        assertEquals(listOf(WorkRoute.Reminders(w)),RouteState.decode(RouteState.encode("home",stacks.snapshot()),w)!!.stacks["home"])
         stacks.popToRoot(AppSection.HOME)
         stacks.push(AppSection.HOME,WorkRoute.Loops(w))
         val encoded=RouteState.encode("home",stacks.snapshot())

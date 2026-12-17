@@ -64,7 +64,7 @@ class SidebarLayoutTest {
         compose.onNodeWithTag("sidebar.dmDirectory").performClick()
         scrollTo("sidebar.dm.Person 29")
         assertEquals(before, compose.onNodeWithTag("sidebar.fixed").fetchSemanticsNode().boundsInRoot)
-        for (tag in listOf("home", "goals", "reminders", "loops", "apps", "chiefOfStaff.dm", "noteToSelf", "chiefOfStaff.topics")) compose.onNodeWithTag("sidebar.$tag").assertIsDisplayed()
+        for (tag in listOf("home", "goals", "loops", "apps", "chiefOfStaff.dm", "noteToSelf", "chiefOfStaff.topics")) compose.onNodeWithTag("sidebar.$tag").assertIsDisplayed()
         compose.onNodeWithTag("sidebar.chiefOfStaff.dm").performClick()
         compose.onNodeWithTag("sidebar.noteToSelf").performClick()
         compose.onNodeWithTag("sidebar.chiefOfStaff.topics").performClick()
@@ -148,7 +148,7 @@ class SidebarLayoutTest {
     }
     @Test fun shortNarrowLargeTextRetainsFixedControlsAndScrollableDirectoryWith48dpTargets() {
         show(height = 480, fontScale = 2f)
-        for (tag in listOf("home", "goals", "reminders", "loops", "apps", "chiefOfStaff.dm", "noteToSelf", "chiefOfStaff.topics")) {
+        for (tag in listOf("home", "goals", "loops", "apps", "chiefOfStaff.dm", "noteToSelf", "chiefOfStaff.topics")) {
             val node = compose.onNodeWithTag("sidebar.$tag").assertIsDisplayed().fetchSemanticsNode()
             assertTrue(node.boundsInRoot.height / compose.density.density >= 48f)
         }

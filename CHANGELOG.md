@@ -1,3 +1,7 @@
+## 0.9.171 (199)
+
+- Removed Reminders from navigation and message menus. Existing tasks and Note to Self remain available.
+
 ## 0.9.170 (198)
 
 - Select a Routine’s scope, channel and final output. Choose whether scheduled results appear in chat.

@@ -16,7 +16,7 @@ import kotlinx.serialization.json.put
  * stacks for the first workspace and opens Home. Only routes of the same workspace are restored.
  */
 object RouteState {
-    data class Snapshot(val section: String?, val stacks: Map<String, List<WorkRoute>>)
+    data class Snapshot(val section: String?, val stacks: Map<String, List<WorkRoute>>, val restoreHome: Boolean = false)
 
     fun encode(section: String, stacks: Map<String, List<WorkRoute>>): String = buildJsonObject {
         put("section", section)
@@ -25,10 +25,15 @@ object RouteState {
 
     fun decode(text: String?, workspaceId: String): Snapshot? {
         val root = runCatching { Json.parseToJsonElement(text ?: return null).jsonObject }.getOrNull() ?: return null
-        val stacks = (root["stacks"] as? JsonObject)?.mapValues { (_, routes) ->
+        val section = (root["section"] as? JsonPrimitive)?.contentOrNull
+        val stacks = (root["stacks"] as? JsonObject)?.mapValues { (key, routes) ->
+            val top = (routes as? JsonArray)?.lastOrNull() as? JsonObject
+            if (key == section && top?.get("w") == JsonPrimitive(workspaceId) && top["t"] == JsonPrimitive("reminders")) {
+                return Snapshot("deck", emptyMap(), restoreHome = true)
+            }
             (routes as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject)?.let(::route) }.filter { it.workspaceId == workspaceId }
         }.orEmpty()
-        return Snapshot((root["section"] as? JsonPrimitive)?.contentOrNull, stacks)
+        return Snapshot(section, stacks)
     }
 
     private fun encode(route: WorkRoute): JsonObject = buildJsonObject {
@@ -38,7 +43,6 @@ object RouteState {
             is WorkRoute.DailyMetrics -> { put("t", "daily-tracker") }
             is WorkRoute.ScreeningRoom -> { put("t", "screening-room") }
             is WorkRoute.PersonalInbox -> { put("t", "personal-inbox") }
-            is WorkRoute.Reminders -> { put("t", "reminders") }
             is WorkRoute.Loops -> {
                 put("t", "loops")
                 route.routineId?.let { put("a", it) }
@@ -76,7 +80,6 @@ object RouteState {
             "daily-tracker" -> WorkRoute.DailyMetrics(w)
             "screening-room" -> WorkRoute.ScreeningRoom(w)
             "personal-inbox" -> WorkRoute.PersonalInbox(w)
-            "reminders" -> WorkRoute.Reminders(w)
             "loops" -> {
                 val routine = a?.takeIf { studio.otherstuff.ambulando.core.transport.isUUID(it) }?.lowercase()
                 if (s("run") == null) WorkRoute.Loops(w, routine) else {

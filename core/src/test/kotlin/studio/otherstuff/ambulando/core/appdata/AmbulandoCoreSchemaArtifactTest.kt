@@ -75,7 +75,7 @@ class AmbulandoCoreSchemaArtifactTest {
         val coverage = artifact().getValue("domain_coverage").jsonArray.map { it.jsonObject.text("family") }.toSet()
         assertTrue(coverage.containsAll(setOf("scope", "channel", "thread", "message", "task", "task_comment", "task_assignment", "doc", "doc_comment", "file", "file_folder", "audio_note", "daily_note",
             "personal_wapp", "resource_view_state", "autopilot_connection", "workspace_agent", "feed_subscription", "feed_item_state", "context_component", "context_reference", "personal_pin", "scope_order")))
-        assertFalse(tables().containsKey("reminders")) // Native save-for-later remains an ordinary private-channel task.
+        assertFalse(tables().containsKey("reminders")) // Preserve historical task fields.
         assertTrue(columns("tasks").keys.containsAll(setOf("reminder_source_message_id", "reminder_source_channel_id", "reminder_source_thread_id", "reminder_source_row_version")))
     }
 

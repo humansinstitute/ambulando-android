@@ -27,7 +27,6 @@ import androidx.compose.material.icons.outlined.Widgets
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Inbox
 import androidx.compose.material.icons.outlined.Flag
-import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
@@ -125,8 +124,7 @@ data class SidebarWorkspace(
 )
 
 interface SidebarActions {
-    fun reminders() {}
-    fun destination(workspaceId: String?, name: String) { when (name) { "home" -> chooseHome(); "reminders" -> reminders() } }
+    fun destination(workspaceId: String?, name: String) { when (name) { "home" -> chooseHome() } }
     /** Opens the viewer's own authorized DM with the workspace's assigned Chief of Staff. */
     fun openChiefOfStaffDm() {}
     /** Opens the native Chief of Staff searchable topic reference and status screen. */
@@ -405,7 +403,7 @@ private fun StatusMessage(fg: Color, bg: Color, text: String, tag: String, retry
 
 @Composable private fun WorkspaceDestinations(state: SidebarState, id: String?, label: String, active: Boolean, actions: SidebarActions, compact: Boolean = false) {
     val names = buildList {
-        addAll(listOf("home", "inbox", "goals", "reminders", "loops", "apps"))
+        addAll(listOf("home", "inbox", "goals", "loops", "apps"))
         if (state.showAgentsShortcut) add("agents")
     }
     Column {
@@ -419,7 +417,7 @@ private fun StatusMessage(fg: Color, bg: Color, text: String, tag: String, retry
                     .semantics { contentDescription = "$title in $label"; selected = chosen }
                     .testTag("sidebar.$name").padding(horizontal = if (compact) 4.dp else 10.dp, vertical = if (compact) 0.dp else 8.dp), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (!compact) Icon(when (name) { "home" -> Icons.Outlined.Home; "inbox" -> Icons.Outlined.Inbox; "goals" -> Icons.Outlined.Flag; "reminders" -> Icons.Outlined.Notifications; "apps" -> Icons.Outlined.Widgets; "agents" -> AppSection.AGENTS.icon; else -> Icons.Outlined.Refresh }, null, Modifier.size(20.dp))
+                    if (!compact) Icon(when (name) { "home" -> Icons.Outlined.Home; "inbox" -> Icons.Outlined.Inbox; "goals" -> Icons.Outlined.Flag; "apps" -> Icons.Outlined.Widgets; "agents" -> AppSection.AGENTS.icon; else -> Icons.Outlined.Refresh }, null, Modifier.size(20.dp))
                     Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = if (chosen) FontWeight.Bold else FontWeight.SemiBold,
                         style = MaterialTheme.typography.bodyMedium)
                 }

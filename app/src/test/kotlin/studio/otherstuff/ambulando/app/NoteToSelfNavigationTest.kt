@@ -33,8 +33,8 @@ class NoteToSelfNavigationTest {
         override fun read() = data?.copyOf()
         override fun write(bytes: ByteArray) { data = bytes.copyOf() }
     }
-    @Test fun repeatedEntryOnlyRefreshesPersonalList() = scenario(false)
-    private fun scenario(offline: Boolean) {
+    @Test fun noteToSelfRemainsAvailable() = scenario()
+    private fun scenario() {
         Dispatchers.setMain(Dispatchers.Unconfined)
         val root = Files.createTempDirectory("reminders-ui").toFile()
         val base = RuntimeEnvironment.getApplication() as Context
@@ -46,17 +46,11 @@ class NoteToSelfNavigationTest {
         val board = "99999999-9999-4999-8999-999999999999"
         val source = "77777777-7777-4777-8777-777777777777"
         val savedId = "66666666-6666-4666-8666-666666666666"
-        val reads = java.util.Collections.synchronizedList(mutableListOf<String>())
         var ready = false
-        var gate: CompletableDeferred<Unit>? = null
-        var entered: CompletableDeferred<Unit>? = null
         val transport = object : HttpTransport {
             override suspend fun send(request: HttpRequest): HttpResponse {
                 val path = java.net.URI(request.url).path
                 fun reply(body: JsonObject) = HttpResponse(200, body.toString().toByteArray())
-                if (ready && offline) throw java.io.IOException("Offline test transport")
-                if (ready && request.method == "GET") reads.add(path)
-                if (ready && path.endsWith("/tasks")) { entered?.complete(Unit); gate?.await() }
                 if (ready && path.endsWith("/tasks")) return reply(jsonObjectOf("tasks" to if (path.endsWith("/channels/$board/tasks")) listOf(mapOf("id" to source, "workspace_id" to tower.workspacesForTest(), "scope_id" to scope, "channel_id" to board, "title" to "Personal reminder", "state" to "ready", "assigned_to_npub" to npub)) else emptyList<Any>()))
                 if (ready && path.endsWith("/scopes")) return reply(jsonObjectOf("scopes" to listOf(mapOf("id" to scope, "workspace_id" to tower.workspacesForTest(), "kind" to "dm"))))
                 if (ready && path.endsWith("/scopes/$scope/channels")) return reply(jsonObjectOf("channels" to listOf(mapOf("id" to board, "scope_id" to scope, "workspace_id" to tower.workspacesForTest(), "kind" to "dm", "participant_npubs" to listOf(npub)))))
@@ -91,62 +85,13 @@ class NoteToSelfNavigationTest {
             compose.waitUntil(10_000) { compose.onAllNodesWithTag("sidebar.open").fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithTag("sidebar.open").performClick()
             ready = true
-            val start = System.nanoTime()
-            compose.onNodeWithContentDescription("Reminders in ${model.workspace!!.label}").performClick()
-            var navigationFailure: Throwable? = null
-            try {
-                compose.waitUntil(750) { compose.onAllNodesWithTag("reminders.list").fetchSemanticsNodes().isNotEmpty() }
-            } catch (failure: Throwable) { navigationFailure = failure
-            } finally {
-                println("REMINDERS_NAV elapsedMs=" + (System.nanoTime()-start)/1_000_000 +
-                    " sidebarVisible=" + compose.onAllNodesWithContentDescription("Reminders in ${model.workspace!!.label}").fetchSemanticsNodes().isNotEmpty())
+            compose.onNodeWithTag("sidebar.reminders").assertDoesNotExist()
+            runBlocking {
+                Assert.assertEquals(board, model.store.reader.task(w, source)?.channelId)
+                Assert.assertFalse(model.store.reader.tasks(w, channelId = SampleIds.GENERAL).any { it.id == source })
             }
-            if (navigationFailure != null) {
-                compose.waitUntil(10_000) { model.section == studio.otherstuff.ambulando.app.ui.shell.AppSection.TASKS }
-                println("REMINDERS_BASELINE actualDestinationMs=" + (System.nanoTime()-start)/1_000_000)
-                throw navigationFailure!!
-            }
-            compose.onNodeWithTag("reminders.list").assertIsDisplayed()
-            compose.waitUntil(750) { compose.onAllNodesWithTag("reminder.$source").fetchSemanticsNodes().isNotEmpty() }
-            compose.onNodeWithTag("reminder.$source").assertIsDisplayed()
-            println("REMINDERS_CACHED populatedMs=" + (System.nanoTime()-start)/1_000_000 + " tasks=602 offline=$offline")
-            runBlocking { model.sharedEngine.waitUntilIdle() }
-            compose.waitForIdle()
-            val observers = model.store.changes.observerCount
-            repeat(5) { cycle ->
-                runBlocking { model.sharedEngine.waitUntilIdle() }
-                compose.onNodeWithTag("nav.back").performClick()
-                compose.waitForIdle()
-                compose.onNodeWithTag("sidebar.open").performClick()
-                val entered = System.nanoTime()
-                compose.onNodeWithContentDescription("Reminders in ${model.workspace!!.label}").performClick()
-                compose.onNodeWithTag("reminders.list").assertIsDisplayed()
-                compose.waitForIdle()
-                println("NOTE_SELF_NAV cycle=$cycle elapsedMs=${(System.nanoTime()-entered)/1_000_000} observers=${model.store.changes.observerCount}")
-                Assert.assertTrue("Observers accumulated", model.store.changes.observerCount <= observers)
-            }
-            runBlocking { model.sharedEngine.waitUntilIdle() }
-            val taskReads = reads.filter { it.endsWith("/tasks") }
-            println("NOTE_SELF_READS total=${reads.size} tasks=$taskReads")
-            Assert.assertTrue("Reminders fetched unrelated channel tasks: $taskReads", taskReads.all { it.endsWith("/channels/$board/tasks") })
-            Assert.assertTrue("Repeated entry accumulated refreshes: $taskReads", taskReads.size <= 1)
-            compose.onNodeWithText("Other tasks").assertDoesNotExist()
-            val pending = runBlocking { model.active!!.engine.snapshot() }
-            Assert.assertTrue(pending.running.isEmpty() && pending.queued.isEmpty())
-            compose.onNodeWithText("Refresh").performClick()
-            runBlocking { model.sharedEngine.waitUntilIdle() }
-            Assert.assertEquals(2, reads.count { it.endsWith("/channels/$board/tasks") })
-            gate = CompletableDeferred(); entered = CompletableDeferred()
-            compose.onNodeWithText("Refresh").performClick()
-            runBlocking { withTimeout(5_000) { entered!!.await() } }
-            // A slow shared refresh must not block Back, or resurrect a channel revoked while it was in flight.
-            compose.onNodeWithTag("nav.back").performClick()
-            runBlocking { model.store.writer.markAccessRemoved(w, AccessTarget.Channel(board)) }
-            gate!!.complete(Unit)
-            runBlocking { model.sharedEngine.waitUntilIdle() }
-            Assert.assertTrue(runBlocking { model.store.reader.channels(w).first { it.id == board }.accessRemoved })
-            Assert.assertEquals(3, reads.count { it.endsWith("/channels/$board/tasks") })
-            Assert.assertTrue(runBlocking { model.active!!.engine.snapshot() }.scheduled.isEmpty())
+            compose.onNodeWithTag("sidebar.noteToSelf").performClick()
+            compose.waitUntil(10_000) { model.context.channelId == board }
         } finally {
             ready = false
             compose.runOnUiThread { (AppModel::class.java.getDeclaredField("viewModelScope").apply { isAccessible = true }.get(model) as CoroutineScope).cancel() }

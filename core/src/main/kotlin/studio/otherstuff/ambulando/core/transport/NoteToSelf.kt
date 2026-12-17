@@ -19,20 +19,20 @@ suspend fun TowerAPI.openSelfConversation(
     checkCurrent()
     val me = obj(client.request(path = TowerAPI.base(workspace) + "/me", appNpub = app), "identity")
     checkCurrent()
-    Reminders.requireHuman(me, human, workspace)
+    SelfChannelAccess.requireHuman(me, human, workspace)
     suspend fun discover(): Pair<List<ScopeRecord>, List<ChannelRecord>> {
         checkCurrent()
         val scopes = pages(TowerAPI.base(workspace) + "/scopes", app, "scopes").map(ScopeRecord::parse)
         checkCurrent()
         require(scopes.all { it.workspaceId == workspace })
-        val visible = scopes.filter { it.kind == "dm" && !it.accessRemoved && Reminders.active(it.raw) }
+        val visible = scopes.filter { it.kind == "dm" && !it.accessRemoved && SelfChannelAccess.active(it.raw) }
         val channels = visible.flatMap { scope ->
             checkCurrent()
             pages(TowerAPI.base(workspace) + "/scopes/${TowerAPI.uuid(scope.id)}/channels", app, "channels").map(ChannelRecord::parse).also { rows ->
                 checkCurrent()
                 require(rows.all { it.workspaceId == workspace && it.scopeId == scope.id })
             }
-        }.filter { Reminders.isSelf(it, workspace, human) }.distinctBy { it.id }
+        }.filter { SelfChannelAccess.isSelf(it, workspace, human) }.distinctBy { it.id }
         check(channels.size <= 1) { "More than one private Note to self conversation was found. Choose your personal conversation before continuing." }
         return visible to channels
     }
@@ -52,7 +52,7 @@ suspend fun TowerAPI.openSelfConversation(
         val result = obj(client.request(method = request.method, path = request.path, appNpub = app, jsonBody = jsonBody(request.body!!)), "channel")
         checkCurrent()
         ChannelRecord.parse(result.obj("channel") ?: throw TowerError.Malformed("channel")).also {
-            require(it.scopeId == scope.id && Reminders.isSelf(it, workspace, human)) { "Tower did not confirm your private Note to self participants." }
+            require(it.scopeId == scope.id && SelfChannelAccess.isSelf(it, workspace, human)) { "Tower did not confirm your private Note to self participants." }
         }
     } catch (e: CancellationException) { throw e
     } catch (e: Exception) {
