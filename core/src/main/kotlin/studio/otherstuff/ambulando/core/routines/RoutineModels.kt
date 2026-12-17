@@ -111,6 +111,7 @@ data class RoutineDraftBase(
     val versionId: String,
     val versionNo: Int,
     val routineRowVersion: Long? = null,
+    val originalChannel: String? = null,
 )
 
 data class RoutineDraft(

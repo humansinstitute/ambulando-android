@@ -111,7 +111,7 @@ class RoutineClient(
         }
     }
 
-    suspend fun fetchLibrary(includeHistory: Boolean = true): RoutineLibrary {
+    suspend fun fetchLibrary(includeHistory: Boolean = true, target: RoutineLink? = null): RoutineLibrary {
         requireVerifiedProfile()
         val members = runCatching { TowerAPI(client).members(workspaceId, appNpub) }.getOrNull()
         val me = members?.filter {
@@ -128,11 +128,21 @@ class RoutineClient(
         val devices = runCatching { fetchDevicesVerified() }.getOrDefault(emptyList())
         val historyByChannel = linkedMapOf<String, RoutineHistoryPage>()
         if (includeHistory) {
-            val channels = rawTables["routines"].orEmpty().mapNotNullTo(linkedSetOf()) { it.string("container_id") }
+            val channels = (rawTables["routines"].orEmpty() + rawTables["routine_versions"].orEmpty()).mapNotNullTo(linkedSetOf()) { it.string("container_id") }
+            target?.let { channels.add(it.channel) }
             for (channelId in channels.sorted()) {
                 currentCoroutineContext().ensureActive()
-                runCatching { fetchHistoryVerified(channelId, cursor = null) }
-                    .getOrNull()?.let { historyByChannel[channelId] = it }
+                var page = runCatching { fetchHistoryVerified(channelId, cursor = null) }.getOrNull() ?: continue
+                historyByChannel[channelId] = page
+                val visited = mutableSetOf<String>()
+                while (target != null && target.channel == channelId && page.items.none { target.matches(it.toRunRecord()) }) {
+                    val cursor = page.nextCursor ?: break
+                    if (!visited.add(cursor)) throw RoutineClientException("invalid_history")
+                    currentCoroutineContext().ensureActive()
+                    val older = fetchHistoryVerified(channelId, cursor)
+                    page = older.copy(items = (page.items + older.items).distinctBy { it.occurrenceId })
+                    historyByChannel[channelId] = page
+                }
             }
         }
         // Inspect verified editions regardless of historical review rows; an unreachable head stays "not checked".
@@ -227,19 +237,38 @@ class RoutineClient(
         )
     }
 
+    /** A separately confirmed action. A failed save must never cancel an assignment. */
+    suspend fun cancelAssignment(routine: RoutineRecord, expectedHead: String) {
+        requireVerifiedProfile()
+        val head = RoutineAssignmentHead.parse(inspectHead(routine.channelId, routine.id), routine.channelId, routine.id)
+        if (head == null || head.isCancelled || head.eventId != expectedHead)
+            throw RoutineClientException("assignment_changed")
+        if (postCancellation(routine, head) != 200 ||
+            RoutineAssignmentHead.parse(inspectHead(routine.channelId, routine.id), routine.channelId, routine.id)?.isCancelled != true
+        ) throw RoutineClientException("assignment_unconfirmed")
+    }
+
     /**
      * Creates a new Routine or saves a new version of an existing Routine (draft or proposed) using the
      * canonical v6 atomic batch. Preserves unknown fields and never writes `routine_decisions`.
      */
     suspend fun saveRoutine(draft: RoutineDraft, proposed: Boolean): RoutineSaveBatch {
         requireVerifiedProfile()
+        val batch = RoutineCodec.buildSaveOperations(draft, proposed = proposed)
         draft.base?.let { base ->
             val parent = tables.read("routines", base.routineId)
             if (base.routineRowVersion == null || parent?.string("state") !in setOf("active", "paused") ||
-                parent?.string("container_id") != draft.channelId
+                parent?.string("container_id") != (base.originalChannel ?: draft.channelId) ||
+                studio.otherstuff.ambulando.core.transport.flexibleLong(parent["row_version"]) != base.routineRowVersion
             ) throw RoutineClientException("routine_conflict")
+            val source = base.originalChannel
+            if (source != null && source != draft.channelId) {
+                if (!proposed || draft.manualTriggerConfig["channel_id"] != JsonPrimitive(draft.channelId))
+                    throw RoutineClientException("save_destination_version")
+                val head = RoutineAssignmentHead.parse(inspectHead(source, base.routineId), source, base.routineId)
+                if (head != null && !head.isCancelled) throw RoutineClientException("assignment_changed")
+            }
         }
-        val batch = RoutineCodec.buildSaveOperations(draft, proposed = proposed)
         val mutationId = UUID.randomUUID().toString().lowercase()
         when (val write = tables.batch(mutationId, batch.ops)) {
             is TypedWrite.Committed -> {
@@ -310,20 +339,25 @@ class RoutineClient(
         }
     }
 
+    private suspend fun postCancellation(routine: RoutineRecord, head: RoutineAssignmentHead): Int {
+        val intent = JsonObject(mapOf(
+            "action" to JsonPrimitive("cancel"),
+            "channel_id" to JsonPrimitive(routine.channelId),
+            "subject_id" to JsonPrimitive(routine.id),
+            "previous_id" to JsonPrimitive(head.eventId),
+        ))
+        val body = RoutineCanonicalJson.encode(JsonObject(mapOf("intent" to intent))).encodeToByteArray()
+        val (status, _) = routinePost(body)
+        return status
+    }
+
     private suspend fun cancelArchived(routine: RoutineRecord): Boolean {
         fun parse(raw: JsonElement) = RoutineAssignmentHead.parse(raw, routine.channelId, routine.id)
         repeat(2) { attempt ->
             val head = parse(inspectHead(routine.channelId, routine.id)) ?: return true
             if (head.isCancelled) return true
             if (attempt > 0 && tables.read("routines", routine.id)?.string("state") != "archived") return false
-            val intent = JsonObject(mapOf(
-                "action" to JsonPrimitive("cancel"),
-                "channel_id" to JsonPrimitive(routine.channelId),
-                "subject_id" to JsonPrimitive(routine.id),
-                "previous_id" to JsonPrimitive(head.eventId),
-            ))
-            val body = RoutineCanonicalJson.encode(JsonObject(mapOf("intent" to intent))).encodeToByteArray()
-            val (status, _) = routinePost(body)
+            val status = postCancellation(routine, head)
             if (status == 200) return parse(inspectHead(routine.channelId, routine.id))?.isCancelled == true
             if (status != 409) return false
         }

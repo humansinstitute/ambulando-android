@@ -547,7 +547,7 @@ import studio.otherstuff.ambulando.core.docs.DocumentRender
                 is WorkRoute.DailyMetrics -> DailyMetricsScreen(model)
                 is WorkRoute.ScreeningRoom -> ScreeningRoomScreen(model)
                 is WorkRoute.PersonalInbox -> ConnectedPersonalInboxScreen(model, screen, openCaptureInitial = route.openCapture)
-                is WorkRoute.Loops -> RoutinesScreen(model, screen, route.routineId)
+                is WorkRoute.Loops -> RoutinesScreen(model, screen, route.routineId, route.link, route.action)
                 is WorkRoute.Goals -> GoalsScreen(model)
                 is WorkRoute.Reminders -> ReminderListScreen(model, screen, intents)
                 is WorkRoute.Goal -> GoalScreen(model, route.fileId)

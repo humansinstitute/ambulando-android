@@ -70,4 +70,14 @@ class RoutineRunRowsTest {
         assertEquals(null, readinessSteps(readiness(RoutineReadiness.Stage.ASSIGNMENT_UNKNOWN))[1].done)
         assertEquals(3, readinessSteps(readiness(RoutineReadiness.Stage.ON_DEMAND, scheduled = false)).size)
     }
+
+    @Test fun exactRunRestoresOnlyInItsWorkspace() {
+        fun id(n: Int) = "00000000-0000-4000-8000-00000000000$n"
+        val target = studio.otherstuff.ambulando.core.routines.RoutineLink(id(2), id(3), id(4), id(5), id(6))
+        val route = studio.otherstuff.ambulando.app.ui.nav.WorkRoute.Loops(id(1), id(4), target, "run")
+        val codec = studio.otherstuff.ambulando.app.ui.nav.RouteState
+        val state = codec.encode("loops", mapOf("loops" to listOf(route)))
+        assertEquals(route, codec.decode(state, id(1))!!.stacks["loops"]!!.single())
+        assertTrue(codec.decode(state, id(7))!!.stacks.getValue("loops").isEmpty())
+    }
 }

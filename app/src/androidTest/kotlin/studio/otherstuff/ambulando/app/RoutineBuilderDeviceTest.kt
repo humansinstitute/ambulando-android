@@ -110,7 +110,7 @@ class RoutineBuilderDeviceTest {
             AmbulandoTheme {
                 RoutineDetail(library, routine, emptyList(), enabled = true, offerReplace = false,
                     onEdit = {}, onToggle = { error("Unexpected state change") }, onPropose = {},
-                    onDelete = { deleted = true }, onAssign = { p, replace -> assigned = p == edition && !replace }, onTestRun = {})
+                    onDelete = { deleted = true }, onAssign = { p, replace -> assigned = p == edition && !replace })
             }
         }
         compose.onNodeWithTag("routines.approve").assertDoesNotExist()
@@ -123,5 +123,78 @@ class RoutineBuilderDeviceTest {
         compose.onNodeWithTag("routines.delete").performScrollTo().performClick()
         compose.onNodeWithText("Delete").performClick()
         compose.runOnIdle { assertTrue(deleted) }
+    }
+
+    @Test fun existingScopeChangeClearsChannelAndFiltersChoices() {
+        var draft by mutableStateOf(RoutineDraft(channelId = channel, base = RoutineDraftBase("r", "v", 1, 1, channel)))
+        compose.setContent {
+            AmbulandoTheme {
+                RoutineBuilder(draft, emptyList(), null, listOf(channel to "Old", "new" to "New"), true,
+                    { draft = it }, {}, {}, listOf("a" to "First", "b" to "Second"),
+                    mapOf(channel to "a", "new" to "b"), true)
+            }
+        }
+        compose.onNodeWithTag("routines.scope").performScrollTo().performClick()
+        compose.onNodeWithTag("routines.scope.option.b").performClick()
+        compose.runOnIdle { assertEquals("", draft.channelId) }
+        compose.onNodeWithTag("routines.channel").performScrollTo().performClick()
+        compose.onNodeWithTag("routines.channel.option.$channel").assertDoesNotExist()
+        compose.onNodeWithTag("routines.channel.option.new").performClick()
+        compose.runOnIdle { assertEquals("new", draft.channelId) }
+    }
+
+    @Test fun pillsAndMenuDispatchDistinctActions() {
+        val actions = mutableListOf<String>()
+        compose.setContent { AmbulandoTheme { RoutinePills { actions.add(it) } } }
+        for (label in listOf("Routine", "Run", "See Run", "Edit Routine")) {
+            if (label.contains(" ")) compose.onNodeWithText("Actions").performClick()
+            compose.onNodeWithText(label).performClick()
+        }
+        compose.runOnIdle { assertEquals(listOf("detail", "run", "run", "edit"), actions) }
+    }
+
+    @Test fun recentFailedRunReopensWithStepEvidence() {
+        val step = studio.otherstuff.ambulando.core.routines.RoutineStepResultRecord(
+            "step", "run", "lookup", 1, "failed", "partial", null, "No response",
+            "10:30", "10:32", inputsJson = "fixture input")
+        val run = studio.otherstuff.ambulando.core.routines.RoutineRunRecord(
+            "run", "r", "v", channel, null, "occurrence", "mac", "manual", "failed",
+            "10:29", "10:30", "10:32", "", "Timed out", listOf(step))
+        val library = RoutineLibrary("workspace", "viewer", emptyList(), emptyMap(), emptyMap(),
+            emptyMap(), listOf(run), emptyMap(), emptyList(), emptyMap())
+        compose.setContent { AmbulandoTheme { RoutineList(library, emptyList(), null, false, {}, {}, {}) } }
+        compose.onNodeWithTag("routines.run.run").performScrollTo().performClick()
+        compose.onNodeWithTag("routines.stepResult.lookup").assertDoesNotExist()
+        compose.onNodeWithTag("routines.run.run").performScrollTo().performClick()
+        for (text in listOf("fixture input", "partial", "No response", "10:32", "Timed out")) {
+            compose.onNodeWithText(text, substring = true, useUnmergedTree = true).assertExists()
+        }
+    }
+
+    @Test fun assignmentCancellationNeedsConfirmationAndDoesNotSave() {
+        val raw = JsonObject(emptyMap())
+        val parent = RoutineRecord("r", channel, "Assigned", "", "active", "mac", 1, "skip", 1, "", raw)
+        val head = studio.otherstuff.ambulando.core.routines.RoutineAssignmentHead("event", "assign", "decision", "v", "mac", raw)
+        val library = RoutineLibrary("workspace", "viewer", listOf(parent), emptyMap(), emptyMap(),
+            emptyMap(), emptyList(), emptyMap(), emptyList(), emptyMap(), mapOf("r" to head))
+        val draft = RoutineDraft(channelId = "new", base = RoutineDraftBase("r", "v", 1, 1, channel))
+        var calls = 0
+        compose.setContent {
+            AmbulandoTheme {
+                RoutineBuilder(draft, emptyList(), library, listOf("new" to "Destination"), true,
+                    {}, {}, { error("Cancel must not save") }, onUnassign = { routine, event ->
+                        assertEquals(parent, routine)
+                        assertEquals("event", event)
+                        calls++
+                    })
+            }
+        }
+        compose.onNodeWithTag("routines.saveAndPropose").assertIsNotEnabled()
+        compose.onNodeWithTag("routines.cancelAssignment").performScrollTo().performClick()
+        compose.onNodeWithText("Keep assignment").performClick()
+        compose.runOnIdle { assertEquals(0, calls) }
+        compose.onNodeWithTag("routines.cancelAssignment").performClick()
+        compose.onNodeWithText("Cancel assignment").performClick()
+        compose.runOnIdle { assertEquals(1, calls) }
     }
 }

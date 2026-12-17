@@ -2,6 +2,8 @@
 
 package studio.otherstuff.ambulando.app
 
+import studio.otherstuff.ambulando.core.routines.routineLink
+
 import studio.otherstuff.ambulando.app.ui.chat.OutboxActions
 import studio.otherstuff.ambulando.app.ui.chat.statusLabel
 import studio.otherstuff.ambulando.core.store.conversationAgentActivities
@@ -444,6 +446,12 @@ internal class ComposeOnly(val channelId: String, val unsent: String, val consum
                 }) {
                     Column {
                         MessageRowLayout(sender, studio.otherstuff.ambulando.app.ui.chat.ChatTime.label(message.createdAt), own = threadId != null && message.senderNpub == c.signerNpub, avatar = { studio.otherstuff.ambulando.app.ui.chat.ChatProfileAvatar(sender, profileScope, profiles.firstOrNull { it.npub == sender.npub }, openUrl = services.openUrl) }) {
+                    if (!removed && !family && message.workspaceId == w.id && message.channelId == channel) {
+                        val scope = model.channels.firstOrNull { it.id == channel && it.workspaceId == w.id && !it.accessRemoved }?.scopeId
+                        message.routineLink(scope)?.let { link ->
+                            RoutinePills { action -> services.open(WorkRoute.Loops(w.id, link.routine, link, action)) }
+                        }
+                    }
                     if (message.inherited) Text("Inherited history · read only", style = MaterialTheme.typography.labelSmall,
                         modifier = Modifier.testTag("chat.inherited.${message.id}"))
                     if (message.deleted) Text("Message deleted", fontSize = AmbType.footnote, color = studio.otherstuff.ambulando.app.ui.theme.Amb.colors.mutedForeground) else {

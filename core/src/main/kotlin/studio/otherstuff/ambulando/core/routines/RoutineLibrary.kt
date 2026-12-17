@@ -76,6 +76,7 @@ data class RoutineStepResultRecord(
     val agentNpub: String? = null,
     val files: List<String> = emptyList(),
     val dir: String? = null,
+    val inputsJson: String? = null,
 )
 
 data class RoutineRunRecord(
@@ -528,8 +529,9 @@ internal fun parseLedgerHistoryItem(
             result = stepResultText.orEmpty(),
             dataJson = dataJson,
             error = stepError,
-            startedAt = recordedAt,
-            finishedAt = if (completionId != null) recordedAt else null,
+            inputsJson = obj?.get("inputs")?.takeUnless { it is JsonNull }?.let { RoutineCanonicalJson.encode(it) },
+            startedAt = obj?.string("started_at").orEmpty(),
+            finishedAt = obj?.string("finished_at"),
             errorCode = obj?.string("error_code"),
             agentNpub = obj?.string("agent"),
             files = (obj?.get("files") as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content }.orEmpty(),

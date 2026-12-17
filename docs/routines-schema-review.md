@@ -8,7 +8,7 @@ The v6 schema checksum stays unchanged. The schema prompt is for workspace insta
 
 The execution service must support direct assignments for Ambulando v6 before rollout. Each explicit assignment signs the existing `routine_decisions` family and `routine_id` subject, the enrolled binding and edition digest, a fresh UUID for `decision_id` and the version UUID for `grant_id`. These pins identify an assignment. They confer no permissions. NStack checks the signer, channel authority and binding. A denied request remains denied.
 
-New scheduled Routines start paused. An edit checks the parent revision and leaves its state unchanged. Saving, refreshing and upgrading never assign a device or enable a schedule. Android uses the inspected assignment and scheduled history for that assignment as evidence of past execution. Only the Mac knows its current local schedule setting.
+New scheduled Routines start paused. A same-channel edit checks the parent revision and leaves its state unchanged. Saving, refreshing and upgrading never assign a device or enable a schedule. Android uses the inspected assignment and scheduled history for that assignment as evidence of past execution. Only the Mac knows its current local schedule setting.
 
 Pause and resume update the parent state without changing the assignment. Delete archives the parent with a revision check, then cancels the inspected execution head. A failed cancellation leaves the parent archived and produces a warning. Historical editions and ledger events remain intact.
 
@@ -43,3 +43,11 @@ A correction uses the cohort the user saw. The workspace store keeps the signed 
 The cohort cache carries the verified read version and checksum separately from the storage version and checksum. Old caches can display rows but require a refresh before creating a correction. Format 2 freezes both pairs locally. A reviewed additive storage upgrade can admit the original read pair without changing the saved request. The server receipt alone establishes neither the original profile nor the current row.
 
 Older attempts duplicated the read pin in the storage fields. They can settle only through exact live row verification. If the row is absent or differs, preserve the original record without resending it or assigning the current storage identity.
+
+## Context, history and delivery
+
+Select Scope, then a writable Channel. Changing scope clears the channel. The immutable manual trigger configuration carries `scope_id`, `channel_id`, `post_to_chat` and `output_step_id`. Scheduled delivery defaults on. Select a terminal step for parallel branches. The assigned Mac starts Test Run and asks separately whether to post the result. Android has no remote manual execution authority.
+
+Moving requires server support for an atomic parent container change and new edition. Explicitly cancel any existing assignment first. Cancellation takes effect independently even if the move later fails. Saving rechecks the source revision and assignment head. The server must recheck both channels, reject live leases and preserve previous editions and history under the original channel permissions. The moved Routine keeps its ID, starts paused and needs a new assignment.
+
+The Mac and execution service own completion and idempotent message delivery. The message contains up to 8,000 UTF-8 bytes. Android uses `metadata.routine_run` with workspace, scope, channel, routine, version and run IDs. The run ID identifies the occurrence. See Run opens that exact result, including per-step inputs, outputs, times and errors when recorded. A missing run never selects the latest one. Android does not repost results or dispatch generated mentions.

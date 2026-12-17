@@ -177,6 +177,7 @@ class RoutineLibraryApprovalTest {
         val events = mutableListOf<JsonObject>()
         var deny = false
         var rejectCancel = false
+        var explicitCancel = false
         var raceCancel = false
         var state = "active"
         var current: JsonObject? = null
@@ -217,7 +218,7 @@ class RoutineLibraryApprovalTest {
                     if (intent.string("action") == "inspect") return reply(jsonObjectOf("head" to (current ?: JsonNull)))
                     if (deny || rejectCancel && intent.string("action") == "cancel") return denied
                     if (intent.string("action") == "cancel") {
-                        assertEquals("archived", state)
+                        if (!explicitCancel) assertEquals("archived", state)
                         if (raceCancel) {
                             raceCancel = false
                             current = jsonObjectOf("id" to java.util.UUID.randomUUID().toString(), "intent" to current!!["intent"])
@@ -333,5 +334,48 @@ class RoutineLibraryApprovalTest {
         server.rejectCancel = true
         assertFalse(server.client.deleteRoutine(routine))
         assertEquals("archived", server.state)
+    }
+
+    @Test fun movePreservesIdentityPausesParentAndPinsDestinationInANewEdition() {
+        val draft = RoutineCodec.decodeEditionPayload(payload, channel, routineRowVersion = 9)
+        val moved = draft.copy(channelId = grant).pinContext(author)
+        val batch = RoutineCodec.buildSaveOperations(moved, true)
+        assertEquals(routineId, batch.routineId)
+        assertEquals("9", batch.ops.first().expectedRowVersion)
+        assertEquals("paused", batch.ops.first().data.string("state"))
+        assertTrue(batch.ops.all { it.container == grant })
+        val decoded = RoutineCodec.decodeEditionPayload(batch.editionPayload, grant)
+        assertEquals(draft.steps, decoded.steps)
+        assertEquals(JsonPrimitive(author), decoded.manualTriggerConfig["scope_id"])
+        assertEquals(JsonPrimitive(grant), decoded.manualTriggerConfig["channel_id"])
+        assertEquals(JsonPrimitive(true), decoded.manualTriggerConfig["post_to_chat"])
+        val step = moved.steps.first()
+        val parallel = draft.copy(steps = listOf(step, step.copy(key = "second")), manualTriggerConfig = emptyMap())
+        assertThrows(RoutineCodecException::class.java) { parallel.pinContext(author) }
+        val pinned = parallel.copy(manualTriggerConfig = mapOf("post_to_chat" to JsonPrimitive(false),
+            "output_step_id" to JsonPrimitive("second"))).pinContext(author)
+        assertEquals(JsonPrimitive(false), pinned.manualTriggerConfig["post_to_chat"])
+        assertEquals(JsonPrimitive("second"), pinned.manualTriggerConfig["output_step_id"])
+    }
+
+    @Test fun saveNeverCancelsAndExplicitCancellationChecksHead() = runBlocking {
+        val server = Server()
+        val assigned = head("assign")!!
+        server.current = assigned.raw
+        val parent = RoutineLibrary.build(ws, tables(false), author).routines.single()
+        val draft = RoutineCodec.decodeEditionPayload(payload, channel, routineRowVersion = 1)
+        val moved = draft.copy(channelId = grant).pinContext(author)
+        val failure = runCatching { server.client.saveRoutine(moved, true) }.exceptionOrNull()
+        assertEquals("assignment_changed", (failure as RoutineClientException).code)
+        assertTrue(server.events.isEmpty())
+        assertEquals(assigned.raw, server.current)
+        assertTrue(runCatching { server.client.cancelAssignment(parent, versionId) }.isFailure)
+        assertTrue(server.events.isEmpty())
+        server.explicitCancel = true
+        server.client.cancelAssignment(parent, assigned.eventId)
+        assertEquals(listOf("cancel"), server.events.map { it.string("action") })
+        assertEquals("active", server.state)
+        assertTrue(runCatching { server.client.saveRoutine(moved, true) }.isFailure)
+        assertEquals(1, server.events.size)
     }
 }

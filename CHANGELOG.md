@@ -1,3 +1,9 @@
+## 0.9.170 (198)
+
+- Select a Routine’s scope, channel and final output. Choose whether scheduled results appear in chat.
+- Open recent runs and recorded step details from Routines or a linked result. Test Run starts on the assigned Mac.
+- Move a Routine after explicitly cancelling its old assignment. A moved Routine starts paused.
+
 ## 0.9.169 (197)
 
 - HTML comments and replies grow with wrapped lines and newlines up to seven lines. Drag the handle to expand or shrink the field. Paste screenshots, remove previews with the X, and retry failed posts with the draft intact.
