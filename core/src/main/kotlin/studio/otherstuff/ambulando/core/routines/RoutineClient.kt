@@ -18,7 +18,6 @@ import studio.otherstuff.ambulando.core.chat.members
 import studio.otherstuff.ambulando.core.crypto.IdentityError
 import studio.otherstuff.ambulando.core.crypto.NIP98
 import studio.otherstuff.ambulando.core.nostr.NostrEventTemplate
-import studio.otherstuff.ambulando.core.nostr.NostrKeys
 import studio.otherstuff.ambulando.core.transport.HttpRequest
 import studio.otherstuff.ambulando.core.transport.TowerAPI
 import studio.otherstuff.ambulando.core.transport.TowerClient
@@ -47,7 +46,7 @@ sealed interface RoutineTestRunResult {
 
 /**
  * Signed App Data v5 (manifest v6) + Routine execution/devices/admission client for one workspace boundary.
- * Mirrors Mac's `RoutineReview.swift` security checks, allowlists, and `channel_approval_v1` enforcement.
+ * Uses the pinned v6 storage profile and signed execution ledger.
  */
 class RoutineClient(
     private val client: TowerClient,
@@ -92,9 +91,7 @@ class RoutineClient(
             extraHeaders = mapOf(TypedInboxInstaller.PROFILE_HEADER to RoutinesSchema.VERSION.toString()),
         )
         val caps = parseJsonObjectOrNull(v6Resp.body) ?: return RoutineProfileStatus.Unavailable("http_${v6Resp.status}")
-        val hasApprovalFeature = (caps["features"] as? JsonArray)?.contains(JsonPrimitive("channel_approval_v1")) == true
         val ok = v6Resp.status in 200..299 &&
-            hasApprovalFeature &&
             caps.matchesTypedProfile(
                 read = RoutinesSchema.VERSION,
                 digest = RoutinesSchema.SHA256,
@@ -138,12 +135,12 @@ class RoutineClient(
                     .getOrNull()?.let { historyByChannel[channelId] = it }
             }
         }
-        // Only Routines with an approved version can be assigned; an unreachable head stays "not checked".
-        val approvedRoutines = RoutineLibrary.build(workspaceId, rawTables, viewerActorId).let { lib ->
-            lib.routines.filter { r -> lib.versionsByRoutine[r.id].orEmpty().any { lib.proposals[it.id]?.decisionId != null } }
+        // Inspect verified editions regardless of historical review rows; an unreachable head stays "not checked".
+        val assignableRoutines = RoutineLibrary.build(workspaceId, rawTables, viewerActorId).let { lib ->
+            lib.routines.filter { r -> lib.assignable(r.id) != null }
         }
         val heads = linkedMapOf<String, RoutineAssignmentHead?>()
-        for (routine in approvedRoutines) {
+        for (routine in assignableRoutines) {
             currentCoroutineContext().ensureActive()
             runCatching { RoutineAssignmentHead.parse(inspectHead(routine.channelId, routine.id), routine.channelId, routine.id) }
                 .onSuccess { heads[routine.id] = it }
@@ -163,7 +160,7 @@ class RoutineClient(
         val (status, resp) = routinePost(inspectBody(channelId, routineId))
         if (status != 200) throw RoutineClientException("routine_ledger_unavailable")
         val obj = parseJsonObjectOrNull(resp) ?: throw RoutineClientException("routine_ledger_unavailable")
-        return obj["head"] ?: JsonNull
+        return obj["head"] ?: throw RoutineClientException("invalid_head")
     }
 
     private fun inspectBody(channelId: String, routineId: String): ByteArray = RoutineCanonicalJson.encode(
@@ -236,6 +233,12 @@ class RoutineClient(
      */
     suspend fun saveRoutine(draft: RoutineDraft, proposed: Boolean): RoutineSaveBatch {
         requireVerifiedProfile()
+        draft.base?.let { base ->
+            val parent = tables.read("routines", base.routineId)
+            if (base.routineRowVersion == null || parent?.string("state") !in setOf("active", "paused") ||
+                parent?.string("container_id") != draft.channelId
+            ) throw RoutineClientException("routine_conflict")
+        }
         val batch = RoutineCodec.buildSaveOperations(draft, proposed = proposed)
         val mutationId = UUID.randomUUID().toString().lowercase()
         when (val write = tables.batch(mutationId, batch.ops)) {
@@ -266,8 +269,12 @@ class RoutineClient(
      * Enables (`active`) or disables (`paused`) a Routine's `routines.state` row with CAS `expectedRowVersion`.
      */
     suspend fun setRoutineEnabled(routine: RoutineRecord, enabled: Boolean): RoutineRecord {
+        return updateState(routine, if (enabled) "active" else "paused")
+    }
+
+    private suspend fun updateState(routine: RoutineRecord, targetState: String): RoutineRecord {
+        if (routine.state !in setOf("active", "paused")) throw RoutineClientException("routine_conflict")
         requireVerifiedProfile()
-        val targetState = if (enabled) "active" else "paused"
         val op = TypedRowOp(
             table = "routines",
             key = routine.id,
@@ -292,92 +299,51 @@ class RoutineClient(
         }
     }
 
-    /**
-     * Approves an exact verified proposal under v6 `channel_approval_v1` (separate human reviewer with grant only).
-     */
-    suspend fun approveProposal(proposal: RoutineProposal): RoutineLibrary {
-        val fresh = fetchLibrary(includeHistory = false)
-        val current = fresh.proposals[proposal.versionId]
-        if (current == null || current.digest != proposal.digest || !current.canApprove) {
-            throw RoutineClientException("review_changed")
-        }
-        val decisionId = UUID.randomUUID().toString().lowercase()
-        val op = current.decisionOperation(decisionId)
-        val mutationId = UUID.randomUUID().toString().lowercase()
-        when (val write = tables.write(op, mutationId)) {
-            is TypedWrite.Committed -> {
-                val row = tables.read("routine_decisions", decisionId)
-                    ?: throw RoutineClientException("decision_unconfirmed")
-                if (row.string("id") != decisionId ||
-                    row.string("workspace_id") != workspaceId ||
-                    row.string("container_id") != current.channelId ||
-                    row.string("version_id") != current.versionId ||
-                    row.string("payload_sha256") != current.digest
-                ) {
-                    throw RoutineClientException("decision_unconfirmed")
-                }
-                return fetchLibrary(includeHistory = true)
-            }
-            is TypedWrite.Conflict -> throw RoutineClientException(write.code ?: "review_denied")
-            is TypedWrite.Failed -> throw RoutineClientException(write.code ?: "http_${write.status}")
+    /** Archive first so an interrupted cancellation cannot leave the Routine eligible. */
+    suspend fun deleteRoutine(routine: RoutineRecord): Boolean {
+        updateState(routine, "archived")
+        return try {
+            cancelArchived(routine)
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            false
         }
     }
 
-    /**
-     * Grants channel reviewer authority (`routine_assignments`) to another human member (never self-grant).
-     */
-    suspend fun grantReviewer(channelId: String, reviewerNpub: String) {
-        if (!isUUID(channelId) || reviewerNpub == signerNpub || !NostrKeys.isValidNpub(reviewerNpub)) {
-            throw RoutineClientException("review_denied")
+    private suspend fun cancelArchived(routine: RoutineRecord): Boolean {
+        fun parse(raw: JsonElement) = RoutineAssignmentHead.parse(raw, routine.channelId, routine.id)
+        repeat(2) { attempt ->
+            val head = parse(inspectHead(routine.channelId, routine.id)) ?: return true
+            if (head.isCancelled) return true
+            if (attempt > 0 && tables.read("routines", routine.id)?.string("state") != "archived") return false
+            val intent = JsonObject(mapOf(
+                "action" to JsonPrimitive("cancel"),
+                "channel_id" to JsonPrimitive(routine.channelId),
+                "subject_id" to JsonPrimitive(routine.id),
+                "previous_id" to JsonPrimitive(head.eventId),
+            ))
+            val body = RoutineCanonicalJson.encode(JsonObject(mapOf("intent" to intent))).encodeToByteArray()
+            val (status, _) = routinePost(body)
+            if (status == 200) return parse(inspectHead(routine.channelId, routine.id))?.isCancelled == true
+            if (status != 409) return false
         }
-        requireVerifiedProfile()
-        val members = TowerAPI(client).members(workspaceId, appNpub)
-        val matches = members.filter { it.workspaceId == workspaceId && !it.isAgent && it.npub == reviewerNpub }
-        val actorId = matches.singleOrNull()?.actorId ?: throw RoutineClientException("review_denied")
-        val grantId = UUID.randomUUID().toString().lowercase()
-        val op = TypedRowOp(
-            table = "routine_assignments",
-            key = grantId,
-            kind = "insert",
-            expectedRowVersion = "0",
-            data = JsonObject(mapOf("grantee_id" to JsonPrimitive(actorId))),
-            container = channelId,
-        )
-        when (val write = tables.batch(UUID.randomUUID().toString().lowercase(), listOf(op))) {
-            is TypedWrite.Committed -> {
-                val exists = tables.rows("routine_assignments").any {
-                    it.string("id") == grantId &&
-                        it.string("container_id") == channelId &&
-                        it.string("grantee_id") == actorId
-                }
-                if (!exists) throw RoutineClientException("grant_unconfirmed")
-            }
-            is TypedWrite.Conflict -> throw RoutineClientException(write.code ?: "review_denied")
-            is TypedWrite.Failed -> throw RoutineClientException(write.code ?: "http_${write.status}")
-        }
+        return false
     }
 
-    /**
-     * Assigns an approved proposal to its enrolled Routine device on `/execution` (with predecessor & live-lease check).
-     */
-    suspend fun assignProposal(proposal: RoutineProposal, expectedPreviousHeadId: String? = null, replaceCurrent: Boolean = false) {
+    suspend fun assignProposal(proposal: RoutineProposal, expectedPreviousHeadId: String? = null) {
         val library = fetchLibrary(includeHistory = false)
-        val current = library.proposals[proposal.versionId]
-        val decisionId = current?.decisionId ?: throw RoutineClientException("review_changed")
-        val decisionRow = library.rawTables["routine_decisions"].orEmpty().firstOrNull { it.string("id") == decisionId }
-            ?: throw RoutineClientException("review_changed")
-        val grantId = decisionRow.string("grant_id") ?: throw RoutineClientException("review_changed")
-        val reviewer = decisionRow.string("created_by_actor_id") ?: throw RoutineClientException("review_changed")
-        if (current.authorActorId == reviewer) throw RoutineClientException("review_changed")
-
+        val current = library.assignable(proposal.routineId)
+        if (current == null || current.versionId != proposal.versionId || current.channelId != proposal.channelId ||
+            current.digest != proposal.digest
+        ) throw RoutineClientException("routine_conflict")
         val deviceId = current.draft.deviceId
-        val inspectBody = inspectBody(current.channelId, current.routineId)
-        val (inspectStatus, inspectResp) = routinePost(inspectBody)
-        if (inspectStatus != 200) throw RoutineClientException("routine_ledger_unavailable")
-        val head = parseJsonObjectOrNull(inspectResp)?.get("head") ?: JsonNull
-        // Replacing is an explicit user confirmation of the head just inspected; a live lease or the same decision still refuses.
-        val expected = expectedPreviousHeadId ?: if (replaceCurrent) (head as? JsonObject)?.string("id") else null
-        val predecessor = resolveAssignmentPredecessor(head, expected, decisionId)
+        if (library.devices.none { it.id == deviceId && !it.revoked }) throw RoutineClientException("device_unavailable")
+        // Each explicit assignment has its own identity, including a reassignment after cancellation.
+        val decisionId = UUID.randomUUID().toString()
+        val grantId = current.versionId
+        val head = inspectHead(current.channelId, current.routineId)
+        RoutineAssignmentHead.parse(head, current.channelId, current.routineId)
+        val predecessor = resolveAssignmentPredecessor(head, expectedPreviousHeadId, decisionId)
 
         val assignIntent = linkedMapOf<String, JsonElement>(
             "action" to JsonPrimitive("assign"),
@@ -398,17 +364,18 @@ class RoutineClient(
             throw RoutineClientException(parseJsonObjectOrNull(assignResp)?.string("code") ?: "assignment_unconfirmed")
         }
         val eventId = parseJsonObjectOrNull(assignResp)?.string("id")
-        val (verifyStatus, verifyResp) = routinePost(inspectBody)
-        val newHeadId = (parseJsonObjectOrNull(verifyResp)?.get("head") as? JsonObject)?.string("id")
-        if (verifyStatus != 200 || eventId == null || eventId != newHeadId) {
+        val verified = RoutineAssignmentHead.parse(
+            inspectHead(current.channelId, current.routineId), current.channelId, current.routineId,
+        )
+        if (verified == null || eventId != verified.eventId || verified.raw["intent"] != JsonObject(assignIntent)) {
             throw RoutineClientException("assignment_unconfirmed")
         }
     }
 
     /**
-     * Triggers an immediate Test Run when the approved Routine authorizes the viewer (via an `api` trigger on
+     * Triggers an immediate Test Run when the assigned Routine authorizes the viewer (via an `api` trigger on
      * `/execution/admission`). If the Routine only has Mac-executor `manual`/`schedule` triggers, reports
-     * truthfully without faking execution or bypassing approval.
+     * truthfully without faking execution or bypassing admission.
      */
     suspend fun requestTestRun(
         library: RoutineLibrary,
@@ -419,13 +386,12 @@ class RoutineClient(
         if (!routine.isEnabled) {
             return RoutineTestRunResult.Blocked("Routine is paused. Enable it before running.")
         }
-        if (proposal == null) {
-            return RoutineTestRunResult.Blocked("Propose this draft and have it approved before running.")
-        }
-        if (proposal.decisionId == null) {
-            return RoutineTestRunResult.Blocked("Approval is required before this version can run (no self-approval bypass).")
-        }
-        val viewerId = library.viewerActorId
+        if (proposal == null || library.assignable(routine.id) != proposal ||
+            library.routines.none { it.id == routine.id && it.isEnabled && it.channelId == proposal.channelId }
+        ) return RoutineTestRunResult.Blocked("Save a version before running.")
+        val readiness = RoutineReadiness.of(library, routine)
+        if (!readiness.assigned) return RoutineTestRunResult.Blocked("Assign this version to its enrolled device first.")
+        val viewerId = library.viewerActorId ?: return RoutineTestRunResult.Blocked("Account access could not be verified.")
         val apiTrigger = proposal.draft.extraTriggers.firstOrNull { trigger ->
             trigger.kind == RoutineTriggerKind.API &&
                 RoutineCanonicalJson.parseObjectOrNull(trigger.configJson)?.string("actor_id") == viewerId
@@ -434,7 +400,7 @@ class RoutineClient(
             val deviceName = library.devices.firstOrNull { it.id == proposal.draft.deviceId }?.name
             return RoutineTestRunResult.RequiresEnrolledDevice(
                 deviceName = deviceName,
-                reason = "Test runs for this Routine start on ${deviceName ?: "its Routine Mac"}: open the Routine in Ambulando there and use Test run under Run on this Mac. To start runs from Android, approve an API trigger for your account and turn on automatic runs on that Mac.",
+                reason = "Test runs for this Routine start on ${deviceName ?: "its Routine Mac"}: open the Routine in Ambulando there and use Test run under Run on this Mac. To start runs from Android, add an API trigger for your account and turn on automatic runs on that Mac.",
             )
         }
         requireVerifiedProfile()
@@ -480,7 +446,7 @@ class RoutineClient(
         } else {
             val channelId = intent.string("channel_id") ?: throw TowerError.UnsafePath
             if (!isUUID(channelId)) throw TowerError.UnsafePath
-            val allowed = if (history) setOf("history", "admit", "read") else setOf("binding", "inspect", "enroll", "assign")
+            val allowed = if (history) setOf("history", "admit", "read") else setOf("binding", "inspect", "enroll", "assign", "cancel")
             if (action !in allowed) throw TowerError.UnsafePath
         }
         val suffix = when {

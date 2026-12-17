@@ -6,7 +6,6 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonObject
-import studio.otherstuff.ambulando.core.appdata.TypedRowOp
 import studio.otherstuff.ambulando.core.nostr.NostrKeys
 import studio.otherstuff.ambulando.core.nostr.Sha256Hex
 import studio.otherstuff.ambulando.core.transport.flexibleLong
@@ -59,35 +58,7 @@ data class RoutineProposal(
     val decisionId: String?,
     val decisionActorId: String?,
     val decisionCreatedAt: String?,
-    val grantId: String?,
-    val isLatestProposed: Boolean,
-) {
-    /**
-     * Preserves v6 `channel_approval_v1` rules: only a separate human reviewer granted
-     * `routine_assignments` on this channel can approve the latest proposed edition.
-     * No self-approval bypass.
-     */
-    val canApprove: Boolean get() = isLatestProposed && grantId != null && decisionId == null
-
-    fun decisionOperation(id: String): TypedRowOp {
-        val grant = grantId ?: throw RoutineClientException("review_denied")
-        if (!canApprove) throw RoutineClientException("review_denied")
-        return TypedRowOp(
-            table = "routine_decisions",
-            key = id,
-            kind = "insert",
-            expectedRowVersion = "0",
-            data = JsonObject(
-                linkedMapOf(
-                    "grant_id" to JsonPrimitive(grant),
-                    "payload_sha256" to JsonPrimitive(digest),
-                    "version_id" to JsonPrimitive(versionId),
-                ),
-            ),
-            container = channelId,
-        )
-    }
-}
+)
 
 data class RoutineStepResultRecord(
     val id: String,
@@ -214,6 +185,13 @@ data class RoutineLibrary(
 ) {
     fun latestVersion(routineId: String): RoutineVersionRecord? = versionsByRoutine[routineId]?.firstOrNull()
 
+    // A draft never replaces an execution edition. Never fall back past a corrupt proposed edition.
+    fun assignable(routineId: String): RoutineProposal? {
+        if (routines.none { it.id == routineId && it.state in setOf("active", "paused") }) return null
+        val version = versionsByRoutine[routineId]?.firstOrNull { it.state == "proposed" } ?: return null
+        return proposals[version.id]
+    }
+
     fun editableDraft(routineId: String): RoutineDraft? {
         val latest = latestVersion(routineId) ?: return null
         return proposals[latest.id]?.draft ?: draftsByVersion[latest.id]
@@ -293,7 +271,7 @@ data class RoutineLibrary(
                     channelId = row.string("container_id")!!,
                     name = row.string("name") ?: "",
                     description = row.string("description") ?: "",
-                    state = row.string("state") ?: "active",
+                    state = row.string("state") ?: "paused",
                     assignedDeviceId = row.string("assigned_device_id"),
                     maxConcurrentRuns = flexibleLong(row["max_concurrent_runs"])?.toInt() ?: 1,
                     missedSchedule = row.string("missed_schedule") ?: RoutineMissedPolicy.CATCH_UP_ONCE,
@@ -330,7 +308,6 @@ data class RoutineLibrary(
                 .mapValues { (_, list) -> list.sortedByDescending { it.versionNo } }
 
             val versionsById = versionRecords.associateBy { it.id }
-            val assignments = live["routine_assignments"].orEmpty()
             val decisions = live["routine_decisions"].orEmpty()
             val stepsByVersion = live["routine_steps"].orEmpty().groupBy { it.string("version_id") ?: "" }
             val triggersByVersion = live["routine_triggers"].orEmpty().groupBy { it.string("version_id") ?: "" }
@@ -364,16 +341,9 @@ data class RoutineLibrary(
                     )
                 }.getOrNull() ?: continue
 
-                val sameRoutineVersions = versionsByRoutine[routineId].orEmpty()
-                val isLatestProposed = header.state == "proposed" &&
-                    sameRoutineVersions.all { it.id == versionId || it.versionNo < header.versionNo }
-
-                val channelGrants = assignments.filter {
-                    it.string("container_id") == channelId && it.string("grantee_id") == viewerActorId
-                }
-                val grantId = if (isLatestProposed && viewerActorId != null && viewerActorId != author && channelGrants.size == 1) {
-                    channelGrants.single().string("id")
-                } else null
+                if (payload.string("version_id") != versionId ||
+                    RoutineCodec.permissionsSha256(parsedDraft.steps) != header.permissionsSha256
+                ) continue
 
                 val matchingDecisions = decisions.filter {
                     it.string("container_id") == channelId && it.string("version_id") == versionId
@@ -393,8 +363,6 @@ data class RoutineLibrary(
                     decisionId = decisionRow?.string("id"),
                     decisionActorId = decisionRow?.string("created_by_actor_id"),
                     decisionCreatedAt = decisionRow?.string("created_at"),
-                    grantId = grantId,
-                    isLatestProposed = isLatestProposed,
                 )
                 proposals[versionId] = proposal
                 draftsByVersion[versionId] = parsedDraft

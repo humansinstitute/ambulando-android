@@ -12,6 +12,11 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import studio.otherstuff.ambulando.app.ui.theme.AmbulandoTheme
+import kotlinx.serialization.json.JsonObject
+import studio.otherstuff.ambulando.core.routines.RoutineLibrary
+import studio.otherstuff.ambulando.core.routines.RoutineRecord
+import studio.otherstuff.ambulando.core.routines.RoutineProposal
+import studio.otherstuff.ambulando.core.routines.RoutineVersionRecord
 import studio.otherstuff.ambulando.core.routines.RoutineDraft
 import studio.otherstuff.ambulando.core.routines.RoutinePlanResult
 import studio.otherstuff.ambulando.core.routines.RoutineSchedule
@@ -70,5 +75,35 @@ class RoutineBuilderDeviceTest {
         }
         compose.onNodeWithTag("routines.saveAndPropose").performScrollTo().assertIsEnabled().performClick()
         compose.runOnIdle { assertEquals(true, saved) }
+    }
+
+    @Test fun pendingSecurityReviewOffersAssignmentAndRequiresExplicitDeletion() {
+        val raw = JsonObject(emptyMap())
+        val draft = RoutineDraft(channelId = channel, deviceId = "mac")
+        val routine = RoutineRecord("r", channel, "Security Review", "", "paused", "mac", 1, "skip", 1, "", raw)
+        val version = RoutineVersionRecord("v", "r", channel, 1, null, "", "mac", "digest", "", 0, 0,
+            "proposed", "agent", "", raw)
+        val edition = RoutineProposal("r", "v", 1, channel, "digest", raw, draft, "agent", null, null, null)
+        val library = RoutineLibrary("workspace", "viewer", listOf(routine), mapOf("r" to listOf(version)),
+            mapOf("v" to edition), emptyMap(), emptyList(), emptyMap(), emptyList(), emptyMap(), mapOf("r" to null))
+        var assigned = false
+        var deleted = false
+        compose.setContent {
+            AmbulandoTheme {
+                RoutineDetail(library, routine, emptyList(), enabled = true, offerReplace = false,
+                    onEdit = {}, onToggle = { error("Unexpected state change") }, onPropose = {},
+                    onDelete = { deleted = true }, onAssign = { p, replace -> assigned = p == edition && !replace }, onTestRun = {})
+            }
+        }
+        compose.onNodeWithTag("routines.approve").assertDoesNotExist()
+        compose.onNodeWithTag("routines.enabled").assertIsOff()
+        compose.onNodeWithTag("routines.assign").performScrollTo().performClick()
+        compose.runOnIdle { assertTrue(assigned) }
+        compose.onNodeWithTag("routines.delete").performScrollTo().performClick()
+        compose.onNodeWithText("Cancel").performClick()
+        compose.runOnIdle { assertEquals(false, deleted) }
+        compose.onNodeWithTag("routines.delete").performScrollTo().performClick()
+        compose.onNodeWithText("Delete").performClick()
+        compose.runOnIdle { assertTrue(deleted) }
     }
 }

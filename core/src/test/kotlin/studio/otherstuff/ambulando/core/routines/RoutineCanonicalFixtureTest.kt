@@ -82,7 +82,8 @@ class RoutineCanonicalFixtureTest {
         val header = batch.ops.single { it.table == "routine_versions" }
         assertEquals(edited.string("supersedes_version_id"), header.data.string("supersedes_version_id"))
         assertEquals("proposed", header.data.string("state"))
-        // The existing routine row is updated (CAS), never re-inserted; the decision stays with a separate human reviewer.
+        // The existing routine row is updated (CAS), never re-inserted; its current enabled state is preserved.
+        assertTrue("state" !in batch.ops.single { it.table == "routines" }.data)
         assertEquals("update", batch.ops.single { it.table == "routines" }.kind)
         assertEquals("3", batch.ops.single { it.table == "routines" }.expectedRowVersion)
         assertTrue(batch.ops.none { it.table == "routine_decisions" || it.table == "routine_assignments" })
@@ -97,6 +98,7 @@ class RoutineCanonicalFixtureTest {
         var n = 0
         val batch = RoutineCodec.buildSaveOperations(draft, proposed = false, routineId = "33333333-3333-4333-8333-333333333333",
             versionId = "66666666-6666-4666-8666-666666666666") { "aaaaaaaa-aaaa-4aaa-8aaa-%012d".format(++n) }
+        assertEquals("paused", batch.ops.single { it.table == "routines" }.data.string("state"))
         assertTrue(batch.ops.none { it.table == "routine_editions" })
         val routineRow = JsonObject(batch.ops.single { it.table == "routines" }.data + mapOf("id" to JsonPrimitive(batch.routineId), "container_id" to JsonPrimitive(channel), "row_version" to JsonPrimitive(1)))
         val versionOp = batch.ops.single { it.table == "routine_versions" }

@@ -17,7 +17,7 @@ class RoutinesSchema private constructor(
         const val SHA256 = "687eda7ca74f4dc323fb5510400b199b7c4d39afc58ce043bd33050fa91e724c"
         private const val RESOURCE_PATH = "app-schema/ambulando-routines-v6.json"
         private const val CHANNEL_PERMISSIONS =
-            "Channel members with Routine read/write can author drafts and proposals; only separate authorised human reviewers granted channel routine_assignments can approve versions; execution requires separate device enrollment and assignment."
+            "Channel members with Routine read/write can save drafts and versions. Execution requires an enrolled device and explicit assignment by an authorised channel custodian."
 
         val bundled: RoutinesSchema? by lazy {
             val source = RoutinesSchema::class.java.classLoader?.getResourceAsStream(RESOURCE_PATH)
@@ -87,7 +87,7 @@ class RoutinesSchema private constructor(
                 tables.map { it.jsonObject.string("name") }.toSet() == expected && tables.all {
                     val binding = it.jsonObject["binding"] as? JsonObject
                     binding?.get("verified") == JsonPrimitive(true) && binding["state"] == JsonPrimitive("active")
-                } && (!done || (o["features"] as? JsonArray)?.contains(JsonPrimitive("channel_approval_v1")) == true),
+                },
                 "approved_readback_mismatch")
             return done
         }

@@ -11,10 +11,15 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import studio.otherstuff.ambulando.core.transport.TowerJson
-import studio.otherstuff.ambulando.core.transport.string
+import kotlinx.coroutines.runBlocking
+import studio.otherstuff.ambulando.core.appdata.RoutinesSchema
+import studio.otherstuff.ambulando.core.nostr.EventSigner
+import studio.otherstuff.ambulando.core.nostr.NostrKeys
+import studio.otherstuff.ambulando.core.nostr.Sha256Hex
+import studio.otherstuff.ambulando.core.support.TestKeys
+import studio.otherstuff.ambulando.core.transport.*
 
-/** v6 `channel_approval_v1` on Android: only a separate human with the channel grant can approve; history keeps step errors. */
+/** v6 editions remain usable with and without historical review rows. */
 class RoutineLibraryApprovalTest {
     private val fixture = TowerJson.parseToJsonElement(
         checkNotNull(javaClass.classLoader!!.getResourceAsStream("routines/routine-v6-canonical.json")).use { it.readBytes().decodeToString() },
@@ -48,30 +53,42 @@ class RoutineLibraryApprovalTest {
         )
     }
 
-    @Test fun theAuthorCannotApproveTheirOwnVersion() {
-        val p = RoutineLibrary.build(ws, tables(false), viewerActorId = author).proposals.getValue(versionId)
-        assertFalse(p.canApprove)
-        assertThrows(RoutineClientException::class.java) { p.decisionOperation("e5000000-0000-4000-8000-000000000005") }
-    }
+    private val device = WorkspaceRoutineDevice(payload.string("assigned_device_id")!!, "Mac", "", "", emptySet(), false)
 
-    @Test fun aMemberWithoutTheChannelGrantCannotApprove() {
-        val other = "f6000000-0000-4000-8000-000000000006"
-        assertFalse(RoutineLibrary.build(ws, tables(false), viewerActorId = other).proposals.getValue(versionId).canApprove)
-    }
-
-    @Test fun aSeparateGrantedReviewerApprovesTheExactDigestOnce() {
-        val p = RoutineLibrary.build(ws, tables(false), viewerActorId = reviewer).proposals.getValue(versionId)
-        assertTrue(p.canApprove)
-        val op = p.decisionOperation("e5000000-0000-4000-8000-000000000005")
-        assertEquals("routine_decisions", op.table)
-        assertEquals(c.string("definition_sha256"), op.data.string("payload_sha256"))
-        assertEquals(grant, op.data.string("grant_id"))
-        val decided = RoutineLibrary.build(ws, tables(true), viewerActorId = reviewer).proposals.getValue(versionId)
-        assertFalse(decided.canApprove)
+    @Test fun pendingEditionNeedsNoReviewAndHistoricalDecisionsRemainReadable() {
+        val pending = tables(false) - "routine_assignments"
+        for (viewer in listOf(author, reviewer, null)) {
+            val lib = RoutineLibrary.build(ws, pending, viewer)
+            val edition = lib.assignable(routineId)!!
+            assertEquals(versionId, edition.versionId)
+            assertNull(edition.decisionId)
+            assertFalse(RoutineReadiness.of(lib, lib.routines.single()).assigned)
+        }
+        val decided = RoutineLibrary.build(ws, tables(true), author).assignable(routineId)!!
         assertEquals(reviewer, decided.decisionActorId)
+        assertEquals(decision, decided.decisionId)
     }
 
-    @Test fun aTamperedEditionIsNotOfferedForApproval() {
+    @Test fun deletedParentsDraftsAndTamperedPermissionsCannotBeAssigned() {
+        for ((table, field) in listOf("routines" to "state", "routine_versions" to "state",
+            "routine_versions" to "permissions_sha256")) {
+            val t = tables(false).toMutableMap()
+            t[table] = listOf(JsonObject(t.getValue(table).single() + (field to JsonPrimitive(if (table == "routines") "archived" else "draft"))))
+            assertNull(RoutineLibrary.build(ws, t, author).assignable(routineId))
+        }
+    }
+
+    @Test fun cancelledRevokedAndReassignedSchedulesDoNotInheritEarlierRunEvidence() {
+        val fresh = "d9000000-0000-4000-8000-000000000009"
+        assertEquals(RoutineReadiness.Stage.AWAITING_MAC_SCHEDULE,
+            readiness(false, mapOf(routineId to head("assign", fresh)), scheduledRun("schedule")).stage)
+        val revoked = RoutineLibrary.build(ws, tables(false), author, listOf(device.copy(revoked = true)),
+            emptyMap(), mapOf(routineId to head("assign")))
+        assertFalse(RoutineReadiness.of(revoked, revoked.routines.single()).assigned)
+        assertFalse(readiness(false, mapOf(routineId to head("cancel")), scheduledRun("schedule")).assigned)
+    }
+
+    @Test fun aTamperedEditionIsNotAssignable() {
         val t = tables(false).toMutableMap()
         val tampered = JsonObject(payload + mapOf("name" to JsonPrimitive("Something else")))
         t["routine_editions"] = listOf(row(versionId, "payload" to tampered))
@@ -85,9 +102,9 @@ class RoutineLibraryApprovalTest {
         ).jsonObject
         val occurrence = "99999999-9999-4999-8999-999999999999"
         val admission = JsonObject(mapOf("occurrence_id" to occurrence, "workspace_id" to ws, "channel_id" to channel, "app_npub" to "npub1app",
-            "subject_id" to routineId, "version_id" to versionId, "decision_id" to "d4000000-0000-4000-8000-000000000004", "kind" to "schedule",
+            "subject_id" to routineId, "version_id" to versionId, "binding_id" to device.id, "decision_id" to "d4000000-0000-4000-8000-000000000004", "kind" to "schedule",
             "recorded_at" to "2026-12-16T22:00:00Z").mapValues { JsonPrimitive(it.value) })
-        val intent = JsonObject(mapOf("action" to "complete", "channel_id" to channel, "subject_id" to routineId, "version_id" to versionId,
+        val intent = JsonObject(mapOf("action" to "complete", "channel_id" to channel, "subject_id" to routineId, "version_id" to versionId, "binding_id" to device.id,
             "decision_id" to "d4000000-0000-4000-8000-000000000004", "occurrence_id" to occurrence,
             "result_sha256" to RoutineCanonicalJson.sha256(result)).mapValues { JsonPrimitive(it.value) })
         val item = JsonObject(mapOf("admission" to admission, "intent" to intent, "result" to result, "completion" to JsonPrimitive("88888888-8888-4888-8888-888888888888")))
@@ -105,7 +122,7 @@ class RoutineLibraryApprovalTest {
 
     private fun head(action: String, decisionId: String? = decision) = RoutineAssignmentHead.parse(
         JsonObject(mapOf("id" to JsonPrimitive("e7000000-0000-4000-8000-000000000007"), "intent" to JsonObject(listOfNotNull(
-            "action" to action, "channel_id" to channel, "subject_id" to routineId, "version_id" to versionId,
+            "action" to action, "channel_id" to channel, "subject_id" to routineId, "version_id" to versionId, "binding_id" to device.id,
             decisionId?.let { "decision_id" to it }).toMap().mapValues { JsonPrimitive(it.value) }))),
         channel, routineId,
     )
@@ -117,17 +134,17 @@ class RoutineLibraryApprovalTest {
 
     private fun readiness(decided: Boolean, heads: Map<String, RoutineAssignmentHead?>?, vararg runs: RoutineLedgerHistoryItem) =
         RoutineReadiness.of(
-            RoutineLibrary.build(ws, tables(decided), reviewer, emptyList(),
+            RoutineLibrary.build(ws, tables(decided), reviewer, listOf(device),
                 mapOf(channel to RoutineHistoryPage(channel, runs.toList(), null)), heads ?: emptyMap()),
             RoutineLibrary.build(ws, tables(decided), reviewer).routines.single(),
         )
 
     @Test fun activeIsNotArmedUntilTheAssignedVersionHasAScheduledRun() {
-        assertEquals(RoutineReadiness.Stage.AWAITING_APPROVAL, readiness(false, mapOf(routineId to null)).stage)
+        assertEquals(RoutineReadiness.Stage.AWAITING_ASSIGNMENT, readiness(false, mapOf(routineId to null)).stage)
         assertEquals(RoutineReadiness.Stage.ASSIGNMENT_UNKNOWN, readiness(true, null).stage)
         assertEquals(RoutineReadiness.Stage.AWAITING_ASSIGNMENT, readiness(true, mapOf(routineId to null)).stage)
         assertEquals(RoutineReadiness.Stage.AWAITING_ASSIGNMENT, readiness(true, mapOf(routineId to head("cancel"))).stage)
-        assertEquals(RoutineReadiness.Stage.OLDER_VERSION_ASSIGNED,
+        assertEquals(RoutineReadiness.Stage.AWAITING_MAC_SCHEDULE,
             readiness(true, mapOf(routineId to head("assign", "d9000000-0000-4000-8000-000000000009"))).stage)
         val assigned = readiness(true, mapOf(routineId to head("assign")), scheduledRun("manual"))
         assertTrue(assigned.active)
@@ -149,5 +166,118 @@ class RoutineLibraryApprovalTest {
                 channel, routineId)
         }
         assertNull(RoutineAssignmentHead.parse(JsonNull, channel, routineId))
+    }
+
+    private inner class Server : HttpTransport {
+        val app = TestKeys.syntheticNpub(0x33)
+        val key = NostrKeys.publicKeyHex(app)!!
+        val signer = EventSigner { NostrKeys.sign(it, TestKeys.SECRET_HEX.chunked(2).map { h -> h.toInt(16).toByte() }.toByteArray()) }
+        val client = RoutineClient(TowerClient(TowerOrigin("https://typed.example"), this, signer), ws, app, app)
+        val events = mutableListOf<JsonObject>()
+        var deny = false
+        var rejectCancel = false
+        var raceCancel = false
+        var state = "active"
+        var current: JsonObject? = null
+
+        override suspend fun send(request: HttpRequest): HttpResponse {
+            val path = request.url.substringBefore('?')
+            val body = request.body?.let { parseJsonObjectOrNull(it) }
+            fun reply(data: JsonObject, status: Int = 200) = HttpResponse(status, data.toString().encodeToByteArray())
+            val denied = reply(jsonObjectOf("code" to "forbidden"), 403)
+            return when {
+                path.endsWith("/encryption/state") -> reply(jsonObjectOf("workspace_id" to ws, "mode" to "standard"))
+                path.endsWith("/capabilities") -> reply(jsonObjectOf(
+                    "contract" to "app-data-v5", "app_slug" to "ambulando", "ready" to true,
+                    "manifest_version" to "6", "storage_manifest_version" to "6",
+                    "manifest_sha256" to RoutinesSchema.SHA256, "storage_manifest_sha256" to RoutinesSchema.SHA256,
+                    "read_profile" to mapOf("version" to "6", "verified" to true),
+                    "tables" to RoutineLibrary.TABLE_NAMES.map { mapOf("name" to it, "binding" to mapOf("verified" to true, "state" to "active")) },
+                ))
+                path.endsWith("/execution/devices") -> reply(jsonObjectOf("devices" to listOf(jsonObjectOf(
+                    "binding_id" to device.id, "executor_id" to device.id, "device_suite" to "nostr-v1", "name" to "Mac",
+                    "public_key" to key, "signer_npub" to app, "revoked" to false, "group_ids" to emptyList<String>(),
+                    "verified_fingerprint" to Sha256Hex.of(key.chunked(2).map { it.toInt(16).toByte() }.toByteArray()),
+                ))))
+                path.endsWith("/query") -> reply(jsonObjectOf("rows" to tables(false)[path.substringBeforeLast('/').substringAfterLast('/')].orEmpty()))
+                path.endsWith("/rows/$routineId") -> {
+                    if (request.method == "PATCH") {
+                        if (deny) return denied
+                        assertEquals("1", body!!.string("expected_row_version"))
+                        state = body.getValue("data").jsonObject.string("state")!!
+                    }
+                    reply(jsonObjectOf("row" to row(routineId, "state" to JsonPrimitive(state))))
+                }
+                path.endsWith("/execution") -> {
+                    assertTrue(request.headers["Authorization"]!!.startsWith("Nostr "))
+                    val intent = body!!.getValue("intent").jsonObject
+                    if (intent.string("action") == "inspect") return reply(jsonObjectOf("head" to (current ?: JsonNull)))
+                    if (deny || rejectCancel && intent.string("action") == "cancel") return denied
+                    if (intent.string("action") == "cancel") {
+                        assertEquals("archived", state)
+                        if (raceCancel) {
+                            raceCancel = false
+                            current = jsonObjectOf("id" to java.util.UUID.randomUUID().toString(), "intent" to current!!["intent"])
+                            return reply(jsonObjectOf("code" to "assignment_changed"), 409)
+                        }
+                        assertEquals(jsonObjectOf("action" to "cancel", "channel_id" to channel,
+                            "subject_id" to routineId, "previous_id" to current!!.string("id")), intent)
+                    }
+                    events += intent
+                    current = jsonObjectOf("id" to java.util.UUID.randomUUID().toString(), "intent" to intent)
+                    reply(current!!)
+                }
+                else -> denied
+            }
+        }
+    }
+
+    @Test fun pendingAssignmentUsesFreshPinsPauseDoesNotReassignAndArchivePrecedesCancellation() = runBlocking {
+        val server = Server()
+        val lib = RoutineLibrary.build(ws, tables(false), author)
+        val routine = lib.routines.single()
+        val edition = lib.assignable(routineId)!!
+        server.client.assignProposal(edition)
+        val intent = server.events.single()
+        assertEquals(versionId, intent.string("grant_id"))
+        assertEquals(versionId, intent.string("version_id"))
+        assertEquals(edition.digest, intent.string("payload_sha256"))
+        assertTrue(isUUID(intent.string("decision_id")!!))
+        assertFalse(versionId == intent.string("decision_id"))
+        val paused = server.client.setRoutineEnabled(routine, false)
+        assertFalse(paused.isEnabled)
+        assertTrue(server.client.requestTestRun(lib, paused, edition) is RoutineTestRunResult.Blocked)
+        assertEquals(1, server.events.size)
+        server.raceCancel = true
+        assertTrue(server.client.deleteRoutine(routine))
+        assertEquals(listOf("assign", "cancel"), server.events.map { it.string("action") })
+    }
+
+    @Test fun explicitReassignmentAfterCancellationNeverReusesTheDecision() = runBlocking {
+        val server = Server()
+        val edition = RoutineLibrary.build(ws, tables(false), author).assignable(routineId)!!
+        server.client.assignProposal(edition)
+        val cancelled = head("cancel")!!
+        server.current = cancelled.raw
+        server.client.assignProposal(edition, cancelled.eventId)
+        assertEquals(2, server.events.map { it.string("decision_id") }.distinct().size)
+        assertEquals(cancelled.eventId, server.events.last().string("previous_id"))
+        assertTrue(server.events.all { it.string("grant_id") == versionId })
+    }
+
+    @Test fun forbiddenWritesFailAndPartialCancellationIsReported() = runBlocking {
+        val server = Server()
+        val lib = RoutineLibrary.build(ws, tables(false), author)
+        val routine = lib.routines.single()
+        server.deny = true
+        assertEquals("forbidden", (runCatching { server.client.assignProposal(lib.assignable(routineId)!!) }.exceptionOrNull() as RoutineClientException).code)
+        assertTrue(runCatching { server.client.deleteRoutine(routine) }.isFailure)
+        assertTrue(server.events.isEmpty())
+        assertEquals("active", server.state)
+        server.deny = false
+        server.current = head("assign")!!.raw
+        server.rejectCancel = true
+        assertFalse(server.client.deleteRoutine(routine))
+        assertEquals("archived", server.state)
     }
 }

@@ -1,3 +1,8 @@
+## 0.9.167 (195)
+
+- Assign a saved Routine directly to an enrolled device, including versions previously awaiting review. Saving or upgrading leaves schedules unchanged.
+- Delete a Routine from its detail screen. Recorded history is retained.
+
 ## 0.9.166 (194)
 
 - On phones, Pinned, Goals and In progress stay at the bottom of Home as you scroll. Each gets a third of the row. Channel keeps its two equal buttons.

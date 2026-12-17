@@ -45,7 +45,7 @@ class RoutineRunRowsTest {
     }
 
     private fun readiness(stage: RoutineReadiness.Stage, active: Boolean = true, scheduled: Boolean = true) =
-        RoutineReadiness(stage, active, scheduled, approved = null, assignedVersionNo = null, deviceName = "Studio Mac",
+        RoutineReadiness(stage, active, scheduled, edition = null, assignedVersionNo = null, deviceName = "Studio Mac",
             lastScheduledRunAt = if (stage == RoutineReadiness.Stage.ARMED) "2026-12-16T22:00:00Z" else null)
 
     @Test
@@ -56,15 +56,15 @@ class RoutineRunRowsTest {
         assertEquals("Armed", readinessBadge(readiness(RoutineReadiness.Stage.ARMED)))
         assertEquals("Paused · armed on Studio Mac, scheduled runs are skipped", readinessHeadline(readiness(RoutineReadiness.Stage.ARMED, active = false)))
         assertEquals("Paused", readinessBadge(readiness(RoutineReadiness.Stage.ARMED, active = false)))
-        assertEquals("Active · not armed: approved version not assigned to Studio Mac", readinessHeadline(readiness(RoutineReadiness.Stage.AWAITING_ASSIGNMENT)))
+        assertEquals("Active · not armed: version not assigned to Studio Mac", readinessHeadline(readiness(RoutineReadiness.Stage.AWAITING_ASSIGNMENT)))
     }
 
     @Test
-    fun checklistOrdersApprovalAssignmentMacScheduleThenPauseResume() {
+    fun checklistOrdersVersionAssignmentMacScheduleThenPauseResume() {
         val steps = readinessSteps(readiness(RoutineReadiness.Stage.AWAITING_MAC_SCHEDULE))
-        assertEquals(listOf("1. Approved by a separate reviewer", "2. Assigned to Studio Mac by a channel custodian",
+        assertEquals(listOf("1. Version saved", "2. Assigned to Studio Mac by a channel custodian",
             "3. Schedule turned on on Studio Mac", "4. Active or paused here"), steps.map { it.title })
-        assertEquals(listOf(false, true, false, null), steps.map { it.done }) // approved = null in this fixture
+        assertEquals(listOf(false, true, false, null), steps.map { it.done }) // edition = null in this fixture
         assertTrue(steps[2].detail.contains("Enable Agent Host schedule"))
         assertEquals(true, readinessSteps(readiness(RoutineReadiness.Stage.ARMED))[2].done)
         assertEquals(null, readinessSteps(readiness(RoutineReadiness.Stage.ASSIGNMENT_UNKNOWN))[1].done)

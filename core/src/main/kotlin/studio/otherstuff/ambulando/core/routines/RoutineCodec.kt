@@ -184,7 +184,7 @@ object RoutineCodec {
             val routineFields = linkedMapOf<String, JsonElement>(
                 "name" to JsonPrimitive(draft.name),
                 "description" to JsonPrimitive(draft.summary),
-                "state" to JsonPrimitive("active"),
+                "state" to JsonPrimitive(if (draft.schedule != null) "paused" else "active"),
                 "assigned_device_id" to JsonPrimitive(draft.deviceId),
                 "max_concurrent_runs" to JsonPrimitive(draft.effectiveRuns),
                 "missed_schedule" to JsonPrimitive(draft.effectiveMissed),

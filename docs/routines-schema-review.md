@@ -2,6 +2,16 @@
 
 The typed workspace route is **Manage workspace → NStack Schema**. The owner prompt opens review only. An unlocked owner or administrator can confirm, subject to NStack enforcing workspace.manage. Schema approval grants no permission to run a Routine.
 
+## Routine versions and device assignment
+
+The v6 schema checksum stays unchanged. The schema prompt is for workspace installation only. Human and agent authors save versions under the existing channel permissions. A verified `proposed` edition, including a previously pending one, is available for explicit assignment. Drafts remain editable. Android preserves historical decisions and grants and writes neither table.
+
+The execution service must support direct assignments for Ambulando v6 before rollout. Each explicit assignment signs the existing `routine_decisions` family and `routine_id` subject, the enrolled binding and edition digest, a fresh UUID for `decision_id` and the version UUID for `grant_id`. These pins identify an assignment. They confer no permissions. NStack checks the signer, channel authority and binding. A denied request remains denied.
+
+New scheduled Routines start paused. An edit checks the parent revision and leaves its state unchanged. Saving, refreshing and upgrading never assign a device or enable a schedule. Android uses the inspected assignment and scheduled history for that assignment as evidence of past execution. Only the Mac knows its current local schedule setting.
+
+Pause and resume update the parent state without changing the assignment. Delete archives the parent with a revision check, then cancels the inspected execution head. A failed cancellation leaves the parent archived and produces a warning. Historical editions and ledger events remain intact.
+
 ## Release boundary
 
 Keep `RoutinesSchema.bundled` empty until authorized inventory establishes the approved head and every staged version in the intended origin, signer, workspace and app. Check deployment support separately. Follow snapshot pagination to completion and stop on drift, conflicting stages or unknown lineage. A missing inventory route blocks activation.

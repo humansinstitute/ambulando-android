@@ -124,9 +124,7 @@ private fun routineMessage(e: Exception): String = when (e) {
     is RoutineClientException -> when (e.code) {
         "routine_schema_upgrade_required" -> "This workspace needs the Routines schema update. Review it in NStack Schema."
         "standard_workspace_required" -> "Routines are available in standard (unencrypted) workspaces."
-        "review_denied" -> "Only a separate human reviewer granted Routine review in this channel can approve this version."
-        "review_changed" -> "This version changed or was already decided. Refresh and review again."
-        "assignment_changed" -> "This Routine is already assigned to a device. Choose Replace to assign this version instead."
+        "assignment_changed" -> "The device assignment changed. Refresh before replacing it."
         "live_lease" -> "The current version is running right now. Try again when the run finishes."
         "write_unconfirmed", "decision_unconfirmed", "assignment_unconfirmed" -> "NStack did not confirm the change. Refresh before trying again."
         else -> "Routine action failed (${e.code})."
@@ -138,7 +136,7 @@ private fun routineMessage(e: Exception): String = when (e) {
 /**
  * Native Routines: library, detail with run history and per-step results, and the visual builder. Cached state draws
  * on the first frame from the workspace partition; the network refresh only replaces it. Saves write the canonical v6
- * batch; approval stays with a separate human reviewer and execution with the enrolled Routine device.
+ * batch; execution stays with the enrolled Routine device.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -294,7 +292,7 @@ internal fun RoutinesScreen(model: AppModel, screen: ScreenScope, routineId: Str
                 onResume = { openBuilder(it) },
             )
             is RoutinesMode.Detail -> {
-                val routine = library?.routines?.firstOrNull { it.id == m.routineId }
+                val routine = library?.routines?.firstOrNull { it.id == m.routineId && it.state != "archived" }
                 if (routine == null) {
                     Text(
                         if (library == null || refreshing) "Loading Routine…" else "This Routine is not available to you.",
@@ -305,22 +303,41 @@ internal fun RoutinesScreen(model: AppModel, screen: ScreenScope, routineId: Str
                     routine = routine,
                     agents = snapshot.agents,
                     enabled = ready && !working,
-                    offerReplace = notice?.second == routineMessage(RoutineClientException("assignment_changed")),
+                    offerReplace = library.assignmentHeads[routine.id]?.isCancelled == false,
                     onEdit = { d -> openBuilder(d) },
                     onToggle = { on -> run { b, c -> c.setRoutineEnabled(routine, on); reload(b, c); notice = NoticeTone.SUCCESS to toggleNotice(on) } },
+                    onDelete = {
+                        run { b, c ->
+                            val cancelled = c.deleteRoutine(routine)
+                            mode = RoutinesMode.List
+                            val refreshed = try {
+                                reload(b, c)
+                                true
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                false
+                            }
+                            notice = when {
+                                !cancelled -> NoticeTone.WARNING to "Routine archived. Device assignment cancellation was not confirmed."
+                                !refreshed -> NoticeTone.WARNING to "Routine deleted. Refresh to update the list."
+                                else -> NoticeTone.SUCCESS to "Routine deleted."
+                            }
+                        }
+                    },
                     onPropose = { d ->
                         run { b, c ->
                             c.saveRoutine(d, proposed = true)
                             reload(b, c)
-                            notice = NoticeTone.SUCCESS to "Proposed for approval. A separate human reviewer in this channel approves it before it can run."
+                            notice = NoticeTone.SUCCESS to "Version saved. Assign it to an enrolled device to use it."
                         }
                     },
-                    onApprove = { p -> run { b, c -> val fresh = c.approveProposal(p); RoutineStore.saveLibrary(b.store, b.connection.id, b.boundary.workspaceId, b.boundary.appNpub, fresh); notice = NoticeTone.SUCCESS to "Version ${p.versionNo} approved." } },
                     onAssign = { p, replace ->
                         run { b, c ->
-                            c.assignProposal(p, replaceCurrent = replace)
+                            val head = library.assignmentHeads[p.routineId]
+                            c.assignProposal(p, head?.takeIf { replace || it.isCancelled }?.eventId)
                             reload(b, c)
-                            notice = NoticeTone.SUCCESS to if (p.draft.schedule != null) "Version ${p.versionNo} assigned. Next, on the Routine Mac open this Routine and choose Run on this Mac › Enable Agent Host schedule. Until then it is active but not armed." else "Version ${p.versionNo} assigned to its Routine device."
+                            notice = NoticeTone.SUCCESS to if (p.draft.schedule != null) "Version ${p.versionNo} assigned. Next, on the Routine Mac open this Routine and choose Run on this Mac › Enable Agent Host schedule. Assignment alone does not enable the schedule." else "Version ${p.versionNo} assigned to its Routine device."
                         }
                     },
                     onTestRun = { p ->
@@ -353,7 +370,7 @@ internal fun RoutinesScreen(model: AppModel, screen: ScreenScope, routineId: Str
                             reload(b, c)
                             clearDraft()
                             mode = RoutinesMode.Detail(batch.routineId)
-                            notice = NoticeTone.SUCCESS to if (proposed) "Saved version ${batch.versionNo} and proposed it for approval." else "Saved draft version ${batch.versionNo}."
+                            notice = NoticeTone.SUCCESS to if (proposed) "Saved version ${batch.versionNo}. Device assignment is unchanged." else "Saved draft version ${batch.versionNo}."
                         }
                     },
                 )
@@ -390,7 +407,7 @@ private fun RoutineList(
                 Text("Continue editing${savedDraft.name.takeIf { it.isNotBlank() }?.let { " “$it”" } ?: ""}")
             }
         }
-        val routines = library?.routines.orEmpty()
+        val routines = library?.routines.orEmpty().filterNot { it.state == "archived" }
         if (library == null) Text("Loading Routines…", color = amb.mutedForeground)
         else if (routines.isEmpty()) Text("No Routines yet. Create one to run agent sessions on a schedule.", color = amb.mutedForeground, modifier = Modifier.testTag("routines.empty"))
         routines.forEach { routine ->
@@ -418,8 +435,8 @@ private fun RoutineList(
 private fun versionStateLabel(library: RoutineLibrary?, versionId: String, state: String): String {
     val proposal = library?.proposals?.get(versionId)
     return when {
-        proposal?.decisionId != null -> "Approved"
-        state == "proposed" -> "Awaiting approval"
+        proposal != null && state == "proposed" -> "Saved"
+        state == "proposed" -> "Unverified"
         state == "draft" -> "Draft"
         else -> state.replaceFirstChar { it.uppercase() }
     }
@@ -438,7 +455,7 @@ private fun StateBadge(text: String, positive: Boolean) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun RoutineDetail(
+internal fun RoutineDetail(
     library: RoutineLibrary,
     routine: RoutineRecord,
     agents: List<RoutineAgentOption>,
@@ -446,8 +463,8 @@ private fun RoutineDetail(
     offerReplace: Boolean,
     onEdit: (RoutineDraft) -> Unit,
     onToggle: (Boolean) -> Unit,
+    onDelete: () -> Unit,
     onPropose: (RoutineDraft) -> Unit,
-    onApprove: (RoutineProposal) -> Unit,
     onAssign: (RoutineProposal, Boolean) -> Unit,
     onTestRun: (RoutineProposal?) -> Unit,
 ) {
@@ -456,9 +473,9 @@ private fun RoutineDetail(
     val draft = library.editableDraft(routine.id)
     val versions = library.versionsByRoutine[routine.id].orEmpty()
     val latest = versions.firstOrNull()
-    val latestProposal = latest?.let { library.proposals[it.id] }
-    val approved = versions.mapNotNull { library.proposals[it.id] }.firstOrNull { it.decisionId != null }
-    var confirmReplace by remember(routine.id) { mutableStateOf<RoutineProposal?>(null) }
+    val edition = library.assignable(routine.id)
+    var confirmDelete by remember(routine.id, routine.rowVersion) { mutableStateOf(false) }
+    var confirmReplace by remember(routine.id, library.assignmentHeads[routine.id]?.eventId) { mutableStateOf<RoutineProposal?>(null) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -476,17 +493,21 @@ private fun RoutineDetail(
         Text("Routine device: ${deviceName ?: "Not available"}", style = MaterialTheme.typography.bodyMedium)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (draft != null) OutlinedButton(onClick = { onEdit(draft) }, enabled = enabled, modifier = Modifier.testTag("routines.edit")) { Text("Edit") }
-            if (draft != null && latest?.state == "draft") Button(onClick = { onPropose(draft) }, enabled = enabled, modifier = Modifier.testTag("routines.propose")) { Text("Propose for approval") }
-            if (latestProposal?.canApprove == true) Button(onClick = { onApprove(latestProposal) }, enabled = enabled, modifier = Modifier.testTag("routines.approve")) { Text("Approve version ${latestProposal.versionNo}") }
-            if (approved != null) OutlinedButton(onClick = { onAssign(approved, false) }, enabled = enabled, modifier = Modifier.testTag("routines.assign")) { Text("Assign to device") }
-            OutlinedButton(onClick = { onTestRun(approved) }, enabled = enabled, modifier = Modifier.testTag("routines.testRun")) { Text("Test run") }
+            if (draft != null && latest?.state == "draft") Button(onClick = { onPropose(draft) }, enabled = enabled, modifier = Modifier.testTag("routines.propose")) { Text("Save version") }
+            if (edition != null && !readiness.assigned && !offerReplace) OutlinedButton(onClick = { onAssign(edition, false) }, enabled = enabled, modifier = Modifier.testTag("routines.assign")) { Text("Assign version ${edition.versionNo} to device") }
+            OutlinedButton(onClick = { onTestRun(edition) }, enabled = enabled, modifier = Modifier.testTag("routines.testRun")) { Text("Test run") }
             TextButton(onClick = { clipboard.setText(AnnotatedString(RoutineReference.token(routine.name, routine.id))) }, modifier = Modifier.testTag("routines.copyReference")) { Text("Copy reference") }
         }
-        if (latestProposal != null && latestProposal.decisionId == null && !latestProposal.canApprove) {
-            Notice(NoticeTone.INFO, "Version ${latestProposal.versionNo} is awaiting approval by a separate human reviewer granted Routine review in this channel.")
-        }
-        if (approved != null && offerReplace) {
-            OutlinedButton(onClick = { confirmReplace = approved }, enabled = enabled, modifier = Modifier.testTag("routines.replaceAssignment")) { Text("Replace current device assignment") }
+        TextButton(onClick = { confirmDelete = true }, enabled = enabled, modifier = Modifier.testTag("routines.delete")) { Text("Delete Routine") }
+        if (confirmDelete) AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("Delete ${routine.name}?") },
+            text = { Text("Future runs will stop. Recorded history is retained.") },
+            confirmButton = { TextButton(onClick = { confirmDelete = false; onDelete() }, enabled = enabled) { Text("Delete") } },
+            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
+        )
+        if (edition != null && offerReplace && !readiness.assigned) {
+            OutlinedButton(onClick = { confirmReplace = edition }, enabled = enabled, modifier = Modifier.testTag("routines.replaceAssignment")) { Text("Replace current device assignment") }
         }
         if (draft != null) {
             HorizontalDivider()
@@ -707,10 +728,10 @@ internal fun RoutineBuilder(
         issues.forEach { Notice(NoticeTone.WARNING, it.message, Modifier.testTag("routines.issue.${it.code}")) }
         val valid = validation is RoutinePlanResult.Valid
         if (!valid && issues.isEmpty()) Notice(NoticeTone.WARNING, "Fix the highlighted steps before saving.")
-        Text("Saving creates a new version. Proposed versions run only after a separate human reviewer in this channel approves them.", style = MaterialTheme.typography.bodySmall, color = amb.mutedForeground)
+        Text("New scheduled Routines start paused. Saving leaves existing assignments and schedules unchanged.", style = MaterialTheme.typography.bodySmall, color = amb.mutedForeground)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = { onSave(false) }, enabled = enabled && valid, modifier = Modifier.testTag("routines.saveDraft")) { Text("Save draft") }
-            Button(onClick = { onSave(true) }, enabled = enabled && valid, modifier = Modifier.testTag("routines.saveAndPropose")) { Text("Save and propose") }
+            Button(onClick = { onSave(true) }, enabled = enabled && valid, modifier = Modifier.testTag("routines.saveAndPropose")) { Text("Save version") }
             TextButton(onClick = onCancel, modifier = Modifier.testTag("routines.cancel")) { Text("Discard changes") }
         }
     }
@@ -852,8 +873,8 @@ internal fun readinessBadge(r: RoutineReadiness): String = when {
 /** One line that never lets "active" read as "will run": active/paused is this Routine's switch, armed is the Mac. */
 internal fun readinessHeadline(r: RoutineReadiness): String {
     val armed = when (r.stage) {
-        RoutineReadiness.Stage.AWAITING_APPROVAL -> "not armed: waiting for approval"
-        RoutineReadiness.Stage.AWAITING_ASSIGNMENT, RoutineReadiness.Stage.OLDER_VERSION_ASSIGNED -> "not armed: approved version not assigned to ${macName(r)}"
+        RoutineReadiness.Stage.NO_EDITION -> "not armed: save a version first"
+        RoutineReadiness.Stage.AWAITING_ASSIGNMENT, RoutineReadiness.Stage.OLDER_VERSION_ASSIGNED -> "not armed: version not assigned to ${macName(r)}"
         RoutineReadiness.Stage.ASSIGNMENT_UNKNOWN -> "not confirmed armed: assignment not checked yet"
         RoutineReadiness.Stage.AWAITING_MAC_SCHEDULE -> "not confirmed armed: no scheduled run recorded yet"
         RoutineReadiness.Stage.ARMED -> "armed on ${macName(r)}"
@@ -871,23 +892,23 @@ internal data class ReadinessStep(val title: String, val done: Boolean?, val det
 /** The order of hands a scheduled Routine passes through before it runs. `done == null` means Android cannot tell yet. */
 internal fun readinessSteps(r: RoutineReadiness): List<ReadinessStep> {
     val stage = r.stage
-    val approvedNo = r.approved?.versionNo
-    val assigned = stage == RoutineReadiness.Stage.AWAITING_MAC_SCHEDULE || stage == RoutineReadiness.Stage.ARMED || stage == RoutineReadiness.Stage.ON_DEMAND
+    val editionNo = r.edition?.versionNo
+    val assigned = r.assigned
     val steps = mutableListOf(
         ReadinessStep(
-            "1. Approved by a separate reviewer",
-            approvedNo != null,
-            if (approvedNo != null) "Version $approvedNo approved." else "A person granted Routine review in this channel, other than the author, approves the proposed version.",
+            "1. Version saved",
+            editionNo != null,
+            if (editionNo != null) "Version $editionNo saved." else "Save a version to make it available for assignment.",
         ),
         ReadinessStep(
             "2. Assigned to ${macName(r)} by a channel custodian",
             if (stage == RoutineReadiness.Stage.ASSIGNMENT_UNKNOWN) null else assigned,
             when (stage) {
-                RoutineReadiness.Stage.AWAITING_APPROVAL -> "After approval, someone who manages this channel assigns the approved version to the Routine Mac (Assign to device here, or on the Mac)."
+                RoutineReadiness.Stage.NO_EDITION -> "Save a version before assigning a device."
                 RoutineReadiness.Stage.ASSIGNMENT_UNKNOWN -> "Could not check the assignment. Refresh when online."
-                RoutineReadiness.Stage.OLDER_VERSION_ASSIGNED -> "${macName(r)} holds ${r.assignedVersionNo?.let { "version $it" } ?: "an earlier version"}. Assign version $approvedNo to replace it."
-                RoutineReadiness.Stage.AWAITING_ASSIGNMENT -> "A channel custodian assigns version $approvedNo to the Routine Mac (Assign to device here, or on the Mac)."
-                else -> "Version $approvedNo is assigned."
+                RoutineReadiness.Stage.OLDER_VERSION_ASSIGNED -> "${macName(r)} holds ${r.assignedVersionNo?.let { "version $it" } ?: "an earlier version"}. Assign version $editionNo to replace it."
+                RoutineReadiness.Stage.AWAITING_ASSIGNMENT -> "A channel custodian assigns version $editionNo to the Routine Mac (Assign to device here, or on the Mac)."
+                else -> "Version $editionNo is assigned."
             },
         ),
     )
@@ -895,7 +916,7 @@ internal fun readinessSteps(r: RoutineReadiness): List<ReadinessStep> {
         "3. Schedule turned on on ${macName(r)}",
         stage == RoutineReadiness.Stage.ARMED,
         if (stage == RoutineReadiness.Stage.ARMED) "Armed. Last scheduled run recorded ${r.lastScheduledRunAt.orEmpty().take(16).replace('T', ' ')}."
-        else "On ${macName(r)}, open this Routine, then Run on this Mac › Enable Agent Host schedule. The Mac keeps this setting itself, so Android shows the schedule as armed only after its first scheduled run of this version. Each newly approved version is turned on again.",
+        else "On ${macName(r)}, open this Routine, then Run on this Mac › Enable Agent Host schedule. The Mac keeps this setting itself, so Android shows the schedule as armed only after its first scheduled run of this version. Check schedule activation after changing the assignment.",
     )
     steps += ReadinessStep(
         "${if (r.scheduled) 4 else 3}. Active or paused here",
