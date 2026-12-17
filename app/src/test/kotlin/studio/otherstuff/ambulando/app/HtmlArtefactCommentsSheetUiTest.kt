@@ -1,6 +1,8 @@
 package studio.otherstuff.ambulando.app
 
 import androidx.compose.ui.test.*
+import androidx.compose.runtime.*
+import androidx.compose.foundation.layout.Column
 import androidx.compose.ui.test.junit4.createComposeRule
 import org.junit.Assert.*
 import org.junit.Rule
@@ -9,6 +11,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import studio.otherstuff.ambulando.core.surfaces.*
 
+@org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
 @RunWith(RobolectricTestRunner::class)
 class HtmlArtefactCommentsSheetUiTest {
     @get:Rule val compose = createComposeRule()
@@ -68,7 +71,8 @@ class HtmlArtefactCommentsSheetUiTest {
                 error = null,
                 authorLabel = { "Alice" },
                 onClearPendingTarget = {},
-                onDraftChange = { _, _, _, _ -> },
+                folder = java.io.File("."), loadImage = { error("unexpected image") },
+                onDraftChange = { _, _, _, _, _ -> },
                 onSubmitRoot = { _, body, _ -> postedBody = body },
                 onSubmitReply = { _, _, _ -> },
                 onToggleResolve = {},
@@ -86,8 +90,78 @@ class HtmlArtefactCommentsSheetUiTest {
         compose.onNodeWithTag("artefacts.comments.rootInput").performTextInput("Looks sharper in v2")
         compose.onNodeWithTag("artefacts.comments.postRoot").performClick()
         assertEquals("Looks sharper in v2", postedBody)
+        compose.onNodeWithTag("artefacts.comments.list").performScrollToKey(detachedRoot.id)
         compose.onNodeWithTag("artefacts.thread.detached.${detachedRoot.id}").assertExists()
         compose.onNodeWithTag("artefacts.thread.origin.${detachedRoot.id}").performScrollTo().performClick()
         assertEquals(v1, jumpedVersion)
+    }
+
+    @Test
+    fun wrapsCapsAtSevenAndDragsBothWays() {
+        var value by mutableStateOf("")
+        compose.setContent {
+            Column { CommentInput("input", value, true, emptyList(), java.io.File("."), {}) { text, _ -> value = text } }
+        }
+        val input = compose.onNodeWithTag("input")
+        fun height() = input.fetchSemanticsNode().size.height
+        val one = height()
+        input.performClick()
+        input.performTextReplacement("wrapped words ".repeat(40))
+        assertTrue(height() > one)
+        input.performTextReplacement(List(7) { "row" }.joinToString("\n"))
+        val seven = height()
+        input.performTextReplacement(List(12) { "row" }.joinToString("\n"))
+        assertEquals(seven, height())
+        val handle = compose.onNodeWithTag("input.resize")
+        handle.performTouchInput { swipe(center, center.copy(y = center.y - 320f)) }
+        assertTrue(height() > seven)
+        handle.performTouchInput { swipe(center, center.copy(y = center.y + 420f)) }
+        assertEquals(seven, height())
+        input.performTextReplacement("short")
+        assertEquals(one, height())
+    }
+
+    @Test
+    fun pastePreviewRemoveAndReopen() {
+        val context = org.robolectric.RuntimeEnvironment.getApplication()
+        val dir = java.io.File(context.cacheDir, "AmbulandoFiles").apply { mkdirs() }
+        val file = java.io.File(dir, "paste.png")
+        file.outputStream().use {
+            android.graphics.Bitmap.createBitmap(8, 8, android.graphics.Bitmap.Config.ARGB_8888)
+                .compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+        }
+        val uri = androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".files", file)
+        context.getSystemService(android.content.ClipboardManager::class.java)
+            .setPrimaryClip(android.content.ClipData.newUri(context.contentResolver, "shot", uri))
+        var images by mutableStateOf(emptyList<String>())
+        var opened by mutableStateOf(true)
+        compose.setContent {
+            if (opened) Column {
+                CommentInput("input", "keep", true, images, dir, {}) { text, next ->
+                    assertEquals("keep", text)
+                    images = next
+                }
+            }
+        }
+        compose.onNodeWithContentDescription("Paste screenshot").performClick()
+        compose.waitUntil(5000) { images.size == 1 }
+        assertArrayEquals(file.readBytes(), java.io.File(dir, images.single()).readBytes())
+        val objectId = "11111111-1111-1111-1111-111111111111"
+        kotlinx.coroutines.runBlocking {
+            val failed = runCatching { commentPostBody("keep", images, dir) { error("offline") } }
+            assertTrue(failed.isFailure)
+            val posted = commentPostBody("keep", images, dir) {
+                assertArrayEquals(file.readBytes(), it.readBytes())
+                objectId
+            }
+            assertEquals("keep\n\n![screenshot.png](storage://$objectId)", posted)
+            assertEquals(posted, commentPostBody("keep", images, dir) { error("duplicate upload") })
+        }
+        compose.runOnIdle { opened = false }
+        compose.waitForIdle()
+        compose.runOnIdle { opened = true }
+        compose.waitUntil(5000) { compose.onAllNodesWithContentDescription("Screenshot").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithContentDescription("Remove screenshot").performClick()
+        compose.runOnIdle { assertTrue(images.isEmpty()) }
     }
 }

@@ -92,6 +92,9 @@ class FileCommentsTest {
         assertEquals("req-1", loaded["root:#cta"]?.clientRequestId)
         assertEquals("#cta", loaded["root:#cta"]?.anchor?.selector)
 
+        val imageOnly = loaded.getValue("root:#cta").copy(body = "", images = listOf("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1.png"))
+        store.save(imageOnly)
+        assertEquals(imageOnly, FileCommentDraftStore(File(temp.root, "file-comments-drafts.json")).loadAll()[imageOnly.key])
         store.remove("root:#cta")
         assertTrue(store.loadAll().isEmpty())
     }

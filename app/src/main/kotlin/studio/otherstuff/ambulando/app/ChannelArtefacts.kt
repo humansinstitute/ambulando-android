@@ -701,7 +701,27 @@ private data class HtmlArtefactRead(
         if (html == null && error == null) Text("Loading HTML…")
     }
     if (commentsSheetOpen && viewedVersionId != null) {
+        val folder = File(draftFile.parentFile, "${file.id}-screenshots")
+        suspend fun postBody(key: String, text: String): String {
+            val images = commentDrafts[key]?.images.orEmpty()
+            if (images.isEmpty()) return text
+            return commentPostBody(text, images, folder) { image ->
+                check(currentBoundary())
+                api.storeFileObject(runtime.boundary, file.id, image.nameWithoutExtension,
+                    image.readBytes(), "image/${image.extension}", "screenshot.${image.extension}")
+            }
+        }
+        suspend fun clearDraft(key: String) {
+            val images = commentDrafts[key]?.images.orEmpty()
+            commentDraftStore.remove(key)
+            commentDrafts = commentDrafts - key
+            withContext(Dispatchers.IO) {
+                images.forEach { removeCommentImage(folder, it) }
+            }
+        }
         HtmlArtefactCommentsSheet(
+            folder = folder,
+            loadImage = { api.attachmentBytes(it, null) },
             viewedVersionId = viewedVersionId,
             viewedVersionNumber = viewedVersionNumber,
             isViewingLatest = isViewingLatest,
@@ -717,9 +737,10 @@ private data class HtmlArtefactRead(
             error = commentsError,
             authorLabel = ::shortAuthor,
             onClearPendingTarget = { pendingTarget = null },
-            onDraftChange = { key, body, parentId, anchor ->
+            onDraftChange = { key, body, parentId, anchor, images ->
                 val existing = commentDrafts[key]
                 val next = FileCommentDraftStore.Draft(
+                    images = images,
                     key = key,
                     body = body,
                     clientRequestId = existing?.clientRequestId ?: UUID.randomUUID().toString(),
@@ -727,9 +748,15 @@ private data class HtmlArtefactRead(
                     parentCommentId = parentId,
                     anchor = anchor,
                 )
-                commentDrafts = if (body.isBlank()) commentDrafts - key else commentDrafts + (key to next)
+                commentDrafts = if (body.isBlank() && images.isEmpty()) commentDrafts - key else commentDrafts + (key to next)
                 model.act {
-                    runCatching { commentDraftStore.save(next) }
+                    try {
+                        commentDraftStore.save(next)
+                        withContext(Dispatchers.IO) {
+                            (existing?.images.orEmpty() - images.toSet()).forEach { removeCommentImage(folder, it) }
+                        }
+                    } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                    catch (_: Exception) { commentsError = "Could not save the draft on this device." }
                 }
             },
             onSubmitRoot = { anchor, body, reqId ->
@@ -742,13 +769,12 @@ private data class HtmlArtefactRead(
                             workspaceId = w.id,
                             appNpub = w.appNpub,
                             fileId = file.id,
-                            body = body,
+                            body = postBody(rootKey, body),
                             fileVersionId = targetVersionId,
                             anchor = anchor,
                             clientRequestId = reqId,
                         )
-                        commentDraftStore.remove(rootKey)
-                        commentDrafts = commentDrafts - rootKey
+                        clearDraft(rootKey)
                         pendingTarget = null
                         commentsReload++
                     } catch (e: kotlinx.coroutines.CancellationException) { throw e }
@@ -768,12 +794,11 @@ private data class HtmlArtefactRead(
                             workspaceId = w.id,
                             appNpub = w.appNpub,
                             fileId = file.id,
-                            body = body,
+                            body = postBody(replyKey, body),
                             parentCommentId = parentId,
                             clientRequestId = reqId,
                         )
-                        commentDraftStore.remove(replyKey)
-                        commentDrafts = commentDrafts - replyKey
+                        clearDraft(replyKey)
                         commentsReload++
                     } catch (e: kotlinx.coroutines.CancellationException) { throw e }
                     catch (e: Exception) {

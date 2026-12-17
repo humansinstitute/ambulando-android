@@ -1,3 +1,7 @@
+## 0.9.169 (197)
+
+- HTML comments and replies grow with wrapped lines and newlines up to seven lines. Drag the handle to expand or shrink the field. Paste screenshots, remove previews with the X, and retry failed posts with the draft intact.
+
 ## 0.9.168 (196)
 
 - Hide archived Routines from saved edits as well as the list and detail screen, even when the refresh after deletion fails.

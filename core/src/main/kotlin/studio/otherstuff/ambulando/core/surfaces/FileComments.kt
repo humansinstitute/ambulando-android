@@ -235,6 +235,7 @@ class FileCommentDraftStore(private val file: File, private val io: CoroutineDis
         val fileVersionId: String? = null,
         val parentCommentId: String? = null,
         val anchor: HtmlCommentAnchor? = null,
+        val images: List<String> = emptyList(),
     )
 
     private val mutex = Mutex()
@@ -246,9 +247,14 @@ class FileCommentDraftStore(private val file: File, private val io: CoroutineDis
                 val obj = Json.parseToJsonElement(file.readText()).jsonObject
                 obj.entries.mapNotNull { (key, value) ->
                     val row = value as? JsonObject ?: return@mapNotNull null
-                    val body = row.string("body") ?: return@mapNotNull null
+                    val body = (row["body"] as? JsonPrimitive)?.content ?: return@mapNotNull null
                     key to Draft(
                         key = key,
+                        images = (row["images"] as? JsonArray).orEmpty().mapNotNull {
+                            (it as? JsonPrimitive)?.content?.takeIf { name ->
+                                name.matches(Regex("[a-f0-9-]{36}[.](png|jpeg|webp)"))
+                            }
+                        },
                         body = body,
                         clientRequestId = row.string("client_request_id") ?: UUID.randomUUID().toString(),
                         fileVersionId = lowerUUID(row.string("file_version_id")),
@@ -265,11 +271,12 @@ class FileCommentDraftStore(private val file: File, private val io: CoroutineDis
             val current = if (file.exists()) {
                 runCatching { Json.parseToJsonElement(file.readText()).jsonObject.toMutableMap() }.getOrDefault(mutableMapOf())
             } else mutableMapOf()
-            if (draft.body.isBlank()) {
+            if (draft.body.isBlank() && draft.images.isEmpty()) {
                 current.remove(draft.key)
             } else {
                 current[draft.key] = buildJsonObject {
                     put("body", draft.body)
+                    put("images", JsonArray(draft.images.map { JsonPrimitive(it) }))
                     put("client_request_id", draft.clientRequestId)
                     draft.fileVersionId?.let { put("file_version_id", it) }
                     draft.parentCommentId?.let { put("parent_comment_id", it) }
