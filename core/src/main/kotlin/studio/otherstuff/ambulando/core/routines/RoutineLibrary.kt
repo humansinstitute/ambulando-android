@@ -193,6 +193,7 @@ data class RoutineLibrary(
     }
 
     fun editableDraft(routineId: String): RoutineDraft? {
+        if (routines.none { it.id == routineId }) return null
         val latest = latestVersion(routineId) ?: return null
         return proposals[latest.id]?.draft ?: draftsByVersion[latest.id]
     }
@@ -265,7 +266,9 @@ data class RoutineLibrary(
             }
 
             val routineRowsById = live["routines"].orEmpty().associateBy { it.string("id")!! }
-            val routines = live["routines"].orEmpty().map { row ->
+            // Keep archived parents in the raw snapshot for audit and ledger joins only.
+            val routines = live["routines"].orEmpty().mapNotNull { row ->
+                if (row.string("state") == "archived") return@mapNotNull null
                 RoutineRecord(
                     id = row.string("id")!!,
                     channelId = row.string("container_id")!!,

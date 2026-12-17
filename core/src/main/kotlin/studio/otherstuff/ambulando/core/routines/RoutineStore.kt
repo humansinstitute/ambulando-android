@@ -80,6 +80,28 @@ object RoutineStore {
         writeRoutineState(store, workspaceId, libraryKey(connectionId, workspaceId, appNpub), snapshot.toString())
     }
 
+    /** Keep the confirmed archive visible to local readers even if the next refresh fails. */
+    suspend fun recordArchive(store: LocalStore, connectionId: String, workspaceId: String, appNpub: String, routine: RoutineRecord) {
+        val key = libraryKey(connectionId, workspaceId, appNpub)
+        val raw = store.reader.state(key) ?: return
+        val snapshot = TowerJson.parseToJsonElement(raw).jsonObject
+        if (snapshot.string("workspace_id") != workspaceId) return
+        val tables = snapshot["tables"] as? JsonObject ?: return
+        val rows = tables["routines"] as? JsonArray ?: return
+        val updated = JsonArray(rows.map { element ->
+            val row = element.jsonObject
+            if (row.string("id") == routine.id && row.string("container_id") == routine.channelId) {
+                JsonObject(row + ("state" to JsonPrimitive("archived")))
+            } else element
+        })
+        val next = JsonObject(snapshot + ("tables" to JsonObject(tables + ("routines" to updated))))
+        store.writer.write {
+            // Never overwrite a newer snapshot that arrived while decoding this one.
+            db.run("UPDATE app_state SET value = ? WHERE key = ? AND value = ?", next.toString(), key, raw)
+            emit(StoreTable.ROUTINES, workspaceId)
+        }
+    }
+
     suspend fun loadLibrary(
         store: LocalStore,
         connectionId: String,

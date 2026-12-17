@@ -292,7 +292,7 @@ internal fun RoutinesScreen(model: AppModel, screen: ScreenScope, routineId: Str
                 onResume = { openBuilder(it) },
             )
             is RoutinesMode.Detail -> {
-                val routine = library?.routines?.firstOrNull { it.id == m.routineId && it.state != "archived" }
+                val routine = library?.routines?.firstOrNull { it.id == m.routineId }
                 if (routine == null) {
                     Text(
                         if (library == null || refreshing) "Loading Routine…" else "This Routine is not available to you.",
@@ -309,6 +309,7 @@ internal fun RoutinesScreen(model: AppModel, screen: ScreenScope, routineId: Str
                     onDelete = {
                         run { b, c ->
                             val cancelled = c.deleteRoutine(routine)
+                            RoutineStore.recordArchive(b.store, b.connection.id, b.boundary.workspaceId, b.boundary.appNpub, routine)
                             mode = RoutinesMode.List
                             val refreshed = try {
                                 reload(b, c)
@@ -353,7 +354,7 @@ internal fun RoutinesScreen(model: AppModel, screen: ScreenScope, routineId: Str
                 )
             }
             RoutinesMode.Builder -> {
-                val current = draft
+                val current = draft?.takeIf { it.hasVisibleParent(library) }
                 if (current == null) LaunchedEffect(Unit) { mode = RoutinesMode.List }
                 else RoutineBuilder(
                     draft = current,
@@ -388,8 +389,13 @@ internal fun defaultSummary(draft: RoutineDraft): String {
 private fun agentLabel(agents: List<RoutineAgentOption>, npub: String): String =
     agents.firstOrNull { it.npub == npub }?.label ?: npub.takeIf { it.isNotBlank() }?.let { it.take(12) + "…" } ?: "Choose an agent"
 
+private fun RoutineDraft.hasVisibleParent(library: RoutineLibrary?): Boolean {
+    val parent = base ?: return true
+    return library?.routines?.any { it.id == parent.routineId && it.channelId == channelId } == true
+}
+
 @Composable
-private fun RoutineList(
+internal fun RoutineList(
     library: RoutineLibrary?,
     agents: List<RoutineAgentOption>,
     savedDraft: RoutineDraft?,
@@ -403,11 +409,11 @@ private fun RoutineList(
         Text("Regular work you delegate to your agents. Each step runs an agent session on your Routine device; later steps can use earlier final replies.", style = MaterialTheme.typography.bodyMedium)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = onNew, enabled = canCreate, modifier = Modifier.testTag("routines.new")) { Text("New Routine") }
-            if (savedDraft != null) OutlinedButton(onClick = { onResume(savedDraft) }, modifier = Modifier.testTag("routines.resumeDraft")) {
+            if (savedDraft != null && savedDraft.hasVisibleParent(library)) OutlinedButton(onClick = { onResume(savedDraft) }, modifier = Modifier.testTag("routines.resumeDraft")) {
                 Text("Continue editing${savedDraft.name.takeIf { it.isNotBlank() }?.let { " “$it”" } ?: ""}")
             }
         }
-        val routines = library?.routines.orEmpty().filterNot { it.state == "archived" }
+        val routines = library?.routines.orEmpty()
         if (library == null) Text("Loading Routines…", color = amb.mutedForeground)
         else if (routines.isEmpty()) Text("No Routines yet. Create one to run agent sessions on a schedule.", color = amb.mutedForeground, modifier = Modifier.testTag("routines.empty"))
         routines.forEach { routine ->

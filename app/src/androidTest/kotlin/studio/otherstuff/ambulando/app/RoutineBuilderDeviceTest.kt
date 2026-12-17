@@ -18,6 +18,7 @@ import studio.otherstuff.ambulando.core.routines.RoutineRecord
 import studio.otherstuff.ambulando.core.routines.RoutineProposal
 import studio.otherstuff.ambulando.core.routines.RoutineVersionRecord
 import studio.otherstuff.ambulando.core.routines.RoutineDraft
+import studio.otherstuff.ambulando.core.routines.RoutineDraftBase
 import studio.otherstuff.ambulando.core.routines.RoutinePlanResult
 import studio.otherstuff.ambulando.core.routines.RoutineSchedule
 import studio.otherstuff.ambulando.core.routines.RoutineValidator
@@ -75,6 +76,23 @@ class RoutineBuilderDeviceTest {
         }
         compose.onNodeWithTag("routines.saveAndPropose").performScrollTo().assertIsEnabled().performClick()
         compose.runOnIdle { assertEquals(true, saved) }
+    }
+
+    @Test fun archivedRoutineCannotReopenThroughAnInterruptedEdit() {
+        val draft = RoutineDraft(channelId = channel, base = RoutineDraftBase("r", "v", 1, 1), name = "Security Review")
+        val routine = RoutineRecord("r", channel, draft.name, "", "paused", null, 1, "skip", 1, "", JsonObject(emptyMap()))
+        var library by mutableStateOf(RoutineLibrary.build("workspace", emptyMap(), null).copy(routines = listOf(routine)))
+        compose.setContent {
+            AmbulandoTheme {
+                RoutineList(library, emptyList(), draft, true, {}, {}, {})
+            }
+        }
+        compose.onNodeWithTag("routines.row.r").assertExists()
+        compose.onNodeWithTag("routines.resumeDraft").assertExists()
+        compose.runOnIdle { library = library.copy(routines = emptyList()) }
+        compose.onNodeWithTag("routines.row.r").assertDoesNotExist()
+        compose.onNodeWithTag("routines.resumeDraft").assertDoesNotExist()
+        compose.onNodeWithTag("routines.empty").assertExists()
     }
 
     @Test fun pendingSecurityReviewOffersAssignmentAndRequiresExplicitDeletion() {

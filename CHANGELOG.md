@@ -1,3 +1,7 @@
+## 0.9.168 (196)
+
+- Hide archived Routines from saved edits as well as the list and detail screen, even when the refresh after deletion fails.
+
 ## 0.9.167 (195)
 
 - Assign a saved Routine directly to an enrolled device, including versions previously awaiting review. Saving or upgrading leaves schedules unchanged.

@@ -16,6 +16,7 @@ import studio.otherstuff.ambulando.core.appdata.RoutinesSchema
 import studio.otherstuff.ambulando.core.nostr.EventSigner
 import studio.otherstuff.ambulando.core.nostr.NostrKeys
 import studio.otherstuff.ambulando.core.nostr.Sha256Hex
+import studio.otherstuff.ambulando.core.store.LocalStore
 import studio.otherstuff.ambulando.core.support.TestKeys
 import studio.otherstuff.ambulando.core.transport.*
 
@@ -201,9 +202,11 @@ class RoutineLibraryApprovalTest {
                 ))))
                 path.endsWith("/query") -> reply(jsonObjectOf("rows" to tables(false)[path.substringBeforeLast('/').substringAfterLast('/')].orEmpty()))
                 path.endsWith("/rows/$routineId") -> {
+                    assertTrue(request.method in setOf("GET", "PATCH"))
                     if (request.method == "PATCH") {
                         if (deny) return denied
                         assertEquals("1", body!!.string("expected_row_version"))
+                        assertEquals(setOf("state"), body.getValue("data").jsonObject.keys)
                         state = body.getValue("data").jsonObject.string("state")!!
                     }
                     reply(jsonObjectOf("row" to row(routineId, "state" to JsonPrimitive(state))))
@@ -248,8 +251,11 @@ class RoutineLibraryApprovalTest {
         assertFalse(paused.isEnabled)
         assertTrue(server.client.requestTestRun(lib, paused, edition) is RoutineTestRunResult.Blocked)
         assertEquals(1, server.events.size)
+        val resumed = server.client.setRoutineEnabled(paused, true)
+        assertTrue(resumed.isEnabled)
+        assertEquals(listOf(intent), server.events)
         server.raceCancel = true
-        assertTrue(server.client.deleteRoutine(routine))
+        assertTrue(server.client.deleteRoutine(resumed))
         assertEquals(listOf("assign", "cancel"), server.events.map { it.string("action") })
     }
 
@@ -263,6 +269,54 @@ class RoutineLibraryApprovalTest {
         assertEquals(2, server.events.map { it.string("decision_id") }.distinct().size)
         assertEquals(cancelled.eventId, server.events.last().string("previous_id"))
         assertTrue(server.events.all { it.string("grant_id") == versionId })
+    }
+
+    @Test fun archiveWithoutALiveHeadOnlyPatchesState() = runBlocking {
+        val routine = RoutineLibrary.build(ws, tables(false), author).routines.single()
+        for (previous in listOf(null, head("cancel")!!.raw)) {
+            val server = Server()
+            server.current = previous
+            assertTrue(server.client.deleteRoutine(routine))
+            assertEquals("archived", server.state)
+            assertEquals(previous, server.current)
+            assertTrue(server.events.isEmpty())
+        }
+    }
+
+    @Test fun archiveSurvivesOfflineRestartWithoutErasingAuditOrOtherPartitions() = runBlocking {
+        val dir = java.nio.file.Files.createTempDirectory("routine-archive").toFile()
+        try {
+            val lib = RoutineLibrary.build(ws, tables(true), author)
+            val draft = lib.editableDraft(routineId)!!
+            LocalStore(dir).use { store ->
+                RoutineStore.saveLibrary(store, "conn", ws, "app", lib)
+                RoutineStore.saveLibrary(store, "other", ws, "app", lib)
+                RoutineStore.saveBuilderDraft(store, "conn", ws, "app", draft)
+                RoutineStore.recordArchive(store, "conn", ws, "app", lib.routines.single())
+            }
+            LocalStore(dir).use { store ->
+                val loaded = RoutineStore.loadLibrary(store, "conn", ws, "app")!!
+                assertTrue(loaded.routines.isEmpty())
+                assertNull(loaded.editableDraft(routineId))
+                assertNull(loaded.assignable(routineId))
+                assertEquals(decision, loaded.proposals.getValue(versionId).decisionId)
+                assertEquals(lib.rawTables - "routines", loaded.rawTables - "routines")
+                assertEquals(draft.base, RoutineStore.loadBuilderDraft(store, "conn", ws, "app")!!.base)
+                assertTrue(RoutineStore.loadLibrary(store, "other", ws, "app")!!.routines.single().isEnabled)
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun savingANewScheduledEditionAlwaysOverridesTheActiveManifestDefault() {
+        val draft = RoutineCodec.decodeEditionPayload(payload, channel).copy(base = null)
+        assertTrue(draft.schedule != null)
+        for (proposed in listOf(false, true)) {
+            val batch = RoutineCodec.buildSaveOperations(draft, proposed)
+            assertEquals("paused", batch.ops.single { it.table == "routines" }.data.string("state"))
+            assertTrue(batch.ops.none { it.table == "routine_decisions" || it.table == "routine_assignments" })
+        }
     }
 
     @Test fun forbiddenWritesFailAndPartialCancellationIsReported() = runBlocking {
