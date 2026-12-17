@@ -1,3 +1,7 @@
+## 0.9.166 (194)
+
+- On phones, Pinned, Goals and In progress stay at the bottom of Home as you scroll. Each gets a third of the row. Channel keeps its two equal buttons.
+
 ## 0.9.165 (193)
 
 - On phones, search and filter channel and scope Deck updates in one row. Pinned and In progress stay at the bottom with live counts as you scroll. Tap either to open its list.

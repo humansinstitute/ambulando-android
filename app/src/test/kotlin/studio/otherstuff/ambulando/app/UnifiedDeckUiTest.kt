@@ -71,7 +71,7 @@ class UnifiedDeckUiTest {
             inboxChanges += change
             runBlocking { store.writer.applyInboxLocally(w, state.resourceType, state.resourceId, change) }
         }
-        override fun openInChat(channelId: String, threadId: String?) {}
+        override fun openInChat(channelId: String, threadId: String?) { openedRoutes += WorkRoute.Channel(w, channelId) }
         override fun refreshCanvases(force: Boolean) {}
         override suspend fun createCanvas(title: String): Result<String> = Result.failure(IllegalStateException())
         override fun refreshLaunchers(force: Boolean) {}
@@ -190,7 +190,7 @@ class UnifiedDeckUiTest {
                         intents = intents,
                         active = true,
                         briefing = sampleBriefing(),
-                        goals = sampleGoals(),
+                        goals = sampleGoals().copy(onAllGoals = { openedRoutes += WorkRoute.Goals(w) }),
                     )
                 }
             }
@@ -208,10 +208,13 @@ class UnifiedDeckUiTest {
         compose.onAllNodesWithTag("home.briefing.paragraph").assertCountEquals(0)
         waitForText("Inbox improvements")
 
-        // Compact mobile pills show live counts: Goals 1, Pinned 2, Active 6 (task-2..task-7 are in_progress, independent of 5-day window!).
-        compose.onNodeWithTag("deck.pill.goals").assertIsDisplayed()
-        compose.onNodeWithTag("deck.pill.pinned").assertIsDisplayed()
-        compose.onNodeWithTag("deck.pill.active").assertIsDisplayed().performClick()
+        compose.onNodeWithTag("deck.pill.goals").assertContentDescriptionEquals("Goals, 1").performClick()
+        compose.onNodeWithTag("home.goals.all").performClick()
+        assertEquals(WorkRoute.Goals(w), openedRoutes.last())
+        compose.onNodeWithTag("deck.pill.pinned").assertContentDescriptionEquals("Pinned, 2").performClick()
+        compose.onNodeWithTag("pin.drag.task-1").performClick()
+        assertEquals(WorkRoute.Task(w, "task-1"), openedRoutes.last())
+        compose.onNodeWithTag("deck.pill.active").assertContentDescriptionEquals("In progress, 6").performClick()
 
         // Active sheet shows total count 6, capped at max 5 visible tasks, and View all opens Kanban!
         compose.onNodeWithTag("deck.sheet.active").assertIsDisplayed()
@@ -248,6 +251,10 @@ class UnifiedDeckUiTest {
         compose.onNodeWithTag("home.briefing").assertDoesNotExist()
         compose.onNodeWithTag("deck.pill.goals").assertDoesNotExist()
         compose.onNodeWithTag("deck.inbox.search").assertIsDisplayed()
+
+        compose.onNodeWithTag("deck.pill.pinned").assertContentDescriptionEquals("Pinned, 1").performClick()
+        compose.onNodeWithTag("pin.drag.$chDesign").performClick()
+        assertEquals(WorkRoute.Channel(w, chDesign), openedRoutes.last())
 
         // Quiet state offers Show all activity -> switches out of 5-day window and reveals older thread & task!
         compose.onNodeWithTag("deck.quiet.allActivity").performClick()

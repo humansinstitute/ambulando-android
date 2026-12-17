@@ -4,7 +4,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,7 +17,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -80,9 +78,11 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import kotlinx.coroutines.launch
@@ -127,48 +127,39 @@ data class DeckGoalsModel(
     val onMoveGoal: (String, Int) -> Unit = { _, _ -> },
 )
 
-/**
- * Compact mobile row of supporting controls with live counts:
- * - Workspace Deck: `Goals N`, `Pinned N`, `Active N` (+ `Canvases N` when canvas flag is enabled).
- * - Channel Deck: `Pinned N`, `In progress N`.
- */
+/** Equal-width phone controls. Only Home supplies a goals model. */
 @Composable
 internal fun DeckSupportingPills(
-    isWorkspaceDeck: Boolean,
     goalsCount: Int?,
     pinnedCount: Int,
     inProgressCount: Int,
-    canvasCount: Int?,
     onOpenSheet: (DeckSupportingSheet) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Row(
         modifier.fillMaxWidth()
-            .then(if (isWorkspaceDeck) Modifier.horizontalScroll(rememberScrollState()) else Modifier.height(IntrinsicSize.Min))
+            .height(IntrinsicSize.Min)
             .testTag("deck.supporting.bar"),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (isWorkspaceDeck && goalsCount != null) {
-            DeckCountPill("Goals", goalsCount, "deck.pill.goals") { onOpenSheet(DeckSupportingSheet.GOALS) }
-        }
-        val pill = if (isWorkspaceDeck) Modifier else Modifier.weight(1f).fillMaxHeight()
+        val pill = Modifier.weight(1f).fillMaxHeight()
         DeckCountPill("Pinned", pinnedCount, "deck.pill.pinned", modifier = pill) { onOpenSheet(DeckSupportingSheet.PINNED) }
+        if (goalsCount != null) {
+            DeckCountPill("Goals", goalsCount, "deck.pill.goals", modifier = pill) { onOpenSheet(DeckSupportingSheet.GOALS) }
+        }
         DeckCountPill(
-            label = if (isWorkspaceDeck) "Active" else "In progress",
+            label = "In progress",
             count = inProgressCount,
             tag = "deck.pill.active",
             accentCount = inProgressCount > 0,
             modifier = pill,
         ) { onOpenSheet(DeckSupportingSheet.ACTIVE) }
-        if (isWorkspaceDeck && canvasCount != null) {
-            DeckCountPill("Canvases", canvasCount, "deck.pill.canvas") { onOpenSheet(DeckSupportingSheet.CANVASES) }
-        }
     }
 }
 
 @Composable
-private fun DeckCountPill(
+internal fun DeckCountPill(
     label: String,
     count: Int,
     tag: String,
@@ -178,24 +169,29 @@ private fun DeckCountPill(
 ) {
     val amb = Amb.colors
     val shape = RoundedCornerShape(Amb.radiusControl)
-    Row(
+    Box(
         modifier.heightIn(min = Amb.touchTarget)
             .background(amb.muted, shape)
             .border(0.8.dp, amb.border, shape)
             .clickable(role = Role.Button, onClick = onClick)
             .semantics { contentDescription = "$label, $count" }
             .testTag(tag)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+            .padding(horizontal = 4.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center,
     ) {
-        Text(label, Modifier.weight(1f, fill = false), fontSize = AmbType.footnote, fontWeight = FontWeight.Medium, color = amb.foreground)
         Text(
-            "$count",
-            fontSize = AmbType.caption,
-            fontWeight = FontWeight.SemiBold,
-            color = if (accentCount) amb.primaryText else amb.secondaryForeground,
-            maxLines = 1,
+            buildAnnotatedString {
+                append("$label ")
+                withStyle(SpanStyle(
+                    color = if (accentCount) amb.primaryText else amb.secondaryForeground,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = AmbType.caption,
+                )) { append(count.toString()) }
+            },
+            textAlign = TextAlign.Center,
+            fontSize = if (LocalDensity.current.fontScale > 1.3f) AmbType.caption else AmbType.footnote,
+            fontWeight = FontWeight.Medium,
+            color = amb.foreground,
         )
     }
 }

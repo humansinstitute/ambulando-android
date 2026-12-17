@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -299,7 +300,7 @@ fun DeckScreen(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Column(Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
                                 "Latest updates",
                                 fontSize = 17.sp,
@@ -628,16 +629,12 @@ fun DeckScreen(
                                             Spacer(Modifier.height(12.dp))
                                         }
                                     }
-                                    item("supporting.pills") {
-                                        DeckSupportingPills(
-                                            isWorkspaceDeck = true,
-                                            goalsCount = goals?.focus?.size,
-                                            pinnedCount = locationPins.size,
-                                            inProgressCount = snapshot.inProgress.totalCount,
-                                            canvasCount = if (canvasEnabled) canvasesQuery.value.canvases.size else null,
-                                            onOpenSheet = { openSheet = it },
-                                        )
-                                        Spacer(Modifier.height(14.dp))
+                                    if (canvasEnabled) {
+                                        item("supporting.canvas") {
+                                            DeckCountPill("Canvases", canvasesQuery.value.canvases.size, "deck.pill.canvas",
+                                                modifier = Modifier.fillMaxWidth()) { openSheet = DeckSupportingSheet.CANVASES }
+                                            Spacer(Modifier.height(14.dp))
+                                        }
                                     }
                                 }
                                 activitySection(false)
@@ -650,17 +647,13 @@ fun DeckScreen(
                                 )
                             }
                         }
-                        if (!isWorkspaceDeck) {
-                            DeckSupportingPills(
-                                isWorkspaceDeck = false,
-                                goalsCount = null,
-                                pinnedCount = locationPins.size,
-                                inProgressCount = snapshot.inProgress.totalCount,
-                                canvasCount = null,
-                                onOpenSheet = { openSheet = it },
-                                modifier = Modifier.navigationBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp),
-                            )
-                        }
+                        DeckSupportingPills(
+                            goalsCount = if (isWorkspaceDeck) goals?.focus?.size else null,
+                            pinnedCount = locationPins.size,
+                            inProgressCount = snapshot.inProgress.totalCount,
+                            onOpenSheet = { openSheet = it },
+                            modifier = Modifier.navigationBarsPadding().padding(horizontal = if (isWorkspaceDeck) 8.dp else 16.dp, vertical = 8.dp),
+                        )
                     }
                 }
 
@@ -671,7 +664,7 @@ fun DeckScreen(
         }
     }
 
-    // Compact mobile bottom sheet for Goals, Pinned, In progress (Active), or Canvases.
+    // Compact mobile bottom sheet for Goals, Pinned, In progress, or Canvases.
     val sheet = openSheet
     if (sheet != null) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)

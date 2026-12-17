@@ -4,6 +4,8 @@ import android.content.ContentValues
 import android.content.Intent
 import android.graphics.Bitmap
 import android.provider.MediaStore
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.test.core.app.ActivityScenario
@@ -45,9 +47,13 @@ class UnifiedDeckDeviceTest {
         }
     }
 
-    @Test fun compactChannelControlsStayAboveNavigation() {
+    @Test fun compactChannelControlsStayAboveNavigation() = checkCompactDeck(home = false)
+
+    @Test fun compactHomeControlsStayAboveNavigation() = checkCompactDeck(home = true)
+
+    private fun checkCompactDeck(home: Boolean) {
         val args = InstrumentationRegistry.getArguments()
-        val tag = args.getString("visualTag") ?: "default"
+        val tag = (args.getString("visualTag") ?: "default") + if (home) "-home" else "-channel"
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val intent = Intent(context, MainActivity::class.java)
             .putExtra(AppEnvironment.SAMPLE_EXTRA, true)
@@ -60,31 +66,51 @@ class UnifiedDeckDeviceTest {
             compose.waitUntil(30_000) { model.workspace?.id == SampleIds.STUDIO && model.channels.any { it.id == SampleIds.GENERAL } }
 
             compose.runOnIdle {
-                model.selectContext(SampleIds.SCOPE_AMBULANDO, SampleIds.GENERAL)
+                if (home) model.selectContext(null, null) else model.selectContext(SampleIds.SCOPE_AMBULANDO, SampleIds.GENERAL)
                 model.section = AppSection.DECK
             }
-            compose.waitUntil(20_000) { compose.onAllNodesWithTag("deck.channel").fetchSemanticsNodes().isNotEmpty() }
+            compose.waitUntil(20_000) { compose.onAllNodesWithTag(if (home) "deck.workspace" else "deck.channel").fetchSemanticsNodes().isNotEmpty() }
             fun bounds(tag: String) = compose.onNodeWithTag(tag).assertIsDisplayed().fetchSemanticsNode().boundsInWindow
             val pinned = bounds("deck.pill.pinned")
             val active = bounds("deck.pill.active")
             assertTrue(kotlin.math.abs(pinned.width - active.width) <= 1f)
             assertEquals(pinned.top, active.top)
+            val names = if (home) listOf("pinned", "goals", "active") else listOf("pinned", "active")
+            val buttons = names.map { bounds("deck.pill.$it") }
+            buttons.zipWithNext().forEach { (left, right) ->
+                assertTrue(left.right <= right.left)
+                assertTrue(kotlin.math.abs(left.width - right.width) <= 1f)
+                assertEquals(left.top, right.top)
+                assertEquals(left.bottom, right.bottom)
+            }
+            if (!home) compose.onNodeWithTag("deck.pill.goals").assertDoesNotExist()
             assertTrue(bounds("deck.fab.new").bottom <= active.top)
             assertTrue(bounds("deck.activity.list").bottom <= active.top)
-            bounds("deck.inbox.readMenu")
+            if (!home) bounds("deck.inbox.readMenu")
             shoot(tag, "compact")
-            compose.onNodeWithTag("deck.activity.list").performTouchInput { swipeUp() }
+            val list = compose.onNodeWithTag("deck.activity.list")
+            val range = list.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange]
+            assertTrue(range.maxValue() > 0f)
+            list.performTouchInput { swipeUp() }
             compose.waitForIdle()
-            assertEquals(pinned, bounds("deck.pill.pinned"))
-            assertEquals(active, bounds("deck.pill.active"))
+            assertEquals(buttons, names.map { bounds("deck.pill.$it") })
+            // Lazy lists estimate their extent while scrolling. Finish without relying on fling velocity.
+            for (step in 1..30) {
+                if (compose.runOnIdle { range.value() >= range.maxValue() }) break
+                list.performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 1200f) }
+                compose.waitForIdle()
+            }
+            compose.runOnIdle { assertEquals(range.maxValue(), range.value(), 0.01f) }
+            assertEquals(buttons, names.map { bounds("deck.pill.$it") })
             shoot(tag, "scrolled")
-            for (name in listOf("pinned", "active")) {
+            for (name in names) {
                 compose.onNodeWithTag("deck.pill.$name").performClick()
                 compose.waitUntil(10_000) { compose.onAllNodesWithTag("deck.sheet.$name").fetchSemanticsNodes().isNotEmpty() }
                 shoot(tag, name)
                 androidx.test.espresso.Espresso.pressBack()
                 compose.waitUntil(10_000) { compose.onAllNodesWithTag("deck.sheet.$name").fetchSemanticsNodes().isEmpty() }
             }
+            if (home) return
             compose.onNodeWithTag("deck.activity.list").performScrollToIndex(0)
             compose.onNodeWithTag("deck.scope.unread").performClick().assertIsSelected()
             compose.onNodeWithTag("deck.scope.mine").performClick().assertIsSelected()
