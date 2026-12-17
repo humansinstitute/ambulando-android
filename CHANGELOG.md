@@ -1,3 +1,9 @@
+## 0.9.170 (198)
+
+- Select a Routine’s scope, channel and final output. Choose whether scheduled results appear in chat.
+- Open recent runs and recorded step details from Routines or a linked result. Test Run starts on the assigned Mac.
+- Move a Routine after explicitly cancelling its old assignment. A moved Routine starts paused.
+
 ## 0.9.168 (196)
 
 - Hide archived Routines from saved edits as well as the list and detail screen, even when the refresh after deletion fails.

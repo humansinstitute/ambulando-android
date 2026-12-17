@@ -39,7 +39,17 @@ object RouteState {
             is WorkRoute.ScreeningRoom -> { put("t", "screening-room") }
             is WorkRoute.PersonalInbox -> { put("t", "personal-inbox") }
             is WorkRoute.Reminders -> { put("t", "reminders") }
-            is WorkRoute.Loops -> { put("t", "loops"); route.routineId?.let { put("a", it) } }
+            is WorkRoute.Loops -> {
+                put("t", "loops")
+                route.routineId?.let { put("a", it) }
+                route.link?.let {
+                    put("scope", it.scope)
+                    put("channel", it.channel)
+                    put("version", it.version)
+                    put("run", it.run)
+                    put("action", route.action)
+                }
+            }
             is WorkRoute.Goals -> { put("t", "goals") }
             is WorkRoute.Goal -> { put("t", "goal"); put("a", route.fileId) }
             is WorkRoute.ChiefOfStaff -> { put("t", "chief-of-staff") }
@@ -67,7 +77,16 @@ object RouteState {
             "screening-room" -> WorkRoute.ScreeningRoom(w)
             "personal-inbox" -> WorkRoute.PersonalInbox(w)
             "reminders" -> WorkRoute.Reminders(w)
-            "loops" -> WorkRoute.Loops(w, a?.takeIf { studio.otherstuff.ambulando.core.transport.isUUID(it) }?.lowercase())
+            "loops" -> {
+                val routine = a?.takeIf { studio.otherstuff.ambulando.core.transport.isUUID(it) }?.lowercase()
+                if (s("run") == null) WorkRoute.Loops(w, routine) else {
+                    val fields = listOf("scope", "channel", "version", "run").map { field ->
+                        s(field)?.takeIf { studio.otherstuff.ambulando.core.transport.isUUID(it) } ?: return null
+                    }
+                    WorkRoute.Loops(w, routine, studio.otherstuff.ambulando.core.routines.RoutineLink(
+                        fields[0], fields[1], routine ?: return null, fields[2], fields[3]), s("action"))
+                }
+            }
             "goals" -> WorkRoute.Goals(w)
             "goal" -> a?.let { WorkRoute.Goal(w, it) }
             "chief-of-staff" -> WorkRoute.ChiefOfStaff(w)

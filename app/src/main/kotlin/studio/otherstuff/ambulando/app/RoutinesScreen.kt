@@ -78,8 +78,12 @@ import studio.otherstuff.ambulando.core.routines.RoutineStepDraft
 import studio.otherstuff.ambulando.core.routines.RoutineStepResultRecord
 import studio.otherstuff.ambulando.core.routines.RoutineStepKind
 import studio.otherstuff.ambulando.core.routines.RoutineStepPreview
+import studio.otherstuff.ambulando.core.transport.bool
+import studio.otherstuff.ambulando.core.routines.RoutineLink
 import studio.otherstuff.ambulando.core.routines.RoutineStore
-import studio.otherstuff.ambulando.core.routines.RoutineTestRunResult
+import studio.otherstuff.ambulando.core.routines.pinContext
+import studio.otherstuff.ambulando.core.routines.terminals
+import kotlinx.serialization.json.JsonPrimitive
 import studio.otherstuff.ambulando.core.routines.RoutineValidator
 import studio.otherstuff.ambulando.core.store.ConnectionRecord
 import studio.otherstuff.ambulando.core.store.LocalStore
@@ -124,6 +128,8 @@ private fun routineMessage(e: Exception): String = when (e) {
     is RoutineClientException -> when (e.code) {
         "routine_schema_upgrade_required" -> "This workspace needs the Routines schema update. Review it in NStack Schema."
         "standard_workspace_required" -> "Routines are available in standard (unencrypted) workspaces."
+        "channel_unavailable" -> "Channel access changed. Choose a writable channel and try again."
+        "routine_conflict" -> "This Routine changed. Refresh and reopen it before saving."
         "assignment_changed" -> "The device assignment changed. Refresh before replacing it."
         "live_lease" -> "The current version is running right now. Try again when the run finishes."
         "write_unconfirmed", "decision_unconfirmed", "assignment_unconfirmed" -> "NStack did not confirm the change. Refresh before trying again."
@@ -140,7 +146,7 @@ private fun routineMessage(e: Exception): String = when (e) {
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun RoutinesScreen(model: AppModel, screen: ScreenScope, routineId: String?) {
+internal fun RoutinesScreen(model: AppModel, screen: ScreenScope, routineId: String?, link: RoutineLink? = null, action: String? = null) {
     val activeEntry = model.activeEntry
     val activeRuntime = model.active
     val activeBoundaryId = model.activeBoundaryId
@@ -153,8 +159,10 @@ internal fun RoutinesScreen(model: AppModel, screen: ScreenScope, routineId: Str
         RoutinesBoundary(entry.connection, entry.workspace, boundary, runtime.store)
     }
     val key = captured?.boundary?.id
-    var mode by remember(key, routineId) { mutableStateOf<RoutinesMode>(routineId?.let { RoutinesMode.Detail(it) } ?: RoutinesMode.List) }
+    var target by remember(key, link, action) { mutableStateOf(link) }
+    var mode by remember(key, routineId, link, action) { mutableStateOf<RoutinesMode>(routineId?.let { RoutinesMode.Detail(it) } ?: RoutinesMode.List) }
     var status by remember(key) { mutableStateOf<RoutineProfileStatus?>(null) }
+    var verifiedRefresh by remember(key, link, action) { mutableStateOf(false) }
     var refreshing by remember(key) { mutableStateOf(false) }
     var working by remember(key) { mutableStateOf(false) }
     var notice by remember(key) { mutableStateOf<Pair<NoticeTone, String>?>(null) }
@@ -175,11 +183,51 @@ internal fun RoutinesScreen(model: AppModel, screen: ScreenScope, routineId: Str
             )
         }
     }.collectAsState(RoutinesSnapshot())
-    val library = snapshot.library?.takeIf { it.workspaceId == screen.workspaceId }
+    val scopes = model.scopes.filter { it.workspaceId == screen.workspaceId && !it.accessRemoved }
+    val allowedScopes = scopes.mapTo(hashSetOf()) { it.id }
+    val channels = model.channels.filter {
+        it.workspaceId == screen.workspaceId && !it.accessRemoved && it.scopeId in allowedScopes
+    }
+    val writable = channels.filter { it.raw.bool("can_write") != false || it.raw.bool("can_manage") == true }
+    val readable = channels.mapTo(hashSetOf()) { it.id }
+    val library = remember(snapshot.library, readable, key) {
+        snapshot.library?.takeIf { it.workspaceId == screen.workspaceId && captured?.workspace?.accessRemoved == false }?.let { all ->
+            all.copy(
+                routines = all.routines.filter { it.channelId in readable },
+                runs = all.runs.filter { it.channelId in readable },
+                ledgerHistory = all.ledgerHistory.filterKeys { it in readable },
+            )
+        }
+    }
 
-    LaunchedEffect(key, refreshGeneration) {
+    // Only revisit the visible channel while an admitted occurrence awaits the Mac.
+    val watching = (mode as? RoutinesMode.Detail)?.let { detail ->
+        library?.ledgerHistory?.values?.firstOrNull { page ->
+            page.items.any { it.routineId == detail.routineId && it.completionId == null && it.error == null }
+        }
+    }
+    LaunchedEffect(key, watching, working, refreshing) {
+        val b = captured ?: return@LaunchedEffect
+        if (watching != null && library != null && !working && !refreshing && !b.workspace.accessRemoved) {
+            while (true) {
+                delay(15000)
+                try {
+                    val page = b.client(model).fetchHistory(watching.channelId)
+                    if (model.activeBoundaryId != key) break
+                    RoutineStore.replaceHistory(b.store, b.connection.id, screen.workspaceId, b.boundary.appNpub, page)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    notice = NoticeTone.WARNING to "Run update unavailable. Check access and refresh."
+                    break
+                }
+            }
+        }
+    }
+    LaunchedEffect(key, refreshGeneration, link) {
         val b = captured ?: return@LaunchedEffect
         if (b.workspace.accessRemoved) return@LaunchedEffect
+        verifiedRefresh = false
         refreshing = true
         try {
             if (!model.isTypedWorkspace(b.workspace, b.boundary)) {
@@ -189,9 +237,10 @@ internal fun RoutinesScreen(model: AppModel, screen: ScreenScope, routineId: Str
                 val profile = client.verifyProfile()
                 status = profile
                 if (profile == RoutineProfileStatus.Ready) {
-                    val fresh = client.fetchLibrary(includeHistory = true)
+                    val fresh = client.fetchLibrary(includeHistory = true, target = target)
                     if (model.activeBoundaryId == b.boundary.id) {
                         RoutineStore.saveLibrary(b.store, b.connection.id, b.boundary.workspaceId, b.boundary.appNpub, fresh)
+                        verifiedRefresh = true
                     }
                 }
             }
@@ -231,7 +280,7 @@ internal fun RoutinesScreen(model: AppModel, screen: ScreenScope, routineId: Str
     }
 
     suspend fun reload(b: RoutinesBoundary, client: RoutineClient) {
-        val fresh = client.fetchLibrary(includeHistory = true)
+        val fresh = client.fetchLibrary(includeHistory = true, target = target)
         if (model.activeBoundaryId == b.boundary.id) RoutineStore.saveLibrary(b.store, b.connection.id, b.boundary.workspaceId, b.boundary.appNpub, fresh)
     }
 
@@ -246,12 +295,20 @@ internal fun RoutinesScreen(model: AppModel, screen: ScreenScope, routineId: Str
         mode = RoutinesMode.Builder
     }
 
+    fun pinned(d: RoutineDraft): RoutineDraft {
+        val channel = writable.singleOrNull { it.id == d.channelId } ?: throw RoutineClientException("channel_unavailable")
+        val scope = channel.scopeId
+        if (model.activeBoundaryId != key || model.channels.none { it == channel && !it.accessRemoved } ||
+            model.scopes.none { it.id == scope && it.workspaceId == screen.workspaceId && !it.accessRemoved }
+        ) throw RoutineClientException("channel_unavailable")
+        return d.pinContext(scope)
+    }
+
     fun newDraft(): RoutineDraft {
-        val channels = model.channels.filter { it.workspaceId == screen.workspaceId && !it.accessRemoved }
         val devices = library?.devices.orEmpty().filter { !it.revoked }
         val agent = snapshot.agents.firstOrNull()?.npub.orEmpty()
         val empty = RoutineDraft(
-            channelId = channels.firstOrNull()?.id.orEmpty(),
+            channelId = "",
             deviceId = devices.singleOrNull()?.id.orEmpty(),
             schedule = RoutineSchedule(hour = 6, minute = 0, timezone = RoutineSchedule.defaultTimezone()),
         )
@@ -260,11 +317,11 @@ internal fun RoutinesScreen(model: AppModel, screen: ScreenScope, routineId: Str
 
     Column(Modifier.fillMaxSize().testTag("loops.page")) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (mode != RoutinesMode.List) TextButton(onClick = { mode = RoutinesMode.List }, modifier = Modifier.testTag("routines.back")) { Text("Routines") }
+            if (mode != RoutinesMode.List) TextButton(onClick = { target = null; mode = RoutinesMode.List }, modifier = Modifier.testTag("routines.back")) { Text("Routines") }
             else Text("Routines", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.semantics { heading() })
             Box(Modifier.weight(1f))
             if (refreshing || working) CircularProgressIndicator(Modifier.padding(end = 8.dp).widthIn(max = 20.dp), strokeWidth = 2.dp)
-            if (mode == RoutinesMode.List) TextButton(onClick = { refreshGeneration++ }, modifier = Modifier.testTag("routines.refresh")) { Text("Refresh") }
+            if (mode != RoutinesMode.Builder) TextButton(enabled = !refreshing && !working, onClick = { refreshGeneration++ }, modifier = Modifier.testTag("routines.refresh")) { Text("Refresh") }
         }
         notice?.let { (tone, text) -> Notice(tone, text, Modifier.padding(horizontal = 16.dp).testTag("routines.notice")) }
         when (val s = status) {
@@ -293,16 +350,35 @@ internal fun RoutinesScreen(model: AppModel, screen: ScreenScope, routineId: Str
             )
             is RoutinesMode.Detail -> {
                 val routine = library?.routines?.firstOrNull { it.id == m.routineId }
-                if (routine == null) {
+                val ref = target
+                val permitted = ref == null || (model.channels.any {
+                    it.workspaceId == screen.workspaceId && it.id == ref.channel && it.scopeId == ref.scope && !it.accessRemoved
+                } && model.scopes.any { it.workspaceId == screen.workspaceId && it.id == ref.scope && !it.accessRemoved })
+                if (ref != null && permitted && action == "run") {
+                    val record = library?.combinedRunsForRoutine(ref.routine, ref.channel)?.singleOrNull(ref::matches)
+                    if (record == null) Text(if (refreshing) "Finding run…" else "Run unavailable. Check channel access and refresh.")
+                    else Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp)) {
+                        Text("Run ${ref.run}")
+                        RunCard(record, library.proposals[ref.version]?.draft ?: library.draftsByVersion[ref.version], snapshot.agents, true)
+                    }
+                } else if (routine == null || !permitted || (ref != null && routine.channelId != ref.channel)) {
                     Text(
-                        if (library == null || refreshing) "Loading Routine…" else "This Routine is not available to you.",
+                        if (refreshing || (library == null && notice == null)) "Loading Routine…" else "This Routine is not available to you.",
                         Modifier.padding(16.dp).testTag("routines.detailMissing"),
                     )
+                } else if (ref != null && action == "edit") {
+                    val editable = library.editableDraft(routine.id)?.takeIf { writable.any { channel -> channel.id == routine.channelId } }
+                    if (editable == null || !verifiedRefresh || status != RoutineProfileStatus.Ready || refreshing) {
+                        Text(if (refreshing) "Checking access…" else "Editing unavailable. Check access and refresh.")
+                    } else LaunchedEffect(ref) {
+                        target = null
+                        openBuilder(editable)
+                    }
                 } else RoutineDetail(
                     library = library,
                     routine = routine,
                     agents = snapshot.agents,
-                    enabled = ready && !working,
+                    enabled = ready && !working && !refreshing,
                     offerReplace = library.assignmentHeads[routine.id]?.isCancelled == false,
                     onEdit = { d -> openBuilder(d) },
                     onToggle = { on -> run { b, c -> c.setRoutineEnabled(routine, on); reload(b, c); notice = NoticeTone.SUCCESS to toggleNotice(on) } },
@@ -328,7 +404,7 @@ internal fun RoutinesScreen(model: AppModel, screen: ScreenScope, routineId: Str
                     },
                     onPropose = { d ->
                         run { b, c ->
-                            c.saveRoutine(d, proposed = true)
+                            c.saveRoutine(pinned(d), proposed = true)
                             reload(b, c)
                             notice = NoticeTone.SUCCESS to "Version saved. Assign it to an enrolled device to use it."
                         }
@@ -341,16 +417,6 @@ internal fun RoutinesScreen(model: AppModel, screen: ScreenScope, routineId: Str
                             notice = NoticeTone.SUCCESS to if (p.draft.schedule != null) "Version ${p.versionNo} assigned. Next, on the Routine Mac open this Routine and choose Run on this Mac › Enable Agent Host schedule. Assignment alone does not enable the schedule." else "Version ${p.versionNo} assigned to its Routine device."
                         }
                     },
-                    onTestRun = { p ->
-                        run { b, c ->
-                            val lib = library
-                            notice = when (val r = c.requestTestRun(lib, routine, p)) {
-                                is RoutineTestRunResult.Admitted -> { reload(b, c); NoticeTone.SUCCESS to "Test run admitted. It runs while automatic runs are on for this Routine on its Mac. Results appear in Run history." }
-                                is RoutineTestRunResult.RequiresEnrolledDevice -> NoticeTone.INFO to r.reason
-                                is RoutineTestRunResult.Blocked -> NoticeTone.WARNING to r.reason
-                            }
-                        }
-                    },
                 )
             }
             RoutinesMode.Builder -> {
@@ -360,18 +426,28 @@ internal fun RoutinesScreen(model: AppModel, screen: ScreenScope, routineId: Str
                     draft = current,
                     agents = snapshot.agents,
                     library = library,
-                    channels = model.channels.filter { it.workspaceId == screen.workspaceId && !it.accessRemoved }.map { it.id to it.name },
+                    requireScope = true,
+                    onUnassign = { parent, head ->
+                        run { b, c ->
+                            c.cancelAssignment(parent, head)
+                            reload(b, c)
+                            notice = NoticeTone.INFO to "Assignment cancelled. Save a version to move this Routine."
+                        }
+                    },
+                    scopes = scopes.map { it.id to it.name },
+                    channelScopes = writable.associate { it.id to it.scopeId },
+                    channels = writable.map { it.id to it.name },
                     enabled = ready && !working,
                     onChange = { draft = it },
                     onCancel = { clearDraft(); mode = current.base?.let { RoutinesMode.Detail(it.routineId) } ?: RoutinesMode.List },
                     onSave = { proposed ->
                         val toSave = current.copy(summary = current.summary.ifBlank { defaultSummary(current) })
                         run { b, c ->
-                            val batch = c.saveRoutine(toSave, proposed)
+                            val batch = c.saveRoutine(pinned(toSave), proposed)
                             reload(b, c)
                             clearDraft()
                             mode = RoutinesMode.Detail(batch.routineId)
-                            notice = NoticeTone.SUCCESS to if (proposed) "Saved version ${batch.versionNo}. Device assignment is unchanged." else "Saved draft version ${batch.versionNo}."
+                            notice = NoticeTone.SUCCESS to if (toSave.base?.originalChannel?.let { it != toSave.channelId } == true) "Moved and paused. Assign this version before enabling." else if (proposed) "Saved version ${batch.versionNo}. Device assignment is unchanged." else "Saved draft version ${batch.versionNo}."
                         }
                     },
                 )
@@ -391,7 +467,7 @@ private fun agentLabel(agents: List<RoutineAgentOption>, npub: String): String =
 
 private fun RoutineDraft.hasVisibleParent(library: RoutineLibrary?): Boolean {
     val parent = base ?: return true
-    return library?.routines?.any { it.id == parent.routineId && it.channelId == channelId } == true
+    return library?.routines?.any { it.id == parent.routineId && it.channelId == (parent.originalChannel ?: channelId) } == true
 }
 
 @Composable
@@ -414,7 +490,7 @@ internal fun RoutineList(
             }
         }
         val routines = library?.routines.orEmpty()
-        if (library == null) Text("Loading Routines…", color = amb.mutedForeground)
+        if (library == null) Text("No saved Routines available.", color = amb.mutedForeground)
         else if (routines.isEmpty()) Text("No Routines yet. Create one to run agent sessions on a schedule.", color = amb.mutedForeground, modifier = Modifier.testTag("routines.empty"))
         routines.forEach { routine ->
             val draft = library?.editableDraft(routine.id)
@@ -432,7 +508,20 @@ internal fun RoutineList(
                 draft?.steps?.let { steps ->
                     Text(steps.joinToString(" → ") { agentLabel(agents, it.agentNpub) }, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
+                library?.combinedRunsForRoutine(routine.id, routine.channelId)?.firstOrNull()?.let {
+                    Text("Latest run · ${runStateLabel(it.state)} · ${it.queuedAt}", style = MaterialTheme.typography.bodySmall)
+                }
                 latest?.let { Text("Version ${it.versionNo} · ${versionStateLabel(library, it.id, it.state)}", style = MaterialTheme.typography.labelSmall, color = amb.mutedForeground) }
+            }
+        }
+        val recent = library?.allCombinedRuns().orEmpty()
+        if (recent.isNotEmpty()) {
+            HorizontalDivider()
+            Text("Recent runs", style = MaterialTheme.typography.titleMedium)
+            recent.take(20).forEach { run ->
+                val parent = routines.firstOrNull { it.id == run.routineId && it.channelId == run.channelId }
+                Text(parent?.name ?: "Previous Routine · ${run.routineId}", style = MaterialTheme.typography.labelLarge)
+                RunCard(run, library?.proposals?.get(run.versionId)?.draft, agents)
             }
         }
     }
@@ -472,7 +561,6 @@ internal fun RoutineDetail(
     onDelete: () -> Unit,
     onPropose: (RoutineDraft) -> Unit,
     onAssign: (RoutineProposal, Boolean) -> Unit,
-    onTestRun: (RoutineProposal?) -> Unit,
 ) {
     val amb = Amb.colors
     val clipboard = LocalClipboardManager.current
@@ -495,13 +583,14 @@ internal fun RoutineDetail(
         Text(readinessHeadline(readiness), style = MaterialTheme.typography.labelMedium, color = amb.mutedForeground, modifier = Modifier.testTag("routines.readiness"))
         ReadinessChecklist(readiness)
         draft?.schedule?.let { Text("Schedule: ${it.summaryLabel()}", style = MaterialTheme.typography.bodyMedium) }
-        val deviceName = library.devices.firstOrNull { it.id == (draft?.deviceId ?: routine.assignedDeviceId) }?.name
+        val deviceName = readiness.deviceName
+        Text(if (readiness.assigned) "To start a real test, open this Routine on ${deviceName ?: "the assigned Mac"} and choose Test Run. Posting to chat is optional. Refresh here to see the run."
+            else "Assign a saved version to an enrolled Mac before testing.", modifier = Modifier.testTag("routines.testGuide"))
         Text("Routine device: ${deviceName ?: "Not available"}", style = MaterialTheme.typography.bodyMedium)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (draft != null) OutlinedButton(onClick = { onEdit(draft) }, enabled = enabled, modifier = Modifier.testTag("routines.edit")) { Text("Edit") }
             if (draft != null && latest?.state == "draft") Button(onClick = { onPropose(draft) }, enabled = enabled, modifier = Modifier.testTag("routines.propose")) { Text("Save version") }
             if (edition != null && !readiness.assigned && !offerReplace) OutlinedButton(onClick = { onAssign(edition, false) }, enabled = enabled, modifier = Modifier.testTag("routines.assign")) { Text("Assign version ${edition.versionNo} to device") }
-            OutlinedButton(onClick = { onTestRun(edition) }, enabled = enabled, modifier = Modifier.testTag("routines.testRun")) { Text("Test run") }
             TextButton(onClick = { clipboard.setText(AnnotatedString(RoutineReference.token(routine.name, routine.id))) }, modifier = Modifier.testTag("routines.copyReference")) { Text("Copy reference") }
         }
         TextButton(onClick = { confirmDelete = true }, enabled = enabled, modifier = Modifier.testTag("routines.delete")) { Text("Delete Routine") }
@@ -523,8 +612,12 @@ internal fun RoutineDetail(
         HorizontalDivider()
         Text("Run history", style = MaterialTheme.typography.titleMedium)
         val runs = library.combinedRunsForRoutine(routine.id, routine.channelId)
-        if (runs.isEmpty()) Text("No runs yet.", color = amb.mutedForeground, modifier = Modifier.testTag("routines.noRuns"))
-        runs.take(20).forEach { RunCard(it, draft, agents) }
+        if (routine.channelId !in library.ledgerHistory) Text("Run history unavailable. Check your access and refresh.")
+        else if (runs.isEmpty()) Text("No runs yet.", color = amb.mutedForeground, modifier = Modifier.testTag("routines.noRuns"))
+        runs.forEach { run ->
+            val definition = library.proposals[run.versionId]?.draft ?: library.draftsByVersion[run.versionId]
+            RunCard(run, definition, agents)
+        }
         HorizontalDivider()
         Text("Versions", style = MaterialTheme.typography.titleMedium)
         versions.forEach { v ->
@@ -549,7 +642,7 @@ internal data class RunStepRow(val key: String, val title: String, val agentNpub
 internal fun runStepRows(run: RoutineRunRecord, draft: RoutineDraft?): List<RunStepRow> {
     val recorded = run.steps.associateBy { it.stepKey }
     val ordered = draft?.let { d -> (RoutineValidator.validate(d.copy(summary = d.summary.ifBlank { "x" })) as? RoutinePlanResult.Valid)?.plan?.topologicalOrder ?: d.steps }.orEmpty()
-    val finished = run.state in setOf("succeeded", "failed", "cancelled", "abandoned")
+    val finished = run.state in setOf("completed", "succeeded", "failed", "cancelled", "abandoned")
     val rows = ordered.mapNotNull { step ->
         val record = recorded[step.key]
         if (record == null && !finished) null else RunStepRow(step.key, step.title, record?.agentNpub ?: step.agentNpub, record)
@@ -562,14 +655,14 @@ internal fun runStateLabel(state: String): String = when (state) {
     "succeeded", "completed" -> "Succeeded"
     "failed" -> "Failed"
     "claimed" -> "Running"
-    "admitted", "queued" -> "Queued"
+    "admitted", "queued" -> "Starting"
     else -> state.replaceFirstChar { it.uppercase() }
 }
 
 @Composable
-private fun RunCard(run: RoutineRunRecord, draft: RoutineDraft?, agents: List<RoutineAgentOption>) {
+private fun RunCard(run: RoutineRunRecord, draft: RoutineDraft?, agents: List<RoutineAgentOption>, initiallyExpanded: Boolean = false) {
     val amb = Amb.colors
-    var expanded by remember(run.id) { mutableStateOf(run.state == "failed") }
+    var expanded by remember(run.id) { mutableStateOf(initiallyExpanded || run.state == "failed") }
     val failed = run.state == "failed" || !run.error.isNullOrBlank()
     val rows = runStepRows(run, draft)
     Column(Modifier.fillMaxWidth().ambCard(amb).clickable { expanded = !expanded }.testTag("routines.run.${run.id}"), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -582,6 +675,7 @@ private fun RunCard(run: RoutineRunRecord, draft: RoutineDraft?, agents: List<Ro
             Text(listOfNotNull(where, error).joinToString(": ") + (run.errorCode?.let { " ($it)" } ?: ""), color = amb.destructive, style = MaterialTheme.typography.bodySmall)
         }
         if (expanded) {
+            Text("Run ${run.occurrenceId ?: run.id} · Version ${run.versionId}", style = MaterialTheme.typography.labelSmall)
             if (rows.isEmpty()) Text("No step results recorded.", style = MaterialTheme.typography.bodySmall, color = amb.mutedForeground)
             rows.forEach { row ->
                 val step = row.record
@@ -589,7 +683,11 @@ private fun RunCard(run: RoutineRunRecord, draft: RoutineDraft?, agents: List<Ro
                     val state = step?.state?.let(::runStateLabel) ?: "Not run"
                     Text("${row.title} · ${agentLabel(agents, row.agentNpub.orEmpty())} — $state", style = MaterialTheme.typography.labelLarge)
                     step?.error?.takeIf { it.isNotBlank() }?.let { Text(it + (step.errorCode?.let { c -> " ($c)" } ?: ""), color = amb.destructive, style = MaterialTheme.typography.bodySmall) }
-                    if (step != null && step.result.isNotBlank()) Text(step.result, style = MaterialTheme.typography.bodySmall)
+                    step?.let {
+                        Text("Started ${it.startedAt.ifBlank { "unavailable" }} · Finished ${it.finishedAt ?: "unavailable"}", style = MaterialTheme.typography.labelSmall)
+                        Text("Inputs  ${it.inputsJson ?: "Not recorded"}", style = MaterialTheme.typography.bodySmall)
+                        Text("Output  ${it.result.ifBlank { it.dataJson ?: "No output" }}", style = MaterialTheme.typography.bodySmall)
+                    }
                     if (step != null && step.files.isNotEmpty()) Text("${step.files.size} file${if (step.files.size == 1) "" else "s"}", style = MaterialTheme.typography.labelSmall, color = amb.mutedForeground)
                 }
             }
@@ -643,6 +741,10 @@ internal fun RoutineBuilder(
     onChange: (RoutineDraft) -> Unit,
     onCancel: () -> Unit,
     onSave: (proposed: Boolean) -> Unit,
+    scopes: List<Pair<String, String>> = emptyList(),
+    channelScopes: Map<String, String?> = emptyMap(),
+    requireScope: Boolean = false,
+    onUnassign: ((RoutineRecord, String) -> Unit)? = null,
 ) {
     val amb = Amb.colors
     val context = LocalContext.current
@@ -656,13 +758,30 @@ internal fun RoutineBuilder(
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp).testTag("routines.builder"), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(draft.base?.let { "Edit Routine · version ${it.versionNo + 1}" } ?: "New Routine", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.semantics { heading() })
         OutlinedTextField(draft.name, { onChange(draft.copy(name = it.take(200))) }, label = { Text("Name") }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("routines.name"))
+        var selectedScope by remember(draft.base) { mutableStateOf<String?>(null) }
+        val scope = selectedScope ?: (draft.manualTriggerConfig["scope_id"] as? JsonPrimitive)?.content ?: channelScopes[draft.channelId]
+        val visibleChannels = if (!requireScope) channels else channels.filter {
+            scope != null && scopes.any { entry -> entry.first == scope } && channelScopes[it.first] == scope
+        }
+        if (requireScope) Picker(
+            label = "Scope",
+            value = scopes.firstOrNull { it.first == scope }?.second ?: "Choose a scope",
+            options = scopes,
+            enabled = enabled,
+            tag = "routines.scope",
+        ) {
+            if (it != scope) {
+                selectedScope = it
+                onChange(draft.copy(channelId = "", manualTriggerConfig = draft.manualTriggerConfig + ("scope_id" to JsonPrimitive(it)) - "channel_id"))
+            }
+        }
         Picker(
             label = "Channel",
-            value = channels.firstOrNull { it.first == draft.channelId }?.second ?: "Choose a channel",
-            options = channels,
-            enabled = draft.base == null,
+            value = visibleChannels.firstOrNull { it.first == draft.channelId }?.second ?: "Choose a channel",
+            options = visibleChannels,
+            enabled = enabled,
             tag = "routines.channel",
-        ) { onChange(draft.copy(channelId = it)) }
+        ) { onChange(draft.copy(channelId = it, manualTriggerConfig = draft.manualTriggerConfig + ("channel_id" to JsonPrimitive(it)))) }
         if (devices.isEmpty()) Notice(NoticeTone.INFO, "No Routine device is enrolled in this workspace. Enrol one from Ambulando on your Mac (Routines › Devices).")
         Picker(
             label = "Routine device",
@@ -672,6 +791,20 @@ internal fun RoutineBuilder(
             tag = "routines.device",
         ) { onChange(draft.copy(deviceId = it)) }
 
+        val leaves = draft.terminals()
+        val output = leaves.singleOrNull()?.key ?: leaves.firstOrNull {
+            JsonPrimitive(it.key) == draft.manualTriggerConfig["output_step_id"]
+        }?.key
+        if (leaves.size > 1) Picker(
+            label = "Final output", value = output ?: "Choose a final step",
+            options = leaves.map { it.key to it.title }, enabled = enabled, tag = "routines.output",
+        ) { onChange(draft.copy(manualTriggerConfig = draft.manualTriggerConfig + ("output_step_id" to JsonPrimitive(it)))) }
+        if (draft.schedule != null) Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Post scheduled results to chat", Modifier.weight(1f))
+            Switch(draft.manualTriggerConfig["post_to_chat"] != JsonPrimitive(false), {
+                onChange(draft.copy(manualTriggerConfig = draft.manualTriggerConfig + ("post_to_chat" to JsonPrimitive(it))))
+            }, enabled = enabled)
+        }
         // Schedule
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Run on a schedule", modifier = Modifier.weight(1f))
@@ -732,11 +865,42 @@ internal fun RoutineBuilder(
         }
         val issues = (validation as? RoutinePlanResult.Invalid)?.issues.orEmpty().filter { it.stepKey == null }
         issues.forEach { Notice(NoticeTone.WARNING, it.message, Modifier.testTag("routines.issue.${it.code}")) }
-        val valid = validation is RoutinePlanResult.Valid
-        if (!valid && issues.isEmpty()) Notice(NoticeTone.WARNING, "Fix the highlighted steps before saving.")
+        val moving = draft.channelId.isNotEmpty() && draft.base?.originalChannel?.let { it != draft.channelId } == true
+        val parent = library?.routines?.singleOrNull { it.id == draft.base?.routineId && it.channelId == draft.base?.originalChannel }
+        val head = library?.assignmentHeads?.get(parent?.id)
+        val inspected = parent != null && library.assignmentHeads.containsKey(parent.id)
+        var confirmCancel by remember(parent?.id, head?.eventId, draft.channelId) { mutableStateOf(false) }
+        if (moving) {
+            Notice(NoticeTone.WARNING, "Moving shares this definition with the destination channel. It stays paused until reassigned and enabled. Previous runs stay in the original channel.")
+            if (!inspected) Text("Return to Routines and refresh to check the device assignment.")
+            if (head != null && !head.isCancelled && parent != null && onUnassign != null) {
+                OutlinedButton(onClick = { confirmCancel = true }, enabled = enabled && draft.channelId.isNotBlank(),
+                    modifier = Modifier.testTag("routines.cancelAssignment")) { Text("Cancel device assignment") }
+                if (confirmCancel) AlertDialog(
+                    onDismissRequest = { confirmCancel = false },
+                    title = { Text("Cancel device assignment?") },
+                    text = { Text("This stops future runs on the assigned Mac even if you abandon the move or the server rejects it. Save the new version separately.") },
+                    confirmButton = { TextButton(onClick = {
+                        confirmCancel = false
+                        onUnassign(parent, head.eventId)
+                    }) { Text("Cancel assignment") } },
+                    dismissButton = { TextButton(onClick = { confirmCancel = false }) { Text("Keep assignment") } },
+                )
+            }
+        }
+        val canMove = !moving || (inspected && (head == null || head.isCancelled))
+        val valid = canMove && validation is RoutinePlanResult.Valid && (!requireScope || output != null) && visibleChannels.any { it.first == draft.channelId }
+        when {
+            requireScope && visibleChannels.none { it.first == draft.channelId } ->
+                Notice(NoticeTone.INFO, "Select a scope and a writable channel.")
+            requireScope && leaves.size > 1 && output == null ->
+                Notice(NoticeTone.INFO, "Choose the final step whose output should appear in chat.")
+            validation is RoutinePlanResult.Invalid && issues.isEmpty() ->
+                Notice(NoticeTone.WARNING, "Fix the highlighted steps before saving.")
+        }
         Text("New scheduled Routines start paused. Saving leaves existing assignments and schedules unchanged.", style = MaterialTheme.typography.bodySmall, color = amb.mutedForeground)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { onSave(false) }, enabled = enabled && valid, modifier = Modifier.testTag("routines.saveDraft")) { Text("Save draft") }
+            OutlinedButton(onClick = { onSave(false) }, enabled = enabled && valid && !moving, modifier = Modifier.testTag("routines.saveDraft")) { Text("Save draft") }
             Button(onClick = { onSave(true) }, enabled = enabled && valid, modifier = Modifier.testTag("routines.saveAndPropose")) { Text("Save version") }
             TextButton(onClick = onCancel, modifier = Modifier.testTag("routines.cancel")) { Text("Discard changes") }
         }
@@ -948,6 +1112,22 @@ private fun ReadinessChecklist(r: RoutineReadiness) {
                     Text(step.title, style = MaterialTheme.typography.bodyMedium)
                     Text(step.detail, style = MaterialTheme.typography.bodySmall, color = amb.mutedForeground)
                 }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun RoutinePills(open: (String) -> Unit) {
+    var menu by remember { mutableStateOf(false) }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        OutlinedButton(onClick = { open("detail") }) { Text("Routine") }
+        OutlinedButton(onClick = { open("run") }) { Text("Run") }
+        Box {
+            TextButton(onClick = { menu = true }) { Text("Actions") }
+            androidx.compose.material3.DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                androidx.compose.material3.DropdownMenuItem(text = { Text("See Run") }, onClick = { menu = false; open("run") })
+                androidx.compose.material3.DropdownMenuItem(text = { Text("Edit Routine") }, onClick = { menu = false; open("edit") })
             }
         }
     }

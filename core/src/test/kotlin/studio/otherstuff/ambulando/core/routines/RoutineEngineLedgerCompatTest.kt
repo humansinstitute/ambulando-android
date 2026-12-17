@@ -113,4 +113,32 @@ class RoutineEngineLedgerCompatTest {
         assertNull(RoutineStore.loadLibrary(store3, "conn", ws, "npub1other"))
         store3.close()
     }
+
+    @Test fun signedTimingInputsAndExactChatReferenceStayScoped() {
+        val base = item("branch_join_succeeded")
+        val result = base.getValue("result").jsonObject
+        val steps = result.getValue("steps").jsonObject
+        val step = JsonObject(steps.getValue("rick").jsonObject + mapOf(
+            "inputs" to JsonObject(mapOf("repo" to JsonPrimitive("android"))),
+            "started_at" to JsonPrimitive("2026-12-16T22:01:00Z"),
+            "finished_at" to JsonPrimitive("2026-12-16T22:02:00Z")))
+        val updated = JsonObject(result + ("steps" to JsonObject(steps + ("rick" to step))))
+        val intent = JsonObject(base.getValue("intent").jsonObject + ("result_sha256" to JsonPrimitive(RoutineCanonicalJson.sha256(updated))))
+        val run = parseLedgerHistoryItem(ws, app, channel, JsonObject(base + mapOf("result" to updated, "intent" to intent))).toRunRecord()
+        val record = run.steps.single { it.stepKey == "rick" }
+        assertEquals("""{"repo":"android"}""", record.inputsJson)
+        assertEquals("2026-12-16T22:01:00Z", record.startedAt)
+        assertEquals("2026-12-16T22:02:00Z", record.finishedAt)
+        val ids = JsonObject(mapOf("workspace_id" to ws, "scope_id" to decision, "channel_id" to channel,
+            "routine_id" to routine, "version_id" to version, "run_id" to occurrence).mapValues { JsonPrimitive(it.value) })
+        val message = studio.otherstuff.ambulando.core.transport.MessageRecord(ws, "id", channel, body = "ignored", createdAt = "",
+            raw = JsonObject(mapOf("metadata" to JsonObject(mapOf("routine_run" to ids)))))
+        val link = message.routineLink(decision)!!
+        assertTrue(link.matches(run))
+        assertTrue(!link.matches(run.copy(versionId = decision)))
+        assertTrue(!link.matches(run.copy(occurrenceId = version)))
+        assertNull(message.copy(accessRemoved = true).routineLink(decision))
+        assertNull(message.copy(channelId = ws).routineLink(decision))
+        assertNull(message.routineLink(channel))
+    }
 }

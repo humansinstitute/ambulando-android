@@ -80,6 +80,24 @@ object RoutineStore {
         writeRoutineState(store, workspaceId, libraryKey(connectionId, workspaceId, appNpub), snapshot.toString())
     }
 
+    suspend fun replaceHistory(store: LocalStore, connectionId: String, workspaceId: String, appNpub: String, page: RoutineHistoryPage) {
+        val key = libraryKey(connectionId, workspaceId, appNpub)
+        store.writer.write {
+            val raw = db.textValue("SELECT value FROM app_state WHERE key = ?", key) ?: return@write
+            val snapshot = TowerJson.parseToJsonElement(raw).jsonObject
+            val history = snapshot["history"] as? JsonObject ?: return@write
+            if (page.channelId !in history) return@write
+            val entry = JsonObject(mapOf(
+                "channel_id" to JsonPrimitive(page.channelId),
+                "items" to JsonArray(page.items.mapNotNull { it.raw }),
+                "next_cursor" to (page.nextCursor?.let { JsonPrimitive(it) } ?: JsonNull),
+            ))
+            val updated = JsonObject(snapshot + ("history" to JsonObject(history + (page.channelId to entry))))
+            db.run("UPDATE app_state SET value = ? WHERE key = ?", updated.toString(), key)
+            emit(StoreTable.ROUTINES, workspaceId)
+        }
+    }
+
     /** Keep the confirmed archive visible to local readers even if the next refresh fails. */
     suspend fun recordArchive(store: LocalStore, connectionId: String, workspaceId: String, appNpub: String, routine: RoutineRecord) {
         val key = libraryKey(connectionId, workspaceId, appNpub)
@@ -189,6 +207,7 @@ object RoutineStore {
                 JsonObject(
                     linkedMapOf(
                         "routine_id" to JsonPrimitive(b.routineId),
+                        "original_channel" to (b.originalChannel?.let { JsonPrimitive(it) } ?: JsonNull),
                         "routine_row_version" to (b.routineRowVersion?.let { JsonPrimitive(it) } ?: JsonNull),
                         "version_id" to JsonPrimitive(b.versionId),
                         "version_no" to JsonPrimitive(b.versionNo),
@@ -240,6 +259,7 @@ object RoutineStore {
     private fun decodeBuilderDraft(o: JsonObject): RoutineDraft {
         val base = (o["base"] as? JsonObject)?.let { b ->
             RoutineDraftBase(
+                originalChannel = b.string("original_channel"),
                 routineId = b.string("routine_id") ?: return@let null,
                 versionId = b.string("version_id") ?: return@let null,
                 versionNo = studio.otherstuff.ambulando.core.transport.flexibleLong(b["version_no"])?.toInt() ?: 1,

@@ -198,12 +198,15 @@ object RoutineCodec {
                 "max_concurrent_runs" to JsonPrimitive(draft.effectiveRuns),
                 "missed_schedule" to JsonPrimitive(draft.effectiveMissed),
             )
+            val destination = draft.channelId.takeIf { draft.base.originalChannel != null && draft.base.originalChannel != it }
+            if (destination != null) routineUpdate["state"] = JsonPrimitive("paused")
             ops += TypedRowOp(
                 "routines",
                 routineId,
                 "update",
                 draft.base.routineRowVersion.toString(),
                 JsonObject(routineUpdate),
+                container = destination,
             )
         }
 
@@ -305,7 +308,7 @@ object RoutineCodec {
         )
 
         val draft = RoutineDraft(
-            base = RoutineDraftBase(routineId, versionId, versionNo, routineRowVersion),
+            base = RoutineDraftBase(routineId, versionId, versionNo, routineRowVersion, channelId),
             channelId = channelId,
             name = name,
             summary = summary,
@@ -354,7 +357,7 @@ object RoutineCodec {
         val missed = routineRow.string("missed_schedule") ?: RoutineMissedPolicy.CATCH_UP_ONCE
         val triggers = decodeTriggers(triggerRows, fallbackRuns = runs, fallbackMissed = missed)
         return RoutineDraft(
-            base = RoutineDraftBase(routineId, versionId, versionNo, routineRowVersion),
+            base = RoutineDraftBase(routineId, versionId, versionNo, routineRowVersion, channelId),
             channelId = channelId,
             name = name,
             summary = summary,
