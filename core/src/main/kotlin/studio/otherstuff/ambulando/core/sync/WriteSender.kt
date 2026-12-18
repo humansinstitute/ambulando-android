@@ -392,6 +392,7 @@ class WriteSender(
         fun ok(r: Exchange) = r.status in 200..299
         // Sync-encrypted workspace (nstack-sync-v1): private fields are sealed here, before the request body exists, and replies are
         // opened before they become records. The same ids are used on every retry; nothing is ever sent in plaintext.
+        WorkspaceEncryption.ensureKnown(client, w)   // the state is read before the first write decides plaintext or sealed (throws EncryptionStateUnknown: retried)
         val wsSealed = WorkspaceEncryption.isEncrypted(item.origin, w)
         fun open(kind: studio.otherstuff.ambulando.core.wsenc.SealedKind, row: JsonObject): JsonObject = if (!wsSealed) row else
             (studio.otherstuff.ambulando.core.wsenc.SealedRecords.open(item.origin, w, kind, row) as? studio.otherstuff.ambulando.core.wsenc.Opened.Ready)?.row ?: throw TowerError.Malformed("sealed record")

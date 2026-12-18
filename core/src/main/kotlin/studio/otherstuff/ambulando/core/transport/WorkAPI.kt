@@ -479,6 +479,7 @@ suspend fun TowerAPI.store(
     workspaceId: String, appNpub: String, bytes: ByteArray, contentType: String, fileName: String,
     existing: PreparedObject?, onPrepared: suspend (PreparedObject) -> Unit,
 ): String {
+    studio.otherstuff.ambulando.core.wsenc.WorkspaceEncryption.ensureKnown(client, workspaceId)
     if (studio.otherstuff.ambulando.core.wsenc.EncryptedWorkspaceGuard.isEncrypted(client.origin.url, workspaceId)) return storeSealed(workspaceId, appNpub, bytes, existing, onPrepared)
     val sha = Sha256Hex.of(bytes)
     var prepared = existing

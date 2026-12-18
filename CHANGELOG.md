@@ -1,3 +1,9 @@
+## 0.9.176 (204)
+
+- Create a new workspace with encryption on, or join one with a secret invitation code. Tasks, comments, reactions, documents, files and chat are encrypted on this device before they are sent, and open normally here, including search. Existing workspaces are unchanged.
+- Share the workspace key with added members and agents, rotate it after removing someone, and make invitation codes from the workspace chooser.
+- A workspace's encryption state is read before anything is first written to it, so nothing can be sent in plain text by mistake. Work waits offline for a missing key and is never sent unencrypted.
+
 ## 0.9.175 (203)
 
 - See every accessible goal in Split and Tree. Fit all restores the overview and choosing a goal centres it at reading size.

@@ -30,6 +30,7 @@ import studio.otherstuff.ambulando.core.transport.jsonBody
 import studio.otherstuff.ambulando.core.transport.releaseLease
 import studio.otherstuff.ambulando.core.transport.renewLease
 import studio.otherstuff.ambulando.core.transport.store
+import studio.otherstuff.ambulando.core.transport.doc
 
 /**
  * [DocumentSaveApi] over the signed Tower client: edit leases, a new private storage object per save
@@ -110,8 +111,21 @@ class TowerDocumentSaveApi(private val api: TowerAPI) : DocumentSaveApi {
         api.store(workspaceId, appNpub, bytes, contentType, fileName, null) { }
 
     override suspend fun patchDocument(workspaceId: String, appNpub: String, docId: String, body: JsonObject): SaveReply {
-        val reply = api.client.exchange("PATCH", TowerAPI.base(workspaceId) + "/docs/" + TowerAPI.uuid(docId), appNpub, jsonBody(body))
-        return SaveReply(reply.status, reply.body)
+        val origin = api.client.origin.url
+        val sealed = studio.otherstuff.ambulando.core.wsenc.EncryptedWorkspaceGuard.isEncrypted(origin, workspaceId)
+        val request = if (!sealed) body else {
+            // Encrypted workspace: the title is sealed to this document, the body already is a sealed blob, and the summary (a clear text
+            // excerpt) is never sent. The server compare-and-sets on row_version and the stored blob hash.
+            val session = studio.otherstuff.ambulando.core.wsenc.WorkspaceEncryption.current(origin, workspaceId)
+                ?: throw studio.otherstuff.ambulando.core.wsenc.WorkspaceEncryptionException.KeyMissing(0)
+            val channel = api.doc(workspaceId, appNpub, docId).channelId
+            val title = (body["title"] as? kotlinx.serialization.json.JsonPrimitive)?.content ?: "Untitled document"
+            val envelope = studio.otherstuff.ambulando.core.wsenc.SealedRecords.sealDocTitle(session, channel, docId, title)
+            JsonObject(body.filterKeys { it != "title" && it != "summary" && it != "metadata" } +
+                ("enc" to kotlinx.serialization.json.Json.parseToJsonElement(envelope.canonicalJson())))
+        }
+        val reply = api.client.exchange("PATCH", TowerAPI.base(workspaceId) + "/docs/" + TowerAPI.uuid(docId), appNpub, jsonBody(request))
+        return SaveReply(reply.status, if (sealed && reply.status in 200..299) studio.otherstuff.ambulando.core.wsenc.WorkspaceEncryption.openReplyRecord(origin, workspaceId, studio.otherstuff.ambulando.core.wsenc.SealedKind.DOC, "doc", reply.body) else reply.body)
     }
 }
 

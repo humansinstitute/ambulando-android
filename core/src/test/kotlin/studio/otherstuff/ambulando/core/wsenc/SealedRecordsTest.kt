@@ -5,6 +5,7 @@ import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
+import studio.otherstuff.ambulando.core.transport.NotificationItem
 
 /** Opening server rows of every sealed kind: what is projected, what waits and what is never shown. Keys and ids are public test values. */
 class SealedRecordsTest {
@@ -104,5 +105,13 @@ class SealedRecordsTest {
         assertNull(WorkspaceEncryption.openCoreRow(origin, ws, "canvases", row("body" to JsonPrimitive("[encrypted]"))))
         assertNull(WorkspaceEncryption.openCoreRow(origin, ws, "tasks", row("channel_id" to JsonPrimitive(channel), "title" to JsonPrimitive("[encrypted]"))))
         assertNotNull(WorkspaceEncryption.openCoreRow(origin, ws, "scopes", row("name" to JsonPrimitive("Workspace"))))
+    }
+
+    @Test fun anEncryptedWorkspacesNotificationNeverShowsTheServerPlaceholderAsContent() {
+        val n = NotificationItem.parse(buildJsonObject {
+            put("id", record); put("workspace_id", ws); put("change_seq", 1); put("row_version", 1)
+            putJsonObject("presentation") { put("title", "[encrypted]"); put("body", "[encrypted]") }
+        })
+        assertEquals(NotificationItem.ENCRYPTED_TITLE, n.title); assertEquals("", n.body)
     }
 }

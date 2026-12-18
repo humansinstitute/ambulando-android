@@ -72,6 +72,8 @@ data class NotificationItem(
     companion object {
         const val SCHEMA = "org.wingman.notification.item"
         const val UNAVAILABLE_TITLE = "Item no longer available"
+        const val ENCRYPTED_PLACEHOLDER = "[encrypted]"
+        const val ENCRYPTED_TITLE = "New activity in an encrypted workspace"
 
         fun parse(o: JsonObject): NotificationItem {
             val id = lowerUUID(o.string("id")) ?: throw TowerError.Malformed("notification item")
@@ -86,7 +88,8 @@ data class NotificationItem(
             val accessible = o.string("access")?.let { it == "ok" } ?: true
             val subject = o.obj("subject")
             // Redaction is enforced here as well as by Tower: an unavailable item never shows text or opens anything.
-            val title = if (accessible) presentation?.string("title").orEmpty() else UNAVAILABLE_TITLE
+            // An encrypted workspace's notifications carry only the server's `[encrypted]` placeholder: never shown as content.
+            val title = if (accessible) presentation?.string("title").orEmpty().let { if (it == ENCRYPTED_PLACEHOLDER) ENCRYPTED_TITLE else it } else UNAVAILABLE_TITLE
             return NotificationItem(
                 id = id, workspaceId = workspace, changeSeq = seq, rowVersion = version,
                 sourceApp = source?.string("app_id") ?: "",
@@ -101,7 +104,7 @@ data class NotificationItem(
                 actorName = actor?.string("display_name"),
                 actorKind = actor?.string("kind"),
                 title = title,
-                body = if (accessible) presentation?.string("body").orEmpty() else "",
+                body = if (accessible) presentation?.string("body").orEmpty().let { if (it == ENCRYPTED_PLACEHOLDER) "" else it } else "",
                 target = if (accessible) o.obj("action")?.obj("target")?.let { NotificationTarget.parse(it) } else null,
                 occurredAt = o.string("occurred_at") ?: "",
                 updatedAt = o.string("updated_at") ?: o.string("occurred_at") ?: "",

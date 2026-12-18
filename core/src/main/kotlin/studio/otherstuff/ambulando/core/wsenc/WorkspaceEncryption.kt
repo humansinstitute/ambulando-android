@@ -251,6 +251,22 @@ object WorkspaceEncryption {
         return out
     }
 
+    /**
+     * Rewrites a successful reply `{field: <sealed row>, ...}` so [field] holds the opened row, for callers that hand the raw reply to a parser or
+     * the local store. Anything that cannot be opened is a malformed reply: ciphertext or placeholders are never passed on.
+     */
+    fun openReplyRecord(origin: String, workspaceId: String, kind: SealedKind, field: String, body: ByteArray): ByteArray {
+        if (!isEncrypted(origin, workspaceId)) return body
+        val o = try { json.parseToJsonElement(body.decodeToString()).jsonObject } catch (e: Exception) { throw TowerError.Malformed(field) }
+        val row = o[field] as? JsonObject ?: return body
+        val opened = when (val r = SealedRecords.open(origin, workspaceId, kind, row)) {
+            is Opened.Ready -> r.row
+            is Opened.Waiting -> throw WorkspaceEncryptionException.KeyMissing(r.epoch)
+            is Opened.Rejected -> throw TowerError.Malformed(field)
+        }
+        return JsonObject(o + (field to opened)).toString().toByteArray(Charsets.UTF_8)
+    }
+
     // MARK: blobs (attachments)
 
     /**

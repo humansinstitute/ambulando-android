@@ -299,4 +299,86 @@ class SealedRecordsIntegrationTest {
             assertEquals("title $marker", store.reader.channelTasks(legacyWs, channel).single().title)
         } finally { engine.close(); store.close() }
     }
+
+    private val docId = "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff"
+    private val objectId = "cccccccc-dddd-4eee-8fff-000000000000"
+
+    @Test(timeout = 40_000) fun docRevisionSealsTitleDropsSummaryAndOpensTheBodyBlobAndReply(): Unit = runBlocking {
+        installKey()
+        val s = WorkspaceEncryption.session(origin, ws, TestKeys.NPUB)
+        val blob = WorkspaceCipher.sealBlob(key, ws, 1, objectId, "# body $marker".toByteArray())
+        fun docRow(title: String, version: Int, enc: SyncEnvelope) = mapOf("id" to docId, "workspace_id" to ws, "channel_id" to channel, "storage_object_id" to objectId, "title" to "[encrypted]", "summary" to "[encrypted]",
+            "metadata" to mapOf("sync_enc" to Json.parseToJsonElement(enc.canonicalJson())), "row_version" to version, "created_at" to "2026-12-18T00:00:00.000Z")
+        val sealedTitle = SealedRecords.sealDocTitle(s, channel, docId, "Old title $marker")
+        val sent = ArrayList<JsonObject>()
+        val transport = StubTransport { r ->
+            val path = java.net.URI(r.url).path
+            when {
+                r.method == "GET" && path.endsWith("/sync-encryption") -> 200 to mapOf("enabled" to true, "epoch" to 1)
+                r.method == "GET" && path.endsWith("/docs/$docId/body") -> 200 to mapOf("doc" to docRow("x", 3, sealedTitle), "body" to mapOf("object_id" to objectId, "encoding" to "base64",
+                    "base64_data" to java.util.Base64.getEncoder().encodeToString(blob), "sha256_hex" to studio.otherstuff.ambulando.core.nostr.Sha256Hex.of(blob), "content_type" to "application/octet-stream"))
+                r.method == "GET" && path.endsWith("/docs/$docId") -> 200 to mapOf("doc" to docRow("x", 3, sealedTitle))
+                r.method == "PATCH" && path.endsWith("/docs/$docId") -> {
+                    val b = Json.parseToJsonElement(r.body!!.decodeToString()).jsonObject; sent += b
+                    200 to mapOf("doc" to docRow("x", 4, SyncEnvelope.parse(b["enc"]!!.jsonObject)))
+                }
+                else -> 404 to null
+            }
+        }
+        val api = TowerAPI(TowerClient(TowerOrigin(origin), transport, makeIdentity()))
+        val (doc, body) = api.docBody(ws, app, docId)
+        assertEquals("Old title $marker", doc.title); assertEquals("# body $marker", String(body.bytes))
+        assertEquals(studio.otherstuff.ambulando.core.nostr.Sha256Hex.of(blob), body.sha256)   // the compare-and-set base is the stored container's hash
+        val saver = studio.otherstuff.ambulando.core.docs.TowerDocumentSaveApi(api)
+        val request = buildJsonObject {
+            put("row_version", 3); put("base_available", true); put("base_body_sha256_hex", body.sha256); put("storage_object_id", objectId); put("lease_token", "t")
+            put("title", "New title $marker"); put("summary", "excerpt $marker")
+        }
+        val reply = saver.patchDocument(ws, app, docId, request)
+        assertEquals(200, reply.status)
+        assertEquals(setOf("row_version", "base_available", "base_body_sha256_hex", "storage_object_id", "lease_token", "enc"), sent.single().keys)
+        assertTrue(transport.recorded.none { it.body?.decodeToString()?.contains(marker) == true })
+        val opened = Json.parseToJsonElement(WorkspaceCipher.open(key, EncryptionContext.doc(ws, 1, channel, docId), SyncEnvelope.parse(sent.single()["enc"]!!.jsonObject)).decodeToString()).jsonObject
+        assertEquals("New title $marker", opened["title"]!!.jsonPrimitive.content)
+        assertEquals("New title $marker", Json.parseToJsonElement(reply.body.decodeToString()).jsonObject["doc"]!!.jsonObject["title"]!!.jsonPrimitive.content)   // the saver stores the opened row
+    }
+
+    @Test(timeout = 40_000) fun sealedWorkIsFoundByLocalSearchOnlyAsPlaintextRows(): Unit = runBlocking {
+        installKey(); val tower = Tower(ws)
+        withSender(tower) { r ->
+            val item = r.sender.submit(taskIntent("Quarterly budget review $marker", "plan the quarterly numbers"), r.connection, r.workspace); r.engine.waitUntilIdle()
+            val hits = r.store.reader.search(ws, "quarterly budget")
+            assertTrue("local search finds the decrypted task", hits.any { it.recordId == item.id })
+            assertTrue(r.store.reader.search(ws, "encrypted").none { it.recordId == item.id })   // the server placeholder never became searchable content
+            assertFalse(tower.all().contains("Quarterly"))
+        }
+    }
+
+    @Test(timeout = 40_000) fun aNeverDiscoveredEncryptedWorkspaceReceivesNoPlaintextBeforeTheFirstWrite(): Unit = runBlocking {
+        // A fresh process: nothing pinned, no key, the first thing the user does is create a task. The state is read first, then the write waits.
+        val tower = Tower(ws)
+        withSender(tower) { r ->
+            val item = r.sender.submit(taskIntent("title $marker", "d $marker"), r.connection, r.workspace)
+            awaitUntil("waiting") { r.store.reader.writes(r.connection.id, r.connection.signerNpub).singleOrNull()?.lastCode == "waiting_for_key" }
+            assertTrue(EncryptedWorkspaceGuard.isEncrypted(origin, ws))
+            assertEquals("GET", tower.requests.first().method); assertTrue(tower.requests.first().url.endsWith("/sync-encryption"))
+            assertTrue(tower.requests.none { it.method == "POST" }); assertFalse(tower.all().contains(marker))
+            assertNull(r.store.reader.task(ws, item.id)?.let { null })   // nothing was shown as server content either
+        }
+    }
+
+    @Test(timeout = 40_000) fun anUnreadableStateRouteKeepsTheFirstWriteQueuedAndSendsNothing(): Unit = runBlocking {
+        val seen = ArrayList<HttpRequest>()
+        val down = object : HttpTransport { override suspend fun send(request: HttpRequest): HttpResponse { seen += request; return HttpResponse(503, "{}".toByteArray()) } }
+        val identity = makeIdentity(); val store = StoreFixtures.store(); val engine = SyncEngine()
+        try {
+            val connection = StoreFixtures.connect(store, origin)
+            val sender = WriteSender(store, engine, identity, down, tempDir())
+            sender.submit(taskIntent("title $marker", "d"), connection, StoreFixtures.workspace(ws, "Synthetic"))
+            awaitUntil("queued") { store.reader.writes(connection.id, connection.signerNpub).singleOrNull()?.attempts?.let { it >= 1 } == true }
+            assertTrue(seen.isNotEmpty()); assertTrue(seen.all { it.method == "GET" })
+            assertTrue(seen.none { it.body?.decodeToString()?.contains(marker) == true })
+            assertEquals(1, store.reader.writes(connection.id, connection.signerNpub).size)   // kept, not dropped and not sent
+        } finally { engine.close(); store.close() }
+    }
 }
