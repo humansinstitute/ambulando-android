@@ -26,8 +26,18 @@ draft's original base version is read. Editing, comments, Save, rename and Send 
 verified; the draft keeps its recorded base id (never the newer head, never the working scene) and is not deleted
 before verification. A transient read failure keeps the preview with Retry; a definitive denial clears the viewer and
 keeps the local draft, as before; Retry never redraws a withdrawn preview (only a new open re-verifies it). A pinned history restore keeps the page detached until that exact revision is shown.
-HTML opens through the authenticated `/files/:id/html` projection in the isolated, network-blocked WebView without a
-signer or host bridge. Approved manifest image assets are fetched through exact private File-version routes, checked
+
+**New artefact → HTML** defaults to Starter page. The title appears in the hero, followed by a full-width overview.
+The main story and sidebar share the next row in a 2:1 ratio and stack below 680 CSS pixels.
+The four comment targets use the IDs `hero`, `section`, `main` and `sidebar`. Keep these IDs when revising the page.
+Interactive explorer remains available as a separate choice.
+
+After queuing, Android previews the staged source locally. Close dismisses the preview and leaves the upload queued.
+If the preview remains open, the upload receipt opens the saved File. Long-press a region to compose a comment
+on the displayed revision, or turn on Comment mode and tap. Posting requires comment access and a connection.
+
+Saved HTML opens through the authenticated `/files/:id/html` projection in the isolated, network-blocked WebView without a
+signer or storage access. The review bridge accepts bounded target, match and badge events. Approved manifest image assets are fetched through exact private File-version routes, checked
 for type, size and SHA-256, and supplied in memory. Unavailable assets do not receive bytes.
 
 Rich artefacts opened from Files or Artefacts use one focused toolbar with Back, a single-line title and an ellipsis menu.

@@ -43,6 +43,19 @@ class SystemFlowTests {
         val html = ArtefactTemplates.source("html", "explorer", "paper", "<Title>")
         assertTrue(html.contains("&lt;Title&gt;")); assertTrue(html.contains("type=\"range\"")); assertFalse(html.contains("<form")); assertFalse(html.contains("https://"))
     }
+    @Test fun newHtmlDefaultsToFourStableRegionsAndEscapesTheTitle() {
+        val starter = ArtefactTemplates.starters.first { it.type == "html" }
+        assertEquals("page", starter.id)
+        for (style in ArtefactTemplates.styles.keys) {
+            val html = ArtefactTemplates.source("html", starter.id, style, "<script>&")
+            assertFalse(html.contains("<script"))
+            assertTrue(html.contains("&lt;script&gt;&amp;"))
+            val ids = Regex(""" id="([a-z]+)"""").findAll(html).map { it.groupValues[1] }.toList()
+            assertEquals(listOf("hero", "section", "main", "sidebar"), ids)
+        }
+        assertEquals(ArtefactTemplates.source("html", starter.id, "default", "New artefact"), ArtefactType.HTML.initialContent())
+    }
+
     @Test fun draftHistoryConflictAndRevocationUseOriginalBaseAndKeepFullSource() = runBlocking {
         val dir = Files.createTempDirectory("flow-draft").toFile()
         try {

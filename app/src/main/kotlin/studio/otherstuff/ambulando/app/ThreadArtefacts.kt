@@ -523,7 +523,9 @@ internal suspend fun routeThreadReference(kind: String, id: String, checkpoint: 
     if (state.listing) AlertDialog(onDismissRequest = { state.listing = false }, title = { Text("Thread artefacts") }, text = {
         Column {
             if (state.busy) Text("Updating thread attachments…")
-            if (target.threadId != null) CreateArtefact(model, sourceThread = target) { open, enabled ->
+            if (target.threadId != null) CreateArtefact(model, sourceThread = target, openInThread = { file ->
+                state.open("file", file.id, file.displayName)
+            }) { open, enabled ->
                 TextButton(onClick = open, enabled = enabled && !state.busy, modifier = Modifier.testTag("thread.artefacts.create")) { Text("Create artefact in this discussion") }
             }
             state.failure?.let { Text(it, color = MaterialTheme.colorScheme.error) }

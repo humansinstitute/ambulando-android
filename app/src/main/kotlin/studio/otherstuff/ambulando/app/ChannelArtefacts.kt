@@ -17,6 +17,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.async
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
@@ -28,11 +31,39 @@ import studio.otherstuff.ambulando.core.transport.*
 import java.io.File
 import java.util.UUID
 
+private data class QueuedHtml(val file: Deferred<FileRecord>, val channel: String, val source: String)
+
 /** The primary Artefacts + owns every type; rich types still use the normal staged File write queue. */
-@Composable internal fun CreateArtefact(model: AppModel, sourceThread: ChatTarget? = null, trigger: @Composable (open: () -> Unit, enabled: Boolean) -> Unit) {
+@Composable internal fun CreateArtefact(model: AppModel, sourceThread: ChatTarget? = null,
+    openInThread: ((FileRecord) -> Unit)? = null, trigger: @Composable (open: () -> Unit, enabled: Boolean) -> Unit) {
     val c = model.connection ?: return; val w = model.workspace ?: return
     val services = LocalAppServices.current
     val boundary = listOf(c.id, w.id, model.context.scopeId, model.context.channelId, sourceThread?.threadId)
+    val runtime = model.active ?: return
+    val observer = key(runtime, boundary, services.unlocked) { rememberCoroutineScope() }
+    var preview by remember(runtime, boundary, services.unlocked) { mutableStateOf<QueuedHtml?>(null) }
+    preview?.takeIf { services.unlocked && !w.accessRemoved && model.channels.any { row -> row.id == it.channel && !row.accessRemoved } }?.let { draft ->
+        LaunchedEffect(draft) {
+            val file = draft.file.await()
+            if (preview == draft && model.active === runtime && !file.accessRemoved &&
+                file.channelId == draft.channel && ArtefactType.of(file) == ArtefactType.HTML) {
+                preview = null
+                if (openInThread != null) openInThread(file) else services.open(WorkRoute.File(w.id, file.id))
+            }
+        }
+        androidx.compose.ui.window.Dialog(onDismissRequest = { draft.file.cancel(); preview = null },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
+            Surface(Modifier.fillMaxSize()) {
+                Column(Modifier.systemBarsPadding()) {
+                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        Text("Local preview · Comments available after sync", Modifier.weight(1f).padding(12.dp))
+                        TextButton(onClick = { draft.file.cancel(); preview = null }) { Text("Close") }
+                    }
+                    studio.otherstuff.ambulando.app.web.SandboxedHtmlScreen(draft.source, "Local preview", showLabel = false)
+                }
+            }
+        }
+    }
     var showing by remember(boundary) { mutableStateOf(false) }
     // null is an ordinary Document, which retains its existing DOC_CREATE storage and editor.
     var type by remember(boundary) { mutableStateOf<ArtefactType?>(null) }
@@ -99,14 +130,21 @@ import java.util.UUID
                 model.act {
                     val staged = "artefact-${UUID.randomUUID()}"
                     var queued = false
+                    var receipt: Deferred<FileRecord>? = null
                     try {
                         val inherited = sourceThread?.let { target ->
                             check(target.connectionId == c.id && target.workspaceId == w.id && model.active?.connection?.id == c.id && model.workspace?.id == w.id)
                             model.towerAPI(c).threadGoalMetadata(w.id, w.appNpub, requireNotNull(target.threadId))
                         } ?: JsonObject(emptyMap())
-                        withContext(Dispatchers.IO) {
+                        val source = withContext(Dispatchers.IO) {
                             writes.staging.mkdirs()
-                            File(writes.staging, staged).writeText(ArtefactTemplates.source(kind?.wire ?: "document", starter, chosenStyle, name))
+                            ArtefactTemplates.source(kind?.wire ?: "document", starter, chosenStyle, name).also {
+                                File(writes.staging, staged).writeText(it)
+                            }
+                        }
+                        val creationId = UUID.randomUUID().toString()
+                        if (kind == ArtefactType.HTML) {
+                            receipt = observer.async(start = CoroutineStart.UNDISPATCHED) { writes.awaitUploadedFile(creationId) }
                         }
                         writes.submit(WriteIntent(if (kind == null) WriteKind.DOC_CREATE else WriteKind.FILE_UPLOAD, null, buildJsonObject {
                             put("channel_id", destination); put("staged", staged)
@@ -120,13 +158,15 @@ import java.util.UUID
                                 put("display_name", "$name.${kind.extension}"); put("file_name", "artefact.${kind.extension}")
                                 put("content_type", kind.mime)
                             }
-                        }), c, w)
+                        }), c, w, creationId)
                         queued = true
+                        receipt?.let { preview = QueuedHtml(it, destination, source) }
                         // This means queued, never an unconfirmed created-success message.
                         showing = false; title = ""
                     } catch (e: kotlinx.coroutines.CancellationException) { throw e }
                     catch (e: Exception) { error = "Could not queue this artefact. Your title is kept. " + (ConnectionFailure.userMessage(e) ?: e.message ?: "Try again.") }
                     finally {
+                        if (!queued) receipt?.cancel()
                         if (!queued) withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) { File(writes.staging, staged).delete() }
                         submitting = false
                     }
@@ -672,6 +712,7 @@ private data class HtmlArtefactRead(
                     label = file.displayName,
                     showLabel = false,
                     commentMode = commentMode,
+                    allowLongPress = effectivePermissions.canComment && !saving && capturedVersionId != null,
                     anchorSpecs = anchorSpecs,
                     focusThreadNonce = focusThreadNonce,
                     onTargetSelected = { anchor ->

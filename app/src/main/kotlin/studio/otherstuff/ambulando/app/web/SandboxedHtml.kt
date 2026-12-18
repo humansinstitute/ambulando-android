@@ -1,6 +1,7 @@
 package studio.otherstuff.ambulando.app.web
 
 import android.annotation.SuppressLint
+import androidx.compose.runtime.getValue
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
@@ -271,11 +272,8 @@ window.__ambFocusThread=threadId=>{
   el.classList.add('amb-review-focus');
   setTimeout(()=>el.classList.remove('amb-review-focus'),1800);
 };
-document.addEventListener('click',e=>{
-  if(!commentMode)return;
-  const target=e.target&&e.target.nodeType===1?e.target:e.target&&e.target.parentElement;
-  if(!target||target.closest('[data-amb-review-ui]')||target===document.documentElement||target===document.body)return;
-  e.preventDefault();e.stopImmediatePropagation();
+function reviewAnchor(target){
+  if(!target||target.closest('[data-amb-review-ui]')||target===document.documentElement||target===document.body)return null;
   const txt=norm(target.innerText||target.textContent||'').slice(0,160);
   const fp=attrFingerprintFor(target);
   const anchor={
@@ -287,6 +285,14 @@ document.addEventListener('click',e=>{
     text_quote:txt||undefined,
     attr_fingerprint:fp||undefined
   };
+  return anchor;
+}
+window.__ambAnchorAt=(x,y)=>reviewAnchor(document.elementFromPoint(x*innerWidth,y*innerHeight));
+document.addEventListener('click',e=>{
+  if(!commentMode)return;
+  const anchor=reviewAnchor(e.target);
+  if(!anchor)return;
+  e.preventDefault();e.stopImmediatePropagation();
   window.__ambReview.targetSelected(JSON.stringify(anchor));
 },true);
 window.addEventListener('resize',()=>{if(currentSpecs.length)renderOverlays();});
@@ -396,6 +402,7 @@ fun SandboxedHtmlScreen(
     modifier: Modifier = Modifier,
     showLabel: Boolean = true,
     commentMode: Boolean = false,
+    allowLongPress: Boolean = false,
     anchorSpecs: List<HtmlAnchorTargetSpec> = emptyList(),
     focusThreadNonce: Pair<String, Int>? = null,
     onTargetSelected: ((HtmlCommentAnchor) -> Unit)? = null,
@@ -433,6 +440,37 @@ fun SandboxedHtmlScreen(
             reviewBridge = reviewBridge,
             onPageReady = { pageReady.value = true },
         )
+    }
+    val currentTarget by androidx.compose.runtime.rememberUpdatedState(onTargetSelected)
+    val canPick by androidx.compose.runtime.rememberUpdatedState(allowLongPress)
+    DisposableEffect(view, allowLongPress) {
+        val web = view.getOrNull()
+        if (web != null && allowLongPress && reviewBridge != null) {
+            var x = 0f
+            var y = 0f
+            web.setOnTouchListener { v, event ->
+                if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
+                    x = event.x / v.width
+                    y = event.y / v.height
+                }
+                false
+            }
+            // Only a native gesture may pick outside comment mode. Never expose a second JS bridge.
+            web.setOnLongClickListener {
+                web.evaluateJavascript("window.__ambAnchorAt($x,$y)") { json ->
+                    if (activeRef.value && canPick) {
+                        HtmlReviewBridge.parseBoundedAnchor(json ?: "null")?.let { currentTarget?.invoke(it) }
+                    }
+                }
+                true
+            }
+        }
+        onDispose {
+            if (allowLongPress) {
+                web?.setOnTouchListener(null)
+                web?.setOnLongClickListener(null)
+            }
+        }
     }
     LaunchedEffect(view, pageReady.value) {
         val web = view.getOrNull() ?: return@LaunchedEffect

@@ -1,6 +1,10 @@
 package studio.otherstuff.ambulando.app.integration
 
 import android.content.Intent
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.WebView
+import kotlinx.serialization.json.*
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.test.core.app.ActivityScenario
@@ -247,7 +251,7 @@ class ChannelArtefactsFlowTest {
     @Test fun htmlCanBeCreatedEditedSavedAndBrowsedFromChannelArtefacts() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val intent = Intent(context, MainActivity::class.java).putExtra(AppEnvironment.SAMPLE_EXTRA, true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        ActivityScenario.launch<MainActivity>(intent).use {
+        ActivityScenario.launch<MainActivity>(intent).use { scenario ->
             val app = context.applicationContext as AmbulandoApplication
             compose.waitUntil(20_000) { app.activeModel?.workspaces?.any { it.id == SampleIds.STUDIO } == true }
             val model = app.activeModel!!
@@ -255,18 +259,131 @@ class ChannelArtefactsFlowTest {
             compose.waitUntil(20_000) { model.channels.any { it.id == SampleIds.GENERAL } }
             InstrumentationRegistry.getInstrumentation().runOnMainSync { model.selectContext(SampleIds.SCOPE_AMBULANDO, SampleIds.GENERAL); model.section = AppSection.DOCS }
             compose.waitUntil(20_000) { model.context.channelId == SampleIds.GENERAL }
+            // The sample tower has no file comments endpoint. Retain actual POST payloads for fresh GETs.
+            val comments = java.util.concurrent.CopyOnWriteArrayList<JsonObject>()
+            model.sampleTower!!.nativeRelationalFixture = { request ->
+                val path = java.net.URI(request.url).path
+                if (!path.endsWith("/comments") || !path.contains("/files/")) null else {
+                    val fileId = path.substringBeforeLast("/").substringAfterLast("/")
+                    val response = buildJsonObject {
+                        if (request.method == "POST") {
+                            val payload = Json.parseToJsonElement(request.body!!.decodeToString()).jsonObject
+                            val row = buildJsonObject {
+                                payload.forEach { (key, value) -> put(key, value) }
+                                put("id", java.util.UUID.randomUUID().toString())
+                                put("workspace_id", SampleIds.STUDIO)
+                                put("file_id", fileId)
+                                put("created_by_actor_id", SampleIds.STUDIO)
+                            }
+                            comments.add(row)
+                            put("comment", row)
+                        } else {
+                            put("file_id", fileId)
+                            put("permissions", buildJsonObject { put("can_read", true); put("can_comment", true) })
+                            put("comments", JsonArray(comments.filter { it.string("file_id") == fileId }))
+                        }
+                    }
+                    HttpResponse(200, response.toString().toByteArray())
+                }
+            }
+            fun awaitTag(tag: String) {
+                compose.waitUntil(30_000) { compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() }
+            }
+            fun web(view: View): WebView? = when (view) {
+                is WebView -> view
+                is ViewGroup -> (0 until view.childCount).firstNotNullOfOrNull { web(view.getChildAt(it)) }
+                else -> null
+            }
+            val gestureAutomation = InstrumentationRegistry.getInstrumentation().uiAutomation
+            fun longPress(id: String) {
+                val point = java.util.concurrent.atomic.AtomicReference<Pair<Int,Int>>()
+                compose.waitUntil(30_000) {
+                    scenario.onActivity { activity ->
+                        web(activity.window.decorView)?.takeIf { it.hasWindowFocus() && it.isShown }?.let { view ->
+                            val origin = IntArray(2)
+                            view.getLocationOnScreen(origin)
+                            view.evaluateJavascript("""(()=>{
+                                const el=document.getElementById('$id'); if(!el)return null;
+                                el.scrollIntoView({block:'center'});
+                                const r=el.getBoundingClientRect();
+                                return [(r.x+r.width/2)/innerWidth,(r.y+r.height/2)/innerHeight];
+                            })()""") { result ->
+                                if (result != "null") {
+                                    val xy = org.json.JSONArray(result)
+                                    point.set((origin[0]+xy.getDouble(0)*view.width).toInt() to
+                                        (origin[1]+xy.getDouble(1)*view.height).toInt())
+                                }
+                            }
+                        }
+                    }
+                    point.get() != null
+                }
+                // Allow the previous modal window to detach before injecting the next OS gesture.
+                gestureAutomation.waitForIdle(300, 5000)
+                val (x, y) = point.get()
+                android.os.ParcelFileDescriptor.AutoCloseInputStream(
+                    gestureAutomation.executeShellCommand("input swipe $x $y $x $y 850")
+                ).use { it.readBytes() }
+                awaitTag("artefacts.comments.rootInput")
+            }
+            awaitTag("artefacts.new")
             compose.onNodeWithTag("artefacts.new").performClick()
             val name = "HTML-runtime-" + System.currentTimeMillis()
             compose.onNodeWithTag("artefacts.title").performTextInput(name)
             compose.onNodeWithTag("artefacts.type.html").performClick()
             compose.onNode(hasText("general", substring = true) and hasAnyAncestor(isDialog())).performClick()
+            val upload = kotlinx.coroutines.CompletableDeferred<Unit>()
+            model.sampleTower!!.requestGate = { request ->
+                if (request.method == "POST" && java.net.URI(request.url).path.endsWith("/files")) upload.await()
+            }
+            val start = android.os.SystemClock.elapsedRealtime()
             compose.onNodeWithTag("artefacts.create").assertIsEnabled().performClick()
+            try {
+                awaitTag("naplet.html")
+                compose.onNodeWithText("Local preview", substring = true).assertIsDisplayed()
+                android.util.Log.i("HtmlStarter", "Local WebView after ${android.os.SystemClock.elapsedRealtime()-start} ms")
+            } finally {
+                model.sampleTower!!.requestGate = null
+                upload.complete(Unit)
+            }
+            awaitTag("artefacts.menu")
+            val regions = listOf("hero", "section", "main", "sidebar")
+            regions.forEachIndexed { index, id ->
+                val before = android.os.SystemClock.elapsedRealtime()
+                longPress(id)
+                android.util.Log.i("HtmlStarter", "$id composer after ${android.os.SystemClock.elapsedRealtime()-before} ms, since create ${android.os.SystemClock.elapsedRealtime()-start} ms")
+                compose.onNodeWithTag("artefacts.comments.rootInput").performTextInput("Review $id")
+                compose.onNodeWithTag("artefacts.comments.postRoot").performScrollTo().performClick()
+                compose.waitUntil(15_000) { comments.size > index }
+                val row = comments[index]
+                assertEquals(id, row.obj("anchor")?.string("element_id"))
+                assertNotNull(row.string("file_version_id"))
+                assertEquals(row.string("file_version_id"), row.obj("anchor")?.string("file_version_id"))
+                compose.waitUntil(15_000) {
+                    compose.onAllNodesWithTag("artefacts.comments.rootInput").fetchSemanticsNodes().isEmpty()
+                }
+                compose.onNodeWithText("Done").performClick()
+            }
+            compose.onNodeWithTag("artefacts.back").performClick()
+            awaitTag("docs.filter")
             compose.onNodeWithTag("docs.filter").performTextReplacement("")
             compose.onNodeWithTag("artefacts.filter").performClick()
             compose.onNodeWithTag("artefacts.filter.html").performClick()
             compose.waitUntil(30_000) { compose.onAllNodes(hasTestTag("artefacts.row") and hasAnyDescendant(hasText("$name.html")), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+            val reopen = android.os.SystemClock.elapsedRealtime()
             compose.onNode(hasTestTag("artefacts.row") and hasAnyDescendant(hasText("$name.html")), useUnmergedTree = true).performClick()
             compose.waitUntil(30_000) { compose.onAllNodes(hasTestTag("artefacts.menu")).fetchSemanticsNodes().isNotEmpty() }
+            awaitTag("artefacts.threads")
+            compose.onNodeWithTag("artefacts.threads").performClick()
+            awaitTag("artefacts.comments.list")
+            regions.forEach { id ->
+                compose.onNodeWithTag("artefacts.comments.list").performScrollToNode(hasText("Review $id"))
+                compose.onNodeWithText("Review $id").assertIsDisplayed()
+            }
+            compose.onNodeWithTag("artefacts.comments.list").performScrollToIndex(0)
+            compose.onNodeWithText("Done").performClick()
+            android.util.Log.i("HtmlStarter", "Reopen and read four comments in ${android.os.SystemClock.elapsedRealtime()-reopen} ms")
+            model.sampleTower!!.nativeRelationalFixture = null
             compose.onNodeWithTag("artefacts.menu").performClick()
             compose.onNodeWithTag("artefacts.editSource").performClick()
             compose.waitUntil(20_000) { compose.onAllNodes(hasTestTag("artefacts.source")).fetchSemanticsNodes().isNotEmpty() }
@@ -279,16 +396,18 @@ class ChannelArtefactsFlowTest {
             captureEvidence("html-recovered-source")
             compose.onNodeWithTag("artefacts.saveSource").performClick()
             compose.waitUntil(30_000) { compose.onAllNodes(hasTestTag("artefacts.source")).fetchSemanticsNodes().isEmpty() }
-            compose.onNodeWithTag("artefacts.menu").performClick()
+            compose.waitUntil(30_000) { compose.onAllNodesWithText("v2").fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithText("v2").assertIsDisplayed()
-            compose.onNodeWithText("v1").performClick()
-            compose.onNodeWithTag("artefacts.readOnly").assertIsDisplayed()
+            compose.onNodeWithTag("artefacts.versionPicker").performClick()
+            compose.onNodeWithTag("artefacts.version.v1").performClick()
+            compose.waitUntil(20_000) { compose.onAllNodesWithText("v1 · History").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText("v1 · History").assertIsDisplayed()
             compose.onNodeWithTag("artefacts.menu").performClick()
             compose.onNodeWithTag("artefacts.editSource").assertTextContains("Restore source")
             compose.onNodeWithTag("artefacts.export").performClick()
             compose.waitUntil(20_000) { compose.onAllNodesWithTag("files.save").fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithTag("files.save").assertExists()
-            compose.onNodeWithTag("files.download").assertExists()
+            compose.onNode(hasTestTag("files.download") or hasTestTag("files.preview")).assertExists()
             compose.onNodeWithTag("files.save").performClick()
             val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
             compose.waitUntil(10_000) { automation.rootInActiveWindow?.packageName?.toString()?.contains("documentsui") == true }

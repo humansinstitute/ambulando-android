@@ -19,7 +19,7 @@ enum class ArtefactType(val wire: String, val label: String, val mime: String, v
     fun initialContent(): String = when (this) {
         SYSTEM_FLOW -> ArtefactTemplates.source(wire, "system", "default", "System Flow")
         WHITEBOARD -> """{"type":"excalidraw","version":2,"source":"ambulando","elements":[],"appState":{},"files":{}}"""
-        HTML -> "<!doctype html><html><head><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"></head><body><h1>New artefact</h1><p>Edit the source to develop your idea.</p></body></html>"
+        HTML -> ArtefactTemplates.source(wire, "page", "default", "New artefact")
     }
     companion object {
         fun of(file: FileRecord): ArtefactType? {

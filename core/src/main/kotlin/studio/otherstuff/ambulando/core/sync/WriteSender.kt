@@ -187,6 +187,15 @@ class WriteSender(
         private val AMBIGUOUS = mapOf("ambiguous" to JsonPrimitive(true))
     }
 
+    // One-shot local receipts. Closing the preview cancels observation, never the durable upload.
+    private val fileReceipts = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.CompletableDeferred<FileRecord>>()
+
+    suspend fun awaitUploadedFile(writeId: String): FileRecord {
+        val receipt = kotlinx.coroutines.CompletableDeferred<FileRecord>()
+        check(fileReceipts.putIfAbsent(writeId, receipt) == null)
+        return try { receipt.await() } finally { fileReceipts.remove(writeId, receipt) }
+    }
+
     /** Queues a write for this connection and workspace (never the currently selected one) and starts sending. */
     suspend fun submit(intent: WriteIntent, connection: ConnectionRecord, workspace: WorkspaceRecord, id: String = newRequestId()): WriteItem {
         if (workspace.id.isEmpty() || connection.id.isEmpty()) throw TowerError.UnsafePath
@@ -311,6 +320,9 @@ class WriteSender(
                         }
                     }
                     store.writer.acknowledgeWrite(item.id, item.workspaceId, outcome.ack)
+                    if (item.kind == WriteKind.FILE_UPLOAD) {
+                        outcome.ack.files.singleOrNull()?.let { fileReceipts[item.id]?.complete(it) }
+                    }
                     if (item.kind == WriteKind.FILE_UPLOAD || item.kind == WriteKind.DOC_CREATE) item.string("staged")?.let { stagedFile(it)?.delete() }
                 }
                 is WriteOutcome.Retryable -> {

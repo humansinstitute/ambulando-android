@@ -1,3 +1,7 @@
+## 0.9.174 (202)
+
+- New HTML opens in preview with a hero, overview, main story and sidebar. Long-press a region to comment once the file syncs. On phones the sidebar sits below the story.
+
 ## 0.9.173 (201)
 
 - Switch between Goals cards, a table, Split and Tree. Drag goals into position and follow parallel paths to their join.
