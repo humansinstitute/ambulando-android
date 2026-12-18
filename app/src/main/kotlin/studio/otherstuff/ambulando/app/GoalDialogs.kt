@@ -66,7 +66,7 @@ private fun readable(e: Exception): String = when (e) {
 /** Name, description and optional date-only start/target. [existing] null creates a goal. */
 @Composable internal fun GoalEditorDialog(existing: Goal?, onDismiss: () -> Unit, onSave: suspend (String, String, String?, String?) -> Unit) {
     var name by rememberSaveable { mutableStateOf(existing?.name ?: "") }
-    var description by rememberSaveable { mutableStateOf(existing?.description ?: "") }
+    var description by rememberSaveable { mutableStateOf(existing?.displayDescription ?: "") }
     var start by rememberSaveable { mutableStateOf(existing?.startDate) }
     var target by rememberSaveable { mutableStateOf(existing?.targetDate) }
     val issue = GoalForm.goalIssue(name, description, start, target)

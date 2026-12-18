@@ -76,7 +76,8 @@ class GoalsRelational(private val api: TowerAPI, private val owner: String, priv
                     }while(after!=null)
                     tables[table]=rows
                 }
-                request("query",jsonObjectOf("version" to 1,"channel_id" to channel,"table" to "goals","limit" to 1,"generation" to generation))
+                val final = request("query",jsonObjectOf("version" to 1,"channel_id" to channel,"table" to "goals","limit" to 1,"generation" to generation))
+                if (final.string("generation") != generation) throw GoalSnapshotChanged()
                 return Snapshot(requireNotNull(generation),tables)
             }catch(e: TowerError.Http){if(e.status==404)throw GoalSaveFailed("Goals storage is unavailable. Your saved content is retained.",true);if(e.code!="snapshot_changed" || attempt==2)throw e}
             catch(e: GoalSnapshotChanged){if(attempt==2)throw GoalSaveFailed("Goals changed during loading. Try again.",true)}
@@ -142,6 +143,64 @@ class GoalsRelational(private val api: TowerAPI, private val owner: String, priv
         "relational"->{documents(snapshot(channel));verifyNewTargets(null,goal);val id=UUID.randomUUID().toString();val rows=rows(goal,id,channel,1);submit(channel,insert(rows));list(channel).first{it.id==id}}
         else->throw GoalSaveFailed("Goals are read-only during migration.",true)
     }
+    suspend fun changeTree(channel: String, doc: GoalDocument, next: GoalTree, newGoal: Goal?, predecessor: Boolean, status: GoalStatus? = null): List<GoalDocument> {
+        if (mode(channel) != "relational" || doc.file.channelId != channel)
+            throw GoalError.Invalid("Tree changes require native Goals storage in your channel.")
+        val snapshot = snapshot(channel)
+        val marker = snapshot.tables.getValue("goals_authority").singleOrNull()
+        if (marker?.string("id") != channel || marker.string("mode") != "relational" || marker.string("owner_npub") != viewer)
+            throw GoalError.Invalid("Goal channel authority changed.")
+        val docs = documents(snapshot).associateBy { it.id }
+        val current = docs[doc.id] ?: throw GoalError.Invalid("Goal unavailable.")
+        if (current.versionId != doc.versionId || current.goal.status == GoalStatus.ARCHIVED && status != GoalStatus.ACTIVE)
+            throw GoalError.Conflict("This goal changed. Refresh before editing.")
+        val graph = GoalGraph.from(docs.values.toList())
+        val changes = linkedMapOf<String, Goal>()
+        fun applyTransition(source: GoalGraph, value: GoalTree) {
+            for ((id, tree) in source.transition(doc.id, value)) {
+                val original = docs.getValue(id).goal
+                changes[id] = if (tree == original.tree) original else tree.write(original)
+            }
+            if (status != null) changes[doc.id] = changes.getValue(doc.id).copy(status = status)
+        }
+        val ops = mutableListOf<JsonObject>()
+        if (newGoal != null) {
+            require(next == current.goal.tree)
+            val id = UUID.randomUUID().toString()
+            verifyNewTargets(null, newGoal)
+            val tree = GoalTree.read(newGoal)
+            graph.checkChange(id, tree)
+            if (predecessor) {
+                require(tree.before.isEmpty() && tree.parents.isEmpty())
+                val updated = next.copy(before = next.before + id)
+                // The inserted row is its own guard. It has no incoming edges.
+                val extended = GoalGraph(graph.nodes + (id to tree))
+                for ((key, value) in extended.transition(doc.id, updated)) {
+                    if (key != id) changes[key] = value.write(docs.getValue(key).goal)
+                }
+            } else {
+                require(tree.before + tree.parents == setOf(doc.id))
+                changes[doc.id] = current.goal
+            }
+            ops += insert(rows(newGoal, id, channel, 1))
+        } else {
+            graph.checkChange(doc.id, next)
+            applyTransition(graph, next)
+        }
+        val originals = snapshot.tables.getValue("goals").associateBy { it.string("id") }
+        for ((id, goal) in changes) {
+            val original = originals.getValue(id)
+            val revision = requireNotNull(flexibleLong(original["revision"]))
+            val version = rows(goal, id, channel, revision + 1, original.string("created_at"))
+            ops += operation("update", "goals", version.getValue("goals").single(), revision)
+            ops += insert(version.filterKeys { it.endsWith("history") })
+        }
+        if (ops.size > 3000 || JsonArray(ops).toString().length > 3999000)
+            throw GoalError.Invalid("This change exceeds the atomic save limit.")
+        submit(channel, ops)
+        return list(channel)
+    }
+
     suspend fun edit(id:String,edits:List<GoalEdit>,attempts:Int=4):GoalDocument {
         val space=api.goalsSpace(workspace,app,viewer) as? GoalsSpaceState.Ready ?: throw GoalError.Invalid("Set up goals first.")
         when(mode(space.channel.id)) {"legacy"->return api.editLegacyGoal(workspace,app,id,edits,attempts);"relational"->Unit;else->throw GoalSaveFailed("Goals are read-only during migration.",true)}
@@ -198,14 +257,15 @@ class GoalsRelational(private val api: TowerAPI, private val owner: String, priv
     internal suspend fun submit(channel:String,ops:List<JsonObject>) = mutationLocks.getOrPut("$base:$viewer") { Mutex() }.withLock {
         val body=buildJsonObject{put("version",1);put("channel_id",channel);put("operation_id",UUID.randomUUID().toString());put("operations",JsonArray(ops))}
         // Pending bytes survive process death and are replayed under the same scoped signer and operation ID.
-        loadPending()?.let { pending ->
-            request("batch",pending);savePending(null)
-            throw GoalSaveFailed("The previous save was recovered. Reload goals before making another change.",false)
+        val pending = loadPending()
+        if (pending == null) savePending(body)
+        try {
+            request("batch", pending ?: body)
+            savePending(null)
+            if (pending != null) throw GoalSaveFailed("The previous save was recovered. Reload goals before making another change.",false)
         }
-        savePending(body)
-        try { request("batch",body);savePending(null) }
         catch(e:TowerError.Http) {
-            if(e.code=="row_conflict" || e.status in setOf(400,422)) savePending(null)
+            if(e.code=="row_conflict" || e.status in setOf(400,403,422)) savePending(null)
             throw e
         }
     }

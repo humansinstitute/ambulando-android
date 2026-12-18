@@ -34,7 +34,7 @@ class GoalFormUiTest {
         compose.onNodeWithTag("goal.input.save").assertIsNotEnabled()
         compose.onNodeWithTag("goal.input.issue").assertTextEquals("Add a name.")
         compose.onNodeWithTag("goal.input.name").performTextInput("Ship")
-        compose.onNodeWithTag("goal.input.issue").assertTextEquals("Add a description.")
+        compose.onNodeWithTag("goal.input.save").assertIsEnabled()
         compose.onNodeWithTag("goal.input.description").performTextInput("Use it")
         compose.onAllNodesWithTag("goal.input.issue").assertCountEquals(0)
         compose.onNodeWithTag("goal.input.save").assertIsEnabled()

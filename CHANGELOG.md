@@ -1,3 +1,8 @@
+## 0.9.173 (201)
+
+- Switch between Goals cards, a table, Split and Tree. Drag goals into position and follow parallel paths to their join.
+- Create a goal by name, set an optional hard deadline and edit child details inline. In native Goals channels, add a predecessor or dependant in one action.
+
 ## 0.9.172 (200)
 
 - Deck, Chat, Tasks, Artefacts and Files share a toolbar. Search and labelled actions stay together when space permits, with filters wrapping below on phones.

@@ -1,0 +1,190 @@
+package studio.otherstuff.ambulando.app
+
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+import studio.otherstuff.ambulando.core.goals.*
+import studio.otherstuff.ambulando.core.transport.string
+
+private enum class Relation(val label: String) {
+    CHILD("Child"), PARENT("Parent"), BEFORE("Predecessor"), AFTER("Dependant")
+}
+
+@Composable
+internal fun GoalPlanEditor(goals: GoalsController, doc: GoalDocument, state: GoalsController.State, readOnly: Boolean) {
+    val node = doc.goal.tree ?: return
+    val docs = state.goals.filter { it.file.channelId == doc.file.channelId }
+    val graph = remember(docs) { graphOf(docs) }
+    var expanded by remember(doc.id) { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    var error by remember(doc.id) { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    fun save(action: suspend () -> Unit) {
+        if (busy) return
+        busy = true
+        scope.launch {
+            try { action(); error = null }
+            catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                error = if (e is GoalError) e.message else "Save unconfirmed. Check access and refresh before retrying."
+                goals.refresh()
+            } finally { busy = false }
+        }
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row {
+            TextButton({ expanded = !expanded }) { Text(if (expanded) "Collapse plan" else "Edit plan & links") }
+            PlanLabel(doc, graph)
+        }
+        if (!expanded) return@Column
+        if (readOnly || (state.space as? GoalsSpaceState.Ready)?.channel?.id != doc.file.channelId ||
+            doc.file.raw.string("goals_authority") != "relational") {
+            Text("Tree editing is available in your writable native Goals channel.")
+            return@Column
+        }
+        if (busy) LinearProgressIndicator()
+        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        if ((node.parents + node.before).any { it !in graph.nodes }) {
+            Text("Some linked goals are outside this channel or unavailable.")
+        }
+        InlineGoal(doc, goals, graph.canStart(doc.id), ::save)
+        var title by remember(doc.id) { mutableStateOf("") }
+        OutlinedTextField(title, { title = it }, Modifier.fillMaxWidth(), label = { Text("New goal name") }, singleLine = true)
+        Row(Modifier.horizontalScroll(rememberScrollState())) {
+            for (relation in listOf(Relation.BEFORE, Relation.AFTER, Relation.CHILD)) {
+                TextButton({
+                    val name = title
+                    save {
+                        val tree = when (relation) {
+                            Relation.CHILD -> GoalTree(parents = setOf(doc.id))
+                            Relation.AFTER -> GoalTree(before = setOf(doc.id))
+                            else -> GoalTree()
+                        }
+                        goals.changeTree(doc, node, tree.write(plannedGoal(name)), relation == Relation.BEFORE)
+                        if (title == name) title = ""
+                    }
+                }, enabled = title.isNotBlank() && !busy) { Text("Add " + relation.label.lowercase()) }
+            }
+        }
+        var linking by remember { mutableStateOf(false) }
+        TextButton({ linking = !linking }) { Text(if (linking) "Hide choices" else "Link existing") }
+        for (other in docs.filter { it.id != doc.id && it.id in graph.nodes && it.goal.status != GoalStatus.ARCHIVED }) key(other.id) {
+            val target = graph.nodes.getValue(other.id)
+            val linked = mapOf(Relation.PARENT to (other.id in node.parents), Relation.CHILD to (doc.id in target.parents),
+                Relation.BEFORE to (other.id in node.before), Relation.AFTER to (doc.id in target.before))
+            if (linking || true in linked.values) {
+                Text(other.goal.name, style = MaterialTheme.typography.titleSmall)
+                Row(Modifier.horizontalScroll(rememberScrollState())) {
+                    for ((relation, active) in linked) {
+                        if (!linking && !active) continue
+                        FilterChip(active, {
+                            val reverse = relation == Relation.CHILD || relation == Relation.AFTER
+                            val source = if (reverse) other else doc
+                            val value = if (reverse) target else node
+                            val id = if (reverse) doc.id else other.id
+                            fun toggle(set: Set<String>) = if (active) set - id else set + id
+                            val next = if (relation == Relation.CHILD || relation == Relation.PARENT)
+                                value.copy(parents = toggle(value.parents)) else value.copy(before = toggle(value.before))
+                            save { goals.changeTree(source, next) }
+                        }, { Text(if (active) "Remove " + relation.label.lowercase() else relation.label) }, enabled = !busy)
+                        Spacer(Modifier.width(6.dp))
+                    }
+                }
+                if (linked[Relation.CHILD] == true) InlineGoal(other, goals, graph.canStart(other.id), ::save)
+            }
+        }
+    }
+}
+
+@Composable
+private fun InlineGoal(doc: GoalDocument, goals: GoalsController, canStart: Boolean, save: (suspend () -> Unit) -> Unit) {
+    InlineGoalFields(doc, canStart, save, { goals.edit(doc.id, it).goal }, { goals.changeTree(doc, it) })
+}
+
+@Composable
+internal fun InlineGoalFields(doc: GoalDocument, canStart: Boolean, save: (suspend () -> Unit) -> Unit,
+                              details: suspend (GoalEdit.Details) -> Goal, plan: suspend (GoalTree) -> Unit) {
+    val node = doc.goal.tree ?: return
+    var base by remember(doc.id) { mutableStateOf(doc.goal) }
+    var name by remember(doc.id) { mutableStateOf(base.name) }
+    var description by remember(doc.id) { mutableStateOf(base.displayDescription) }
+    var start by remember(doc.id) { mutableStateOf(base.startDate.orEmpty()) }
+    var deadline by remember(doc.id) { mutableStateOf(base.targetDate.orEmpty()) }
+    var blockerBase by remember(doc.id) { mutableStateOf(node.blocker) }
+    var reason by remember(doc.id) { mutableStateOf(node.blocker) }
+    LaunchedEffect(node.blocker) {
+        if (reason == blockerBase) {
+            reason = node.blocker
+            blockerBase = node.blocker
+        }
+    }
+    LaunchedEffect(doc.versionId) {
+        if (name == base.name && description == base.displayDescription &&
+            start == base.startDate.orEmpty() && deadline == base.targetDate.orEmpty()) {
+            base = doc.goal
+            name = base.name
+            description = base.displayDescription
+            start = base.startDate.orEmpty()
+            deadline = base.targetDate.orEmpty()
+        }
+    }
+    OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("Name") }, singleLine = true)
+    OutlinedTextField(description, { description = it }, Modifier.fillMaxWidth(), label = { Text("Description · optional") })
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedTextField(start, { start = it }, Modifier.weight(1f), label = { Text("Start") }, placeholder = { Text("YYYY-MM-DD") })
+        OutlinedTextField(deadline, { deadline = it }, Modifier.weight(1f), label = { Text("Hard deadline") }, placeholder = { Text("YYYY-MM-DD") })
+    }
+    TextButton({
+        val edit = GoalEdit.Details(base, name, description, start.ifBlank { null }, deadline.ifBlank { null })
+        save {
+            val result = details(edit)
+            base = result
+            if (name == edit.name) name = result.name
+            if (description == edit.description) description = result.displayDescription
+            if (start == edit.start.orEmpty()) start = result.startDate.orEmpty()
+            if (deadline == edit.target.orEmpty()) deadline = result.targetDate.orEmpty()
+        }
+    }, enabled = name.isNotBlank()) { Text("Save details") }
+    BlockerEditor(reason, blockerBase, node.blocker, { reason = it }, {
+        blockerBase = node.blocker
+        reason = node.blocker
+    }) {
+        val draft = reason
+        save {
+            plan(node.copy(phase = GoalPhase.BLOCK, blocker = draft))
+            blockerBase = draft
+        }
+    }
+    Row(Modifier.horizontalScroll(rememberScrollState())) {
+        for (phase in GoalPhase.entries) {
+            FilterChip(node.phase == phase, {
+                val draft = if (phase == GoalPhase.BLOCK) reason else ""
+                save {
+                    plan(node.copy(phase = phase, blocker = draft))
+                    blockerBase = draft
+                    reason = draft
+                }
+            }, { Text(if (phase == GoalPhase.WAIT) "Not started" else phase.label) }, enabled = blockerBase == node.blocker && (canStart || phase == GoalPhase.WAIT || phase == GoalPhase.BLOCK))
+            Spacer(Modifier.width(6.dp))
+        }
+        FilterChip(node.deliverable, { save { plan(node.copy(deliverable = !node.deliverable)) } },
+            { Text("Deliverable") })
+    }
+}
+
+@Composable
+internal fun BlockerEditor(reason: String, base: String, current: String, input: (String) -> Unit,
+                           reload: () -> Unit, submit: () -> Unit) {
+    OutlinedTextField(reason, input, Modifier.fillMaxWidth(), label = { Text("Blocker · optional") })
+    if (base != current) {
+        Text("Blocker changed elsewhere. Your draft is retained.")
+        TextButton(reload) { Text("Use latest blocker") }
+    }
+    TextButton(submit, enabled = base == current) { Text("Save blocker") }
+}

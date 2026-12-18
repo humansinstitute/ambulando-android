@@ -187,6 +187,25 @@ class GoalsController(
         refresh()
     }
 
+    suspend fun changeTree(doc: GoalDocument, next: GoalTree, newGoal: Goal? = null, predecessor: Boolean = false) = gate.withLock {
+        updateTree(doc, next, newGoal, predecessor, null)
+    }
+
+    private suspend fun updateTree(doc: GoalDocument, next: GoalTree, newGoal: Goal?, predecessor: Boolean, status: GoalStatus?) {
+        check(current())
+        val channel = (_state.value.space as? GoalsSpaceState.Ready)?.channel?.id
+            ?: throw GoalError.Invalid("Set up goals first.")
+        val repository = api.goalsRelational ?: throw GoalError.Invalid("Native Goals storage is required.")
+        val saved = withContext(Dispatchers.IO) { repository.changeTree(channel, doc, next, newGoal, predecessor, status) }
+        check(current())
+        observedHeads = observedHeads?.filterValues { it.channelId != channel }?.plus(saved.associate { it.id to it.file })
+        _state.update { state ->
+            state.copy(goals = (state.goals.filter { it.file.channelId != channel } + saved).sortedWith(order))
+        }
+        local?.save(_state.value)
+        GoalGraph.from(saved).validate()
+    }
+
     suspend fun create(goal: Goal): GoalDocument = gate.withLock {
         check(current()) { "Unlock an accessible workspace to save goals." }
         val ready = _state.value.space as? GoalsSpaceState.Ready ?: throw GoalError.Invalid("Set up goals before adding one.")
@@ -197,6 +216,15 @@ class GoalsController(
     /** Throws [GoalError.Conflict] / [GoalSaveFailed] with a readable message; the saved goal is unchanged in both cases. */
     suspend fun edit(fileId: String, vararg edits: GoalEdit): GoalDocument = gate.withLock {
         check(current()) { "Unlock an accessible workspace to save goals." }
+        val doc = goal(fileId)
+        val status = edits.singleOrNull() as? GoalEdit.SetStatus
+        if (doc != null && status != null && doc.file.raw.string("goals_authority") == "relational") {
+            status.apply(doc.goal)
+            val node = doc.goal.tree ?: throw GoalError.Unsupported
+            val phase = if (status.value == GoalStatus.COMPLETED) GoalPhase.DONE else GoalPhase.WAIT
+            updateTree(doc, node.copy(phase = phase), null, false, status.value)
+            return@withLock goal(fileId) ?: throw GoalError.Invalid("Goal unavailable.")
+        }
         val saved = api.editGoal(workspace, app, fileId, edits.toList())
         check(current())
         publish(saved); saved

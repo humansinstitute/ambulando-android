@@ -13,7 +13,7 @@ class GoalHomeTests {
 
     @Test fun formIssuesMatchSaveRules() {
         assertEquals("Add a name.", GoalForm.goalIssue(" ", "x", null, null))
-        assertEquals("Add a description.", GoalForm.goalIssue("x", "", null, null))
+        assertEquals(null, GoalForm.goalIssue("x", "", null, null))
         assertNotNull(GoalForm.goalIssue("x".repeat(Goal.MAX_NAME + 1), "x", null, null))
         assertNotNull(GoalForm.goalIssue("x", "y".repeat(Goal.MAX_DESCRIPTION + 1), null, null))
         assertEquals("The target date is before the start date.", GoalForm.goalIssue("x", "y", "2026-12-18", "2026-11-26"))

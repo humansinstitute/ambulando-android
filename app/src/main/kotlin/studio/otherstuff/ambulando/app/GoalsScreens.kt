@@ -1,5 +1,7 @@
 package studio.otherstuff.ambulando.app
 
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -59,11 +61,11 @@ import java.util.UUID
     val scope = rememberCoroutineScope()
     GoalsRefresh(model, goals)
     val ready = state.space as? GoalsSpaceState.Ready
-    GoalsOverview(state, canAdd = ready != null && services.unlocked && !w.accessRemoved, onAdd = { creating = true }, onSettings = { access = true },
+    GoalsOverview(state, controller = goals, canAdd = ready != null && services.unlocked && !w.accessRemoved, onAdd = { creating = true }, onSettings = { access = true },
         onRetry = { scope.launch { goals.refresh() } }, onOpen = { services.open(WorkRoute.Goal(w.id, it)) }, setup = { GoalsSetupCard(goals, it) })
     ready?.let { if (access) AgentAccessDialog(goals, it) { access = false } }
     if (creating) GoalEditorDialog(null, onDismiss = { creating = false }) { name, description, start, target ->
-        val created = goals.create(Goal.create(name, description, start, target))
+        val created = goals.create(plannedGoal(name, description, start, target))
         creating = false
         services.open(WorkRoute.Goal(w.id, created.id))
     }
@@ -72,7 +74,7 @@ import java.util.UUID
 /** The Goals page itself, free of controllers so it can be exercised with any state: header, Add goal, settings, then every goal as a card. */
 @Composable internal fun GoalsOverview(
     state: GoalsController.State, canAdd: Boolean, onAdd: () -> Unit, onSettings: () -> Unit, onRetry: () -> Unit, onOpen: (String) -> Unit,
-    setup: @Composable (GoalsSpaceState.NeedsSetup) -> Unit,
+    setup: @Composable (GoalsSpaceState.NeedsSetup) -> Unit, controller: GoalsController? = null,
 ) {
     var showClosed by remember { mutableStateOf(false) }
     val active = state.goals.filter { it.goal.status == GoalStatus.ACTIVE }
@@ -98,9 +100,25 @@ import java.util.UUID
             }
         }
         if ((!state.loaded || state.loading && state.goals.isEmpty()) && state.error == null) LinearProgressIndicator(Modifier.fillMaxWidth().testTag("goals.loading"))
+        var mode by remember(controller) { mutableStateOf("Goals") }
+        var table by remember(controller) { mutableStateOf(false) }
+        val graph = remember(state.goals) { graphOf(state.goals) }
+        if (state.goals.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp)) {
+            for (label in listOf("Goals", "Split", "Tree")) {
+                FilterChip(mode == label, { mode = label }, { Text(label) })
+                Spacer(Modifier.width(6.dp))
+            }
+            if (mode != "Tree") TextButton({ table = !table }) { Text(if (table) "Cards" else "Table") }
+        }
+        if (mode != "Goals" && state.goals.isNotEmpty()) {
+            GoalBoard(state.goals.filter { it.goal.status != GoalStatus.ARCHIVED }, controller,
+                ready?.channel?.id?.takeIf { canAdd }, onOpen,
+                Modifier.fillMaxWidth().fillMaxHeight(if (mode == "Tree") 1f else .48f))
+            if (mode == "Tree") return@Column
+        }
         // Cards fill the width: one column on a phone, more on a tablet or desktop window. Every accessible goal scrolls into view.
         LazyVerticalGrid(
-            GoalGridCells, Modifier.fillMaxSize().testTag("goals.list"),
+            if (table) GridCells.Fixed(1) else GoalGridCells, Modifier.fillMaxSize().testTag("goals.list"),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -115,14 +133,14 @@ import java.util.UUID
             if (state.loaded && !state.loading && state.goals.isEmpty() && state.unreadable.isEmpty()) item("empty", span = { GridItemSpan(maxLineSpan) }) {
                 EmptyNote("No goals yet", Icons.Outlined.Flag, "A goal is something you are working toward, with checkpoints along the way and the chats, tasks and documents that help. This view combines goals you can access across this workspace.")
             }
-            items(active, key = { it.id }) { GoalCard(it) { onOpen(it.id) } }
+            items(active, key = { it.id }) { PlanRow(it, graph, table, onOpen) }
             if (closed.isNotEmpty()) {
                 item("closed", span = { GridItemSpan(maxLineSpan) }) {
                     TextButton(onClick = { showClosed = !showClosed }, modifier = Modifier.testTag("goals.closed")) {
                         Text((if (showClosed) "Hide " else "Show ") + "completed and archived (${closed.size})")
                     }
                 }
-                if (showClosed) items(closed, key = { "c" + it.id }) { GoalCard(it) { onOpen(it.id) } }
+                if (showClosed) items(closed, key = { "c" + it.id }) { PlanRow(it, graph, table, onOpen) }
             }
             items(state.unreadable, key = { "u" + it.fileId }) { bad ->
                 Column(Modifier.fillMaxWidth().border(BorderStroke(1.dp, Amb.colors.border), RoundedCornerShape(Amb.radiusPanel)).padding(14.dp).testTag("goals.unreadable")) {
@@ -139,7 +157,16 @@ internal val GoalGridCells = GridCells.Adaptive(minSize = 340.dp)
 
 /** A goal in Home's card language, given room: name and checkpoint dots, a readable description, a progress bar, count and dates. */
 @OptIn(ExperimentalLayoutApi::class)
-@Composable internal fun GoalCard(doc: GoalDocument, onOpen: () -> Unit) {
+@Composable private fun PlanRow(doc: GoalDocument, graph: GoalGraph, table: Boolean, open: (String) -> Unit) {
+    if (table) Row(Modifier.fillMaxWidth().clickable { open(doc.id) }.padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(doc.goal.name, Modifier.weight(1f))
+        Text(doc.goal.targetDate ?: "—", fontSize = 12.sp)
+        PlanLabel(doc, graph)
+    } else GoalCard(doc, graph) { open(doc.id) }
+}
+
+@Composable internal fun GoalCard(doc: GoalDocument, graph: GoalGraph? = null, onOpen: () -> Unit) {
     val amb = Amb.colors
     val goal = doc.goal
     val shape = RoundedCornerShape(Amb.radiusPanel)
@@ -154,7 +181,8 @@ internal val GoalGridCells = GridCells.Adaptive(minSize = 340.dp)
             Text(goal.name, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = amb.foreground, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).testTag("goals.card.name"))
             if (goal.status != GoalStatus.ACTIVE) { Spacer(Modifier.width(8.dp)); StatusPill(goal.status) }
         }
-        if (goal.description.isNotBlank()) Text(goal.description, fontSize = AmbType.subheadline, color = amb.mutedForeground, maxLines = 4, overflow = TextOverflow.Ellipsis)
+        if (graph != null && goal.status == GoalStatus.ACTIVE) PlanLabel(doc, graph)
+        if (goal.displayDescription.isNotBlank()) Text(goal.displayDescription, fontSize = AmbType.subheadline, color = amb.mutedForeground, maxLines = 4, overflow = TextOverflow.Ellipsis)
         if (total > 0) {
             CheckpointDots(goal)
             LinearProgressIndicator(progress = { goal.reachedCount.toFloat() / total }, modifier = Modifier.fillMaxWidth().clearAndSetSemantics {}, color = amb.primaryButton, trackColor = amb.border)
@@ -229,7 +257,7 @@ internal val GoalGridCells = GridCells.Adaptive(minSize = 340.dp)
     val doc = state.goals.firstOrNull { it.id == fileId }
     val scope = rememberCoroutineScope()
     var message by remember(fileId) { mutableStateOf<String?>(null) }
-    var editing by remember(fileId) { mutableStateOf(false) }
+    var editing by remember(fileId) { mutableStateOf<Goal?>(null) }
     var checkpoint by remember(fileId) { mutableStateOf<GoalCheckpoint?>(null) }
     var addingCheckpoint by remember(fileId) { mutableStateOf(false) }
     var linking by remember(fileId) { mutableStateOf(false) }
@@ -269,16 +297,19 @@ internal val GoalGridCells = GridCells.Adaptive(minSize = 340.dp)
     val readOnly = goal.status == GoalStatus.ARCHIVED || !services.unlocked || w.accessRemoved
     LazyColumn(Modifier.fillMaxSize().background(Amb.colors.canvas).testTag("goal.detail"), contentPadding = PaddingValues(horizontal = 22.dp, vertical = 18.dp)) {
         item("crumb") { Text("Home  /  Goals  /  ${goal.name}", fontSize = AmbType.caption, color = Amb.colors.mutedForeground, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+        item("plan") {
+            GoalPlanEditor(goals, doc, state, readOnly)
+        }
         item("head") {
             Row(Modifier.fillMaxWidth().padding(top = 18.dp), verticalAlignment = Alignment.Top) {
                 Column(Modifier.weight(1f)) {
                     Text(if (goal.status == GoalStatus.ACTIVE) "GOAL" else "GOAL · ${goal.status.wire.uppercase()}", fontSize = AmbType.caption2, color = Amb.colors.mutedForeground)
                     Text(goal.name, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold, color = Amb.colors.foreground, modifier = Modifier.padding(top = 4.dp).testTag("goal.name"))
                 }
-                OutlinedButton(onClick = { editing = true }, enabled = !readOnly, modifier = Modifier.padding(start = 8.dp).testTag("goal.edit")) { Text("Edit goal") }
+                OutlinedButton(onClick = { editing = goal }, enabled = !readOnly, modifier = Modifier.padding(start = 8.dp).testTag("goal.edit")) { Text("Edit goal") }
             }
             Row(Modifier.padding(top = 12.dp)) { GoalDiscussButton(model, doc, readOnly) }
-            Text(goal.description, fontSize = 17.sp, color = Amb.colors.mutedForeground, modifier = Modifier.padding(top = 12.dp).testTag("goal.description"))
+            Text(goal.displayDescription, fontSize = 17.sp, color = Amb.colors.mutedForeground, modifier = Modifier.padding(top = 12.dp).testTag("goal.description"))
             Row(Modifier.padding(top = 18.dp), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
                 GoalFormat.date(goal.startDate)?.let { DateLabel("Started", it, "goal.start") }
                 GoalFormat.date(goal.targetDate)?.let { DateLabel("Target", it, "goal.target") }
@@ -367,7 +398,7 @@ internal val GoalGridCells = GridCells.Adaptive(minSize = 340.dp)
             Row(Modifier.padding(top = 22.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 when (goal.status) {
                     GoalStatus.ACTIVE -> {
-                        OutlinedButton(onClick = { confirm = GoalStatus.COMPLETED }, enabled = !readOnly, modifier = Modifier.testTag("goal.complete")) { Text("Mark complete") }
+                        OutlinedButton(onClick = { confirm = GoalStatus.COMPLETED }, enabled = !readOnly && graphOf(state.goals.filter { it.file.channelId == doc.file.channelId }).canStart(doc.id), modifier = Modifier.testTag("goal.complete")) { Text("Mark complete") }
                         OutlinedButton(onClick = { confirm = GoalStatus.ARCHIVED }, enabled = !readOnly, modifier = Modifier.testTag("goal.archive")) { Text("Archive") }
                     }
                     GoalStatus.COMPLETED -> {
@@ -381,18 +412,11 @@ internal val GoalGridCells = GridCells.Adaptive(minSize = 340.dp)
                 fontSize = AmbType.caption, color = Amb.colors.mutedForeground, modifier = Modifier.padding(top = 14.dp, bottom = 24.dp))
         }
     }
-    if (editing) GoalEditorDialog(goal, onDismiss = { editing = false }) { name, description, start, target ->
-        val edits = buildList {
-            if (name.trim() != goal.name) add(GoalEdit.SetName(goal.name, name))
-            if (description.trim() != goal.description) add(GoalEdit.SetDescription(goal.description, description))
-            if (start != goal.startDate) add(GoalEdit.SetStartDate(goal.startDate, start))
-            if (target != goal.targetDate) add(GoalEdit.SetTargetDate(goal.targetDate, target))
-        }
-        // Validate the whole result before saving so a bad date range is reported in the dialog, not after it closes.
-        GoalEdit.applyAll(goal, edits)
-        if (edits.isNotEmpty()) goals.edit(fileId, *edits.toTypedArray())
-        editing = false
-    }
+    editing?.let { base -> GoalEditorDialog(base, onDismiss = { editing = null }) { name, description, start, target ->
+        val edit = GoalEdit.Details(base, name, description, start, target)
+        if (edit.apply(base) != base) goals.edit(fileId, edit)
+        editing = null
+    } }
     if (addingCheckpoint) CheckpointDialog(null, onDismiss = { addingCheckpoint = false }) { title, date, description ->
         goals.edit(fileId, GoalEdit.AddCheckpoint(GoalCheckpoint(UUID.randomUUID().toString().replace("-", "").take(16), title.trim(), date, description?.trim()?.ifEmpty { null })))
         addingCheckpoint = false

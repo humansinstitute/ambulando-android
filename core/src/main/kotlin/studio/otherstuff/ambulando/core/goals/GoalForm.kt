@@ -10,7 +10,6 @@ object GoalForm {
     fun goalIssue(name: String, description: String, start: String?, target: String?): String? = when {
         name.isBlank() -> "Add a name."
         name.trim().length > Goal.MAX_NAME -> "The name is too long (${Goal.MAX_NAME} characters at most)."
-        description.isBlank() -> "Add a description."
         description.trim().length > Goal.MAX_DESCRIPTION -> "The description is too long (${Goal.MAX_DESCRIPTION} characters at most)."
         targetBeforeStart(start, target) -> "The target date is before the start date."
         else -> null

@@ -140,4 +140,42 @@ class GoalsOverviewUiTest {
         compose.onNodeWithTag("goals.list").performScrollToIndex(2)
         shot("narrow-long-text")
     }
+    @Test fun splitTableAndBoardOpenTheSameGoal() {
+        val calls = Calls()
+        show(800, state(listOf(doc("launch", "Launch Videos"))), calls)
+        compose.onNodeWithText("Split").performClick()
+        compose.onNodeWithText("Table").performClick()
+        compose.onAllNodesWithText("Launch Videos").assertCountEquals(2)
+        compose.onNodeWithText("Tree").performClick()
+        compose.onNodeWithText("Launch Videos").performClick()
+        compose.onNodeWithText("Edit selected").performClick()
+        assertEquals(listOf("launch"), calls.opened)
+    }
+    @Test fun childBlockerDraftSurvivesRemoteChangeAndCannotOverwriteIt() {
+        val child = doc("rigs", "People and Agent Rigs")
+        val current = androidx.compose.runtime.mutableStateOf(child)
+        var saved: Goal? = null
+        compose.setContent {
+            AmbulandoTheme {
+                androidx.compose.foundation.layout.Column {
+                    InlineGoalFields(current.value, false, { action -> kotlinx.coroutines.runBlocking { action() } },
+                        { edit -> edit.apply(current.value.goal).also { saved = it } }, { fail() })
+                }
+            }
+        }
+        compose.onAllNodes(hasSetTextAction())[0].performTextReplacement("Updated rigs")
+        compose.onNodeWithText("Save details").performClick()
+        compose.runOnIdle { assertEquals("Updated rigs", saved?.name) }
+        compose.onAllNodes(hasSetTextAction())[4].performTextReplacement("My draft")
+        compose.runOnIdle {
+            current.value = child.copy(versionId = "v2", goal = GoalTree(phase = GoalPhase.BLOCK,
+                blocker = "Remote").write(requireNotNull(saved)))
+        }
+        compose.onNodeWithText("My draft").assertExists()
+        compose.onNodeWithText("Save blocker").assertIsNotEnabled()
+        compose.onNodeWithText("Underway").assertIsNotEnabled()
+        compose.onNodeWithText("Done").assertIsNotEnabled()
+        compose.onNodeWithText("Use latest blocker").performClick()
+        compose.onNodeWithText("Remote").assertExists()
+    }
 }

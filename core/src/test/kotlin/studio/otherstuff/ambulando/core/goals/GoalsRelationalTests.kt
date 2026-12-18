@@ -171,4 +171,62 @@ class GoalsRelationalTests {
         assertEquals(403,failure.status);assertEquals(1,calls)
     }
 
+    @Test fun predecessorAndBothHistoriesAreOneConditionalBatchEvenWhenDenied(): Unit = runBlocking {
+        val batches = mutableListOf<JsonObject>()
+        val scope = jsonObjectOf("workspace_id" to id, "channel_id" to id, "owner_npub" to TestKeys.NPUB,
+            "id" to id, "revision" to 4)
+        val marker = JsonObject(scope + jsonObjectOf("mode" to "relational", "contract_version" to 1, "schema_version" to "ambulando-goals-relational-1"))
+        val parent = JsonObject(scope + jsonObjectOf("name" to "Launch Videos", "description" to "Launch",
+            "status" to "active", "created_at" to "2026-11-27T00:00:00Z", "updated_at" to "2026-11-27T00:00:00Z",
+            "extensions" to "{}"))
+        val repo = repository(api(object : HttpTransport {
+            override suspend fun send(request: HttpRequest): HttpResponse {
+                val body = Json.parseToJsonElement(request.body!!.toString(Charsets.UTF_8)).jsonObject
+                if (request.url.endsWith("/status")) return response(jsonObjectOf("version" to 1,
+                    "authority" to jsonObjectOf("mode" to "active")))
+                if (request.url.endsWith("/batch")) {
+                    batches.add(body)
+                    return HttpResponse(403, """{"code":"permission_denied"}""".toByteArray())
+                }
+                val rows = when (body.string("table")) {
+                    "goals" -> listOf(parent)
+                    "goals_authority" -> listOf(marker)
+                    else -> emptyList()
+                }
+                return response(jsonObjectOf("version" to 1, "generation" to "1", "rows" to JsonArray(rows), "has_more" to false))
+            }
+        }))
+        val doc = repo.list(id).single()
+        val failed = runCatching { repo.changeTree(id, doc, GoalTree(), plannedGoal("People and Agent Rigs"), true) }
+        assertEquals(403, (failed.exceptionOrNull() as TowerError.Http).status)
+        val ops = batches.single().objects("operations")!!
+        assertEquals(2, ops.count { it.string("table") == "goal_history" })
+        val goals = ops.filter { it.string("table") == "goals" }
+        val created = goals.single { it.string("kind") == "insert" }
+        val updated = goals.single { it.string("kind") == "update" }
+        assertEquals(4, flexibleInt(updated["expected_revision"]))
+        val extra = Json.parseToJsonElement(updated.obj("data")!!.string("extensions")!!).jsonObject
+        assertEquals(created["id"], extra.getValue(TREE_KEY).jsonObject.getValue("predecessor_ids").jsonArray.single())
+    }
+    @Test fun rejectedReplayClearsOnlyDefinitiveFailuresAndAllowsNextSave(): Unit = runBlocking {
+        for (status in listOf(403, 409)) {
+            var attempts = 0
+            var pending: JsonObject? = null
+            val transport = object : HttpTransport {
+                override suspend fun send(request: HttpRequest): HttpResponse = when (++attempts) {
+                    1 -> throw java.io.IOException("lost")
+                    2 -> HttpResponse(status, """{"code":"row_conflict"}""".toByteArray())
+                    else -> response(jsonObjectOf("version" to 1))
+                }
+            }
+            val repo = GoalsRelational(api(transport), TestKeys.NPUB, id, TestKeys.NPUB, TestKeys.NPUB,
+                loadPending = { pending }, savePending = { pending = it })
+            assertTrue(runCatching { repo.submit(id, emptyList()) }.isFailure)
+            assertNotNull(pending)
+            assertTrue(runCatching { repo.submit(id, emptyList()) }.isFailure)
+            assertNull(pending)
+            repo.submit(id, emptyList())
+            assertEquals(3, attempts)
+        }
+    }
 }

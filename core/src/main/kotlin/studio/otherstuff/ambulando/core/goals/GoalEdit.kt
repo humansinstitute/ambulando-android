@@ -8,6 +8,21 @@ package studio.otherstuff.ambulando.core.goals
 sealed class GoalEdit {
     abstract fun apply(goal: Goal): Goal
 
+    data class Details(val base: Goal, val name: String, val description: String, val start: String?, val target: String?) : GoalEdit() {
+        override fun apply(goal: Goal): Goal {
+            goal.requireEditable()
+            fun <T> merge(old: T, current: T, next: T): T = when {
+                old == next -> current
+                current == old || current == next -> next
+                else -> throw GoalError.Conflict("Goal details changed elsewhere. Reload before saving.")
+            }
+            return goal.copy(startDate = merge(base.startDate, goal.startDate, start),
+                targetDate = merge(base.targetDate, goal.targetDate, target)).withDescription(
+                merge(base.name, goal.name, name.trim()),
+                merge(base.displayDescription, goal.displayDescription, description.trim()))
+        }
+    }
+
     data class SetName(val expected: String, val value: String) : GoalEdit() {
         override fun apply(goal: Goal) = goal.setting("name", goal.name, expected, value.trim()) { copy(name = it) }
     }
@@ -48,6 +63,10 @@ sealed class GoalEdit {
         override fun apply(goal: Goal): Goal {
             if (goal.status == value) return goal
             if (goal.status != expected) throw GoalError.Conflict("This goal was ${goal.status.wire} elsewhere.")
+            if (TREE_KEY in goal.extra && value != GoalStatus.ARCHIVED) {
+                val tree = goal.tree ?: throw GoalError.Unsupported
+                return tree.copy(phase = if (value == GoalStatus.COMPLETED) GoalPhase.DONE else GoalPhase.WAIT).write(goal)
+            }
             return goal.copy(status = value).validated()
         }
     }
