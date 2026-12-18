@@ -59,6 +59,7 @@ class SystemFlowFlowTest {
     }
     private fun openName(name: String) {
         compose.onNodeWithTag("docs.filter").performTextReplacement(name)
+        compose.onNodeWithTag("artefacts.filter").performClick()
         compose.onNodeWithTag("artefacts.filter.all").performClick()
         val row = hasTestTag("artefacts.row") and hasAnyDescendant(hasText(name, substring = true))
         compose.waitUntil(30_000) { compose.onAllNodes(row, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }

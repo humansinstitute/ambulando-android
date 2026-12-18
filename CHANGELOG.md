@@ -1,3 +1,7 @@
+## 0.9.172 (200)
+
+- Deck, Chat, Tasks, Artefacts and Files share a toolbar. Search and labelled actions stay together when space permits, with filters wrapping below on phones.
+
 ## 0.9.171 (199)
 
 - Removed Reminders from navigation and message menus. Existing tasks and Note to Self remain available.

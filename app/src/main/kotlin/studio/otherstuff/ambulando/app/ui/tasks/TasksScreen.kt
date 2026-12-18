@@ -1,5 +1,8 @@
 package studio.otherstuff.ambulando.app.ui.tasks
 
+import studio.otherstuff.ambulando.app.ui.work.ChannelToolbar
+import studio.otherstuff.ambulando.app.ui.work.ChannelAction
+import studio.otherstuff.ambulando.app.ui.work.ChannelSegments
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -8,9 +11,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -24,18 +25,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.List
-import androidx.compose.material.icons.filled.AddCircle
 import androidx.compose.material.icons.outlined.ArrowCircleUp
 import androidx.compose.material.icons.outlined.Checklist
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Person
-import androidx.compose.material.icons.outlined.ViewColumn
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.OutlinedTextField
 import studio.otherstuff.ambulando.app.ui.theme.TextButton
-import studio.otherstuff.ambulando.app.ui.work.FilterField
 import studio.otherstuff.ambulando.app.ui.work.ListMenuButton
 import studio.otherstuff.ambulando.app.ui.work.ListPrefs
 import studio.otherstuff.ambulando.app.ui.work.rememberListPref
@@ -43,7 +40,6 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import studio.otherstuff.ambulando.app.ui.theme.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -57,11 +53,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -71,7 +65,6 @@ import studio.otherstuff.ambulando.app.ui.nav.WorkRoute
 import studio.otherstuff.ambulando.app.ui.theme.Amb
 import studio.otherstuff.ambulando.app.ui.work.AccessRemovedNote
 import studio.otherstuff.ambulando.app.ui.work.EmptyNote
-import studio.otherstuff.ambulando.app.ui.work.ListHeaderBar
 import studio.otherstuff.ambulando.app.ui.work.WriteStatusLine
 import studio.otherstuff.ambulando.app.ui.work.displayName
 import studio.otherstuff.ambulando.core.context.WorkContext
@@ -135,23 +128,14 @@ fun TasksContent(snapshot: LiveQueryState<TasksSnapshot>, context: WorkContext, 
         else "$sent sent, ${failed.size} not queued and still selected. Changes are sent one at a time, not all or nothing."
     }
     Column(Modifier.fillMaxSize().background(amb.background)) {
-        ListHeaderBar {
-            FilterField(query, { query = it }, "Search tasks", Modifier.weight(1f), tag = "tasks.search")
-            IconButton(onClick = textActions?.create ?: { createIn = null; creating = true }, modifier = Modifier.testTag("tasks.new").semantics { contentDescription = "New task" }) {
-                Icon(Icons.Filled.AddCircle, contentDescription = null, tint = amb.primary, modifier = Modifier.size(30.dp))
+        ChannelToolbar(query, { query = it }, "Search tasks", "tasks.search",
+            action = { ChannelAction("New task", "tasks.new", onClick = textActions?.create ?: { createIn = null; creating = true }) }) {
+            if (!board) {
+                ListMenuButton("Sort", TaskSort.entries.map { it.wire to it.label }, sort.wire, { sortWire = it }, "tasks.sort")
+                ListMenuButton("Group", TaskGroup.entries.map { it.wire to it.label }, group.wire, { groupWire = it }, "tasks.group")
             }
-        }
-        ListHeaderBar {
-            FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp), itemVerticalAlignment = Alignment.CenterVertically) {
-                if (!board) {
-                    ListMenuButton("Sort", TaskSort.entries.map { it.wire to it.label }, sort.wire, { sortWire = it }, "tasks.sort")
-                    ListMenuButton("Group", TaskGroup.entries.map { it.wire to it.label }, group.wire, { groupWire = it }, "tasks.group")
-                }
-                Row(Modifier.testTag("tasks.layout").background(amb.muted, RoundedCornerShape(Amb.radiusControl)).padding(2.dp)) {
-                    LayoutSegment(Icons.AutoMirrored.Outlined.List, "List", !board, "tasks.layout.list") { board = false }
-                    LayoutSegment(Icons.Outlined.ViewColumn, "Board", board, "tasks.layout.board") { board = true }
-                }
-            }
+            ChannelSegments(listOf(false, true), board, { if (it) "Board" else "List" },
+                { if (it) "tasks.layout.board" else "tasks.layout.list" }, Modifier.testTag("tasks.layout")) { board = it }
         }
         notice?.let {
             Text(it, style = MaterialTheme.typography.bodySmall, color = amb.secondaryForeground,
@@ -225,17 +209,6 @@ private fun AddSubtaskDialog(parent: TaskRow, intents: TasksIntents, onDismiss: 
         confirmButton = { TextButton(onClick = { if (intents.addSubtask(parent, title)) onDismiss() }, enabled = title.isNotBlank(), modifier = Modifier.testTag("subtask.add")) { Text("Add") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
-}
-
-@Composable
-private fun LayoutSegment(icon: ImageVector, label: String, active: Boolean, tag: String, onClick: () -> Unit) {
-    val amb = Amb.colors
-    Box(
-        Modifier.width(52.dp).background(if (active) amb.card else amb.muted, RoundedCornerShape(Amb.radiusControl))
-            .combinedClickable(onClick = onClick).padding(vertical = 4.dp)
-            .semantics { contentDescription = label; selected = active }.testTag(tag),
-        contentAlignment = Alignment.Center,
-    ) { Icon(icon, contentDescription = null, tint = if (active) amb.primary else amb.mutedForeground, modifier = Modifier.size(18.dp)) }
 }
 
 @OptIn(ExperimentalFoundationApi::class)

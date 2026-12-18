@@ -1,5 +1,8 @@
 package studio.otherstuff.ambulando.app
 
+import studio.otherstuff.ambulando.app.ui.work.ChannelToolbar
+import studio.otherstuff.ambulando.app.ui.work.ChannelAction
+import studio.otherstuff.ambulando.app.ui.work.ChannelSegments
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.foundation.clickable
@@ -63,15 +66,14 @@ import studio.otherstuff.ambulando.core.store.*
     val downloading = historyKeys.any { key -> (sync.running + sync.queued).any { it.endsWith(key) } }
     val historyError = historyKeys.any { key -> sync.errors.keys.any { it.endsWith(key) } }
     Column(Modifier.fillMaxSize().testTag("chat.inbox")) {
-        OutlinedTextField(query, { query = it }, singleLine = true, label = { Text("Search conversations") },
-            supportingText = { Text(parsed.error ?: "Words, \"phrase\", title: or body:") }, isError = parsed.error != null,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp).testTag("chat.inbox.search"))
-        FlowRow(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ConversationFilter.entries.forEach { item ->
-                FilterChip(filter == item, { filter = item }, label = { Text(item.name.lowercase().replaceFirstChar { it.uppercase() }) }, modifier = Modifier.testTag("chat.inbox.${item.name.lowercase()}"))
-            }
-            TextButton(onClick = { composing = true }, enabled = !w.accessRemoved, modifier = Modifier.testTag("chat.inbox.new")) { Text("New thread") }
+        ChannelToolbar(query, { query = it }, "Search chats", "chat.inbox.search",
+            action = { ChannelAction("New thread", "chat.inbox.new", !w.accessRemoved) { composing = true } }) {
+            ChannelSegments(ConversationFilter.entries, filter, { it.name.lowercase().replaceFirstChar { c -> c.uppercase() } },
+                { "chat.inbox.${it.name.lowercase()}" }) { filter = it }
         }
+        Text(parsed.error ?: "Words, \"phrase\", title: or body:", Modifier.padding(horizontal = 16.dp),
+            style = MaterialTheme.typography.labelSmall,
+            color = if (parsed.error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
         Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
             Text("Search downloaded history · " + if (historyError) "download failed" else if (coverage.first < ids.size) "incomplete" else "cached",
                 style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f).testTag("chat.inbox.coverage"))

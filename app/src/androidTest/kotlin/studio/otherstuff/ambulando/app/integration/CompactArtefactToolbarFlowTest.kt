@@ -101,6 +101,7 @@ class CompactArtefactToolbarFlowTest {
                     if (section == AppSection.DOCS) {
                         compose.waitUntil(30_000) { present("docs.filter") }
                         compose.onNodeWithTag("docs.filter").performTextReplacement(fixture.title)
+                        compose.onNodeWithTag("artefacts.filter").performClick()
                         compose.onNodeWithTag("artefacts.filter.all").performClick()
                         val row = hasTestTag("artefacts.row") and hasAnyDescendant(hasText(fixture.title))
                         compose.waitUntil(30_000) { compose.onAllNodes(row, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }

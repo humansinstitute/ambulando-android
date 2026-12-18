@@ -82,7 +82,7 @@ fun ListMenuButton(title: String, options: List<Pair<String, String>>, selected:
         Row(
             Modifier.heightIn(min = Amb.touchTarget).background(amb.muted, RoundedCornerShape(Amb.radiusControl))
                 .clickable(role = Role.DropdownList) { open = true }
-                .padding(horizontal = 12.dp).testTag(tag)
+                .testTag(tag).padding(horizontal = 12.dp)
                 .semantics { contentDescription = "$title: $current" },
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {

@@ -1,5 +1,6 @@
 package studio.otherstuff.ambulando.app.ui.deck
 
+import studio.otherstuff.ambulando.app.ui.work.ChannelSegments
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -14,7 +15,6 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -68,7 +68,6 @@ import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
@@ -520,37 +519,8 @@ internal fun DeckScopeSegments(
     selectedScope: DeckActivity.FilterScope,
     onSelect: (DeckActivity.FilterScope) -> Unit,
     modifier: Modifier = Modifier,
-    compact: Boolean = false,
 ) {
-    val amb = Amb.colors
-    val outerShape = RoundedCornerShape(Amb.radiusControl)
-    Row(
-        modifier.background(amb.muted, outerShape).border(0.8.dp, amb.border, outerShape).padding(2.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        DeckActivity.FilterScope.entries.forEach { option ->
-            val on = option == selectedScope
-            Box(
-                Modifier.defaultMinSize(minWidth = if (compact) 48.dp else 0.dp, minHeight = if (compact) 48.dp else 36.dp)
-                    .background(if (on) amb.raised else Color.Transparent, RoundedCornerShape(4.dp))
-                    .then(if (on) Modifier.border(0.5.dp, amb.borderStrong, RoundedCornerShape(4.dp)) else Modifier)
-                    .clickable(role = Role.Tab) { onSelect(option) }
-                    .semantics { selected = on; contentDescription = "Filter ${option.label}" }
-                    .testTag("deck.scope.${option.wire}")
-                    .padding(horizontal = if (compact) 6.dp else 12.dp, vertical = 6.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    option.label,
-                    fontSize = AmbType.caption,
-                    fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium,
-                    color = if (on) amb.foreground else amb.secondaryForeground,
-                    maxLines = 1,
-                )
-            }
-        }
-    }
+    ChannelSegments(DeckActivity.FilterScope.entries, selectedScope, { it.label }, { "deck.scope.${it.wire}" }, modifier, onSelect)
 }
 
 /**
@@ -691,6 +661,7 @@ internal fun UnifiedDeckSearchField(
     onChange: (String) -> Unit,
     modifier: Modifier = Modifier,
     compact: Boolean = false,
+    tag: String = deckTag("search"),
 ) {
     val amb = Amb.colors
     val shape = RoundedCornerShape(Amb.radiusControl)
@@ -702,7 +673,7 @@ internal fun UnifiedDeckSearchField(
         cursorBrush = SolidColor(amb.primary),
         modifier = modifier.heightIn(min = Amb.touchTarget)
             .semantics { contentDescription = placeholder }
-            .testTag(deckTag("search")),
+            .testTag(tag),
         decorationBox = { inner ->
             Row(
                 Modifier.fillMaxWidth().heightIn(min = if (compact) 48.dp else 38.dp)
@@ -719,7 +690,7 @@ internal fun UnifiedDeckSearchField(
                 }
                 if (value.isNotEmpty()) {
                     Box(
-                        Modifier.size(28.dp).clickable { onChange("") }.semantics { contentDescription = "Clear search" },
+                        Modifier.size(Amb.touchTarget).clickable { onChange("") }.semantics { contentDescription = "Clear search" },
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(Icons.Outlined.Close, null, Modifier.size(14.dp), tint = amb.mutedForeground)

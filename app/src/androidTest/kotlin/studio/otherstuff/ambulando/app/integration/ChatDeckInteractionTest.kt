@@ -36,6 +36,49 @@ class ChatDeckInteractionTest {
         }
     }
 
+    private fun toolbarControl(tag: String): SemanticsNodeInteraction {
+        compose.waitUntil(30_000) { compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() }
+        return compose.onNodeWithTag(tag).assertIsDisplayed().assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
+    }
+
+    @Test fun channelToolbarsRouteToExistingActions() = launch { model ->
+        fun open(section: AppSection, channel: String? = SampleIds.GENERAL) {
+            compose.runOnIdle { model.selectContext(SampleIds.SCOPE_AMBULANDO, channel); model.section = section }
+        }
+        open(AppSection.CHAT)
+        toolbarControl("chat.inbox.unread").performClick()
+        toolbarControl("chat.inbox.mine").performClick()
+        toolbarControl("chat.inbox.all").performClick()
+        toolbarControl("chat.inbox.new").assertTextEquals("New thread").performClick()
+        toolbarControl("deck.compose.cancel").performClick()
+
+        open(AppSection.DOCS)
+        toolbarControl("artefacts.filter").performClick()
+        compose.onNodeWithTag("artefacts.filter.html").performClick()
+        toolbarControl("artefacts.new").assertTextEquals("New artefact").performClick()
+        compose.onNodeWithTag("artefacts.type.html").performClick()
+        compose.onNodeWithTag("artefacts.cancel").performClick()
+
+        open(AppSection.FILES, null)
+        toolbarControl("files.upload").assertTextEquals("Upload file").performClick()
+        compose.onNodeWithText("Upload to channel").assertIsDisplayed()
+        compose.onNodeWithText("Cancel").performClick()
+
+        open(AppSection.TASKS)
+        toolbarControl("tasks.layout.board").performClick()
+        toolbarControl("tasks.layout.list").performClick()
+        toolbarControl("tasks.sort").performClick()
+        compose.onNodeWithTag("tasks.sort.title").performClick()
+        toolbarControl("tasks.new").assertTextEquals("New task").performClick()
+        val title = "Toolbar " + System.nanoTime()
+        compose.onNodeWithTag("newtask.title").performTextReplacement(title)
+        androidx.test.espresso.Espresso.closeSoftKeyboard()
+        compose.onNodeWithTag("newtask.add").performClick()
+        compose.waitUntil(30_000) {
+            runBlocking { model.store.reader.tasks(SampleIds.STUDIO, includeArchived = true).count { it.title == title } == 1 }
+        }
+    }
+
     private fun openGeneralChat(model: AppModel) {
         compose.runOnIdle { val c = model.channels.first { it.id == SampleIds.GENERAL }; model.selectContext(c.scopeId, c.id); model.section = AppSection.CHAT }
         compose.waitUntil(20_000) { compose.onAllNodes(hasTestTag("chat.composer") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
@@ -126,9 +169,12 @@ class ChatDeckInteractionTest {
 
     @Test fun theNewThreadButtonStartsOneThreadInTheContextChannelAndOpensIt() = launch { model ->
         val general = model.channels.first { it.id == SampleIds.GENERAL }
-        openDeck(model, general.scopeId, general.id, "inbox")
-        compose.waitUntil(20_000) { compose.onAllNodes(hasTestTag("deck.fab.new")).fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithTag("deck.fab.new").performClick()
+        compose.runOnIdle { model.selectContext(general.scopeId, general.id); model.section = AppSection.DECK }
+        toolbarControl("deck.filter.button").performClick()
+        androidx.test.espresso.Espresso.pressBack()
+        toolbarControl("deck.scope.mine").performClick()
+        toolbarControl("deck.scope.all").performClick()
+        toolbarControl("deck.fab.new").assertTextEquals("New thread").performClick()
         compose.waitUntil(20_000) { compose.onAllNodes(hasTestTag("chat.composer") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
         // The context's channel is chosen already; nothing else in Deck answers while the composer is open.
         compose.onNode(hasText("in #${general.name}") and hasTestTag("deck.compose.destination"), useUnmergedTree = true).assertExists()
@@ -145,7 +191,7 @@ class ChatDeckInteractionTest {
         assertEquals(1, bodies(model, text).size)
         assertEquals(AppSection.DECK, model.section)
         compose.onNodeWithTag("nav.back").performClick()
-        compose.onNodeWithTag("deck.page.inbox").assertExists()
+        toolbarControl("deck.fab.new").assertTextEquals("New thread")
         compose.onNodeWithTag("nav.back").assertDoesNotExist()
     }
 

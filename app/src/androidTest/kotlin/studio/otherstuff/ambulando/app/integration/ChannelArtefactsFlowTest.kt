@@ -107,7 +107,8 @@ class ChannelArtefactsFlowTest {
             InstrumentationRegistry.getInstrumentation().runOnMainSync { model.selectWorkspace(model.workspaces.first { it.id == SampleIds.STUDIO }) }
             compose.waitUntil(20_000) { model.channels.any { it.id == SampleIds.GENERAL } }
             InstrumentationRegistry.getInstrumentation().runOnMainSync { model.section = AppSection.DOCS }
-            compose.waitUntil(30_000) { compose.onAllNodes(hasTestTag("artefacts.filter.excalidraw")).fetchSemanticsNodes().isNotEmpty() }
+            compose.waitUntil(30_000) { compose.onAllNodes(hasTestTag("artefacts.filter")).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithTag("artefacts.filter").performClick()
             compose.onNodeWithTag("artefacts.filter.excalidraw").performClick()
             compose.waitUntil(30_000) { compose.onAllNodes(hasTestTag("artefacts.row")).fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithTag("docs.filter").performTextInput("Architecture")
@@ -177,9 +178,10 @@ class ChannelArtefactsFlowTest {
             compose.waitUntil(20_000) { model.channels.any { it.id == SampleIds.GENERAL } }
             compose.runOnIdle { model.selectContext(SampleIds.SCOPE_AMBULANDO, SampleIds.GENERAL); model.section = AppSection.DOCS }
             compose.onNodeWithTag("docs.filter").performTextReplacement("")
+            compose.onNodeWithTag("artefacts.filter").performClick()
             compose.onNodeWithTag("artefacts.filter.all").performClick()
             val name = "Primary whiteboard " + System.currentTimeMillis()
-            compose.onNodeWithTag("artefacts.new").assertContentDescriptionEquals("New artefact").performClick()
+            compose.onNodeWithTag("artefacts.new").assertTextEquals("New artefact").performClick()
             compose.onNodeWithTag("docs.new").assertDoesNotExist()
             compose.onNodeWithTag("artefacts.type.document").assertIsDisplayed()
             compose.onNodeWithTag("artefacts.type.excalidraw").assertIsDisplayed().performClick()
@@ -260,6 +262,7 @@ class ChannelArtefactsFlowTest {
             compose.onNode(hasText("general", substring = true) and hasAnyAncestor(isDialog())).performClick()
             compose.onNodeWithTag("artefacts.create").assertIsEnabled().performClick()
             compose.onNodeWithTag("docs.filter").performTextReplacement("")
+            compose.onNodeWithTag("artefacts.filter").performClick()
             compose.onNodeWithTag("artefacts.filter.html").performClick()
             compose.waitUntil(30_000) { compose.onAllNodes(hasTestTag("artefacts.row") and hasAnyDescendant(hasText("$name.html")), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
             compose.onNode(hasTestTag("artefacts.row") and hasAnyDescendant(hasText("$name.html")), useUnmergedTree = true).performClick()
@@ -324,6 +327,7 @@ class ChannelArtefactsFlowTest {
             compose.waitUntil(20_000) { model.channels.any { it.id == SampleIds.GENERAL } }
             compose.runOnIdle { model.selectContext(SampleIds.SCOPE_AMBULANDO, SampleIds.GENERAL); model.section = AppSection.DOCS }
             compose.onNodeWithTag("docs.filter").performTextReplacement("")
+            compose.onNodeWithTag("artefacts.filter").performClick()
             compose.onNodeWithTag("artefacts.filter.all").performClick()
             val suffix = System.currentTimeMillis().toString()
             val docName = "Primary document $suffix"

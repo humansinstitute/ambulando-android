@@ -1,5 +1,7 @@
 package studio.otherstuff.ambulando.app.ui.deck
 
+import studio.otherstuff.ambulando.app.ui.work.ChannelToolbar
+import studio.otherstuff.ambulando.app.ui.work.ChannelAction
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -17,7 +19,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -374,42 +375,28 @@ fun DeckScreen(
                         onMarkAll = ::markAll,
                     )
                 }
-                val inline = !wide && LocalDensity.current.fontScale <= 1.3f
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(if (wide) 8.dp else 4.dp),
-                ) {
-                    UnifiedDeckSearchField(search, searchPlaceholder, { search = it }, Modifier.weight(1f), compact = inline)
-                    if (inline) DeckScopeSegments(filterScope, { filterScopeName = it.name }, compact = true)
+                ChannelToolbar(search, { search = it }, searchPlaceholder, deckTag("search"), horizontalInset = 0.dp,
+                    action = {
+                        if (!selection.selecting && !composing && newThread != null) {
+                            ChannelAction("New thread", if (wide) "deck.newThread.button" else "deck.fab.new") { composing = true }
+                        }
+                    }) {
                     DeckFilterDropdownButton(
                         kinds = kinds,
                         windowed = windowed,
                         typeCounts = typeCounts,
                         onToggleKind = { kind -> kinds = if (kind in kinds) kinds - kind else kinds + kind },
                         onSetWindowed = { windowed = it },
-                        compact = !wide,
+                        compact = false,
                         onSelect = if (currentChannel == null || selection.selecting) null else ({
                             expandedRowId = null
                             undo = null
                             selection.selecting = true
                         }),
                     )
-                    if (!selection.selecting && wide && newThread != null) {
-                        Button(onClick = { composing = true }, modifier = Modifier.testTag("deck.newThread.button")) {
-                            Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("New thread")
-                        }
-                    }
-                    if (wide) options()
+                    DeckScopeSegments(filterScope, { filterScopeName = it.name })
                 }
-                if (!inline && !wide) DeckScopeSegments(filterScope, { filterScopeName = it.name })
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (wide) DeckScopeSegments(filterScope, { filterScopeName = it.name })
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.weight(1f)) {
                         if (!wide) dayBuckets.firstOrNull()?.let { ActivityDayHeading(it.first) }
                     }
@@ -418,7 +405,7 @@ fun DeckScreen(
                         fontSize = AmbType.caption,
                         color = amb.mutedForeground,
                     )
-                    if (!wide) options()
+                    options()
                 }
             }
         }
@@ -565,7 +552,7 @@ fun DeckScreen(
         }
     }
 
-    val bottomInset = if (newThread != null) DeckNewThreadButtonSize + 24.dp else 20.dp
+    val bottomInset = if (isWorkspaceDeck && newThread != null) DeckNewThreadButtonSize + 24.dp else 20.dp
 
     CompositionLocalProvider(LocalDeckTagPrefix provides "deck.inbox", LocalDeckBottomInset provides bottomInset) {
         Column(modifier.fillMaxSize()) {
@@ -640,7 +627,7 @@ fun DeckScreen(
                                 activitySection(false)
                             }
 
-                            if (!selection.selecting && newThread != null && !keyboardUp && !composing) {
+                            if (isWorkspaceDeck && !selection.selecting && newThread != null && !keyboardUp && !composing) {
                                 DeckNewThreadButton(
                                     onClick = { composing = true },
                                     modifier = Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 14.dp),

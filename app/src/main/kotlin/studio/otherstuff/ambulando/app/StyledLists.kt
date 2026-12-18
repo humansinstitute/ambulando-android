@@ -1,7 +1,8 @@
 package studio.otherstuff.ambulando.app
 
+import studio.otherstuff.ambulando.app.ui.work.ChannelToolbar
+import studio.otherstuff.ambulando.app.ui.work.ChannelAction
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 
 import androidx.compose.foundation.background
@@ -9,10 +10,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AddCircle
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.Icon
-import studio.otherstuff.ambulando.app.ui.theme.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -72,9 +71,7 @@ import studio.otherstuff.ambulando.core.transport.obj
         openDoc = { services.open(WorkRoute.Doc(w.id, it.id)) }, openFile = { services.open(WorkRoute.File(w.id, it.id)) },
         rename = if (services.unlocked && c != null && !w.accessRemoved) ({ renaming = it }) else null,
         filePin = { RecordPin(model, PinRecord.ResourceType.FILE, it.id, enabled = !it.accessRemoved) }, create = {
-            CreateArtefact(model) { open, enabled -> IconButton(onClick = open, enabled = enabled, modifier = Modifier.testTag("artefacts.new")) {
-                Icon(Icons.Filled.AddCircle, "New artefact", Modifier.size(28.dp), tint = Amb.colors.primary)
-            } }
+            CreateArtefact(model) { open, enabled -> ChannelAction("New artefact", "artefacts.new", enabled, onClick = open) }
         })
 }
 
@@ -90,15 +87,6 @@ import studio.otherstuff.ambulando.core.transport.obj
     val visible = rows?.filter { (typeFilter == "all" || typeFilter == "document") && (query.isEmpty() || it.title.contains(query, ignoreCase = true)) } ?: emptyList()
     val artefacts = files.filter { val type = ArtefactType.of(it); type != null && !it.archived && (typeFilter == "all" || type.wire == typeFilter) && (query.isEmpty() || it.displayName.contains(query, true)) }
     GroupedSurface(Modifier.fillMaxSize()) {
-        ListHeaderBar {
-            FilterField(filter, setFilter, "Search docs and artefacts", Modifier.weight(1f), tag = "docs.filter")
-            create()
-        }
-        if (includeArtefacts) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            listOf("all" to "All", "document" to "Docs", "excalidraw" to "Whiteboards", "html" to "HTML", "system-flow" to "Flows").forEach { (value, label) ->
-                androidx.compose.material3.FilterChip(typeFilter == value, { setTypeFilter(value) }, label = { Text(label) }, modifier = Modifier.testTag("artefacts.filter.$value"))
-            }
-        }
         var sortWire by rememberListPref(ListPrefs.key(preferenceKey, "docs", "sort"), DocSort.UPDATED.wire)
         var groupWire by rememberListPref(ListPrefs.key(preferenceKey, "docs", "group"), DocGroup.NONE.wire)
         val sort = DocSort.from(sortWire)
@@ -107,7 +95,9 @@ import studio.otherstuff.ambulando.core.transport.obj
             ArtefactListing.sections(visible.map { ArtefactEntry.Document(it) } + artefacts.map { ArtefactEntry.Artefact(it) }, sort, group,
                 { channelNames[it] ?: "channel" }, java.time.Instant.now(), java.time.ZoneId.systemDefault())
         }
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        ChannelToolbar(filter, setFilter, if (includeArtefacts) "Search artefacts" else "Search docs", "docs.filter", action = create) {
+            if (includeArtefacts) ListMenuButton("Type", listOf("all" to "All", "document" to "Docs",
+                "excalidraw" to "Whiteboards", "html" to "HTML", "system-flow" to "Flows"), typeFilter, setTypeFilter, "artefacts.filter")
             ListMenuButton("Sort", DocSort.entries.map { it.wire to it.label }, sort.wire, { sortWire = it }, "docs.sort")
             ListMenuButton("Group", DocGroup.entries.map { it.wire to it.label }, group.wire, { groupWire = it }, "docs.group")
         }

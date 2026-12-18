@@ -1,12 +1,13 @@
 package studio.otherstuff.ambulando.app
 
+import studio.otherstuff.ambulando.app.ui.work.ChannelToolbar
+import studio.otherstuff.ambulando.app.ui.work.ChannelAction
 import android.content.Intent
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AddCircle
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.testTag
@@ -18,11 +19,9 @@ import studio.otherstuff.ambulando.app.ui.work.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
-import studio.otherstuff.ambulando.app.ui.theme.IconButton
 import studio.otherstuff.ambulando.app.ui.theme.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.graphics.asImageBitmap
 import studio.otherstuff.ambulando.app.media.readBounded
@@ -131,13 +130,8 @@ import java.util.UUID
         var groupWire by rememberListPref(ListPrefs.key(w.id, "files", "group"), FileGroup.CHANNEL.wire)
         val sort = FileSort.from(sortWire)
         val group = FileGroup.from(groupWire)
-        ListHeaderBar {
-            FilterField(query, { query = it }, "Search files", Modifier.weight(1f), tag = "files.search")
-            IconButton(enabled = !w.accessRemoved, onClick = startUpload, modifier = Modifier.testTag("files.upload")) {
-                Icon(Icons.Filled.AddCircle, "Upload", Modifier.size(28.dp), tint = Amb.colors.primary)
-            }
-        }
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        ChannelToolbar(query, { query = it }, "Search files", "files.search",
+            action = { ChannelAction("Upload file", "files.upload", !w.accessRemoved, Icons.Outlined.UploadFile, startUpload) }) {
             TransferIndicator(model,settings=true)
             ListMenuButton("Sort", FileSort.entries.map { it.wire to it.label }, sort.wire, { sortWire = it }, "files.sort")
             ListMenuButton("Group", FileGroup.entries.map { it.wire to it.label }, group.wire, { groupWire = it }, "files.group")
