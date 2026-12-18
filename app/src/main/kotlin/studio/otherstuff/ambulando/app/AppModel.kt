@@ -952,6 +952,37 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
     }
 
     fun clearNotice() { notice = null }
+
+    // MARK: sync encryption (nstack-sync-v1) setup and key custody. Every action needs the unlocked identity and sends only wraps and structure.
+    /** The newest secret invitation code made on this device, shown once to be shared out of band. Never stored or sent anywhere. */
+    var syncInviteCode by mutableStateOf<String?>(null); private set
+    fun clearSyncInvite() { syncInviteCode = null }
+    private suspend fun <T> syncAdmin(c: ConnectionRecord, block: suspend (TowerClient, studio.otherstuff.ambulando.core.wsenc.Nip44) -> T): T {
+        val nip44 = studio.otherstuff.ambulando.core.wsenc.unlockedNip44(identity, c.signerNpub) ?: throw IdentityError.Locked
+        return block(towerAPI(c).client, nip44)
+    }
+    /** A fresh workspace whose private fields and files are encrypted on this device. Existing workspaces are never converted. */
+    fun createEncryptedWorkspace(c: ConnectionRecord) = act {
+        syncAdmin(c) { client, nip44 -> studio.otherstuff.ambulando.core.wsenc.WorkspaceEncryptionAdmin.create(client, c.signerNpub, nip44) }
+        notice = "Encrypted workspace created."
+        retryConnection()
+    }
+    fun joinEncryptedWorkspace(c: ConnectionRecord, code: String) = act {
+        syncAdmin(c) { client, nip44 -> studio.otherstuff.ambulando.core.wsenc.WorkspaceEncryptionAdmin.redeemInvite(client, code, c.signerNpub, nip44) }
+        notice = "Joined the encrypted workspace."
+        retryConnection()
+    }
+    fun publishSyncKeys(e: WorkspaceEntry) = act {
+        val served = syncAdmin(e.connection) { client, nip44 -> studio.otherstuff.ambulando.core.wsenc.WorkspaceEncryptionAdmin.publishMissing(client, e.workspace.id, e.connection.signerNpub, nip44) }
+        notice = if (served.isEmpty()) "Everyone already has the workspace key." else "Shared the workspace key with ${served.size} member${if (served.size == 1) "" else "s"}."
+    }
+    fun rotateSyncKeys(e: WorkspaceEntry) = act {
+        syncAdmin(e.connection) { client, nip44 -> studio.otherstuff.ambulando.core.wsenc.WorkspaceEncryptionAdmin.rotateToCurrentMembers(client, e.workspace.id, e.workspace.appNpub, e.connection.signerNpub, nip44) }
+        notice = "Workspace key rotated. People who were removed cannot read new content."
+    }
+    fun createSyncInvite(e: WorkspaceEntry) = act {
+        syncInviteCode = syncAdmin(e.connection) { client, nip44 -> studio.otherstuff.ambulando.core.wsenc.WorkspaceEncryptionAdmin.createInvite(client, e.workspace.id, e.connection.signerNpub, nip44) }.code
+    }
     fun act(block: suspend () -> Unit) = viewModelScope.launch {
         try { block() } catch (e: CancellationException) { throw e } catch (e: Exception) { notice = ConnectionFailure.userMessage(e) }
     }

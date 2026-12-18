@@ -88,6 +88,7 @@ fun WorkspaceChooser(model: AppModel, openOrdinary: ((WorkspaceEntry) -> Unit)? 
                 Text("Add NStack connection")
             }
             Text("A second NStack uses the same identity. Its workspaces start paused; check the ones you want.", style = MaterialTheme.typography.bodySmall, color = amb.mutedForeground)
+            SyncEncryptionPanel(model)
         }
     }
 }

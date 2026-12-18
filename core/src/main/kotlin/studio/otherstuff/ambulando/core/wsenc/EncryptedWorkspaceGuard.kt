@@ -133,6 +133,13 @@ object EncryptedWorkspaceGuard {
             }
             return
         }
+        if (m == "POST" && path == "/api/v4/flightdeck-pg/workspaces/sync-encrypted") {
+            val o = json(body) ?: throw EncryptedWorkspaceRefused("malformed workspace creation")
+            val neutral = mapOf("name" to "Workspace", "initial_scope_name" to "General", "initial_channel_name" to "general")
+            if (!setOf("workspace_id", "name", "initial_scope_name", "initial_channel_name", "keys").containsAll(o.keys) || !o.keys.containsAll(setOf("workspace_id", "keys")) ||
+                neutral.any { (k, v) -> o[k] != null && o[k]?.jsonPrimitiveContent() != v }) throw EncryptedWorkspaceRefused("encrypted workspace names must be neutral")
+            return
+        }
         val route = workspaceRoute.matchEntire(path) ?: return
         val workspace = route.groupValues[1]
         val rest = route.groupValues[2]
@@ -221,6 +228,7 @@ object EncryptedWorkspaceGuard {
     /** After `storage/prepare` succeeds in an encrypted workspace: later PUTs to the object must carry a sealed blob. */
     @Synchronized fun trackObject(origin: String, objectId: String) { objects += objectKey(origin, objectId) }
 
+    private fun json(bytes: ByteArray?) = bytes?.let { runCatching { parse(it) }.getOrNull() }
     private fun parse(bytes: ByteArray) = kotlinx.serialization.json.Json.parseToJsonElement(bytes.decodeToString()).jsonObject
     private fun kotlinx.serialization.json.JsonElement.jsonPrimitiveContent() = (this as? JsonPrimitive)?.contentOrNull
     private fun checkMentions(o: JsonObject) {

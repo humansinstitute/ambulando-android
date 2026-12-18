@@ -29,6 +29,7 @@ suspend fun WorkspaceSync.learnEncryption(connection: ConnectionRecord, workspac
         for (channel in store.reader.channels(workspace.id)) catchUpChannel(connection, workspace, channel.id, SyncPriority.BACKGROUND, force = true)
     }
     if (state.waiting) waitForWorkspaceKey(connection, workspace)
+    else publishMissingKeys(connection, workspace)
     return state
 }
 
@@ -38,4 +39,16 @@ suspend fun WorkspaceSync.waitForWorkspaceKey(connection: ConnectionRecord, work
         identity.requireReader(connection.signerNpub)
         learnEncryption(connection, workspace)
     }
+}
+
+/**
+ * A key holder gives every member and agent that has no wrap yet its wraps (protocol 4.3), so an added person or agent starts reading without
+ * anyone doing anything. Needs the unlocked identity and the keys; a refusal (no invite permission) or a failure changes nothing and is retried on
+ * the next discovery. Never throws.
+ */
+suspend fun WorkspaceSync.publishMissingKeys(connection: ConnectionRecord, workspace: WorkspaceRecord) {
+    val nip44 = studio.otherstuff.ambulando.core.wsenc.unlockedNip44(identity, connection.signerNpub) ?: return
+    try {
+        studio.otherstuff.ambulando.core.wsenc.WorkspaceEncryptionAdmin.publishMissing(api(connection).client, workspace.id, connection.signerNpub, nip44)
+    } catch (e: CancellationException) { throw e } catch (e: Exception) { /* not a holder with permission, or offline: try again on the next discovery */ }
 }
