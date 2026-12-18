@@ -50,14 +50,14 @@ suspend fun TowerAPI.threads(workspaceId: String, appNpub: String, channelId: St
         query = listOf("limit" to "200", "include_archived" to "true"), appNpub = appNpub,
     )
     val rows = parseJsonObject(data, "threads").objects("threads") ?: throw TowerError.Malformed("threads")
-    val threads = rows.map { ThreadRecord.parse(it) }
+    val threads = studio.otherstuff.ambulando.core.wsenc.WorkspaceEncryption.openRecords(client.origin.url, workspaceId, studio.otherstuff.ambulando.core.wsenc.SealedKind.THREAD, rows).map { ThreadRecord.parse(it) }
     return ListResult(threads.filter { it.workspaceId == workspaceId && it.channelId == channelId }, rows.size < 200)
 }
 
 suspend fun TowerAPI.thread(workspaceId: String, appNpub: String, threadId: String): ThreadRecord {
     val data = client.request(path = TowerAPI.base(workspaceId) + "/threads/" + TowerAPI.uuid(threadId), appNpub = appNpub)
     val row = parseJsonObject(data, "thread").obj("thread") ?: throw TowerError.Malformed("thread")
-    return ThreadRecord.parse(row)
+    return ThreadRecord.parse(studio.otherstuff.ambulando.core.wsenc.WorkspaceEncryption.openRecords(client.origin.url, workspaceId, studio.otherstuff.ambulando.core.wsenc.SealedKind.THREAD, listOf(row)).singleOrNull() ?: throw TowerError.Malformed("thread"))
 }
 
 /** The workspace directory. Rows that are not valid members are skipped. */

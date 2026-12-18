@@ -146,7 +146,8 @@ object SealedRecords {
         }
         if (meta != null) {
             val existing = out["metadata"] as? JsonObject ?: JsonObject(emptyMap())
-            out["metadata"] = JsonObject(existing + meta)
+            // The server owns structural metadata (for example a comment's resolve status): its keys win over the sealed ones.
+            out["metadata"] = JsonObject(meta + existing)
         }
         return JsonObject(out)
     }

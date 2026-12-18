@@ -182,6 +182,10 @@ class WriteSender(
             is LeaseError, is LeaseException, is FileTransferError, is DocumentEditError ->
                 WriteOutcome.Permanent(null, null, error.message ?: "Not saved.")
             is TowerError.Malformed -> WriteOutcome.Retryable(null, null, "Tower's ${error.what} reply could not be read; will check again.")
+            is studio.otherstuff.ambulando.core.wsenc.EncryptedWorkspaceRefused ->
+                WriteOutcome.Permanent(null, "unsupported_crypto_capability", "This action is not supported in an encrypted workspace. Nothing was sent.")
+            is studio.otherstuff.ambulando.core.wsenc.WorkspaceEncryptionException.KeyMissing ->
+                WriteOutcome.Retryable(null, "waiting_for_key", "Waiting for this workspace's encryption key. Your change is kept on this device.")
             is studio.otherstuff.ambulando.core.appdata.AppDataError, is studio.otherstuff.ambulando.core.appdata.AppDataFormatError -> GenericPersonalWrites.failedFor(error, attempts)
             else -> WriteOutcome.Retryable(null, null, OutboxSender.networkMessage(error))
         }
@@ -386,20 +390,58 @@ class WriteSender(
         val attempts = item.attempts + 1
         suspend fun send(method: String, path: String, json: JsonObject?): Exchange = client.exchange(method, path, app, json?.let { jsonBody(it) })
         fun ok(r: Exchange) = r.status in 200..299
+        // Sync-encrypted workspace (nstack-sync-v1): private fields are sealed here, before the request body exists, and replies are
+        // opened before they become records. The same ids are used on every retry; nothing is ever sent in plaintext.
+        val wsSealed = WorkspaceEncryption.isEncrypted(item.origin, w)
+        fun open(kind: studio.otherstuff.ambulando.core.wsenc.SealedKind, row: JsonObject): JsonObject = if (!wsSealed) row else
+            (studio.otherstuff.ambulando.core.wsenc.SealedRecords.open(item.origin, w, kind, row) as? studio.otherstuff.ambulando.core.wsenc.Opened.Ready)?.row ?: throw TowerError.Malformed("sealed record")
+        val taskOf: (JsonObject) -> TaskRecord = { TaskRecord.parse(open(studio.otherstuff.ambulando.core.wsenc.SealedKind.TASK, it)) }
+        suspend fun sealSession(): WorkspaceEncryption.Session {
+            val session = WorkspaceEncryption.session(item.origin, w, item.signerNpub)
+            if (session.rotationRequired || session.ring.currentEpoch() == 0L || !session.ring.has(session.ring.currentEpoch())) {
+                runCatching { WorkspaceEncryption.refresh(client, w, item.signerNpub, identity) }
+            }
+            return session
+        }
+        val keyWait = WriteOutcome.Retryable(null, "waiting_for_key", "Waiting for this workspace's encryption key. Your change is kept on this device.")
+        /** A refusal the encrypted workspace itself explains (stale epoch, rotation, unsupported, plaintext rejected); null for anything else. */
+        suspend fun sealedRefusal(r: Exchange): WriteOutcome? {
+            if (!wsSealed) return null
+            val code = parseJsonObjectOrNull(r.body)?.string("code")
+            if (r.status == 409 && (code == "stale_encryption_epoch" || code == "encryption_rotation_required")) {
+                runCatching { WorkspaceEncryption.refresh(client, w, item.signerNpub, identity) }
+                return WriteOutcome.Retryable(409, code, "This workspace's encryption key changed. Your change is kept and will be sealed with the new key.")
+            }
+            if (r.status == 409 && code == "unsupported_crypto_capability") return WriteOutcome.Permanent(409, code, "This action is not supported in an encrypted workspace.")
+            if (r.status == 422 && code == "plaintext_write_rejected") return WriteOutcome.Permanent(422, code, "This change was refused for the encrypted workspace. Nothing was changed.")
+            return null
+        }
+        fun structuralMentions(value: JsonElement?): JsonArray = JsonArray(((value as? JsonArray) ?: JsonArray(emptyList())).mapNotNull { it as? JsonObject }.map { m -> JsonObject(m.filterKeys { it == "type" || it == "npub" }) })
 
         when (item.kind) {
             WriteKind.TASK_CREATE -> {
                 val channel = p.string("channel_id") ?: return permanent("Missing channel.")
                 val o = linkedMapOf<String, JsonElement>(
-                    "client_request_id" to JsonPrimitive(item.id), "title" to (p["title"] ?: JsonPrimitive("")),
-                    "state" to (p["state"] ?: JsonPrimitive("new")), "priority" to (p["priority"] ?: JsonPrimitive("sand")),
+                    "client_request_id" to JsonPrimitive(item.id), "state" to (p["state"] ?: JsonPrimitive("new")), "priority" to (p["priority"] ?: JsonPrimitive("sand")),
                 )
-                p.string("description")?.takeIf { it.isNotEmpty() }?.let { o["description"] = JsonPrimitive(it) }
+                if (wsSealed) {
+                    val session = sealSession()
+                    val envelope = try {
+                        studio.otherstuff.ambulando.core.wsenc.SealedRecords.sealTask(session, channel, item.id, p.string("title") ?: "", p.string("description")?.takeIf { it.isNotEmpty() },
+                            (p["metadata"] as? JsonObject) ?: JsonObject(emptyMap()))
+                    } catch (e: studio.otherstuff.ambulando.core.wsenc.WorkspaceEncryptionException) { return keyWait }
+                    o["id"] = JsonPrimitive(item.id.lowercase())
+                    o["enc"] = kotlinx.serialization.json.Json.parseToJsonElement(envelope.canonicalJson())
+                } else {
+                    o["title"] = p["title"] ?: JsonPrimitive("")
+                    (p["metadata"] as? JsonObject)?.let { o["metadata"] = it }
+                    p.string("description")?.takeIf { it.isNotEmpty() }?.let { o["description"] = JsonPrimitive(it) }
+                }
                 p.string("assigned_to_npub")?.takeIf { it.isNotEmpty() }?.let { o["assigned_to_npub"] = JsonPrimitive(it) }
                 p.string("thread_id")?.let { o["thread_id"] = JsonPrimitive(TowerAPI.uuid(it)) }
-                (p["metadata"] as? JsonObject)?.let { o["metadata"] = it }
                 val r = send("POST", base + "/channels/" + TowerAPI.uuid(channel) + "/tasks", JsonObject(o))
-                if (ok(r)) record(r.body, "task", TaskRecord::parse)?.let { return WriteOutcome.Done(WriteAcknowledgement(tasks = listOf(it))) }
+                if (ok(r)) record(r.body, "task", taskOf)?.let { return WriteOutcome.Done(WriteAcknowledgement(tasks = listOf(it))) }
+                sealedRefusal(r)?.let { return it }
                 if (r.status == 409) return WriteOutcome.Permanent(409, "idempotency_conflict", "Tower already has a different task with this request.")
                 return classify(r.status, r.body, attempts, "create tasks in this channel")
             }
@@ -409,7 +451,8 @@ class WriteSender(
                 val state = p.string("state")
                 if (task == null || state == null) return permanent("Missing task.")
                 val r = send("POST", base + "/tasks/" + TowerAPI.uuid(task) + "/state", body("state" to JsonPrimitive(state)))
-                if (ok(r)) record(r.body, "task", TaskRecord::parse)?.let { return WriteOutcome.Done(WriteAcknowledgement(tasks = listOf(it))) }
+                if (ok(r)) record(r.body, "task", taskOf)?.let { return WriteOutcome.Done(WriteAcknowledgement(tasks = listOf(it))) }
+                sealedRefusal(r)?.let { return it }
                 return classify(r.status, r.body, attempts, "change this task")
             }
 
@@ -430,9 +473,25 @@ class WriteSender(
                     }
                 }
                 val o = LinkedHashMap<String, JsonElement>(patch)
-                if (o["description"]?.stringOrNull()?.isEmpty() == true) o["description"] = JsonNull
+                if (wsSealed) {
+                    // Title and description travel only inside the envelope, which replaces the whole sealed plaintext, so it is built from
+                    // the opened current task plus the edit. The server compare-and-sets on the row version the edit was made against.
+                    o.remove("title"); o.remove("description")
+                    if (patch.containsKey("title") || patch.containsKey("description")) {
+                        val session = sealSession()
+                        val metadata = (current.raw.obj("metadata") ?: JsonObject(emptyMap()))
+                        val envelope = try {
+                            studio.otherstuff.ambulando.core.wsenc.SealedRecords.sealTask(session, current.channelId, taskId,
+                                patch["title"]?.stringOrNull() ?: current.title, (patch["description"]?.stringOrNull() ?: current.description)?.takeIf { it.isNotEmpty() }, metadata)
+                        } catch (e: studio.otherstuff.ambulando.core.wsenc.WorkspaceEncryptionException) { return keyWait }
+                        o["enc"] = kotlinx.serialization.json.Json.parseToJsonElement(envelope.canonicalJson())
+                    }
+                    o["row_version"] = JsonPrimitive(current.rowVersion)
+                } else if (o["description"]?.stringOrNull()?.isEmpty() == true) o["description"] = JsonNull
                 val r = send("PATCH", base + "/tasks/" + TowerAPI.uuid(taskId), JsonObject(o))
-                if (ok(r)) record(r.body, "task", TaskRecord::parse)?.let { return WriteOutcome.Done(WriteAcknowledgement(tasks = listOf(it))) }
+                if (ok(r)) record(r.body, "task", taskOf)?.let { return WriteOutcome.Done(WriteAcknowledgement(tasks = listOf(it))) }
+                sealedRefusal(r)?.let { return it }
+                if (wsSealed && r.status == 409) return WriteOutcome.Retryable(409, "stale_row_version", "The task changed while you were editing; will re-read and retry.")
                 return classify(r.status, r.body, attempts, "edit this task")
             }
 
@@ -446,7 +505,8 @@ class WriteSender(
                 repeat(2) {
                     val r = send("PATCH", base + "/tasks/" + TowerAPI.uuid(taskId),
                         body("assigned_to_npub" to (wanted?.let(::JsonPrimitive) ?: JsonNull), "row_version" to JsonPrimitive(version)))
-                    if (ok(r)) record(r.body, "task", TaskRecord::parse)?.let { return WriteOutcome.Done(WriteAcknowledgement(tasks = listOf(it))) }
+                    if (ok(r)) record(r.body, "task", taskOf)?.let { return WriteOutcome.Done(WriteAcknowledgement(tasks = listOf(it))) }
+                    sealedRefusal(r)?.let { return it }
                     if (r.status != 409) return classify(r.status, r.body, attempts, "assign this task")
                     val current = api.task(w, app, taskId)
                     if (current.assignedToNpub == wanted) return WriteOutcome.Done(WriteAcknowledgement(tasks = listOf(current)))
@@ -472,17 +532,31 @@ class WriteSender(
                 val metadata = linkedMapOf<String, JsonElement>("client_record_id" to JsonPrimitive(item.id))
                 if (!isTask) {
                     p.obj("metadata")?.forEach { (k, v) -> metadata.putIfAbsent(k, v) }
-                    metadata["comment_status"] = JsonPrimitive("open")
+                    // The server owns the resolve status of an encrypted workspace's comment (a structural PATCH); it is not sealed.
+                    if (!wsSealed) metadata["comment_status"] = JsonPrimitive("open")
                 }
                 // Actor mentions are derived again from the durable body (never from a separate list), so a stale or removed
                 // entry cannot route invisibly; plain `@Name` and record-reference tokens create none.
                 val mentions = JsonArray(MentionCodec.segments(text).mapNotNull { (it as? BodySegment.MentionSegment)?.mention }
                     .distinctBy { it.npub }.map { m -> JsonObject(m.requestObject.mapValues { (_, v) -> JsonPrimitive(v) }) })
                 metadata["mentions"] = mentions
-                val o = linkedMapOf<String, JsonElement>("body" to JsonPrimitive(text), "mentions" to mentions, "metadata" to JsonObject(metadata))
+                val commentKind = if (isTask) studio.otherstuff.ambulando.core.wsenc.SealedKind.TASK_COMMENT else studio.otherstuff.ambulando.core.wsenc.SealedKind.DOC_COMMENT
+                val o = linkedMapOf<String, JsonElement>()
+                if (wsSealed) {
+                    val session = sealSession()
+                    val envelope = try {
+                        studio.otherstuff.ambulando.core.wsenc.SealedRecords.sealComment(session, parent, item.id, text, JsonObject(metadata - "mentions"))
+                    } catch (e: studio.otherstuff.ambulando.core.wsenc.WorkspaceEncryptionException) { return keyWait }
+                    o["id"] = JsonPrimitive(item.id.lowercase())
+                    o["enc"] = kotlinx.serialization.json.Json.parseToJsonElement(envelope.canonicalJson())
+                    o["mentions"] = structuralMentions(mentions)
+                } else {
+                    o["body"] = JsonPrimitive(text); o["mentions"] = mentions; o["metadata"] = JsonObject(metadata)
+                }
                 p.string("parent_comment_id")?.let { o["parent_comment_id"] = JsonPrimitive(it) }
                 val r = send("POST", base + (if (isTask) "/tasks/" else "/docs/") + TowerAPI.uuid(parent) + "/comments", JsonObject(o))
-                if (ok(r)) record(r.body, "comment") { CommentRecord.parse(it, parentType) }?.let { return WriteOutcome.Done(WriteAcknowledgement(comments = listOf(it))) }
+                if (ok(r)) record(r.body, "comment") { CommentRecord.parse(open(commentKind, it), parentType) }?.let { return WriteOutcome.Done(WriteAcknowledgement(comments = listOf(it))) }
+                sealedRefusal(r)?.let { return it }
                 return classify(r.status, r.body, attempts, if (isTask) "comment on this task" else "comment on this document")
             }
 
@@ -495,8 +569,9 @@ class WriteSender(
                 repeat(2) {
                     val r = send("PATCH", base + "/docs/" + TowerAPI.uuid(doc) + "/comments/" + TowerAPI.uuid(comment),
                         body(*listOfNotNull("comment_status" to JsonPrimitive(status), "row_version" to JsonPrimitive(version),p["expected_status_row_version"]?.let {"expected_status_row_version" to it}).toTypedArray()))
-                    if (ok(r)) record(r.body, "comment") { CommentRecord.parse(it, CommentRecord.Parent.DOC) }
+                    if (ok(r)) record(r.body, "comment") { CommentRecord.parse(open(studio.otherstuff.ambulando.core.wsenc.SealedKind.DOC_COMMENT, it), CommentRecord.Parent.DOC) }
                         ?.let { return WriteOutcome.Done(WriteAcknowledgement(comments = listOf(it))) }
+                    sealedRefusal(r)?.let { return it }
                     if(r.status==409 && p["expected_status_row_version"]!=null) return WriteOutcome.Permanent(409,"comment_status_conflict","The comment status changed. Refresh and choose again.")
                     if (r.status != 409) return classify(r.status, r.body, attempts, "resolve this comment")
                     val current = api.docComments(w, app, doc).firstOrNull { it.id == comment }
@@ -604,8 +679,17 @@ class WriteSender(
                     api.reactions(w, app, type, target).firstOrNull { it.reactorNpub == item.signerNpub && it.emoji == emoji }
                         ?.let { return WriteOutcome.Done(WriteAcknowledgement(reactions = listOf(it))) }
                 }
-                val r = send("POST", "$base/reactions", body("target_type" to JsonPrimitive(type), "target_id" to JsonPrimitive(target), "emoji" to JsonPrimitive(emoji)))
-                if (ok(r)) record(r.body, "reaction", ReactionRecord::parse)?.let { return WriteOutcome.Done(WriteAcknowledgement(reactions = listOf(it))) }
+                val reactionBody = if (!wsSealed) body("target_type" to JsonPrimitive(type), "target_id" to JsonPrimitive(target), "emoji" to JsonPrimitive(emoji)) else {
+                    // The emoji is sealed under the target and this write's own client-allocated id (server never sees it and never de-duplicates).
+                    val session = sealSession()
+                    val envelope = try { studio.otherstuff.ambulando.core.wsenc.SealedRecords.sealReaction(session, target, item.id, emoji) }
+                        catch (e: studio.otherstuff.ambulando.core.wsenc.WorkspaceEncryptionException) { return keyWait }
+                    body("id" to JsonPrimitive(item.id.lowercase()), "enc" to kotlinx.serialization.json.Json.parseToJsonElement(envelope.canonicalJson()),
+                        "target_type" to JsonPrimitive(type), "target_id" to JsonPrimitive(target))
+                }
+                val r = send("POST", "$base/reactions", reactionBody)
+                if (ok(r)) record(r.body, "reaction") { ReactionRecord.parse(open(studio.otherstuff.ambulando.core.wsenc.SealedKind.REACTION, it)) }?.let { return WriteOutcome.Done(WriteAcknowledgement(reactions = listOf(it))) }
+                sealedRefusal(r)?.let { return it }
                 return classify(r.status, r.body, attempts, "react here")
             }
 
@@ -707,6 +791,7 @@ class WriteSender(
                 val file = stagedFile(staged)?.takeIf { it.isFile } ?: return permanent("The file to upload is no longer on this device.")
                 val fingerprint=p.string("transfer_sha256")
                 if(fingerprint==null && file.length()>32L*1024*1024) return permanent("File exceeds legacy upload limit.")
+                if (wsSealed && fingerprint != null) return permanent("Large files are not supported in an encrypted workspace yet.")
                 val bytes = if(fingerprint==null) file.readBytes() else ByteArray(0)
                 val previous = p.string("prepared_object_id")?.let { id -> p.string("prepared_upload_url")?.let { PreparedObject(id, it) } }
                 val objectId = if(fingerprint!=null) {
@@ -720,22 +805,42 @@ class WriteSender(
                 if (item.kind == WriteKind.FILE_UPLOAD) {
                     suspend fun found(): FileRecord? = api.channelFiles(w, app, channel).items.firstOrNull { it.storageObjectId == objectId }
                     if (ambiguous || fingerprint!=null && largeTransfers?.typed==true) found()?.let { return WriteOutcome.Done(WriteAcknowledgement(files = listOf(it))) }
-                    val o = linkedMapOf<String, JsonElement>("storage_object_id" to JsonPrimitive(objectId), "display_name" to (p["display_name"] ?: JsonPrimitive(name)))
+                    val o = linkedMapOf<String, JsonElement>("storage_object_id" to JsonPrimitive(objectId))
+                    if (wsSealed) {
+                        // Name, type, size and description live in the sealed file-library record, never in storage metadata or the request.
+                        val session = sealSession()
+                        val envelope = try {
+                            studio.otherstuff.ambulando.core.wsenc.SealedRecords.sealFileMeta(session, channel, item.id, (p["display_name"] as? JsonPrimitive)?.content ?: name, null,
+                                JsonObject(mapOf("mime" to JsonPrimitive(contentType), "size" to JsonPrimitive(bytes.size.toLong()))))
+                        } catch (e: studio.otherstuff.ambulando.core.wsenc.WorkspaceEncryptionException) { return keyWait }
+                        o["id"] = JsonPrimitive(item.id.lowercase())
+                        o["enc"] = kotlinx.serialization.json.Json.parseToJsonElement(envelope.canonicalJson())
+                    } else {
+                        o["display_name"] = p["display_name"] ?: JsonPrimitive(name)
+                        p["metadata"]?.let { o["metadata"] = it }
+                    }
                     p.string("folder_id")?.let { o["folder_id"] = JsonPrimitive(it) }
-                    p["metadata"]?.let { o["metadata"] = it }
                     val r = LocalStages.trace(Stage.UPLOAD_LINK) { send("POST", base + "/channels/" + TowerAPI.uuid(channel) + "/files", JsonObject(o)) }
-                    if (ok(r)) record(r.body, "file", FileRecord::parse)?.let { return WriteOutcome.Done(WriteAcknowledgement(files = listOf(it))) }
+                    if (ok(r)) record(r.body, "file") { FileRecord.parse(open(studio.otherstuff.ambulando.core.wsenc.SealedKind.FILE, it)) }?.let { return WriteOutcome.Done(WriteAcknowledgement(files = listOf(it))) }
+                    sealedRefusal(r)?.let { return it }
                     if (r.status == 409) found()?.let { return WriteOutcome.Done(WriteAcknowledgement(files = listOf(it))) }
                     return classify(r.status, r.body, attempts, "upload files to this channel")
                 } else {
                     suspend fun found(): DocRecord? = api.channelDocs(w, app, channel).items.firstOrNull { it.storageObjectId == objectId }
                     if (ambiguous) found()?.let { return WriteOutcome.Done(WriteAcknowledgement(docs = listOf(it))) }
-                    val summary = DocumentBody(bytes, contentType).markdown
-                    val r = send("POST", base + "/channels/" + TowerAPI.uuid(channel) + "/docs", body(
+                    val docBody = if (!wsSealed) body(
                         "title" to (p["title"] ?: JsonPrimitive("Untitled document")), "storage_object_id" to JsonPrimitive(objectId),
                         "metadata" to (p["metadata"] ?: JsonObject(emptyMap())),
-                        "summary" to JsonPrimitive(summary)))
-                    if (ok(r)) record(r.body, "doc", DocRecord::parse)?.let { return WriteOutcome.Done(WriteAcknowledgement(docs = listOf(it))) }
+                        "summary" to JsonPrimitive(DocumentBody(bytes, contentType).markdown)) else {
+                        // Title is sealed; the body is already a sealed blob. No summary and no metadata leave the device.
+                        val session = sealSession()
+                        val envelope = try { studio.otherstuff.ambulando.core.wsenc.SealedRecords.sealDocTitle(session, channel, item.id, (p["title"] as? JsonPrimitive)?.content ?: "Untitled document") }
+                            catch (e: studio.otherstuff.ambulando.core.wsenc.WorkspaceEncryptionException) { return keyWait }
+                        body("id" to JsonPrimitive(item.id.lowercase()), "enc" to kotlinx.serialization.json.Json.parseToJsonElement(envelope.canonicalJson()), "storage_object_id" to JsonPrimitive(objectId))
+                    }
+                    val r = send("POST", base + "/channels/" + TowerAPI.uuid(channel) + "/docs", docBody)
+                    if (ok(r)) record(r.body, "doc") { DocRecord.parse(open(studio.otherstuff.ambulando.core.wsenc.SealedKind.DOC, it)) }?.let { return WriteOutcome.Done(WriteAcknowledgement(docs = listOf(it))) }
+                    sealedRefusal(r)?.let { return it }
                     if (r.status == 409) found()?.let { return WriteOutcome.Done(WriteAcknowledgement(docs = listOf(it))) }
                     return classify(r.status, r.body, attempts, "create documents in this channel")
                 }

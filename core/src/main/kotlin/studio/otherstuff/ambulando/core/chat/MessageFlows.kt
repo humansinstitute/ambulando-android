@@ -103,7 +103,19 @@ suspend fun WorkspaceSync.renameThread(connection: ConnectionRecord, workspace: 
         404 -> "This thread is no longer available."
         else -> "Tower could not rename this thread (HTTP $status). Nothing was changed."
     })
-    fun patch(version: Long) = buildJsonObject { put("title", title); put("row_version", version) }
+    val sealedThread = studio.otherstuff.ambulando.core.wsenc.WorkspaceEncryption.isEncrypted(connection.origin, workspace.id)
+    fun readable(row: JsonObject): JsonObject = if (!sealedThread) row else
+        (studio.otherstuff.ambulando.core.wsenc.SealedRecords.open(connection.origin, workspace.id, studio.otherstuff.ambulando.core.wsenc.SealedKind.THREAD, row)
+            as? studio.otherstuff.ambulando.core.wsenc.Opened.Ready)?.row ?: throw ThreadRenameException("Tower's answer could not be opened. Nothing was changed.")
+    suspend fun patch(version: Long): JsonObject {
+        if (!sealedThread) return buildJsonObject { put("title", title); put("row_version", version) }
+        // Encrypted workspace: the title is sealed to this thread; no clear title leaves the device.
+        val channel = store.reader.thread(workspace.id, threadId)?.channelId ?: throw ThreadRenameException("The thread is not on this device yet. Reopen it and try again.")
+        val session = studio.otherstuff.ambulando.core.wsenc.WorkspaceEncryption.session(connection.origin, workspace.id, connection.signerNpub)
+        val envelope = try { studio.otherstuff.ambulando.core.wsenc.SealedRecords.sealThreadTitle(session, channel, threadId, title) }
+            catch (e: studio.otherstuff.ambulando.core.wsenc.WorkspaceEncryptionException) { throw ThreadRenameException("Waiting for this workspace's encryption key. Try again shortly.") }
+        return buildJsonObject { put("enc", kotlinx.serialization.json.Json.parseToJsonElement(envelope.canonicalJson())); put("row_version", version) }
+    }
     var reply = exchange("PATCH", patch(rowVersion))
     if (stale(reply)) {
         val fresh = exchange("GET", null)
@@ -111,7 +123,7 @@ suspend fun WorkspaceSync.renameThread(connection: ConnectionRecord, workspace: 
         val row = fresh.second?.obj("thread")
         val version = (row?.get("row_version") as? JsonPrimitive)?.longOrNull?.takeIf { it > 0 }
             ?: throw ThreadRenameException("Tower did not return the thread's current version. Nothing was changed.")
-        val current = ThreadRecord.parse(row)
+        val current = ThreadRecord.parse(readable(row))
         store.writer.upsertThreads(workspace.id, listOf(current))
         if (current.title != originalTitle) throw ThreadRenameException("This thread was renamed elsewhere. Current title: “${current.title ?: "Untitled"}”. Cancel and reopen to edit the current title.")
         reply = exchange("PATCH", patch(version))
@@ -119,7 +131,7 @@ suspend fun WorkspaceSync.renameThread(connection: ConnectionRecord, workspace: 
     }
     if (reply.first !in 200..299) refuse(reply.first)
     val row = reply.second?.obj("thread") ?: throw ThreadRenameException("Tower's answer had no thread.")
-    val thread = ThreadRecord.parse(row)
+    val thread = ThreadRecord.parse(readable(row))
     if (thread.workspaceId != workspace.id || thread.id != threadId.lowercase()) throw ThreadRenameException("Tower's answer was for a different thread. Nothing was changed.")
     store.writer.upsertThreads(workspace.id, listOf(thread))
     thread
