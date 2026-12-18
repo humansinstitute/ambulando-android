@@ -12,6 +12,13 @@ Optional, fresh workspaces only. Absent/null encryption state means a legacy pla
 - `EncryptedWorkspaceGuard`: consulted by `TowerClient` before signing every request. For a workspace marked encrypted it refuses plaintext fields, unsealed bodies, unsupported routes and non-blob file bytes. Unmarked workspaces are unaffected.
 - App: `KeystoreWorkspaceKeyStore` seals cached keys with a non-exportable Android Keystore key (no unlock required so background sync can decrypt), bound to the boundary.
 
+## Wire rules enforced by the guard (from the NStack contract and routes)
+
+- Message edit sends `row_version` only (`expected_row_version` and `id` are rejected by NStack on this route), with `enc` and `message_signature`.
+- Profile `PUT /sync-encryption/profiles/:actorId` and invite create/redeem/revoke routes carry only the fields the backend accepts; no secrets, labels or clear names.
+- The encrypted flag is sticky and durable (`EncryptedWorkspaceGuard.observeServerState`): a later `enabled:false`, 404 or error never returns a workspace to plaintext.
+- Membership, scope/channel creation and grant routes are still refused locally until a client flow exists for them.
+
 ## Not yet wired (follow-up)
 
 State fetch on connect (marking workspaces encrypted), key unwrap on login/sync, sealing in the chat/doc/task/file senders, decrypting in sync before the local database, rotation and member-key publication, creating an encrypted workspace, and UI. Docs, tasks, comments, thread titles, reactions, canvases and profiles stay refused while NStack returns `unsupported_crypto_capability` for them. Until the rest lands the guard blocks, rather than leaks, any write into a workspace marked encrypted.

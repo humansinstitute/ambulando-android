@@ -5,6 +5,7 @@ import java.security.MessageDigest
 import java.util.Base64
 import kotlinx.serialization.json.*
 import studio.otherstuff.ambulando.core.crypto.AtomicFiles
+import studio.otherstuff.ambulando.core.wsenc.EncryptedWorkspaceMarks
 import studio.otherstuff.ambulando.core.wsenc.KeyBoundary
 import studio.otherstuff.ambulando.core.wsenc.WorkspaceSecretStore
 
@@ -43,4 +44,21 @@ internal class KeystoreWorkspaceKeyStore(private val directory: File, private va
     @Synchronized override fun clear(boundary: KeyBoundary) { file(boundary).delete() }
 
     companion object { const val ALIAS = "studio.otherstuff.ambulando.android.workspace-sync-keys.v1" }
+}
+
+/**
+ * Durable sticky "this workspace is encrypted" set, sealed with the same non-exportable Keystore key. An unreadable or
+ * missing file means no marks, which only matters before the first `enabled:true`; keys already held in
+ * [KeystoreWorkspaceKeyStore] are the second line of defence.
+ */
+internal class KeystoreEncryptedWorkspaceMarks(private val file: File, private val box: KeystoreBox = KeystoreBox(KeystoreWorkspaceKeyStore.ALIAS, unlockedDeviceRequired = false)) : EncryptedWorkspaceMarks {
+    private val aad = "workspace-encrypted-marks".toByteArray()
+    @Synchronized override fun load(): Set<String> {
+        if (!file.exists()) return emptySet()
+        return try { box.open(file.readBytes(), aad).decodeToString().split('\n').filter { it.isNotEmpty() }.toSet() } catch (e: Exception) { emptySet() }
+    }
+    @Synchronized override fun add(key: String) {
+        file.parentFile?.mkdirs()
+        AtomicFiles.write(file, box.seal((load() + key).sorted().joinToString("\n").toByteArray(), aad))
+    }
 }

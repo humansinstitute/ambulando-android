@@ -151,4 +151,35 @@ class WorkspaceCipherTest {
         assertTrue(studio.otherstuff.ambulando.core.nostr.SignatureVerifier.verify(event))
         assertEquals(listOf("protocol", "nstack-sync-v1-invite"), event.tags[0])
     }
+
+    @Test fun everyRecordTypeVectorReproducesAndOpens() {
+        val vectors = v.getValue("record_types").jsonArray
+        assertEquals(8, vectors.size)
+        for (e in vectors) {
+            val o = e.jsonObject; val type = o.getValue("type").jsonPrimitive.content
+            val c = EncryptionContext(workspace, o.getValue("epoch").jsonPrimitive.long, type, o.getValue("context").jsonPrimitive.content)
+            assertEquals(type, o.getValue("aad_utf8").jsonPrimitive.content, String(c.associatedData()))
+            val env = SyncEnvelope.parse(o.getValue("envelope").jsonObject)
+            val plaintext = o.getValue("plaintext_utf8").jsonPrimitive.content
+            assertEquals(type, plaintext, String(WorkspaceCipher.open(key, c, env)))
+            assertEquals(type, env.canonicalJson(), WorkspaceCipher.sealWithNonce(key, c, plaintext.toByteArray(), ByteArray(12) { 7 }).canonicalJson())
+            assertThrows(WorkspaceEncryptionException.Invalid::class.java) { WorkspaceCipher.open(key, c.copy(type = if (type == "doc") "task" else "doc"), env) }
+        }
+    }
+
+    @Test fun inviteVectorKeysMatch() = runBlocking {
+        val i = v.getValue("invite").jsonObject
+        fun s(k: String) = i.getValue(k).jsonPrimitive.content
+        val keys = WorkspaceInvite.derive(Hex.decode(s("secret_hex"))!!, workspace, s("invite_id"))
+        assertEquals(s("wrap_pubkey"), keys.wrapPubkey); assertEquals(s("proof_pubkey"), keys.proofPubkey)
+        val event = WorkspaceInvite.proof(keys, workspace, s("invite_id"), s("redeemer_npub"))
+        assertEquals(i.getValue("proof_event_kind").jsonPrimitive.int, event.kind)
+        assertEquals(i.getValue("proof_event_tags").jsonArray.map { t -> t.jsonArray.map { it.jsonPrimitive.content } }, event.tags)
+        assertEquals(s("proof_pubkey"), event.pubkey); assertEquals("", event.content)
+        assertTrue(studio.otherstuff.ambulando.core.nostr.SignatureVerifier.verify(event))
+        // The redeemer opens a wrap addressed to wrap_pubkey with the derived wrap secret.
+        val alice = secret("alice")
+        val wrapped = WorkspaceKeyWrap { peer, text, _ -> Nip44Self.encrypt(alice, text, Hex.decode(peer)!!) }.wrap(keys.wrapPubkey, workspace, 1, ByteArray(32) { 0x42 })
+        assertArrayEquals(ByteArray(32) { 0x42 }, WorkspaceInvite.unwrap(keys, pub("alice"), workspace, 1, wrapped))
+    }
 }

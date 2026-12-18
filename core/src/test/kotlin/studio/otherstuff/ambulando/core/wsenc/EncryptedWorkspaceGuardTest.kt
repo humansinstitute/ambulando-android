@@ -42,8 +42,76 @@ class EncryptedWorkspaceGuardTest {
         refused("POST", "${base(enc)}/channels/$channel/messages", """{"id":"$record","enc":{"v":1},"message_signature":$sig}""")
         refused("POST", "${base(enc)}/channels/$channel/messages", """{"id":"$record","enc":$envelope,"message_signature":$sig,"mentions":[{"type":"agent","npub":"npub1abc","label":"Alice"}]}""")
         refused("POST", "${base(enc)}/channels/$channel/messages", null)
-        allowed("PATCH", "${base(enc)}/messages/$record", """{"enc":$envelope,"expected_row_version":3,"message_signature":$sig}""")
-        refused("PATCH", "${base(enc)}/messages/$record", """{"body":"edit","expected_row_version":3}""")
+        allowed("PATCH", "${base(enc)}/messages/$record", """{"enc":$envelope,"row_version":3,"message_signature":$sig}""")
+        refused("PATCH", "${base(enc)}/messages/$record", """{"body":"edit","row_version":3}""")
+    }
+
+    @Test fun messageEditUsesRowVersionOnlyAsTheServerRequires() {
+        // NStack's message PATCH rejects expected_row_version and id with 422; send exactly row_version.
+        refused("PATCH", "${base(enc)}/messages/$record", """{"enc":$envelope,"expected_row_version":3,"message_signature":$sig}""")
+        refused("PATCH", "${base(enc)}/messages/$record", """{"id":"$record","enc":$envelope,"row_version":3,"message_signature":$sig}""")
+        refused("PATCH", "${base(enc)}/messages/$record", """{"enc":$envelope,"message_signature":$sig}""")
+        refused("PATCH", "${base(enc)}/messages/$record", """{"enc":$envelope,"row_version":0,"message_signature":$sig}""")
+        refused("PATCH", "${base(enc)}/messages/$record", """{"enc":$envelope,"row_version":"3","message_signature":$sig}""")
+        refused("PATCH", "${base(enc)}/messages/$record", """{"enc":$envelope,"row_version":3}""")
+        allowed("PATCH", "${base(enc)}/messages/$record", """{"enc":$envelope,"row_version":3,"message_signature":$sig,"mentions":[{"type":"agent","npub":"npub1abc"}],"attachments":[{"storage_object_id":"$record"}]}""")
+        refused("PATCH", "${base(enc)}/messages/$record", """{"enc":$envelope,"row_version":3,"message_signature":$sig,"mentions":[{"type":"agent","npub":"npub1abc","label":"A"}]}""")
+        allowed("PATCH", "${base(plain)}/messages/$record", """{"body":"legacy edit","expected_row_version":3}""")
+    }
+
+    @Test fun profileAndInviteRoutesFollowTheBackend() {
+        val actor = "dddddddd-eeee-4fff-8000-111111111111"
+        allowed("PUT", "${base(enc)}/sync-encryption/profiles/$actor", """{"enc":$envelope}""")
+        allowed("PUT", "${base(enc)}/sync-encryption/profiles/$actor", """{"enc":$envelope,"row_version":2}""")
+        allowed("PUT", "${base(enc)}/sync-encryption/profiles/$actor", """{"enc":$envelope,"row_version":2,"expected_row_version":2}""")
+        refused("PUT", "${base(enc)}/sync-encryption/profiles/$actor", """{"enc":$envelope,"row_version":2,"expected_row_version":3}""")
+        refused("PUT", "${base(enc)}/sync-encryption/profiles/$actor", """{"display_name":"Alice"}""")
+        refused("PUT", "${base(enc)}/sync-encryption/profiles/$actor", """{"enc":$envelope,"display_name":"Alice"}""")
+        refused("PATCH", "${base(enc)}/members/$actor/profile", """{"display_name":"Alice"}""")
+        refused("POST", "${base(enc)}/members", """{"npub":"npub1x","display_name":"Alice"}""".replace("\"npub\"", "\"npub\""))
+        val invite = "ffffffff-0000-4111-8222-333333333333"
+        allowed("POST", "${base(enc)}/sync-encryption/invites", """{"invite_id":"$invite","wrap_pubkey":"aa","proof_pubkey":"bb","wraps":[{"epoch":1,"wrapped_key":"w"}],"expires_at":"2026-12-25T00:00:00Z"}""")
+        refused("POST", "${base(enc)}/sync-encryption/invites", """{"invite_id":"$invite","wrap_pubkey":"aa","proof_pubkey":"bb","wraps":[],"label":"For Bob"}""")
+        refused("POST", "${base(enc)}/sync-encryption/invites", """{"invite_id":"$invite","wrap_pubkey":"aa","proof_pubkey":"bb","wraps":[],"secret":"s"}""")
+        refused("POST", "${base(enc)}/sync-encryption/invites", """{"invite_id":"$invite"}""")
+        allowed("POST", "${base(enc)}/sync-encryption/invites/$invite/redeem", """{"proof":{"kind":33361}}""")
+        refused("POST", "${base(enc)}/sync-encryption/invites/$invite/redeem", """{"proof":{},"secret":"s"}""")
+        allowed("POST", "${base(enc)}/sync-encryption/invites/$invite/revoke", "{}")
+        refused("POST", "${base(enc)}/sync-encryption/invites/$invite/revoke", """{"reason":"x"}""")
+        refused("POST", "${base(enc)}/sync-encryption/invites/$invite/other", "{}")
+    }
+
+    @Test fun anEncryptedWorkspaceNeverFallsBackToPlaintext() {
+        val plainBody = """{"body":"PLAINTEXT-MARKER"}"""
+        val path = "${base(plain)}/channels/$channel/messages"
+        assertTrue(EncryptedWorkspaceGuard.observeServerState(origin, plain, true))
+        // later the server says enabled:false, 404, an error, or nothing readable
+        for (answer in listOf(false, null, false, null)) {
+            assertTrue("still encrypted after server answer $answer", EncryptedWorkspaceGuard.observeServerState(origin, plain, answer))
+            refused("POST", path, plainBody)
+            refused("PATCH", "${base(plain)}/messages/$record", """{"body":"x","row_version":1}""")
+            refused("POST", "${base(plain)}/channels/$channel/tasks", """{"title":"PLAINTEXT-MARKER"}""")
+        }
+        // a workspace never seen as encrypted stays plaintext whatever the server answers
+        assertFalse(EncryptedWorkspaceGuard.observeServerState(origin, "22222222-3333-4444-8555-666666666666", false))
+        assertFalse(EncryptedWorkspaceGuard.observeServerState(origin, "22222222-3333-4444-8555-666666666666", null))
+        allowed("POST", "${base("22222222-3333-4444-8555-666666666666")}/channels/$channel/messages", plainBody)
+        // another origin is a different boundary
+        EncryptedWorkspaceGuard.check("https://other.example", "POST", path, plainBody.toByteArray())
+    }
+
+    @Test fun theStickyMarkSurvivesARestart() {
+        val saved = LinkedHashSet<String>()
+        val store = object : EncryptedWorkspaceMarks { override fun load() = saved.toSet(); override fun add(key: String) { saved += key } }
+        EncryptedWorkspaceGuard.reset(); EncryptedWorkspaceGuard.configure(store)
+        EncryptedWorkspaceGuard.observeServerState(origin, plain, true)
+        assertEquals(1, saved.size)
+        EncryptedWorkspaceGuard.reset() // process restart: memory gone, nothing fetched yet, server unreachable
+        assertFalse(EncryptedWorkspaceGuard.isEncrypted(origin, plain))
+        EncryptedWorkspaceGuard.configure(store)
+        assertTrue(EncryptedWorkspaceGuard.isEncrypted(origin, plain))
+        refused("POST", "${base(plain)}/channels/$channel/messages", """{"body":"PLAINTEXT-MARKER"}""")
+        assertTrue(EncryptedWorkspaceGuard.observeServerState(origin, plain, null))
     }
 
     @Test fun docsAndTasksAreRefusedUntilNStackSupportsThem() {

@@ -43,4 +43,12 @@ object WorkspaceInvite {
             tags = listOf(listOf("protocol", PROOF_PROTOCOL), listOf("workspace_id", workspaceId), listOf("invite_id", inviteId), listOf("actor_npub", actorNpub)),
             content = "", createdAt = createdAt,
         ))
+
+    /**
+     * Opens one wrap returned by `POST .../invites/:id/redeem` with the invite's wrap secret and the returned `wrapper_npub`
+     * (as hex). The caller then publishes its own wrap of the key with its normal identity (protocol 4.10 step 5).
+     */
+    suspend fun unwrap(keys: SyncInviteKeys, wrapperHex: String, workspaceId: String, epoch: Long, wrapped: String): ByteArray =
+        WorkspaceKeyWrap { peer, text, _ -> studio.otherstuff.ambulando.core.crypto.Nip44Self.decrypt(keys.wrapSecret, text, Hex.decode(peer) ?: throw WorkspaceEncryptionException.Invalid("bad peer key")) }
+            .unwrap(wrapperHex, workspaceId, epoch, wrapped)
 }
