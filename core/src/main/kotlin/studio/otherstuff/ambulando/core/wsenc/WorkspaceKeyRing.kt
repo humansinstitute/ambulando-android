@@ -61,16 +61,26 @@ class WorkspaceKeyRing(val boundary: KeyBoundary, private val store: WorkspaceSe
     @Synchronized fun forget() { keys.values.forEach { it.fill(0) }; keys.clear(); current = 0; store.clear(boundary) }
 }
 
-/** Wraps and unwraps a workspace key for one recipient npub with NIP-44. [nip44] is the identity's encrypt/decrypt. */
+/**
+ * Wraps and unwraps a workspace epoch key for one recipient with NIP-44 v2 (protocol section 2.3).
+ * [nip44] is the unlocked identity's encrypt/decrypt for a peer public key in hex.
+ */
 class WorkspaceKeyWrap(private val nip44: suspend (peerHex: String, text: String, decrypt: Boolean) -> String) {
-    suspend fun wrap(recipientHex: String, key: ByteArray): String {
+    private fun b64(bytes: ByteArray) = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+
+    suspend fun wrap(recipientHex: String, workspaceId: String, epoch: Long, key: ByteArray): String {
         if (key.size != WorkspaceCipher.KEY_BYTES) throw WorkspaceEncryptionException.Invalid("workspace key must be 32 bytes")
-        return nip44(recipientHex, Base64.getEncoder().encodeToString(key), false)
+        return nip44(recipientHex, listOf("nstack-sync-v1-key", workspaceId, epoch.toString(), b64(key)).joinToString("\n"), false)
     }
 
-    suspend fun unwrap(senderHex: String, wrapped: String): ByteArray {
-        val bytes = try { Base64.getDecoder().decode(nip44(senderHex, wrapped, true)) } catch (e: IllegalArgumentException) { throw WorkspaceEncryptionException.Invalid("bad wrapped key") }
-        if (bytes.size != WorkspaceCipher.KEY_BYTES) throw WorkspaceEncryptionException.Invalid("wrapped key has wrong length")
+    /** The plaintext must name the expected workspace and epoch, otherwise a swapped wrap would install a wrong key. */
+    suspend fun unwrap(wrapperHex: String, workspaceId: String, epoch: Long, wrapped: String): ByteArray {
+        val lines = try { nip44(wrapperHex, wrapped, true).split("\n") } catch (e: WorkspaceEncryptionException) { throw e } catch (e: Exception) {
+            throw WorkspaceEncryptionException.Invalid("wrapped key could not be opened")
+        }
+        if (lines.size != 4 || lines[0] != "nstack-sync-v1-key" || lines[1] != workspaceId || lines[2] != epoch.toString()) throw WorkspaceEncryptionException.Invalid("wrapped key is for a different workspace or epoch")
+        val bytes = try { Base64.getUrlDecoder().decode(lines[3]) } catch (e: IllegalArgumentException) { throw WorkspaceEncryptionException.Invalid("bad wrapped key") }
+        if (bytes.size != WorkspaceCipher.KEY_BYTES || b64(bytes) != lines[3]) throw WorkspaceEncryptionException.Invalid("wrapped key has wrong length")
         return bytes
     }
 }

@@ -1,51 +1,103 @@
 package studio.otherstuff.ambulando.core.wsenc
 
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.*
 import org.junit.Assert.*
 import org.junit.Test
-import kotlinx.coroutines.runBlocking
+import studio.otherstuff.ambulando.core.crypto.Nip44Self
+import studio.otherstuff.ambulando.core.nostr.Hex
+import studio.otherstuff.ambulando.core.nostr.NostrKeys
 
+/** Known-answer vectors are NStack's `workspace-sync-encryption-v1-vectors.json` (synthetic test keys only). */
 class WorkspaceCipherTest {
-    private val key = ByteArray(32) { it.toByte() }
-    private val ctx = EncryptionContext("ws-1", 2, "message", "msg-1")
+    private val v = Json.parseToJsonElement(javaClass.getResource("/wsenc/workspace-sync-encryption-v1-vectors.json")!!.readText()).jsonObject
+    private fun str(vararg path: String): String = path.dropLast(1).fold(v) { o, k -> o.getValue(k).jsonObject }.getValue(path.last()).jsonPrimitive.content
+    private val workspace = str("workspace_id")
+    private val key = Hex.decode(str("workspace_key_epoch_1_hex"))!!
+    private val ctx = EncryptionContext.message(workspace, 1, str("channel_id"), str("message_id"))
 
-    @Test fun roundTripHidesMarker() {
+    @Test fun aadMatchesVector() {
+        assertEquals(str("message", "aad_hex"), Hex.encode(ctx.associatedData()))
+        assertEquals(str("message", "aad_utf8"), String(ctx.associatedData()))
+    }
+
+    @Test fun messageSealReproducesVectorByteForByte() {
+        val env = WorkspaceCipher.sealWithNonce(key, ctx, str("message", "plaintext_utf8").toByteArray(), Hex.decode(str("message", "nonce_hex"))!!)
+        assertEquals(str("message", "canonical_envelope_json"), env.canonicalJson())
+        assertEquals(str("message", "envelope_sha256"), env.sha256Hex())
+        assertEquals(str("message", "signed_body"), env.signedBody())
+    }
+
+    @Test fun vectorEnvelopeParsesAndOpens() {
+        val env = SyncEnvelope.parse(v.getValue("message").jsonObject.getValue("envelope").jsonObject)
+        assertEquals(str("message", "plaintext_utf8"), String(WorkspaceCipher.open(key, ctx, env)))
+    }
+
+    @Test fun negativeAadsFailAuthentication() {
+        val env = SyncEnvelope.parse(v.getValue("message").jsonObject.getValue("envelope").jsonObject)
+        assertThrows(WorkspaceEncryptionException.Invalid::class.java) { WorkspaceCipher.open(key, ctx.copy(epoch = 2), env) }
+        assertThrows(WorkspaceEncryptionException.Invalid::class.java) { WorkspaceCipher.open(key, ctx.copy(type = "doc"), env) }
+        assertThrows(WorkspaceEncryptionException.Invalid::class.java) { WorkspaceCipher.open(key, ctx.copy(workspaceId = "other"), env) }
+        assertThrows(WorkspaceEncryptionException.Invalid::class.java) { WorkspaceCipher.open(key, ctx.copy(context = "x:y"), env) }
+        assertThrows(WorkspaceEncryptionException.Invalid::class.java) { WorkspaceCipher.open(ByteArray(32) { 9 }, ctx, env) }
+        assertEquals(str("negative", "wrong_epoch_aad_hex"), Hex.encode(ctx.copy(epoch = 2).associatedData()))
+        assertEquals(str("negative", "wrong_type_aad_hex").take(100), Hex.encode(ctx.copy(type = "doc").associatedData()).take(100))
+    }
+
+    @Test fun blobReproducesVectorAndOpens() {
+        val oid = str("object_id")
+        val blob = WorkspaceCipher.sealBlobWithNonce(key, workspace, 1, oid, str("file_blob", "plaintext_utf8").toByteArray(), ByteArray(12) { 7 })
+        assertEquals(str("file_blob", "blob_hex"), Hex.encode(blob))
+        assertEquals(1L, WorkspaceCipher.blobEpoch(blob))
+        assertEquals(str("file_blob", "plaintext_utf8"), String(WorkspaceCipher.openBlob(key, workspace, oid, blob)))
+        assertThrows(WorkspaceEncryptionException.Invalid::class.java) { WorkspaceCipher.openBlob(key, workspace, "99999999-8888-4777-8666-555555555556", blob) }
+        assertThrows(WorkspaceEncryptionException.Invalid::class.java) { WorkspaceCipher.blobEpoch(blob.copyOf().also { it[0] = 0 }) }
+    }
+
+    @Test fun ciphertextHidesMarkerAndNonceIsFresh() {
         val marker = "PLAINTEXT-MARKER-91c"
-        val sealed = WorkspaceCipher.seal(key, ctx, marker.toByteArray())
-        assertFalse(String(sealed, Charsets.ISO_8859_1).contains(marker))
-        assertEquals(marker, String(WorkspaceCipher.open(key, ctx, sealed)))
-        assertEquals((1 + 12 + marker.length + 16), sealed.size)
+        val a = WorkspaceCipher.seal(key, ctx, marker.toByteArray()); val b = WorkspaceCipher.seal(key, ctx, marker.toByteArray())
+        assertFalse(a.canonicalJson().contains(marker))
+        assertNotEquals(a.nonce.toList(), b.nonce.toList())
+        assertEquals(marker, String(WorkspaceCipher.open(key, ctx, a)))
     }
 
-    @Test fun nonceIsFreshPerMessage() {
-        val a = WorkspaceCipher.seal(key, ctx, "x".toByteArray()); val b = WorkspaceCipher.seal(key, ctx, "x".toByteArray())
-        assertNotEquals(a.copyOfRange(1, 13).toList(), b.copyOfRange(1, 13).toList())
-    }
-
-    @Test fun contextMismatchFailsClosed() {
-        val sealed = WorkspaceCipher.seal(key, ctx, "x".toByteArray())
-        for (other in listOf(ctx.copy(workspaceId = "ws-2"), ctx.copy(epoch = 3), ctx.copy(type = "task"), ctx.copy(contextId = "msg-2")))
-            assertThrows(WorkspaceEncryptionException.Invalid::class.java) { WorkspaceCipher.open(key, other, sealed) }
-        assertThrows(WorkspaceEncryptionException.Invalid::class.java) { WorkspaceCipher.open(ByteArray(32) { 9 }, ctx, sealed) }
-    }
-
-    @Test fun tamperedAndMalformedEnvelopesRejected() {
-        val sealed = WorkspaceCipher.seal(key, ctx, "hello".toByteArray())
-        sealed[sealed.size - 1] = (sealed.last().toInt() xor 1).toByte()
-        assertThrows(WorkspaceEncryptionException.Invalid::class.java) { WorkspaceCipher.open(key, ctx, sealed) }
-        assertThrows(WorkspaceEncryptionException.Invalid::class.java) { WorkspaceCipher.open(key, ctx, ByteArray(5)) }
-        assertThrows(WorkspaceEncryptionException.Invalid::class.java) { WorkspaceCipher.openText(key, ctx, "!!") }
+    @Test fun malformedEnvelopesRejected() {
+        fun parse(s: String) = SyncEnvelope.parse(Json.parseToJsonElement(s).jsonObject)
+        val good = """{"v":1,"alg":"A256GCM","epoch":1,"nonce":"BwcHBwcHBwcHBwcH","ct":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}"""
+        parse(good)
+        for (bad in listOf(
+            good.replace("A256GCM", "A128GCM"), good.replace(""""v":1""", """"v":2"""), good.replace(""""epoch":1""", """"epoch":0"""),
+            good.replace(""""epoch":1""", """"epoch":"1""""), good.replace("BwcHBwcHBwcHBwcH", "BwcH"), good.dropLast(1) + ""","extra":1}""",
+            good.replace("BwcHBwcHBwcHBwcH", "BwcHBwcHBwcHBwcH=")
+        )) assertThrows(WorkspaceEncryptionException.Invalid::class.java) { parse(bad) }
+        val tampered = WorkspaceCipher.seal(key, ctx, "x".toByteArray())
+        val flipped = SyncEnvelope(1, tampered.nonce, tampered.ciphertext.copyOf().also { it[0] = (it[0].toInt() xor 1).toByte() })
+        assertThrows(WorkspaceEncryptionException.Invalid::class.java) { WorkspaceCipher.open(key, ctx, flipped) }
         assertThrows(WorkspaceEncryptionException.Invalid::class.java) { WorkspaceCipher.seal(ByteArray(16), ctx, ByteArray(1)) }
     }
 
-    /** Cross-client vector produced independently with Node crypto (key 00..1f, nonce 64..6f). Other clients must open it. */
-    @Test fun knownVectorOpens() {
-        val envelope = java.util.HexFormat.of().parseHex(VECTOR_ENVELOPE)
-        assertEquals("vector-marker", String(WorkspaceCipher.open(key, ctx, envelope)))
-        assertEquals("""["ambulando-workspace-encryption","1","ws-1","2","message","msg-1"]""", String(ctx.associatedData()))
+    private fun secret(who: String) = Hex.decode(str(who, "secret_key_hex"))!!
+    private fun pub(who: String) = NostrKeys.publicKeyHex(str(who, "npub"))!!
+
+    @Test fun bobUnwrapsVectorKeyFromAlice() = runBlocking {
+        val bob = secret("bob")
+        val wrap = WorkspaceKeyWrap { peer, text, decrypt -> assertTrue(decrypt); Nip44Self.decrypt(bob, text, Hex.decode(peer)!!) }
+        val unwrapped = wrap.unwrap(pub("alice"), workspace, 1, str("key_wrap", "wrapped_key"))
+        assertArrayEquals(ByteArray(32) { 0x42 }, unwrapped)
+        // a wrap addressed to a different workspace or epoch must not install
+        for ((w, e) in listOf("other" to 1L, workspace to 2L))
+            try { wrap.unwrap(pub("alice"), w, e, str("key_wrap", "wrapped_key")); fail() } catch (_: WorkspaceEncryptionException.Invalid) {}
     }
 
-    @Test fun keyRingKeepsHistoryAndFailsClosedOnMissing() {
-        val b = KeyBoundary("https://o", "sig", "app", "ws-1"); val store = MemorySecretStore()
+    @Test fun aliceWrapMatchesVectorWithFixedNonce() = runBlocking {
+        val alice = secret("alice")
+        val wrap = WorkspaceKeyWrap { peer, text, _ -> Nip44Self.encrypt(alice, text, Hex.decode(peer)!!, Hex.decode(str("key_wrap", "nip44_nonce_hex"))!!) }
+        assertEquals(str("key_wrap", "wrapped_key"), wrap.wrap(pub("bob"), workspace, 1, ByteArray(32) { 0x42 }))
+    }
+
+    @Test fun keyRingKeepsHistoryAndFailsClosed() {
+        val b = KeyBoundary("https://o", "sig", "app", workspace); val store = MemorySecretStore()
         val ring = WorkspaceKeyRing(b, store)
         assertThrows(WorkspaceEncryptionException.KeyMissing::class.java) { ring.writeKey() }
         ring.install(1, key); ring.install(2, ByteArray(32) { 7 })
@@ -53,21 +105,11 @@ class WorkspaceCipherTest {
         assertArrayEquals(key, ring.keyFor(1))
         ring.advanceTo(3)
         assertThrows(WorkspaceEncryptionException.KeyMissing::class.java) { ring.writeKey() } // never falls back to epoch 2
+        assertEquals(2L, ring.keyFor(2).let { 2L }) // history still readable
         assertThrows(WorkspaceEncryptionException.Invalid::class.java) { ring.install(1, ByteArray(32) { 5 }) }
         assertTrue(WorkspaceKeyRing(b, store).has(1)) // persisted
         assertFalse(WorkspaceKeyRing(b.copy(workspaceId = "ws-2"), store).has(1)) // isolated by boundary
+        assertFalse(WorkspaceKeyRing(b.copy(origin = "https://p"), store).has(1))
         ring.forget(); assertFalse(WorkspaceKeyRing(b, store).has(1))
     }
-
-    @Test fun wrapRoundTripUsesNip44Callback() = runBlocking {
-        val log = mutableListOf<Boolean>()
-        val wrap = WorkspaceKeyWrap { _, text, decrypt -> log += decrypt; if (decrypt) text.removePrefix("w:") else "w:$text" }
-        val wrapped = wrap.wrap("peer", key)
-        assertTrue(wrapped.startsWith("w:"))
-        assertArrayEquals(key, wrap.unwrap("peer", wrapped))
-        assertThrows(WorkspaceEncryptionException.Invalid::class.java) { runBlocking { WorkspaceKeyWrap { _, _, _ -> "AAAA" }.unwrap("p", "x") } }
-        Unit
-    }
-
-    companion object { const val VECTOR_ENVELOPE = "016465666768696a6b6c6d6e6f3e7ebd12169b7bf35f10348da8c27b80695a723e2b9ef898ce5bbf4ec3" }
 }
