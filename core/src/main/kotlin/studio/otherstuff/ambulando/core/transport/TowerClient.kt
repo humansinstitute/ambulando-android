@@ -247,6 +247,7 @@ class TowerClient(val origin: TowerOrigin, val transport: HttpTransport, val sig
         if (typedManifestBase != null && path == "$typedManifestBase/manifests") {
             require(method == "GET" && query == listOf("status" to "staged") && jsonBody == null)
         }
+        studio.otherstuff.ambulando.core.wsenc.EncryptedWorkspaceGuard.check(origin.url, method, path, jsonBody)
         val url = origin.url(path, query, typedManifestBase)
         val headers = LinkedHashMap<String, String>()
         headers["Authorization"] = NIP98.authorization(url, method, jsonBody, signer)
