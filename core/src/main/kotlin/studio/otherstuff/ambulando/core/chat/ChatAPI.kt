@@ -31,7 +31,7 @@ suspend fun TowerAPI.messagesPage(
     val data = client.request(path = TowerAPI.base(workspaceId) + "/channels/" + TowerAPI.uuid(channelId) + "/messages", query = query, appNpub = appNpub)
     val o = parseJsonObject(data, "messages")
     val rows = o.objects("messages") ?: throw TowerError.Malformed("messages")
-    val messages = rows.map { MessageRecord.parse(it) }
+    val messages = studio.otherstuff.ambulando.core.wsenc.WorkspaceEncryption.openMessages(client.origin.url, workspaceId, rows).map { MessageRecord.parse(it) }
     // A page that does not belong to the requested channel is never materialised.
     if (!messages.all { it.workspaceId == workspaceId && it.channelId == channelId && (threadId == null || if (effectiveTranscript) it.effectiveThreadId == threadId || (it.effectiveThreadId == null && it.threadId == threadId) else it.threadId == threadId) }) {
         throw TowerError.Malformed("messages")

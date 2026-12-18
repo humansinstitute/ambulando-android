@@ -122,6 +122,16 @@ object EncryptedWorkspaceGuard {
         }
     }
 
+    /**
+     * [check] for clients that build their own signed request from an absolute URL (the fresh-core App Data, document, messaging and
+     * transfer clients). The origin is the scheme and authority, the path is everything up to the query.
+     */
+    fun checkUrl(url: String, method: String, body: ByteArray?) {
+        val uri = runCatching { java.net.URI(url) }.getOrNull() ?: return
+        val authority = uri.rawAuthority ?: return
+        check("${uri.scheme}://${authority.lowercase()}", method, uri.rawPath ?: return, body)
+    }
+
     /** After `storage/prepare` succeeds in an encrypted workspace: later PUTs to the object must carry a sealed blob. */
     @Synchronized fun trackObject(origin: String, objectId: String) { objects += objectKey(origin, objectId) }
 

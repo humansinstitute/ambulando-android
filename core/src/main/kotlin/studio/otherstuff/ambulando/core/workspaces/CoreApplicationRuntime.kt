@@ -77,8 +77,10 @@ class CoreApplicationRuntime(
             for (entry in page.rows) {
                 guard()
                 val projected = project(page, entry.table, entry.record)
-                val row = if(entry.table!="channels" && projected.string("container_id") in dmChannels && projected.string("scope_id")==null)
+                val shaped = if(entry.table!="channels" && projected.string("container_id") in dmChannels && projected.string("scope_id")==null)
                     kotlinx.serialization.json.JsonObject(projected+("scope_id" to kotlinx.serialization.json.JsonPrimitive(studio.otherstuff.ambulando.core.appdata.FreshCoreCanonicalIds.directMessageScope(boundary.workspaceId,boundary.appNpub,boundary.signerNpub)))) else projected
+                // Sync-encrypted workspace: open sealed messages before anything is stored; never keep ciphertext rows or unsupported sealed records.
+                val row = studio.otherstuff.ambulando.core.wsenc.WorkspaceEncryption.openCoreRow(boundary.origin, boundary.workspaceId, entry.table, shaped) ?: continue
                 guard()
                 val w = boundary.workspaceId
                 check(row.string("workspace_id") == w) { "App row belongs to another workspace" }

@@ -15,6 +15,11 @@ class AmbulandoApplication : Application(), BackgroundHost {
         studio.otherstuff.ambulando.core.transport.LocalStages.observer = { event ->
             android.util.Log.i("AmbulandoStages", "${event.sequence} ${event.operation} ${event.parent} ${event.elapsedMillis} ${event.stage.name} ${event.result.name}")
         }
+        // Workspace sync encryption: sealed keys and the sticky "this workspace is encrypted" marks live in no-backup storage, bound to the
+        // device's Keystore. Configured before any sync, send or background refresh can touch a workspace.
+        val wsenc = java.io.File(noBackupFilesDir, "wsenc")
+        studio.otherstuff.ambulando.core.wsenc.WorkspaceEncryption.configure(studio.otherstuff.ambulando.app.security.KeystoreWorkspaceKeyStore(java.io.File(wsenc, "keys")))
+        studio.otherstuff.ambulando.core.wsenc.EncryptedWorkspaceGuard.configure(studio.otherstuff.ambulando.app.security.KeystoreEncryptedWorkspaceMarks(java.io.File(wsenc, "marks.bin")))
         if (!BuildConfig.GRANDPARENT_CHAT) push.createChannel() // Before automatic FCM background presentation.
     }
     val push by lazy { studio.otherstuff.ambulando.app.push.AndroidPush(this) }

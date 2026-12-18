@@ -19,8 +19,23 @@ Optional, fresh workspaces only. Absent/null encryption state means a legacy pla
 - The encrypted flag is sticky and durable (`EncryptedWorkspaceGuard.observeServerState`): a later `enabled:false`, 404 or error never returns a workspace to plaintext.
 - Membership, scope/channel creation and grant routes are still refused locally until a client flow exists for them.
 
-## Not yet wired (follow-up)
+## Wired into the app (chat, attachments, joining)
 
-State fetch on connect (marking workspaces encrypted), key unwrap on login/sync, sealing in the chat/doc/task/file senders, decrypting in sync before the local database, rotation and member-key publication, creating an encrypted workspace, and UI. Docs, tasks, comments, thread titles, reactions, canvases and profiles stay refused while NStack returns `unsupported_crypto_capability` for them. Until the rest lands the guard blocks, rather than leaks, any write into a workspace marked encrypted.
+- **Discovery.** `WorkspaceSync.learnEncryption` runs when a workspace is refreshed (after the scopes read, before any channel content is read). It calls `WorkspaceEncryption.refresh`, which reads `GET /workspaces/:id/sync-encryption`, marks an `enabled:true` workspace encrypted for good (`EncryptedWorkspaceGuard`, persisted in `KeystoreEncryptedWorkspaceMarks`), advances the ring to the server epoch and unwraps every `my_keys` entry through the unlocked identity's NIP-44 (verifying workspace and epoch). While the identity is locked, keys already on the device keep working and new ones wait. A 404, error or `enabled:false` never turns protection off.
+- **Waiting.** A missing key for the current or a record's epoch raises `KeyMissing`. Channel catch-up stops without projecting anything, the outbox row stays `RETRYING` (`waiting_for_key`, no request frozen, nothing sent), and the state is re-polled (`waitForWorkspaceKey`, 20 s). New keys re-read the workspace channels.
+- **Reads.** `ChatAPI.messagesPage`, `TowerAPI.message`, the send/edit acknowledgements and the record-sync gate (`WorkspaceEncryption.openCoreRow`) open `metadata.sync_enc` (AAD `message`/channel:message) before anything reaches SQLite. The stored row has the plaintext `body`, the decrypted `metadata`, and no envelope, so it equals the row a legacy workspace produces. A plaintext, tampered or relocated row in an encrypted workspace is dropped, never shown. Record-sync rows of unsupported sealed surfaces are not stored.
+- **Chat send.** `OutboxRequest.buildSealed`: client-allocated `id` = outbox id, body and metadata (attachment descriptors) sealed at the current epoch, kind 33358 signature over `nstack-sync-v1:<sha256 of canonical envelope>`, structural `mentions` (`type`,`npub`), `attachments:[{storage_object_id}]`. `409 stale_encryption_epoch` / `encryption_rotation_required` refresh the state, drop the frozen bytes (`unfreezeOutbox`) and re-seal the same id; `unsupported_crypto_capability` and `plaintext_write_rejected` are permanent.
+- **Edits.** `WriteSender` MESSAGE_EDIT re-seals at every attempt with `row_version`, the stored decrypted metadata, a `message_id`/`revision` signature, and label-free mentions.
+- **Attachments.** In an encrypted workspace `TowerAPI.store` sends the neutral `storage/prepare`, seals the bytes to the returned object id (`NSSYNC1` container), uploads through the NStack object route and completes with the hash of the stored container. Downloads (`downloadAttachment`) open the container with the key of its epoch and cache only plaintext; large/multipart transfers are bypassed.
+- **Everything else is guarded.** Docs, tasks, comments, thread titles, reactions, canvases, profile writes and App Data writes are refused locally by the guard (`EncryptedWorkspaceRefused`) before any request is signed.
+
+App wiring: `AmbulandoApplication.onCreate` configures `WorkspaceEncryption` with `KeystoreWorkspaceKeyStore` (no-backup `wsenc/keys`) and the guard with `KeystoreEncryptedWorkspaceMarks` (`wsenc/marks.bin`).
+
+## Known limits
+
+- The first write to a workspace relies on discovery having run (or the persisted mark). A workspace that has never been discovered on this device is treated as plaintext.
+- Creating an encrypted workspace, publishing wraps for new members, rotation, invites and the encrypted display names are backend/Mac flows; this client only consumes keys. Docs, tasks, comments, reactions, thread titles and search stay unsupported until NStack and this client implement them.
+- A new key re-reads channels from the start (`force`), which is heavier than an incremental catch-up.
+- Live-event single-message fetches that hit a missing key throw `KeyMissing` and are recovered by the key-wait poll's channel re-read.
 
 The vectors file is a byte copy of NStack's `docs/contract/fixtures/workspace-sync-encryption-v1-vectors.json`, regenerated with `scripts/generate-sync-enc-vectors.ts`. Refresh it by copying, never by editing.

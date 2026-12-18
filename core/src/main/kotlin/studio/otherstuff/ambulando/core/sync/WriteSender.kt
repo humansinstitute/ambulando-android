@@ -14,6 +14,8 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import studio.otherstuff.ambulando.core.wsenc.WorkspaceEncryption
+import studio.otherstuff.ambulando.core.wsenc.refresh
 import kotlinx.serialization.json.JsonPrimitive
 import studio.otherstuff.ambulando.core.chat.BodySegment
 import studio.otherstuff.ambulando.core.chat.ComposerUploadError
@@ -508,8 +510,31 @@ class WriteSender(
             WriteKind.MESSAGE_EDIT -> {
                 val messageId = item.targetId ?: return permanent("Missing message.")
                 val wantedBody = p.string("body") ?: ""
+                val sealed = studio.otherstuff.ambulando.core.wsenc.WorkspaceEncryption.isEncrypted(item.origin, w)
                 var request = item.request
-                if (request == null) {
+                if (sealed) {
+                    // Sealed edits are rebuilt for every attempt at the current epoch (never a stale frozen envelope). Safe to repeat: the
+                    // server compare-and-sets on row_version, and an already-applied edit reconciles below.
+                    val channel = p.string("channel_id")
+                    val version = p.int("row_version")
+                    if (channel == null || version == null) return permanent("Missing message.")
+                    val enc = studio.otherstuff.ambulando.core.wsenc.WorkspaceEncryption
+                    val session = enc.session(item.origin, w, item.signerNpub)
+                    if (session.rotationRequired || session.ring.currentEpoch() == 0L || !session.ring.has(session.ring.currentEpoch())) {
+                        runCatching { WorkspaceEncryption.refresh(client, w, item.signerNpub, identity) }
+                    }
+                    val existing = store.reader.message(w, messageId)
+                    val metadata = existing?.raw?.obj("metadata") ?: kotlinx.serialization.json.JsonObject(emptyMap())
+                    val envelope = try { enc.sealMessage(session, channel, messageId, wantedBody, metadata) } catch (e: studio.otherstuff.ambulando.core.wsenc.WorkspaceEncryptionException) {
+                        return WriteOutcome.Retryable(null, "waiting_for_key", "Waiting for this workspace's encryption key. Your edit is kept on this device.")
+                    }
+                    val signed = MessageInstructionSignature.sign(envelope.signedBody(), w, channel, p.string("thread_id"), messageId, (version + 1).toInt(), identity)
+                    if (signed.signerNpub != item.signerNpub) throw IdentityError.SignerMismatch
+                    val mentions = ((p["mentions"] as? JsonArray) ?: JsonArray(emptyList())).mapNotNull { it as? JsonObject }
+                        .map { m -> JsonObject(m.filterKeys { it == "type" || it == "npub" }) }
+                    request = jsonBody(body("enc" to kotlinx.serialization.json.Json.parseToJsonElement(envelope.canonicalJson()), "row_version" to JsonPrimitive(version),
+                        "mentions" to JsonArray(mentions), "message_signature" to signed.requestObject))
+                } else if (request == null) {
                     val channel = p.string("channel_id")
                     val version = p.int("row_version")
                     if (channel == null || version == null) return permanent("Missing message.")
@@ -522,7 +547,21 @@ class WriteSender(
                 }
                 if (request == null) return permanent("Missing message.")
                 val r = client.exchange("PATCH", base + "/messages/" + TowerAPI.uuid(messageId), app, request)
-                if (ok(r)) record(r.body, "message", MessageRecord::parse)?.let { return WriteOutcome.Done(WriteAcknowledgement(messages = listOf(it))) }
+                val readable: (JsonObject) -> MessageRecord = if (!sealed) MessageRecord::parse else { row ->
+                    // The reply carries the sealed envelope: only its opened form may reach the store.
+                    val opened = studio.otherstuff.ambulando.core.wsenc.WorkspaceEncryption.openMessage(item.origin, w, row)
+                    MessageRecord.parse((opened as? studio.otherstuff.ambulando.core.wsenc.Opened.Ready)?.row ?: throw TowerError.Malformed("message"))
+                }
+                if (ok(r)) record(r.body, "message", readable)?.let { return WriteOutcome.Done(WriteAcknowledgement(messages = listOf(it))) }
+                if (sealed && r.status == 409) {
+                    val code = parseJsonObjectOrNull(r.body)?.string("code")
+                    if (code == "stale_encryption_epoch" || code == "encryption_rotation_required") {
+                        runCatching { WorkspaceEncryption.refresh(client, w, item.signerNpub, identity) }
+                        return WriteOutcome.Retryable(409, code, "This workspace's encryption key changed. Your edit is kept and will be sealed with the new key.")
+                    }
+                    if (code == "unsupported_crypto_capability") return WriteOutcome.Permanent(409, code, "This action is not supported in an encrypted workspace.")
+                }
+                if (r.status == 422 && sealed) return WriteOutcome.Permanent(422, "plaintext_write_rejected", "This edit was refused for the encrypted workspace. Nothing was changed.")
                 if (r.status == 409) {
                     val current = api.message(w, app, messageId)
                     if (current != null) {

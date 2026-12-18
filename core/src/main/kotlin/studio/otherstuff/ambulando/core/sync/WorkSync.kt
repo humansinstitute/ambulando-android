@@ -456,12 +456,16 @@ suspend fun WorkspaceSync.downloadAttachment(connection: ConnectionRecord, works
         val target = cache.attachmentFile(workspace.id, objectId)
         if (target.exists()) return@enqueueRead
         identity.requireSigner(connection.signerNpub)
-        if(largeTransfers?.downloadAttachment(objectId,target)==true) {
+        val sealed = studio.otherstuff.ambulando.core.wsenc.EncryptedWorkspaceGuard.isEncrypted(connection.origin, workspace.id)
+        // Multipart/large-object transfers are not supported in a sealed workspace: bytes come through the signed route and are opened here.
+        if(!sealed && largeTransfers?.downloadAttachment(objectId,target)==true) {
             store.writer.touch(setOf(ChangeKey(StoreTable.FILES,workspace.id)))
             return@enqueueRead
         }
-        val bytes = api(connection).storageContent(objectId)
+        val downloaded = api(connection).storageContent(objectId)
         checkCancelled()
+        // Sealed workspace: only a verified, decrypted blob is cached; ciphertext is never kept as the file.
+        val bytes = if (sealed) studio.otherstuff.ambulando.core.wsenc.WorkspaceEncryption.openBlob(connection.origin, workspace.id, objectId, downloaded) else downloaded
         cache.storeAttachment(workspace.id, objectId, bytes)
         store.writer.touch(setOf(ChangeKey(StoreTable.FILES, workspace.id)))
     }

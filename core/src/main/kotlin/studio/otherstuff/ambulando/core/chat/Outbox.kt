@@ -39,6 +39,9 @@ import studio.otherstuff.ambulando.core.store.outboxItem
 import studio.otherstuff.ambulando.core.store.recoverRejectedAudioRequest
 import studio.otherstuff.ambulando.core.store.retryOutbox
 import studio.otherstuff.ambulando.core.store.thread
+import studio.otherstuff.ambulando.core.store.unfreezeOutbox
+import studio.otherstuff.ambulando.core.wsenc.WorkspaceEncryption
+import studio.otherstuff.ambulando.core.wsenc.refresh
 import studio.otherstuff.ambulando.core.store.updateOutboxAttachments
 import studio.otherstuff.ambulando.core.sync.SyncBackoff
 import studio.otherstuff.ambulando.core.sync.SyncScheduler
@@ -82,6 +85,8 @@ object OutboxRequest {
      */
     suspend fun build(item: OutboxItem, signer: EventSigner, inheritedAgentRecipient: String? = null,
         receipts:Map<String,kotlinx.serialization.json.JsonObject> = emptyMap()): ByteArray {
+        val sealedWorkspace = studio.otherstuff.ambulando.core.wsenc.WorkspaceEncryption.isEncrypted(item.origin, item.workspaceId)
+        if (sealedWorkspace) return buildSealed(item, signer, inheritedAgentRecipient, receipts)
         val signed = MessageInstructionSignature.sign(item.body, item.workspaceId, item.channelId, item.threadId, signer = signer)
         if (signed.signerNpub != item.signerNpub) throw IdentityError.SignerMismatch
         val o = LinkedHashMap<String, Any?>()
@@ -111,6 +116,47 @@ object OutboxRequest {
     }
 
     /**
+     * Sync-encrypted workspace (`nstack-sync-v1`): the body and metadata (attachment descriptors, artefact context) are sealed
+     * with the current epoch key before anything leaves the process, the instruction signature covers the envelope hash,
+     * and only structure goes in the clear (ids, thread link, mention recipients, attachment object ids). The message id is
+     * the outbox id so the AAD is known up front and a retry replays the same record. Throws
+     * [studio.otherstuff.ambulando.core.wsenc.WorkspaceEncryptionException.KeyMissing] while the key is not held: the row waits.
+     */
+    private suspend fun buildSealed(item: OutboxItem, signer: EventSigner, inheritedAgentRecipient: String?,
+        receipts: Map<String, kotlinx.serialization.json.JsonObject>): ByteArray {
+        val enc = studio.otherstuff.ambulando.core.wsenc.WorkspaceEncryption
+        val session = enc.session(item.origin, item.workspaceId, item.signerNpub)
+        val wire = item.attachments.mapNotNull { it.wire }
+        if (wire.size != item.attachments.size || !item.attachments.all { it.complete }) throw FileTransferError.NotAttachable
+        val attachments = StorageMarkdown.merged(wire, item.body)
+        val metadata = linkedMapOf<String, Any?>()
+        item.artefactContext?.let { metadata[ArtefactChatContext.KEY] = ArtefactChatContext.validate(it, item.target) }
+        if (attachments.isNotEmpty()) metadata["attachments"] = attachments.map { attachment ->
+            receipts[attachment.storageObjectId]?.takeIf { receipt ->
+                attachment.sizeBytes == null && receipt.string("storage_object_id") == attachment.storageObjectId &&
+                    receipt.string("filename") == attachment.filename && receipt.string("kind") == attachment.kind
+            } ?: attachment.requestObject
+        }
+        if (item.threadId != null && item.mentions.isEmpty() && inheritedAgentRecipient != null &&
+            studio.otherstuff.ambulando.core.nostr.NostrKeys.isValidNpub(inheritedAgentRecipient)) {
+            metadata["agent_direct_recipient_npub"] = inheritedAgentRecipient
+        }
+        val envelope = enc.sealMessage(session, item.channelId, item.id, item.body,
+            if (metadata.isEmpty()) kotlinx.serialization.json.JsonObject(emptyMap()) else jsonObjectOf(*metadata.toList().toTypedArray()))
+        val signed = MessageInstructionSignature.sign(envelope.signedBody(), item.workspaceId, item.channelId, item.threadId, signer = signer)
+        if (signed.signerNpub != item.signerNpub) throw IdentityError.SignerMismatch
+        val o = LinkedHashMap<String, Any?>()
+        o["id"] = item.id
+        o["enc"] = kotlinx.serialization.json.Json.parseToJsonElement(envelope.canonicalJson())
+        o["message_signature"] = signed.requestObject
+        if (item.threadId != null) o["thread_id"] = item.threadId else o["create_thread"] = true
+        if (item.mentions.isNotEmpty()) o["mentions"] = item.mentions.map { mapOf("type" to it.type.raw, "npub" to it.npub) }
+        if (attachments.isNotEmpty()) o["attachments"] = attachments.map { mapOf("storage_object_id" to it.storageObjectId) }
+        o["client_request_id"] = item.id
+        return jsonBody(jsonObjectOf(*o.toList().toTypedArray()))
+    }
+
+    /**
      * Classifies Tower's answer. Codes follow the route: `idempotency_conflict` (409), `thread_not_found` /
      * `channel_not_found` (404), `validation_error` (400) and authorization denials (403) are permanent.
      */
@@ -120,6 +166,12 @@ object OutboxRequest {
         val code = o?.string("code")?.takeIf { it.matches(Regex("[a-z][a-z0-9_]{0,63}")) }
         val diagnostic = "POST channels/:channel/messages; HTTP $status" + (code?.let { "; $it" } ?: "")
         return when {
+            status == 409 && (code == "stale_encryption_epoch" || code == "encryption_rotation_required") -> SendOutcome.Retryable(
+                status, code, "This workspace's encryption key changed. Your message is kept and will be sent sealed with the new key.",
+            )
+            status == 409 && code == "unsupported_crypto_capability" || status == 422 && code == "plaintext_write_rejected" -> SendOutcome.Permanent(
+                status, code, "This action is not supported in an encrypted workspace. Nothing was sent. ($diagnostic)",
+            )
             status == 409 && code == "idempotency_conflict" -> SendOutcome.Permanent(
                 status, code, "Tower already has a different message with this request. Edit and send it as a new message.",
             )
@@ -170,7 +222,12 @@ class OutboxSender(
         /** Reads Tower's message (and thread) from a 200/201 reply. A new conversation's message is its thread's source. */
         fun acknowledgement(body: ByteArray, item: OutboxItem): Pair<MessageRecord, ThreadRecord?>? {
             val o = parseJsonObjectOrNull(body) ?: return null
-            val row = o.obj("message") ?: return null
+            val raw = o.obj("message") ?: return null
+            // An encrypted workspace's reply carries only the sealed envelope: open it (or keep the send unconfirmed) before it can reach the store.
+            val row = when (val opened = studio.otherstuff.ambulando.core.wsenc.WorkspaceEncryption.openMessage(item.origin, item.workspaceId, raw)) {
+                is studio.otherstuff.ambulando.core.wsenc.Opened.Ready -> opened.row
+                else -> return null
+            }
             val message = runCatching { MessageRecord.parse(row) }.getOrNull() ?: return null
             if (message.workspaceId != item.workspaceId || message.channelId != item.channelId) return null
             val thread = o.obj("thread")?.let { runCatching { ThreadRecord.parse(it) }.getOrNull() }
@@ -421,6 +478,9 @@ class OutboxSender(
             val conversation = item.target.draftKey
             if (item.state == OutboxState.FAILED || item.state == OutboxState.SENDING) continue
             if (conversation in blocked) continue
+            if (studio.otherstuff.ambulando.core.wsenc.WorkspaceEncryption.isEncrypted(item.origin, item.workspaceId) && !sealingReady(client, item, npub)) {
+                waitForKey(item); blocked.add(conversation); scheduleRetry(item.attempts + 1); continue
+            }
             var request = item.request
             if (request == null) {
                 identity.requireSigner(item.signerNpub)
@@ -451,7 +511,10 @@ class OutboxSender(
                     val raw=store.reader.state("transfer:${boundary.id}:${ready.channelId}:$id") ?: continue
                     parseJsonObjectOrNull(raw.toByteArray())?.let { receipts[id]=it }
                 }
-                val built = OutboxRequest.build(ready, identity, inherited,receipts)
+                val built = try { OutboxRequest.build(ready, identity, inherited,receipts) } catch (e: studio.otherstuff.ambulando.core.wsenc.WorkspaceEncryptionException) {
+                    // No key for the current epoch: the message stays queued on this device and is never sent in plaintext.
+                    waitForKey(item); blocked.add(conversation); scheduleRetry(item.attempts + 1); continue
+                }
                 store.writer.freezeOutbox(item.id, built)
                 request = store.reader.outboxItem(item.id)?.request
             }
@@ -492,6 +555,11 @@ class OutboxSender(
                 }
                 is SendOutcome.Retryable -> {
                     store.writer.markOutbox(item.id, OutboxState.RETRYING, outcome.status, outcome.code, outcome.message, countAttempt = true)
+                    if (outcome.code == "stale_encryption_epoch" || outcome.code == "encryption_rotation_required") {
+                        // Nothing was stored: learn the new epoch, then re-seal this same message with the current key.
+                        runCatching { WorkspaceEncryption.refresh(client, item.workspaceId, npub, identity) }
+                        store.writer.unfreezeOutbox(item.id, request)
+                    }
                     blocked.add(conversation)
                     scheduleRetry(item.attempts + 1)
                 }
@@ -500,6 +568,20 @@ class OutboxSender(
             }
         }
         nextRetry?.let { kick(connection, delayMillis = SyncBackoff.delayMillis(it, random())) }
+    }
+
+    /** True when the current epoch's key is held (refreshing the state once if not). A false answer keeps the row waiting. */
+    private suspend fun sealingReady(client: TowerClient, item: OutboxItem, npub: String): Boolean {
+        val enc = WorkspaceEncryption
+        fun ready(): Boolean = enc.session(item.origin, item.workspaceId, npub).let { s -> !s.rotationRequired && s.ring.currentEpoch() > 0 && s.ring.has(s.ring.currentEpoch()) }
+        if (ready()) return true
+        runCatching { enc.refresh(client, item.workspaceId, npub, identity) }.onFailure { if (it is CancellationException) throw it }
+        return ready()
+    }
+
+    private suspend fun waitForKey(item: OutboxItem) {
+        store.writer.markOutbox(item.id, OutboxState.RETRYING, null, "waiting_for_key",
+            "Waiting for this workspace's encryption key. Your message is kept on this device and will be sent sealed once the key arrives.", countAttempt = true)
     }
 
     private fun cancellation(e: Throwable): CancellationException = e as? CancellationException ?: CancellationException("cancelled").also { it.initCause(e) }

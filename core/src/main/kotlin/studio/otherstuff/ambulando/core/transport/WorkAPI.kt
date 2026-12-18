@@ -220,7 +220,9 @@ suspend fun TowerAPI.viewStates(workspaceId: String, appNpub: String): List<View
 suspend fun TowerAPI.message(workspaceId: String, appNpub: String, messageId: String): MessageRecord? {
     return try {
         val o = obj(client.request(path = TowerAPI.base(workspaceId) + "/messages/" + TowerAPI.uuid(messageId), appNpub = appNpub), "message")
-        val message = MessageRecord.parse(o.obj("message") ?: throw TowerError.Malformed("message"))
+        val row = o.obj("message") ?: throw TowerError.Malformed("message")
+        val readable = studio.otherstuff.ambulando.core.wsenc.WorkspaceEncryption.openMessages(client.origin.url, workspaceId, listOf(row)).singleOrNull() ?: return null
+        val message = MessageRecord.parse(readable)
         if (message.workspaceId != workspaceId) throw TowerError.Malformed("message")
         message
     } catch (e: TowerError.Http) {
@@ -462,6 +464,7 @@ suspend fun TowerAPI.store(
     workspaceId: String, appNpub: String, bytes: ByteArray, contentType: String, fileName: String,
     existing: PreparedObject?, onPrepared: suspend (PreparedObject) -> Unit,
 ): String {
+    if (studio.otherstuff.ambulando.core.wsenc.EncryptedWorkspaceGuard.isEncrypted(client.origin.url, workspaceId)) return storeSealed(workspaceId, appNpub, bytes, existing, onPrepared)
     val sha = Sha256Hex.of(bytes)
     var prepared = existing
     if (prepared != null && storageObject(prepared.objectId) == null) prepared = null   // gone: prepare a fresh one
@@ -479,6 +482,43 @@ suspend fun TowerAPI.store(
     if (done == null || done.string("completed_at") == null || done.string("sha256_hex")?.lowercase() != sha ||
         flexibleLong(done["size_bytes"]) != bytes.size.toLong() || done.bool("is_public") == true
     ) throw FileTransferError.NotAttachable
+    return prepared.objectId
+}
+
+/**
+ * Sync-encrypted workspace upload (protocol 4.6): neutral `storage/prepare` (name, type and hash stay in the sealed message
+ * plaintext), seal the bytes to the returned object id at the current epoch, upload through the NStack API, complete with
+ * the hash of the stored container. A resumed, not yet completed object is re-sealed (a fresh nonce) under the same id.
+ */
+private suspend fun TowerAPI.storeSealed(
+    workspaceId: String, appNpub: String, bytes: ByteArray, existing: PreparedObject?, onPrepared: suspend (PreparedObject) -> Unit,
+): String {
+    val origin = client.origin.url
+    val session = studio.otherstuff.ambulando.core.wsenc.WorkspaceEncryption.current(origin, workspaceId)
+        ?: throw studio.otherstuff.ambulando.core.wsenc.WorkspaceEncryptionException.KeyMissing(0)
+    var prepared = existing
+    if (prepared != null && storageObject(prepared.objectId) == null) prepared = null
+    if (prepared == null) {
+        val body = jsonBody(jsonObjectOf("file_name" to "nstack-sync.bin", "content_type" to "application/octet-stream",
+            "size_bytes" to studio.otherstuff.ambulando.core.wsenc.WorkspaceCipher.sealedBlobSize(bytes.size)))
+        val o = obj(client.request(method = "POST", path = TowerAPI.base(workspaceId) + "/storage/prepare", appNpub = appNpub, jsonBody = body), "storage prepare")
+        val id = lowerUUID(o.string("object_id"))
+        val upload = o.string("upload_url")
+        if (id == null || o.bool("is_public") == true || upload == null) throw TowerError.Malformed("storage prepare")
+        val fresh = PreparedObject(id, upload)
+        onPrepared(fresh)
+        prepared = fresh
+    }
+    studio.otherstuff.ambulando.core.wsenc.EncryptedWorkspaceGuard.trackObject(origin, prepared.objectId)
+    val meta = storageObject(prepared.objectId)
+    if (meta?.string("completed_at") == null) {
+        val blob = studio.otherstuff.ambulando.core.wsenc.WorkspaceEncryption.sealBlob(session, prepared.objectId, bytes)
+        // Direct presigned PUT is disabled for sealed workspaces: bytes go through the pinned NStack object route only.
+        client.request(method = "PUT", path = "/api/v4/storage/" + TowerAPI.uuid(prepared.objectId), jsonBody = jsonBody(jsonObjectOf("base64_data" to Base64.getEncoder().encodeToString(blob))))
+        completeStorage(prepared.objectId, blob.size.toLong(), Sha256Hex.of(blob))
+    }
+    val done = storageObject(prepared.objectId)
+    if (done == null || done.string("completed_at") == null || done.bool("is_public") == true) throw FileTransferError.NotAttachable
     return prepared.objectId
 }
 

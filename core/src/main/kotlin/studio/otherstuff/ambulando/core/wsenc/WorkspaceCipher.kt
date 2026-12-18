@@ -92,6 +92,9 @@ object WorkspaceCipher {
     private const val TAG = 16
     const val MAX_RECORD_CT_BYTES = 1024 * 1024
     private const val BLOB_HEADER = 8 + 4 + NONCE_BYTES
+
+    /** Container size for [plaintextSize] bytes (header, ciphertext and tag), known before encrypting. */
+    fun sealedBlobSize(plaintextSize: Int): Long = (BLOB_HEADER + plaintextSize + TAG).toLong()
     private val MAGIC = byteArrayOf(0x4e, 0x53, 0x53, 0x59, 0x4e, 0x43, 0x31, 0x00) // "NSSYNC1\0"
     private val random = SecureRandom()
 

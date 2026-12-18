@@ -20,7 +20,7 @@ class FreshCoreEnrollmentHost(
         current();require(path=="$base/targets" || path=="/api/owners/$owner/control-plane/v1/agents" || path in setOf("$base/enrollment/plan","$base/enrollment/approve") || Regex("${Regex.escape(base)}/[a-f0-9-]{36}").matches(path))
         val bytes=body?.toString()?.toByteArray(Charsets.UTF_8)
         if(bytes!=null && bytes.size>32768) throw TowerError.Malformed("enrollment request limit")
-        val url=origin.url+path;val auth=NIP98.authorization(url,method,bytes,signer);current()
+        val url=origin.url+path;studio.otherstuff.ambulando.core.wsenc.EncryptedWorkspaceGuard.checkUrl(url,method,bytes);val auth=NIP98.authorization(url,method,bytes,signer);current()
         val response=transport.send(HttpRequest(method,url,mapOf("Authorization" to auth,"Content-Type" to "application/json","Accept" to "application/json"),bytes));current()
         if(response.status !in 200..299) throw TowerError.Http(response.status,parseJsonObjectOrNull(response.body)?.string("code"),"agent enrollment")
         if(response.body.size>1_048_576) throw TowerError.Malformed("enrollment response limit")

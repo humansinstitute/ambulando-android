@@ -26,6 +26,7 @@ import studio.otherstuff.ambulando.core.store.upsertThreads
 import studio.otherstuff.ambulando.core.sync.SyncPriority
 import studio.otherstuff.ambulando.core.sync.WorkspaceSync
 import studio.otherstuff.ambulando.core.sync.checkCancelled
+import studio.otherstuff.ambulando.core.sync.waitForWorkspaceKey
 import studio.otherstuff.ambulando.core.transport.TowerError
 import studio.otherstuff.ambulando.core.transport.TowerTime
 import studio.otherstuff.ambulando.core.transport.WorkspaceRecord
@@ -50,6 +51,9 @@ suspend fun WorkspaceSync.catchUpChannel(
         if (store.reader.isChannelAccessRemoved(workspace.id, channelId)) return@enqueueRead
         try {
             runChannelCatchUp(connection, workspace, channelId, fromStart = force)
+        } catch (e: studio.otherstuff.ambulando.core.wsenc.WorkspaceEncryptionException.KeyMissing) {
+            // Sealed content whose key is not held yet waits (nothing is shown or stored); the state is polled until the key arrives.
+            waitForWorkspaceKey(connection, workspace)
         } catch (e: TowerError.Http) {
             if (!WorkspaceSync.lost(e)) throw e
             store.writer.markAccessRemoved(workspace.id, AccessTarget.Channel(channelId))
@@ -137,6 +141,8 @@ suspend fun WorkspaceSync.refreshThread(
             store.writer.finishEffectiveThread(workspace.id, channelId, threadId, keep)
             val thread = api.thread(workspace.id, workspace.appNpub, threadId)
             if (thread.workspaceId == workspace.id && thread.channelId == channelId) store.writer.upsertThreads(workspace.id, listOf(thread))
+        } catch (e: studio.otherstuff.ambulando.core.wsenc.WorkspaceEncryptionException.KeyMissing) {
+            waitForWorkspaceKey(connection, workspace)
         } catch (e: TowerError.Http) {
             if (!WorkspaceSync.lost(e)) throw e
             store.writer.markAccessRemoved(workspace.id, AccessTarget.Thread(threadId))

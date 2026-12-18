@@ -165,6 +165,9 @@ class WorkspaceSync(
             store.writer.upsertScopes(workspace.id, scopes, complete = true)
             // Proof recovery may retry the actual failed scope read without touching healthy descendants.
             if (!refreshChildren) return@enqueueRead
+            // Before any channel content is read or written: learn whether this workspace is sync-encrypted and install its keys.
+            // (Only scopes, which are structure, were read above; proof-recovery retries of that read stay GET-only and unchanged.)
+            learnEncryption(connection, workspace)
             clearInaccessibleChannelLists(workspace.id)
             refreshDirectory(connection, workspace, SyncPriority.BACKGROUND)
             for (scope in scopes) {

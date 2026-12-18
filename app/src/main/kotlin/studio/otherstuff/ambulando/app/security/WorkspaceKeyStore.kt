@@ -16,7 +16,9 @@ import studio.otherstuff.ambulando.core.wsenc.WorkspaceSecretStore
  * must decrypt received content without the identity vault, and the identity is only needed to unwrap a fresh key.
  * Files live in no-backup storage. Deleting one boundary never destroys the shared Keystore key.
  */
-internal class KeystoreWorkspaceKeyStore(private val directory: File, private val box: KeystoreBox = KeystoreBox(ALIAS, unlockedDeviceRequired = false)) : WorkspaceSecretStore {
+internal class KeystoreWorkspaceKeyStore(private val directory: File, boxFactory: () -> KeystoreBox = { KeystoreBox(ALIAS, unlockedDeviceRequired = false) }) : WorkspaceSecretStore {
+    /** Opened on first use, so installing the store at process start never touches the Keystore. */
+    private val box by lazy(boxFactory)
     private fun file(boundary: KeyBoundary) = File(directory, MessageDigest.getInstance("SHA-256").digest(boundary.storageName.toByteArray()).joinToString("") { "%02x".format(it) } + ".wskeys")
     private fun aad(boundary: KeyBoundary) = ("workspace-keys\u0000" + boundary.storageName).toByteArray(Charsets.UTF_8)
 
@@ -51,7 +53,8 @@ internal class KeystoreWorkspaceKeyStore(private val directory: File, private va
  * missing file means no marks, which only matters before the first `enabled:true`; keys already held in
  * [KeystoreWorkspaceKeyStore] are the second line of defence.
  */
-internal class KeystoreEncryptedWorkspaceMarks(private val file: File, private val box: KeystoreBox = KeystoreBox(KeystoreWorkspaceKeyStore.ALIAS, unlockedDeviceRequired = false)) : EncryptedWorkspaceMarks {
+internal class KeystoreEncryptedWorkspaceMarks(private val file: File, boxFactory: () -> KeystoreBox = { KeystoreBox(KeystoreWorkspaceKeyStore.ALIAS, unlockedDeviceRequired = false) }) : EncryptedWorkspaceMarks {
+    private val box by lazy(boxFactory)
     private val aad = "workspace-encrypted-marks".toByteArray()
     @Synchronized override fun load(): Set<String> {
         if (!file.exists()) return emptySet()

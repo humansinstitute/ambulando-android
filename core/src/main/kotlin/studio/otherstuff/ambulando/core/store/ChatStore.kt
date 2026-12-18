@@ -319,6 +319,18 @@ suspend fun StoreWriter.freezeOutbox(id: String, request: ByteArray): Boolean = 
     frozen
 }
 
+/**
+ * After Tower definitively refused a sealed send because its epoch was stale (nothing was stored), drops the frozen bytes
+ * so the next pass re-seals the same message id and client request id with the current key. Only when the row still holds
+ * exactly [request].
+ */
+suspend fun StoreWriter.unfreezeOutbox(id: String, request: ByteArray): Boolean = write {
+    val changed = db.run("UPDATE outbox SET request = NULL, state = ?, updated_at = ? WHERE id = ? AND request = ?",
+        OutboxState.AWAITING_SIGNATURE.wire, StoreTime.now(), id, request) > 0
+    if (changed) db.outboxWorkspace(id)?.let { emit(StoreTable.OUTBOX, it) }
+    changed
+}
+
 /** Sets a row's state and last outcome; `countAttempt` adds one attempt. */
 suspend fun StoreWriter.markOutbox(
     id: String, state: OutboxState, status: Int? = null, code: String? = null, error: String? = null, countAttempt: Boolean = false,
