@@ -123,6 +123,106 @@ class GoalsRelationalTests {
         assertEquals("legacy",repository(a).mode(id));fenced=true;assertEquals("frozen",repository(a).mode(id));fenced=false
         assertEquals("frozen",GoalsRelational(a,TestKeys.NPUB,id,TestKeys.NPUB,TestKeys.NPUB,hadChannelAuthority={it==id}).mode(id))
     }
+    @Test fun promotionGuardsSourceAndCommitsBothHistoriesInOneBatch(): Unit = runBlocking {
+        val fixture = Json.parseToJsonElement(javaClass.getResource("/goals/relational-current-v1.json")!!.readText())
+        val tables = fixture.jsonObject.getValue("tables").jsonObject.mapValues { (_, v) -> v.jsonArray.map { it.jsonObject } }.toMutableMap()
+        var batches = 0
+        val target = checkpointTarget(id, id, id, "cp-string")
+        val second = "55555555-5555-4555-8555-555555555555"
+        val transport = object : HttpTransport {
+            override suspend fun send(request: HttpRequest): HttpResponse {
+                val body = Json.parseToJsonElement(request.body!!.toString(Charsets.UTF_8)).jsonObject
+                assertEquals(id, body.string("channel_id"))
+                return when (request.url.substringAfterLast('/')) {
+                    "status" -> response(jsonObjectOf("version" to 1, "authority" to jsonObjectOf("mode" to "active")))
+                    "query" -> response(buildJsonObject {
+                        put("version", 1)
+                        put("generation", batches.toString())
+                        put("has_more", false)
+                        put("rows", JsonArray(tables.getValue(body.string("table")!!)))
+                    })
+                    "batch" -> {
+                        batches++
+                        val ops = body.getValue("operations").jsonArray.map { it.jsonObject }
+                        assertTrue(ops.none { it.string("kind") == "delete" })
+                        assertEquals(2, ops.count { it.string("table") == "goal_history" })
+                        if (batches == 2) {
+                            val updates = ops.filter { it.string("table") == "goals" }
+                            assertTrue(updates.all { it.string("kind") == "update" })
+                            assertEquals(mapOf(second to 7, target to 2), updates.associate {
+                                it.string("id")!! to it.getValue("expected_revision").jsonPrimitive.int
+                            })
+                            tables["goals"] = tables.getValue("goals").map { row ->
+                                val update = updates.singleOrNull { it.string("id") == row.string("id") }
+                                if (update == null) row else JsonObject(row + update.getValue("data").jsonObject +
+                                    ("revision" to JsonPrimitive(update.getValue("expected_revision").jsonPrimitive.int + 1)))
+                            }
+                            return response(jsonObjectOf("version" to 1))
+                        }
+                        assertEquals(2, ops.count { it.string("table") == "goal_checkpoint_history" })
+                        assertEquals(2, ops.count { it.string("table") == "goal_association_history" })
+                        val rows = ops.filter { it.string("table") == "goals" }
+                        val update = rows.single { it.string("kind") == "update" }
+                        assertEquals(id, update.string("id"))
+                        assertEquals(7, update.getValue("expected_revision").jsonPrimitive.int)
+                        val insert = rows.single { it.string("kind") == "insert" }
+                        assertEquals(target, insert.string("id"))
+                        val old = tables.getValue("goals").single()
+                        tables["goals"] = listOf(
+                            JsonObject(old + update.getValue("data").jsonObject + ("revision" to JsonPrimitive(8))),
+                            JsonObject(insert.getValue("data").jsonObject + jsonObjectOf("id" to target,
+                                "channel_id" to id, "workspace_id" to id, "revision" to 1))
+                        )
+                        response(jsonObjectOf("version" to 1))
+                    }
+                    else -> error("Unexpected route")
+                }
+            }
+        }
+        val repo = GoalsRelational(api(transport), TestKeys.NPUB, id, TestKeys.NPUB, "npub1fixture")
+        val doc = repo.list(id).single()
+        suspend fun promote() = repo.changeTree(id, doc, doc.goal.tree!!, null, false, checkpoint = "cp-string")
+        val saved = promote().associateBy { it.id }
+        val source = saved.getValue(id).goal
+        assertEquals(doc.goal.checkpoints, source.checkpoints)
+        assertEquals(doc.goal.links, source.links)
+        assertEquals(doc.goal.pinnedRefs, source.pinnedRefs)
+        assertEquals(doc.goal.extra["future"], source.extra["future"])
+        assertEquals(target, source.checkpointTargets["cp-string"])
+        assertEquals(setOf(id), saved.getValue(target).goal.tree!!.parents)
+        assertThrows(GoalError.Conflict::class.java) { runBlocking { promote() } }
+        assertEquals(1, batches)
+
+        // Another plan has a checkpoint with the same local ID. The shared target was edited meanwhile.
+        val rows = tables.getValue("goals")
+        tables["goals"] = listOf(rows.first(),
+            JsonObject(rows.last() + jsonObjectOf("revision" to 2, "name" to "Edited elsewhere")),
+            JsonObject(rows.first() + jsonObjectOf("revision" to 7, "id" to second, "extensions" to "{}")))
+        val cp = tables.getValue("goal_checkpoints").first()
+        tables["goal_checkpoints"] = tables.getValue("goal_checkpoints") +
+            JsonObject(cp + jsonObjectOf("id" to "$second:cp:cp-string", "goal_id" to second))
+        val all = repo.list(id).associateBy { it.id }
+        val next = all.getValue(second)
+        suspend fun reuse(selected: GoalDocument) =
+            repo.changeTree(id, next, next.goal.tree!!, null, false, checkpoint = "cp-string", existing = selected)
+        assertThrows(GoalError.Conflict::class.java) { runBlocking { reuse(saved.getValue(target)) } }
+        assertEquals(1, batches)
+        val result = reuse(all.getValue(target)).associateBy { it.id }
+        assertEquals(setOf(id, second, target), result.keys)
+        assertEquals("Edited elsewhere", result.getValue(target).goal.name)
+        assertEquals(GoalStatus.COMPLETED, result.getValue(target).goal.status)
+        assertEquals(GoalPhase.DONE, result.getValue(target).goal.tree!!.phase)
+        assertEquals(all.getValue(target).goal.targetDate, result.getValue(target).goal.targetDate)
+        assertEquals(setOf(id, second), result.getValue(target).goal.tree!!.parents)
+        for (key in listOf(id, second)) {
+            val parent = result.getValue(key).goal
+            assertEquals(target, parent.checkpointTargets["cp-string"])
+            assertTrue(target in parent.tree!!.before)
+            assertFalse(parent.activeCheckpoints.any { it.id == "cp-string" })
+        }
+        assertEquals(2, batches)
+    }
+
     @Test fun sharedIndependentMapperGoldenPreservesNumericLexemesDatesAndOrderedChildren() {
         val root=Json.parseToJsonElement(javaClass.getResource("/goals/relational-current-v1.json")!!.readText()).jsonObject
         val tables=root.getValue("tables").jsonObject.mapValues{(_,v)->v.jsonArray.map{it.jsonObject}}

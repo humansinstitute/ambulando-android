@@ -26,10 +26,21 @@ data class Goal(
     /** Key original Docs/Files, separate from associated work. These references grant no access. */
     val pinnedRefs: List<GoalLink> = emptyList(),
 ) {
-    val reachedCount: Int get() = checkpoints.count { it.reached }
+    val checkpointTargets: Map<String, String> get() {
+        val links = (extra[TREE_KEY] as? JsonObject)?.get(CHECKPOINT_TARGETS) as? JsonObject ?: return emptyMap()
+        return links.mapNotNull { (key, value) ->
+            val id = (value as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return@mapNotNull null
+            if (runCatching { java.util.UUID.fromString(id).toString() }.getOrNull() == id) key to id else null
+        }.toMap()
+    }
+    val activeCheckpoints: List<GoalCheckpoint> get() {
+        val mapped = checkpointTargets
+        return if (mapped.isEmpty()) checkpoints else checkpoints.filterNot { it.id in mapped }
+    }
+    val reachedCount: Int get() = activeCheckpoints.count { it.reached }
 
     /** The first checkpoint not yet reached while the goal is active; shown as "Next". */
-    val nextCheckpointId: String? get() = if (status == GoalStatus.ACTIVE) checkpoints.firstOrNull { !it.reached }?.id else null
+    val nextCheckpointId: String? get() = if (status == GoalStatus.ACTIVE) activeCheckpoints.firstOrNull { !it.reached }?.id else null
 
     fun encode(): String = Json.encodeToString(JsonObject.serializer(), toJson())
 

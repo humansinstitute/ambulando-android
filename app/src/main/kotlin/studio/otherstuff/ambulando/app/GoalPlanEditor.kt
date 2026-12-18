@@ -74,6 +74,7 @@ internal fun GoalPlanEditor(goals: GoalsController, doc: GoalDocument, state: Go
         }
         var linking by remember { mutableStateOf(false) }
         TextButton({ linking = !linking }) { Text(if (linking) "Hide choices" else "Link existing") }
+        if (linking) Text("Reuse a goal in several plans. Child groups it here. Predecessor makes completion required.")
         for (other in docs.filter { it.id != doc.id && it.id in graph.nodes && it.goal.status != GoalStatus.ARCHIVED }) key(other.id) {
             val target = graph.nodes.getValue(other.id)
             val linked = mapOf(Relation.PARENT to (other.id in node.parents), Relation.CHILD to (doc.id in target.parents),
@@ -96,7 +97,7 @@ internal fun GoalPlanEditor(goals: GoalsController, doc: GoalDocument, state: Go
                         Spacer(Modifier.width(6.dp))
                     }
                 }
-                if (linked[Relation.CHILD] == true) InlineGoal(other, goals, graph.canStart(other.id), ::save)
+                if (linked[Relation.CHILD] == true || linked[Relation.BEFORE] == true) InlineGoal(other, goals, graph.canStart(other.id), ::save)
             }
         }
     }
@@ -170,7 +171,7 @@ internal fun InlineGoalFields(doc: GoalDocument, canStart: Boolean, save: (suspe
                     blockerBase = draft
                     reason = draft
                 }
-            }, { Text(if (phase == GoalPhase.WAIT) "Not started" else phase.label) }, enabled = blockerBase == node.blocker && (canStart || phase == GoalPhase.WAIT || phase == GoalPhase.BLOCK))
+            }, { Text(if (phase == GoalPhase.WAIT) "Not started" else phase.label) }, enabled = blockerBase == node.blocker && (canStart || phase != GoalPhase.DONE))
             Spacer(Modifier.width(6.dp))
         }
         FilterChip(node.deliverable, { save { plan(node.copy(deliverable = !node.deliverable)) } },

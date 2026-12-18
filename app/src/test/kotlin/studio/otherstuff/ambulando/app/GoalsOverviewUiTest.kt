@@ -65,6 +65,22 @@ class GoalsOverviewUiTest {
         java.io.FileOutputStream(java.io.File(dir, "$name.png")).use { compose.onRoot().captureToImage().asAndroidBitmap().compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
     }
 
+    @Test fun splitAndTreeFitEveryDisconnectedGoalAndSelectionKeepsTheBoard() {
+        val calls = Calls()
+        val all = goals + doc("old", "Archived project", status = GoalStatus.ARCHIVED)
+        show(360, state(all), calls)
+        compose.onNodeWithText("Split").performClick()
+        compose.onNodeWithText("Archived project").assertIsDisplayed()
+        compose.onNodeWithText("Tree").performClick()
+        all.forEach { compose.onNodeWithText(it.goal.name).assertIsDisplayed() }
+        shot("full-tree")
+        compose.onNodeWithText("Seventh goal").performClick()
+        compose.onNodeWithText("Edit selected").performClick()
+        assertEquals(listOf("g7"), calls.opened)
+        compose.onNodeWithText("Fit all").performClick()
+        all.forEach { compose.onNodeWithText(it.goal.name).assertIsDisplayed() }
+    }
+
     @Test fun wideWindowShowsEveryActiveGoalAndEachCardOpensItsGoal() {
         val calls = Calls()
         show(1000, state(goals), calls)
@@ -177,5 +193,7 @@ class GoalsOverviewUiTest {
         compose.onNodeWithText("Done").assertIsNotEnabled()
         compose.onNodeWithText("Use latest blocker").performClick()
         compose.onNodeWithText("Remote").assertExists()
+        compose.onNodeWithText("Underway").assertIsEnabled()
+        compose.onNodeWithText("Done").assertIsNotEnabled()
     }
 }

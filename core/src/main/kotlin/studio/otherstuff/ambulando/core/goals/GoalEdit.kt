@@ -85,7 +85,7 @@ sealed class GoalEdit {
     data class UpdateCheckpoint(val id: String, val expected: GoalCheckpoint, val value: GoalCheckpoint) : GoalEdit() {
         override fun apply(goal: Goal): Goal {
             goal.requireEditable()
-            val current = goal.checkpoints.firstOrNull { it.id == id } ?: throw GoalError.Conflict("That checkpoint was removed elsewhere.")
+            val current = goal.activeCheckpoints.firstOrNull { it.id == id } ?: throw GoalError.Conflict("That checkpoint was removed elsewhere.")
             fun GoalCheckpoint.body() = Triple(title, date, description)
             val next = current.copy(title = value.title.trim(), date = value.date?.trim()?.ifEmpty { null }, description = value.description?.trim()?.ifEmpty { null })
             if (current.body() == next.body()) return goal
@@ -97,7 +97,7 @@ sealed class GoalEdit {
     data class SetReached(val id: String, val expected: Boolean, val reached: Boolean) : GoalEdit() {
         override fun apply(goal: Goal): Goal {
             goal.requireEditable()
-            val current = goal.checkpoints.firstOrNull { it.id == id } ?: throw GoalError.Conflict("That checkpoint was removed elsewhere.")
+            val current = goal.activeCheckpoints.firstOrNull { it.id == id } ?: throw GoalError.Conflict("That checkpoint was removed elsewhere.")
             if (current.reached == reached) return goal
             if (current.reached != expected) throw GoalError.Conflict("“${current.title}” was changed elsewhere.")
             return goal.copy(checkpoints = goal.checkpoints.map { if (it.id == id) it.copy(reached = reached) else it })
@@ -107,6 +107,7 @@ sealed class GoalEdit {
     data class RemoveCheckpoint(val id: String) : GoalEdit() {
         override fun apply(goal: Goal): Goal {
             goal.requireEditable()
+            if (id in goal.checkpointTargets) throw GoalError.Conflict("Checkpoint already promoted.")
             return goal.copy(checkpoints = goal.checkpoints.filterNot { it.id == id })
         }
     }
@@ -115,9 +116,12 @@ sealed class GoalEdit {
     data class MoveCheckpoint(val id: String, val toIndex: Int) : GoalEdit() {
         override fun apply(goal: Goal): Goal {
             goal.requireEditable()
-            val item = goal.checkpoints.firstOrNull { it.id == id } ?: throw GoalError.Conflict("That checkpoint was removed elsewhere.")
-            val rest = goal.checkpoints.filterNot { it.id == id }
-            return goal.copy(checkpoints = rest.toMutableList().apply { add(toIndex.coerceIn(0, rest.size), item) })
+            val item = goal.activeCheckpoints.firstOrNull { it.id == id } ?: throw GoalError.Conflict("That checkpoint was removed elsewhere.")
+            val rest = goal.activeCheckpoints.filterNot { it.id == id }.toMutableList()
+            rest.add(toIndex.coerceIn(0, rest.size), item)
+            val mapped = goal.checkpointTargets
+            val reordered = rest.iterator()
+            return goal.copy(checkpoints = goal.checkpoints.map { if (it.id in mapped) it else reordered.next() })
         }
     }
 

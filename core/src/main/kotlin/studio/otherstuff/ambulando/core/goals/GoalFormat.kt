@@ -17,8 +17,8 @@ object GoalFormat {
         }.getOrNull()
     }
 
-    fun progress(goal: Goal): String = when (goal.checkpoints.size) {
+    fun progress(goal: Goal): String = when (goal.activeCheckpoints.size) {
         0 -> "No checkpoints yet"
-        else -> "${goal.reachedCount} of ${goal.checkpoints.size} checkpoint${if (goal.checkpoints.size == 1) "" else "s"} reached"
+        else -> "${goal.reachedCount} of ${goal.activeCheckpoints.size} checkpoint${if (goal.activeCheckpoints.size == 1) "" else "s"} reached"
     }
 }

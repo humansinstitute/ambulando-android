@@ -30,7 +30,7 @@ object GoalBriefing {
             val g = doc.goal
             if (g.startDate == day) out += Fact.StartDate(g.name)
             if (g.targetDate == day) out += Fact.TargetDate(g.name)
-            for (cp in g.checkpoints) {
+            for (cp in g.activeCheckpoints) {
                 val date = cp.date
                 if (date == day) out += Fact.Dated(g.name, cp.title, cp.reached)
                 else if (day == today && !cp.reached && date != null && date < day) out += Fact.PastDate(g.name, cp.title, date)

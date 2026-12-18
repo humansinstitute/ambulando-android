@@ -1,3 +1,9 @@
+## 0.9.175 (203)
+
+- See every accessible goal in Split and Tree. Fit all restores the overview and choosing a goal centres it at reading size.
+- Promote a checkpoint to a predecessor goal in your native Goals channel. Link the same goal to other plans and edit it in one place.
+- Record work underway while earlier stages are still in progress. Completion still requires all predecessors.
+
 ## 0.9.174 (202)
 
 - New HTML opens in preview with a hero, overview, main story and sidebar. Long-press a region to comment once the file syncs. On phones the sidebar sits below the story.

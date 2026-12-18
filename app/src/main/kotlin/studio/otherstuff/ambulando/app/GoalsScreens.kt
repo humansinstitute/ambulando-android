@@ -48,6 +48,7 @@ import studio.otherstuff.ambulando.core.goals.*
 import studio.otherstuff.ambulando.core.store.*
 import studio.otherstuff.ambulando.core.surfaces.artefactFile
 import studio.otherstuff.ambulando.core.transport.doc
+import studio.otherstuff.ambulando.core.transport.string
 import java.util.UUID
 
 /** Personal goals: a list of goals, each a named aim with a checkpoint timeline and links to existing work. */
@@ -111,7 +112,7 @@ import java.util.UUID
             if (mode != "Tree") TextButton({ table = !table }) { Text(if (table) "Cards" else "Table") }
         }
         if (mode != "Goals" && state.goals.isNotEmpty()) {
-            GoalBoard(state.goals.filter { it.goal.status != GoalStatus.ARCHIVED }, controller,
+            GoalBoard(state.goals, controller,
                 ready?.channel?.id?.takeIf { canAdd }, onOpen,
                 Modifier.fillMaxWidth().fillMaxHeight(if (mode == "Tree") 1f else .48f))
             if (mode == "Tree") return@Column
@@ -170,7 +171,7 @@ internal val GoalGridCells = GridCells.Adaptive(minSize = 340.dp)
     val amb = Amb.colors
     val goal = doc.goal
     val shape = RoundedCornerShape(Amb.radiusPanel)
-    val total = goal.checkpoints.size
+    val total = goal.activeCheckpoints.size
     Column(
         Modifier.fillMaxWidth().clip(shape).background(amb.card, shape).border(BorderStroke(1.dp, amb.border), shape)
             .clickable(onClickLabel = "Open goal", onClick = onOpen).padding(18.dp)
@@ -294,6 +295,8 @@ internal val GoalGridCells = GridCells.Adaptive(minSize = 340.dp)
         return
     }
     val goal = doc.goal
+    val active = goal.activeCheckpoints
+    var promoting by remember(doc.id) { mutableStateOf<Pair<GoalDocument, GoalCheckpoint>?>(null) }
     val readOnly = goal.status == GoalStatus.ARCHIVED || !services.unlocked || w.accessRemoved
     LazyColumn(Modifier.fillMaxSize().background(Amb.colors.canvas).testTag("goal.detail"), contentPadding = PaddingValues(horizontal = 22.dp, vertical = 18.dp)) {
         item("crumb") { Text("Home  /  Goals  /  ${goal.name}", fontSize = AmbType.caption, color = Amb.colors.mutedForeground, maxLines = 1, overflow = TextOverflow.Ellipsis) }
@@ -337,9 +340,20 @@ internal val GoalGridCells = GridCells.Adaptive(minSize = 340.dp)
                 Text(GoalFormat.progress(goal), fontSize = AmbType.caption, color = Amb.colors.mutedForeground, modifier = Modifier.testTag("goal.progress"))
             }
         }
-        goal.checkpoints.forEachIndexed { index, cp ->
+        goal.checkpointTargets.forEach { (id, target) ->
+            item("promotion-$id") {
+                val linked = state.goals.find { it.id == target && it.file.channelId == doc.file.channelId }
+                TextButton({ services.open(WorkRoute.Goal(w.id, target)) }, enabled = linked != null) {
+                    Text(linked?.let { "Promoted goal · " + it.goal.name } ?: "Promoted goal unavailable")
+                }
+            }
+        }
+        active.forEachIndexed { index, cp ->
             item("cp-${cp.id}") {
-                CheckpointRow(cp, next = cp.id == goal.nextCheckpointId, last = index == goal.checkpoints.lastIndex, first = index == 0, readOnly = readOnly,
+                CheckpointRow(cp, next = cp.id == goal.nextCheckpointId, last = index == active.lastIndex, first = index == 0, readOnly = readOnly,
+                    onPromote = if (doc.file.raw.string("goals_authority") == "relational" && goal.tree != null &&
+                        (state.space as? GoalsSpaceState.Ready)?.channel?.id == doc.file.channelId)
+                        ({ promoting = doc to cp }) else null,
                     onToggle = { change(GoalEdit.SetReached(cp.id, cp.reached, !cp.reached)) }, onEdit = { checkpoint = cp },
                     onUp = { change(GoalEdit.MoveCheckpoint(cp.id, index - 1)) }, onDown = { change(GoalEdit.MoveCheckpoint(cp.id, index + 1)) },
                     onRemove = { change(GoalEdit.RemoveCheckpoint(cp.id)) })
@@ -421,6 +435,49 @@ internal val GoalGridCells = GridCells.Adaptive(minSize = 340.dp)
         goals.edit(fileId, GoalEdit.AddCheckpoint(GoalCheckpoint(UUID.randomUUID().toString().replace("-", "").take(16), title.trim(), date, description?.trim()?.ifEmpty { null })))
         addingCheckpoint = false
     }
+    promoting?.let { (source, cp) ->
+        val options = remember(state.goals, source) {
+            state.goals.filter { it.id != source.id && it.file.channelId == source.file.channelId &&
+                it.goal.status != GoalStatus.ARCHIVED && it.goal.tree != null }
+        }
+        var existing by remember(source, cp) { mutableStateOf<GoalDocument?>(null) }
+        var choosing by remember(source, cp) { mutableStateOf(false) }
+        AlertDialog(onDismissRequest = { promoting = null },
+            title = { Text("Promote “${cp.title}” to a goal?") },
+            text = {
+                Column {
+                    Text("The goal becomes a child and predecessor of ${source.goal.name}. It replaces this checklist entry.")
+                    Box {
+                        TextButton({ choosing = true }) { Text(existing?.let { "Reuse · " + it.goal.name } ?: "Create new goal") }
+                        DropdownMenu(choosing, { choosing = false }) {
+                            DropdownMenuItem(text = { Text("Create new goal") }, onClick = { existing = null; choosing = false })
+                            for (item in options) DropdownMenuItem(
+                                text = { Text("${item.goal.name} · ${item.id.take(8)}") },
+                                onClick = { existing = item; choosing = false })
+                        }
+                    }
+                    Text(if (existing == null) "Choose an existing goal above to reuse it across plans."
+                        else "The shared goal keeps its details, progress and other links.")
+                }
+            },
+            confirmButton = {
+                TextButton({
+                    val selected = existing
+                    promoting = null
+                    scope.launch {
+                        try {
+                            goals.promoteCheckpoint(source, cp.id, selected)
+                            message = null
+                        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                        catch (e: Exception) {
+                            message = if (e is GoalError) e.message else "Promotion unconfirmed. Check the refreshed plan."
+                            goals.refresh()
+                        }
+                    }
+                }) { Text("Promote") }
+            },
+            dismissButton = { TextButton({ promoting = null }) { Text("Cancel") } })
+    }
     checkpoint?.let { cp ->
         CheckpointDialog(cp, onDismiss = { checkpoint = null }) { title, date, description ->
             goals.edit(fileId, GoalEdit.UpdateCheckpoint(cp.id, cp, cp.copy(title = title, date = date, description = description)))
@@ -475,7 +532,7 @@ private fun openLink(services: studio.otherstuff.ambulando.app.ui.nav.AppService
 
 @Composable private fun CheckpointRow(
     cp: GoalCheckpoint, next: Boolean, last: Boolean, first: Boolean, readOnly: Boolean,
-    onToggle: () -> Unit, onEdit: () -> Unit, onUp: () -> Unit, onDown: () -> Unit, onRemove: () -> Unit,
+    onToggle: () -> Unit, onEdit: () -> Unit, onUp: () -> Unit, onDown: () -> Unit, onRemove: () -> Unit, onPromote: (() -> Unit)?,
 ) {
     val line = Amb.colors.border
     var menu by remember { mutableStateOf(false) }
@@ -502,6 +559,8 @@ private fun openLink(services: studio.otherstuff.ambulando.app.ui.nav.AppService
             IconButton(onClick = { menu = true }, modifier = Modifier.size(Amb.touchTarget).testTag("goal.checkpoint.menu")) { Icon(Icons.Outlined.MoreVert, "Checkpoint options") }
             DropdownMenu(menu, { menu = false }) {
                 DropdownMenuItem(text = { Text("Edit") }, onClick = { menu = false; onEdit() }, modifier = Modifier.testTag("goal.checkpoint.edit"))
+                if (onPromote != null) DropdownMenuItem(text = { Text("Promote to predecessor goal") },
+                    onClick = { menu = false; onPromote() }, modifier = Modifier.testTag("goal.checkpoint.promote"))
                 DropdownMenuItem(text = { Text("Move up") }, enabled = !first, onClick = { menu = false; onUp() }, modifier = Modifier.testTag("goal.checkpoint.up"))
                 DropdownMenuItem(text = { Text("Move down") }, enabled = !last, onClick = { menu = false; onDown() }, modifier = Modifier.testTag("goal.checkpoint.down"))
                 DropdownMenuItem(text = { Text("Remove") }, onClick = { menu = false; onRemove() }, modifier = Modifier.testTag("goal.checkpoint.remove"))

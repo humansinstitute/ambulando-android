@@ -281,9 +281,9 @@ private fun DeckGoalRow(
     val targetDate = remember(goal.targetDate) { goal.targetDate?.let { runCatching { LocalDate.parse(it) }.getOrNull() } }
     val overdue = targetDate != null && targetDate.isBefore(today)
     val shortTarget = remember(goal.targetDate, today) { GoalFormat.short(goal.targetDate, today) }
-    val progressShort = when (goal.checkpoints.size) {
+    val progressShort = when (goal.activeCheckpoints.size) {
         0 -> "No checkpoints yet"
-        else -> "${goal.reachedCount} of ${goal.checkpoints.size} checkpoint${if (goal.checkpoints.size == 1) "" else "s"}"
+        else -> "${goal.reachedCount} of ${goal.activeCheckpoints.size} checkpoint${if (goal.activeCheckpoints.size == 1) "" else "s"}"
     }
 
     Row(
@@ -340,7 +340,7 @@ private fun DeckGoalRow(
 @Composable
 private fun CompactCheckpointDots(goal: Goal) {
     val amb = Amb.colors
-    val shown = goal.checkpoints.take(6)
+    val shown = goal.activeCheckpoints.take(6)
     if (shown.isEmpty()) return
     Row(
         Modifier.clearAndSetSemantics { contentDescription = GoalFormat.progress(goal) }.testTag("home.goal.dots"),
@@ -355,8 +355,8 @@ private fun CompactCheckpointDots(goal: Goal) {
                 ),
             )
         }
-        if (goal.checkpoints.size > shown.size) {
-            Text("+${goal.checkpoints.size - shown.size}", fontSize = 10.sp, color = amb.mutedForeground)
+        if (goal.activeCheckpoints.size > shown.size) {
+            Text("+${goal.activeCheckpoints.size - shown.size}", fontSize = 10.sp, color = amb.mutedForeground)
         }
     }
 }

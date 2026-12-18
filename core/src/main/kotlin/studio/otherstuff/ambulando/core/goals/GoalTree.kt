@@ -119,14 +119,15 @@ class GoalGraph(val nodes: Map<String, GoalTree>) {
         val promotion = next.phase != old.phase && next.phase in setOf(GoalPhase.WORK, GoalPhase.DONE)
         val updated = GoalGraph(nodes + (id to next))
         updated.validate()
-        if (promotion && !updated.canStart(id)) throw GoalError.Invalid("Finish all predecessors first.")
+        // Work can begin early. Only completion certifies the entire predecessor chain.
+        if (promotion && next.phase == GoalPhase.DONE && !updated.canStart(id)) throw GoalError.Invalid("Finish all predecessors first.")
         val writes = guards(id, next, promotion).associateWith { nodes.getValue(it) }.toMutableMap()
         writes[id] = next
         val affected = mutableSetOf(id)
         for (key in updated.levels().keys) {
             val node = updated.nodes.getValue(key)
             if (key != id && node.before.none { it in affected }) continue
-            if (node.phase in setOf(GoalPhase.WORK, GoalPhase.DONE) && !updated.canStart(key)) {
+            if (node.phase == GoalPhase.DONE && !updated.canStart(key)) {
                 writes[key] = node.copy(phase = GoalPhase.WAIT)
                 affected.add(key)
             }

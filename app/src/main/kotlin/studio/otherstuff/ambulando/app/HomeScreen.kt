@@ -355,7 +355,7 @@ private fun Modifier.pointerInputDrag(enabled: Boolean, id: String, onStart: (Fl
 /** Checkpoints as a line of dots, in the detail timeline's vocabulary: reached filled, next ringed, later open. */
 @Composable internal fun CheckpointDots(goal: Goal) {
     val amb = Amb.colors
-    val shown = goal.checkpoints.take(8)
+    val shown = goal.activeCheckpoints.take(8)
     if (shown.isEmpty()) return
     val next = goal.nextCheckpointId
     Row(
@@ -367,7 +367,7 @@ private fun Modifier.pointerInputDrag(enabled: Boolean, id: String, onStart: (Fl
             Box(Modifier.size(12.dp).background(amb.card, CircleShape).then(
                 when { cp.reached -> Modifier.background(amb.primaryButton, CircleShape); cp.id == next -> Modifier.border(3.5.dp, amb.primary, CircleShape); else -> Modifier.border(1.5.dp, amb.mutedForeground, CircleShape) }))
         }
-        if (goal.checkpoints.size > shown.size) Text("+${goal.checkpoints.size - shown.size}", fontSize = AmbType.caption2, color = amb.mutedForeground)
+        if (goal.activeCheckpoints.size > shown.size) Text("+${goal.activeCheckpoints.size - shown.size}", fontSize = AmbType.caption2, color = amb.mutedForeground)
     }
 }
 

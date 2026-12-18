@@ -191,12 +191,17 @@ class GoalsController(
         updateTree(doc, next, newGoal, predecessor, null)
     }
 
-    private suspend fun updateTree(doc: GoalDocument, next: GoalTree, newGoal: Goal?, predecessor: Boolean, status: GoalStatus?) {
+    suspend fun promoteCheckpoint(doc: GoalDocument, checkpoint: String, existing: GoalDocument? = null) = gate.withLock {
+        updateTree(doc, doc.goal.tree ?: throw GoalError.Unsupported, null, false, null, checkpoint, existing)
+    }
+
+    private suspend fun updateTree(doc: GoalDocument, next: GoalTree, newGoal: Goal?, predecessor: Boolean,
+                                   status: GoalStatus?, checkpoint: String? = null, existing: GoalDocument? = null) {
         check(current())
         val channel = (_state.value.space as? GoalsSpaceState.Ready)?.channel?.id
             ?: throw GoalError.Invalid("Set up goals first.")
         val repository = api.goalsRelational ?: throw GoalError.Invalid("Native Goals storage is required.")
-        val saved = withContext(Dispatchers.IO) { repository.changeTree(channel, doc, next, newGoal, predecessor, status) }
+        val saved = withContext(Dispatchers.IO) { repository.changeTree(channel, doc, next, newGoal, predecessor, status, checkpoint, existing) }
         check(current())
         observedHeads = observedHeads?.filterValues { it.channelId != channel }?.plus(saved.associate { it.id to it.file })
         _state.update { state ->

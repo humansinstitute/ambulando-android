@@ -143,7 +143,7 @@ class GoalsRelational(private val api: TowerAPI, private val owner: String, priv
         "relational"->{documents(snapshot(channel));verifyNewTargets(null,goal);val id=UUID.randomUUID().toString();val rows=rows(goal,id,channel,1);submit(channel,insert(rows));list(channel).first{it.id==id}}
         else->throw GoalSaveFailed("Goals are read-only during migration.",true)
     }
-    suspend fun changeTree(channel: String, doc: GoalDocument, next: GoalTree, newGoal: Goal?, predecessor: Boolean, status: GoalStatus? = null): List<GoalDocument> {
+    suspend fun changeTree(channel: String, doc: GoalDocument, next: GoalTree, newGoal: Goal?, predecessor: Boolean, status: GoalStatus? = null, checkpoint: String? = null, existing: GoalDocument? = null): List<GoalDocument> {
         if (mode(channel) != "relational" || doc.file.channelId != channel)
             throw GoalError.Invalid("Tree changes require native Goals storage in your channel.")
         val snapshot = snapshot(channel)
@@ -164,7 +164,31 @@ class GoalsRelational(private val api: TowerAPI, private val owner: String, priv
             if (status != null) changes[doc.id] = changes.getValue(doc.id).copy(status = status)
         }
         val ops = mutableListOf<JsonObject>()
-        if (newGoal != null) {
+        if (checkpoint != null) {
+            require(newGoal == null && status == null && !predecessor && next == current.goal.tree)
+            val id = existing?.id ?: checkpointTarget(workspace, channel, doc.id, checkpoint)
+            val target = docs[id]
+            if (existing != null) {
+                if (existing.file.channelId != channel || existing.file.workspaceId != workspace ||
+                    target == null || target.versionId != existing.versionId)
+                    throw GoalError.Conflict("The selected goal changed. Refresh before promoting.")
+            } else if (target != null) throw GoalError.Conflict("A goal already exists for this checkpoint. Refresh first.")
+            val promotion = current.goal.promote(doc.id, checkpoint, id, target?.goal)
+            val child = GoalTree.read(promotion.target)
+            val parent = GoalTree.read(promotion.source)
+            val updated = GoalGraph(graph.nodes + (id to child) + (doc.id to parent))
+            updated.validate()
+            if (parent.phase == GoalPhase.DONE && !updated.canStart(doc.id))
+                throw GoalError.Invalid("Finish all predecessors first.")
+            if (target == null) {
+                ops += insert(rows(promotion.target, id, channel, 1))
+            } else {
+                val guards = graph.guards(doc.id, parent, parent.phase == GoalPhase.DONE) + graph.guards(id, child)
+                for (key in guards) changes[key] = docs.getValue(key).goal
+                changes[id] = promotion.target
+            }
+            changes[doc.id] = promotion.source
+        } else if (newGoal != null) {
             require(next == current.goal.tree)
             val id = UUID.randomUUID().toString()
             verifyNewTargets(null, newGoal)

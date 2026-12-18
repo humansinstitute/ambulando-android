@@ -65,14 +65,28 @@ class GoalTreeTests {
         val reopened = graph.transition(approach, GoalTree())
         assertEquals(5, reopened.size)
         assertTrue(reopened.values.all { it.phase == GoalPhase.WAIT })
-        val blocked = GoalGraph(graph.nodes + (rigs to path.copy(phase = GoalPhase.BLOCK)) + (launch to finish))
-        for (phase in listOf(GoalPhase.WORK, GoalPhase.DONE)) {
-            assertThrows(GoalError.Invalid::class.java) { blocked.transition(launch, finish.copy(phase = phase)) }
-        }
+        val blocked = GoalGraph(graph.nodes + (rigs to graph.nodes.getValue(rigs).copy(phase = GoalPhase.BLOCK)) + (launch to finish))
+        assertThrows(GoalError.Invalid::class.java) { blocked.transition(launch, finish.copy(phase = GoalPhase.DONE)) }
+        assertEquals(GoalPhase.WORK, blocked.transition(launch, finish.copy(phase = GoalPhase.WORK))[launch]?.phase)
         val ready = GoalGraph(graph.nodes + (launch to finish))
         assertEquals(graph.nodes.keys, ready.transition(launch, finish.copy(phase = GoalPhase.DONE)).keys)
-        assertFalse(GoalGraph(graph.nodes + (rigs to path.copy(phase = GoalPhase.BLOCK)) +
+        assertFalse(GoalGraph(graph.nodes + (rigs to graph.nodes.getValue(rigs).copy(phase = GoalPhase.BLOCK)) +
             ("downstream" to GoalTree(before = setOf(launch)))).ready("downstream"))
+    }
+
+    @Test fun threeUnderwayStagesSurviveMovesAndReopenWithoutCertifyingCompletion() {
+        val first = GoalTree(phase = GoalPhase.WORK)
+        val second = first.copy(before = setOf(root))
+        val last = first.copy(before = setOf(sets))
+        val graph = GoalGraph(mapOf(root to first, sets to second, launch to last))
+        val moved = GoalGraph(graph.nodes + graph.transition(sets, second.copy(x = 40f, y = -8f)))
+        assertTrue(moved.nodes.values.all { it.phase == GoalPhase.WORK })
+        assertFalse(moved.ready(launch))
+        assertThrows(GoalError.Invalid::class.java) { moved.transition(launch, last.copy(phase = GoalPhase.DONE)) }
+        val reset = GoalGraph(moved.nodes + moved.transition(root, GoalTree()))
+        assertEquals(GoalPhase.WORK, reset.nodes[sets]?.phase)
+        assertEquals(GoalPhase.WORK, reset.nodes[launch]?.phase)
+        assertThrows(GoalError.Invalid::class.java) { reset.transition(root, first.copy(before = setOf(launch))) }
     }
 
     @Test fun remoteRenameDuringDialogSurvivesLocalDeadline() {
