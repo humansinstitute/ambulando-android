@@ -12,7 +12,8 @@ class EncryptedWorkspaceRefused(val reason: String) : Exception("Not sent: $reas
 /**
  * Fail-closed policy for every signed request leaving the process ([studio.otherstuff.ambulando.core.transport.TowerClient]
  * consults it before signing). Legacy workspaces are not registered and are never affected. Once a workspace is known to be
- * sync-encrypted, only the routes in protocol section 4 with a sealed `enc` body are allowed; anything else is refused locally
+ * sync-encrypted, only the routes the protocol marks available (messages, neutral storage, key routes) with a sealed `enc` body are allowed.
+ * Docs, tasks, comments, thread titles, reactions, canvases and profiles are refused until NStack implements them; anything else is refused locally
  * rather than sent in plaintext. State is keyed by origin and workspace id.
  */
 object EncryptedWorkspaceGuard {
@@ -32,11 +33,8 @@ object EncryptedWorkspaceGuard {
     private val storageObject = Regex("^/api/v4/storage/($UUID)$")
     private val messagesCreate = Regex("^/channels/$UUID/messages$")
     private val messagesPatch = Regex("^/messages/$UUID$")
-    private val recordCreate = Regex("^/channels/$UUID/(docs|tasks)$")
-    private val recordPatch = Regex("^/(docs|tasks)/$UUID$")
     private val messageFields = setOf("id", "enc", "message_signature", "thread_id", "create_thread", "mentions", "attachments", "client_request_id", "origin_notification_id")
     private val messageEdit = setOf("enc", "expected_row_version", "message_signature")
-    private val plaintextFields = setOf("body", "title", "description", "metadata", "content", "text", "name", "thread_title", "summary", "label", "comment", "message")
     private val keyFields = setOf("epoch", "keys", "expected_epoch")
 
     /** Throws [EncryptedWorkspaceRefused] unless the request is safe for its workspace's mode. Cheap for plaintext workspaces. */
@@ -66,11 +64,6 @@ object EncryptedWorkspaceGuard {
         when {
             m == "POST" && messagesCreate.matches(rest) -> { sealed(messageFields, setOf("enc", "message_signature")); if (json!!.containsKey("mentions")) checkMentions(json) }
             m == "PATCH" && messagesPatch.matches(rest) -> sealed(messageEdit, setOf("enc", "expected_row_version", "message_signature"))
-            m == "POST" && recordCreate.matches(rest) || m == "PATCH" && recordPatch.matches(rest) -> {
-                val o = json ?: refuse("request body is not a sealed record")
-                if (o.keys.any { it in plaintextFields }) refuse("plaintext field in an encrypted workspace")
-                sealed(o.keys)
-            }
             m == "POST" && rest == "/storage/prepare" -> {
                 val o = json ?: refuse("storage request must be neutral")
                 val metadata = o["metadata"]

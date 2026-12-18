@@ -18,20 +18,35 @@ sealed class WorkspaceEncryptionException(message: String) : Exception(message) 
     class Invalid(message: String) : WorkspaceEncryptionException(message)
 }
 
-/** Binds a ciphertext to workspace, epoch, record type and record context (`nstack-sync-v1`, protocol section 2.2). */
+/**
+ * Binds a ciphertext to workspace, epoch, record type and record context (`nstack-sync-v1`, protocol section 2.2).
+ * Validation mirrors NStack's reference `syncAad`: lowercase workspace UUID, known type, epoch in 1..2^31-1, and a
+ * non-empty context without control characters.
+ */
 data class EncryptionContext(val workspaceId: String, val epoch: Long, val type: String, val context: String) {
     init {
-        require(workspaceId.isNotEmpty() && type.isNotEmpty() && context.isNotEmpty()) { "workspace, type and context are required" }
-        require(epoch >= 1) { "epoch starts at 1" }
+        fun bad(why: String): Nothing = throw WorkspaceEncryptionException.Invalid(why)
+        if (!UUID.matches(workspaceId)) bad("workspaceId must be a lowercase UUID")
+        if (type !in TYPES) bad("unknown type")
+        if (epoch < 1 || epoch > MAX_EPOCH) bad("epoch must be a positive integer")
+        if (context.isEmpty() || context.any { it == '\n' || it == '\r' || it == '\u0000' }) bad("context is empty or contains control characters")
     }
 
     fun associatedData(): ByteArray = listOf(PROTOCOL, workspaceId, epoch.toString(), type, context).joinToString("\n").toByteArray(Charsets.UTF_8)
 
     companion object {
         const val PROTOCOL = "nstack-sync-v1"
-        fun message(workspaceId: String, epoch: Long, channelId: String, messageId: String) = EncryptionContext(workspaceId, epoch, "message", "$channelId:$messageId")
-        fun doc(workspaceId: String, epoch: Long, channelId: String, docId: String) = EncryptionContext(workspaceId, epoch, "doc", "$channelId:$docId")
-        fun task(workspaceId: String, epoch: Long, channelId: String, taskId: String) = EncryptionContext(workspaceId, epoch, "task", "$channelId:$taskId")
+        const val MAX_EPOCH = 2147483647L
+        val TYPES = setOf("message", "doc", "task", "file", "comment", "thread", "reaction", "profile", "filemeta", "folder")
+        private val UUID = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+        private fun uuid(vararg ids: String) { if (ids.any { !UUID.matches(it) }) throw WorkspaceEncryptionException.Invalid("ids must be lowercase UUIDs") }
+        /** `<channel>:<record>`; ids must be lowercase UUIDs, like the reference `syncRecordContext`. */
+        private fun record(channelId: String, recordId: String): String { uuid(channelId, recordId); return "$channelId:$recordId" }
+        /** `<first>:<second>` for comments (parent:comment) and reactions (target:reaction), like `syncPairContext`. */
+        fun pair(firstId: String, secondId: String): String { uuid(firstId, secondId); return "$firstId:$secondId" }
+        fun message(workspaceId: String, epoch: Long, channelId: String, messageId: String) = EncryptionContext(workspaceId, epoch, "message", record(channelId, messageId))
+        fun doc(workspaceId: String, epoch: Long, channelId: String, docId: String) = EncryptionContext(workspaceId, epoch, "doc", record(channelId, docId))
+        fun task(workspaceId: String, epoch: Long, channelId: String, taskId: String) = EncryptionContext(workspaceId, epoch, "task", record(channelId, taskId))
         fun file(workspaceId: String, epoch: Long, storageObjectId: String) = EncryptionContext(workspaceId, epoch, "file", storageObjectId)
     }
 }
@@ -56,7 +71,7 @@ class SyncEnvelope(val epoch: Long, val nonce: ByteArray, val ciphertext: ByteAr
             if (prim("v").isString || prim("v").content != "1") fail()
             if (!prim("alg").isString || prim("alg").content != "A256GCM") fail()
             val epochPrim = prim("epoch")
-            val epoch = epochPrim.content.toLongOrNull()?.takeIf { it >= 1 && !epochPrim.isString } ?: fail()
+            val epoch = epochPrim.content.toLongOrNull()?.takeIf { it in 1..EncryptionContext.MAX_EPOCH && !epochPrim.isString } ?: fail()
             fun decode(k: String): ByteArray {
                 val p = prim(k); if (!p.isString) fail()
                 val bytes = try { Base64.getUrlDecoder().decode(p.content) } catch (e: IllegalArgumentException) { fail() }
@@ -64,7 +79,7 @@ class SyncEnvelope(val epoch: Long, val nonce: ByteArray, val ciphertext: ByteAr
                 return bytes
             }
             val nonce = decode("nonce"); if (nonce.size != WorkspaceCipher.NONCE_BYTES) fail()
-            val ct = decode("ct"); if (ct.size < 16) fail()
+            val ct = decode("ct"); if (ct.size < 17 || ct.size > WorkspaceCipher.MAX_RECORD_CT_BYTES) fail()
             return SyncEnvelope(epoch, nonce, ct)
         }
     }
@@ -75,6 +90,7 @@ object WorkspaceCipher {
     const val KEY_BYTES = 32
     const val NONCE_BYTES = 12
     private const val TAG = 16
+    const val MAX_RECORD_CT_BYTES = 1024 * 1024
     private const val BLOB_HEADER = 8 + 4 + NONCE_BYTES
     private val MAGIC = byteArrayOf(0x4e, 0x53, 0x53, 0x59, 0x4e, 0x43, 0x31, 0x00) // "NSSYNC1\0"
     private val random = SecureRandom()
@@ -113,7 +129,7 @@ object WorkspaceCipher {
         sealBlobWithNonce(key, workspaceId, epoch, storageObjectId, plaintext, ByteArray(NONCE_BYTES).also(random::nextBytes))
 
     internal fun sealBlobWithNonce(key: ByteArray, workspaceId: String, epoch: Long, storageObjectId: String, plaintext: ByteArray, nonce: ByteArray): ByteArray {
-        require(epoch in 1..0xFFFFFFFFL) { "epoch out of range for blob" }
+        if (epoch !in 1..EncryptionContext.MAX_EPOCH) throw WorkspaceEncryptionException.Invalid("epoch out of range for blob")
         val e = sealWithNonce(key, EncryptionContext.file(workspaceId, epoch, storageObjectId), plaintext, nonce)
         return ByteBuffer.allocate(BLOB_HEADER + e.ciphertext.size).put(MAGIC).putInt(epoch.toInt()).put(nonce).put(e.ciphertext).array()
     }
@@ -121,7 +137,7 @@ object WorkspaceCipher {
     /** The epoch a blob declares, so the caller can select the right historical key before [openBlob]. */
     fun blobEpoch(blob: ByteArray): Long {
         if (blob.size < BLOB_HEADER + TAG || !blob.copyOfRange(0, MAGIC.size).contentEquals(MAGIC)) throw WorkspaceEncryptionException.Invalid("unrecognised blob")
-        return (ByteBuffer.wrap(blob, MAGIC.size, 4).int.toLong() and 0xFFFFFFFFL).also { if (it < 1) throw WorkspaceEncryptionException.Invalid("bad epoch") }
+        return (ByteBuffer.wrap(blob, MAGIC.size, 4).int.toLong() and 0xFFFFFFFFL).also { if (it < 1 || it > EncryptionContext.MAX_EPOCH) throw WorkspaceEncryptionException.Invalid("blob epoch out of range") }
     }
 
     fun openBlob(key: ByteArray, workspaceId: String, storageObjectId: String, blob: ByteArray): ByteArray {

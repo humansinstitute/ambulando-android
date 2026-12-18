@@ -37,7 +37,7 @@ class WorkspaceCipherTest {
         val env = SyncEnvelope.parse(v.getValue("message").jsonObject.getValue("envelope").jsonObject)
         assertThrows(WorkspaceEncryptionException.Invalid::class.java) { WorkspaceCipher.open(key, ctx.copy(epoch = 2), env) }
         assertThrows(WorkspaceEncryptionException.Invalid::class.java) { WorkspaceCipher.open(key, ctx.copy(type = "doc"), env) }
-        assertThrows(WorkspaceEncryptionException.Invalid::class.java) { WorkspaceCipher.open(key, ctx.copy(workspaceId = "other"), env) }
+        assertThrows(WorkspaceEncryptionException.Invalid::class.java) { WorkspaceCipher.open(key, ctx.copy(workspaceId = "00000000-0000-4000-8000-000000000001"), env) }
         assertThrows(WorkspaceEncryptionException.Invalid::class.java) { WorkspaceCipher.open(key, ctx.copy(context = "x:y"), env) }
         assertThrows(WorkspaceEncryptionException.Invalid::class.java) { WorkspaceCipher.open(ByteArray(32) { 9 }, ctx, env) }
         assertEquals(str("negative", "wrong_epoch_aad_hex"), Hex.encode(ctx.copy(epoch = 2).associatedData()))
@@ -111,5 +111,44 @@ class WorkspaceCipherTest {
         assertFalse(WorkspaceKeyRing(b.copy(workspaceId = "ws-2"), store).has(1)) // isolated by boundary
         assertFalse(WorkspaceKeyRing(b.copy(origin = "https://p"), store).has(1))
         ring.forget(); assertFalse(WorkspaceKeyRing(b, store).has(1))
+    }
+
+    @Test fun contextValidationMatchesReference() {
+        val ws = workspace; val c = str("channel_id"); val m = str("message_id")
+        fun bad(block: () -> Unit) { try { block(); fail() } catch (_: WorkspaceEncryptionException.Invalid) {} }
+        bad { EncryptionContext(ws.uppercase(), 1, "message", "$c:$m") }
+        bad { EncryptionContext(ws, 1, "unknown", "$c:$m") }
+        bad { EncryptionContext(ws, 0, "message", "$c:$m") }
+        bad { EncryptionContext(ws, EncryptionContext.MAX_EPOCH + 1, "message", "$c:$m") }
+        bad { EncryptionContext(ws, 1, "message", "") }
+        bad { EncryptionContext(ws, 1, "message", "a\nb") }
+        bad { EncryptionContext.message(ws, 1, c, m.uppercase()) }
+        for (t in listOf("comment", "thread", "reaction", "profile", "filemeta", "folder", "doc", "task", "file")) EncryptionContext(ws, 1, t, "x")
+        assertEquals("$c:$m", EncryptionContext.pair(c, m))
+        EncryptionContext(ws, EncryptionContext.MAX_EPOCH, "message", "$c:$m")
+    }
+
+    @Test fun envelopeAndBlobLimitsMatchReference() {
+        fun parse(ct: String) = SyncEnvelope.parse(Json.parseToJsonElement("""{"v":1,"alg":"A256GCM","epoch":1,"nonce":"BwcHBwcHBwcHBwcH","ct":"$ct"}""").jsonObject)
+        parse(java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(17)))
+        assertThrows(WorkspaceEncryptionException.Invalid::class.java) { parse(java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(16))) }
+        assertThrows(WorkspaceEncryptionException.Invalid::class.java) { parse(java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(1024 * 1024 + 1))) }
+        assertThrows(WorkspaceEncryptionException.Invalid::class.java) { WorkspaceCipher.sealBlob(key, workspace, EncryptionContext.MAX_EPOCH + 1, str("object_id"), ByteArray(1)) }
+        val blob = WorkspaceCipher.sealBlob(key, workspace, EncryptionContext.MAX_EPOCH, str("object_id"), ByteArray(1))
+        assertEquals(EncryptionContext.MAX_EPOCH, WorkspaceCipher.blobEpoch(blob))
+        assertThrows(WorkspaceEncryptionException.Invalid::class.java) { WorkspaceCipher.blobEpoch(blob.copyOf().also { it[8] = 0x80.toByte() }) }
+    }
+
+    @Test fun inviteKeysAreIndependentDeterministicAndProofVerifies() = runBlocking {
+        val secret = ByteArray(32) { 5 }; val invite = "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff"
+        val a = WorkspaceInvite.derive(secret, workspace, invite); val b = WorkspaceInvite.derive(secret, workspace, invite)
+        assertEquals(a.wrapPubkey, b.wrapPubkey); assertEquals(a.proofPubkey, b.proofPubkey)
+        assertNotEquals(a.wrapPubkey, a.proofPubkey)
+        assertNotEquals(a.proofPubkey, WorkspaceInvite.derive(secret, workspace, "bbbbbbbb-cccc-4ddd-8eee-ffffffffff00").proofPubkey)
+        assertThrows(WorkspaceEncryptionException.Invalid::class.java) { WorkspaceInvite.derive(ByteArray(31), workspace, invite) }
+        val event = WorkspaceInvite.proof(a, workspace, invite, pub("bob").let { NostrKeys.npub(it)!! }, 1_700_000_000)
+        assertEquals(a.proofPubkey, event.pubkey); assertEquals(33361, event.kind); assertEquals("", event.content)
+        assertTrue(studio.otherstuff.ambulando.core.nostr.SignatureVerifier.verify(event))
+        assertEquals(listOf("protocol", "nstack-sync-v1-invite"), event.tags[0])
     }
 }

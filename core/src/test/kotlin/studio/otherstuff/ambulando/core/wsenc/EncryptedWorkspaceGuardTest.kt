@@ -46,12 +46,13 @@ class EncryptedWorkspaceGuardTest {
         refused("PATCH", "${base(enc)}/messages/$record", """{"body":"edit","expected_row_version":3}""")
     }
 
-    @Test fun docsAndTasksNeedSealedEnvelopeAndNoPlaintextFields() {
-        allowed("POST", "${base(enc)}/channels/$channel/docs", """{"id":"$record","enc":$envelope}""")
-        allowed("PATCH", "${base(enc)}/tasks/$record", """{"enc":$envelope,"expected_row_version":2,"state":"new"}""")
+    @Test fun docsAndTasksAreRefusedUntilNStackSupportsThem() {
+        refused("POST", "${base(enc)}/channels/$channel/docs", """{"id":"$record","enc":$envelope}""")
+        refused("PATCH", "${base(enc)}/tasks/$record", """{"enc":$envelope,"expected_row_version":2,"state":"new"}""")
         refused("POST", "${base(enc)}/channels/$channel/tasks", """{"id":"$record","title":"secret","enc":$envelope}""")
         refused("POST", "${base(enc)}/channels/$channel/tasks", """{"title":"secret"}""")
         refused("PATCH", "${base(enc)}/docs/$record", """{"body":"secret","expected_row_version":1}""")
+        allowed("POST", "${base(plain)}/channels/$channel/tasks", """{"title":"legacy is unaffected"}""")
     }
 
     @Test fun unsupportedSurfacesFailClosed() {
@@ -90,7 +91,7 @@ class EncryptedWorkspaceGuardTest {
         client.exchange("POST", "${base(plain)}/channels/$channel/messages", null, """{"body":"ok legacy"}""".toByteArray())
         assertEquals(1, sent)
         try { client.exchange("POST", "${base(enc)}/channels/$channel/messages", null, """{"body":"PLAINTEXT-MARKER"}""".toByteArray()); fail() } catch (_: EncryptedWorkspaceRefused) {}
-        try { client.request("POST", "${base(enc)}/channels/$channel/tasks", jsonBody = """{"title":"PLAINTEXT-MARKER"}""".toByteArray()); fail() } catch (_: EncryptedWorkspaceRefused) {}
+        try { client.request("POST", "${base(enc)}/channels/$channel/docs", jsonBody = """{"title":"PLAINTEXT-MARKER"}""".toByteArray()); fail() } catch (_: EncryptedWorkspaceRefused) {}
         assertEquals(1, sent)
         Unit
     }
