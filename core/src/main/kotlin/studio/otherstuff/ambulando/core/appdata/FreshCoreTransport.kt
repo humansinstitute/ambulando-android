@@ -67,8 +67,10 @@ class FreshCoreTransport(
             Regex("/tables/[a-z][a-z0-9_]*/(?:query|rows/[A-Za-z0-9._:-]{1,128})").matches(suffix))
         val url = boundary.origin + base + suffix
         val bytes = body?.toString()?.toByteArray()
-        studio.otherstuff.ambulando.core.wsenc.EncryptedWorkspaceGuard.checkUrl(client, url, method, bytes)
-        val auth = NIP98.authorization(url, method, bytes, signer)
+        val requestSigner = studio.otherstuff.ambulando.core.wsenc.EncryptedWorkspaceGuard.checkUrl(
+            client, url, method, bytes, boundary, signer,
+        )
+        val auth = NIP98.authorization(url, method, bytes, requestSigner)
         guard()
         val r = client.transport.send(HttpRequest(method, url, mapOf("Authorization" to auth, "Accept" to "application/json",
             "Content-Type" to "application/json", AppDataApi.PROFILE_HEADER to profile), bytes))

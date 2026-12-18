@@ -37,7 +37,7 @@ class WorkspaceEncryptionIntegrationTest {
     private val origin = "https://nstack.example"
     private val ws = "6f1f7c2e-3b4a-4c5d-8e9f-0a1b2c3d4e5f"
     private val channel = "11111111-2222-4333-8444-555555555555"
-    private val app = "npub1app"
+    private val app = TestKeys.syntheticNpub(0x33)
     private val scope = "22222222-2222-4333-8444-555555555555"
     private val marker = "PLAINTEXT-MARKER-7f3a"
 
@@ -277,13 +277,23 @@ class WorkspaceEncryptionIntegrationTest {
         }
     }
 
-    @Test fun legacyWorkspaceSendIsUnchanged(): Unit = runBlocking {
+    @Test fun legacyWorkspaceSendIsUnchanged() = legacySend(missingProbe = false)
+
+    @Test fun verifiedLegacy404PreservesOutboxMessageAndSignature() = legacySend(missingProbe = true)
+
+    private fun legacySend(missingProbe: Boolean): Unit = runBlocking {
+        EncryptedWorkspaceGuard.enforceDiscovery(true)
         val seen = ArrayList<HttpRequest>()
         val legacy = object : HttpTransport {
             override suspend fun send(request: HttpRequest): HttpResponse {
                 seen += request
                 val path = java.net.URI(request.url).path
                 return when {
+                    path.endsWith("/sync-encryption") && missingProbe -> HttpResponse(404, byteArrayOf())
+                    path == TowerAPI.WORKSPACES_PATH && missingProbe -> HttpResponse(200, """
+                        {"workspaces":[{"identity":{"workspace_id":"$ws","app_npub":"$app"},
+                         "membership":{"role":"member"},"metadata":{}}],"next_cursor":null}
+                    """.trimIndent().toByteArray())
                     path.endsWith("/sync-encryption") -> HttpResponse(200, """{"enabled":false,"epoch":null}""".toByteArray())
                     request.method == "POST" && path.endsWith("/messages") -> {
                         val b = Json.parseToJsonElement(request.body!!.decodeToString()).jsonObject
@@ -295,7 +305,7 @@ class WorkspaceEncryptionIntegrationTest {
             }
         }
         withOutbox(legacy) { r ->
-            val state = WorkspaceEncryption.refresh(api(legacy).client, ws, TestKeys.NPUB, null)!!
+            val state = WorkspaceEncryption.refresh(api(legacy).client, ws, TestKeys.NPUB, null, app)!!
             assertFalse(state.enabled)
             enqueue(r, "plain $marker")
             r.sender.kick(r.connection, force = true); withTimeout(15_000) { r.engine.waitUntilIdle() }

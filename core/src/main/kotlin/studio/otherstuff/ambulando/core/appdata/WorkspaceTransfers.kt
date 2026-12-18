@@ -69,8 +69,10 @@ class WorkspaceTransfers private constructor(
         guard()
         val url=if(docs==null) client.origin.url(path) else boundary.origin+docs.base+path
         val bytes=body?.toString()?.toByteArray()
-        studio.otherstuff.ambulando.core.wsenc.EncryptedWorkspaceGuard.checkUrl(client, url, method, bytes)
-        val headers=mutableMapOf("Authorization" to NIP98.authorization(url,method,bytes,docs?.signer ?: requireNotNull(client.signer)),
+        val requestSigner = studio.otherstuff.ambulando.core.wsenc.EncryptedWorkspaceGuard.checkUrl(
+            client, url, method, bytes, boundary, docs?.signer ?: requireNotNull(client.signer),
+        )
+        val headers=mutableMapOf("Authorization" to NIP98.authorization(url,method,bytes,requestSigner),
             "Content-Type" to "application/json",
             "Accept" to if(range==null) "application/json" else "application/octet-stream")
         if(docs==null) headers[TowerClient.APP_NPUB_HEADER]=boundary.appNpub

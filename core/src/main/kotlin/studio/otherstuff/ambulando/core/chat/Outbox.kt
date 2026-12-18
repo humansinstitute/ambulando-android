@@ -479,7 +479,7 @@ class OutboxSender(
             if (item.state == OutboxState.FAILED || item.state == OutboxState.SENDING) continue
             if (conversation in blocked) continue
             // Read the workspace's encryption state before deciding how to build the first request (no plaintext race); unreadable means wait.
-            try { studio.otherstuff.ambulando.core.wsenc.WorkspaceEncryption.ensureKnown(client, item.workspaceId) } catch (e: studio.otherstuff.ambulando.core.wsenc.EncryptionStateUnknown) {
+            try { studio.otherstuff.ambulando.core.wsenc.WorkspaceEncryption.ensureKnown(client, item.workspaceId, item.appNpub, item.signerNpub) } catch (e: studio.otherstuff.ambulando.core.wsenc.EncryptionStateUnknown) {
                 store.writer.markOutbox(item.id, OutboxState.RETRYING, null, "encryption_state_unknown",
                     "Checking this workspace's encryption first. Your message is kept on this device and is not sent until that is known.", countAttempt = true)
                 blocked.add(conversation); scheduleRetry(item.attempts + 1); continue

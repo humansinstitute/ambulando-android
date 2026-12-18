@@ -1,6 +1,10 @@
 package studio.otherstuff.ambulando.core.wsenc
 
 import java.util.Base64
+import studio.otherstuff.ambulando.core.nostr.EventSigner
+import studio.otherstuff.ambulando.core.nostr.NostrKeys
+import studio.otherstuff.ambulando.core.transport.TowerClient
+import studio.otherstuff.ambulando.core.workspaces.WorkspaceBoundary
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -60,6 +64,7 @@ object EncryptedWorkspaceGuard {
     }
 
     /** The server answered that this workspace has no encryption epoch (a legacy plaintext workspace). Never overrides an encrypted mark. */
+    @Synchronized fun forgetPlaintext(origin: String, workspaceId: String) { plaintext.remove(key(origin, workspaceId)) }
     @Synchronized fun markPlaintext(origin: String, workspaceId: String) { val k = key(origin, workspaceId); if (k !in encrypted) plaintext += k }
     /** True once this workspace is known encrypted, or its state was read as plaintext. Writes into an unresolved workspace are refused. */
     @Synchronized fun isResolved(origin: String, workspaceId: String) = key(origin, workspaceId).let { it in encrypted || it in plaintext }
@@ -118,12 +123,15 @@ object EncryptedWorkspaceGuard {
     )
 
     /** Throws [EncryptedWorkspaceRefused] unless the request is safe for its workspace's mode. Cheap for plaintext workspaces. */
-    fun check(origin: String, method: String, path: String, body: ByteArray?) {
+    fun check(origin: String, method: String, path: String, body: ByteArray?) =
+        check(origin, method, path, body, false)
+
+    private fun check(origin: String, method: String, path: String, body: ByteArray?, verifiedLegacy: Boolean) {
         val m = method.uppercase()
         if (m == "GET" || m == "HEAD") return
         v5Route.matchEntire(path)?.let {
             if (isEncrypted(origin, it.groupValues[1])) throw EncryptedWorkspaceRefused("App Data writes are not supported in an encrypted workspace")
-            if (enforce && !isResolved(origin, it.groupValues[1])) throw EncryptionStateUnknown(it.groupValues[1])
+            if (enforce && !verifiedLegacy && !isResolved(origin, it.groupValues[1])) throw EncryptionStateUnknown(it.groupValues[1])
         }
         storageObject.matchEntire(path)?.let { match ->
             val tracked = synchronized(this) { objectKey(origin, match.groupValues[1]) in objects }
@@ -145,7 +153,7 @@ object EncryptedWorkspaceGuard {
         val rest = route.groupValues[2]
         // No plaintext race: the first write into a workspace needs its state to have been read (the redemption of a sync-encrypted
         // invitation is by definition into an encrypted workspace the invitee cannot read yet).
-        if (enforce && !isResolved(origin, workspace) && !inviteAction.matches(rest)) throw EncryptionStateUnknown(workspace)
+        if (enforce && !verifiedLegacy && !isResolved(origin, workspace) && !inviteAction.matches(rest)) throw EncryptionStateUnknown(workspace)
         if (!isEncrypted(origin, workspace)) return
         val json = body?.let { runCatching { parse(it) }.getOrNull() }
         fun refuse(why: String): Nothing = throw EncryptedWorkspaceRefused(why)
@@ -212,17 +220,37 @@ object EncryptedWorkspaceGuard {
         check("${uri.scheme}://${authority.lowercase()}", method, uri.rawPath ?: return, body)
     }
 
-    /** [checkUrl] after reading the workspace's encryption state through [client] when this is the first write into it (no plaintext race). */
-    suspend fun checkUrl(client: studio.otherstuff.ambulando.core.transport.TowerClient, url: String, method: String, body: ByteArray?) {
-        if (!method.equals("GET", true) && !method.equals("HEAD", true)) {
-            val uri = runCatching { java.net.URI(url) }.getOrNull()
-            val path = uri?.rawPath
-            if (path != null && uri.rawAuthority != null) {
-                (workspaceRoute.matchEntire(path) ?: v5Route.matchEntire(path))?.takeIf { !inviteAction.matches(it.groupValues[2]) }
-                    ?.let { WorkspaceEncryption.ensureKnown(client, it.groupValues[1]) }
+    /** A missing probe can authorize only this exact request, never a different workspace or account. */
+    internal suspend fun checkRequest(
+        client: TowerClient, method: String, path: String, body: ByteArray?, appNpub: String?,
+        signer: EventSigner, boundary: WorkspaceBoundary? = null,
+    ): EventSigner {
+        if (method.equals("GET", true) || method.equals("HEAD", true)) return signer
+        val route = workspaceRoute.matchEntire(path) ?: v5Route.matchEntire(path)
+        val actor = route?.takeUnless { inviteAction.matchEntire(it.groupValues[2])?.groupValues?.get(1) == "redeem" }?.let {
+            val w = it.groupValues[1]
+            if (boundary != null && !boundary.workspaceId.equals(w, true)) throw EncryptionStateUnknown(w)
+            val pathApp = it.groupValues[2].takeIf { rest -> path.startsWith("/api/v5/") && rest.startsWith("/apps/") }
+                ?.substringAfter("apps/")?.substringBefore("/")
+            if (pathApp != null && appNpub != null && pathApp != appNpub) throw EncryptionStateUnknown(w)
+            WorkspaceEncryption.ensureKnown(client, w, appNpub ?: pathApp, boundary?.signerNpub)
+        }
+        check(client.origin.url, method, path, body, actor != null)
+        if (actor == null) return signer
+        val workspace = requireNotNull(route).groupValues[1]
+        return EventSigner { template ->
+            signer.sign(template).also { event ->
+                if (NostrKeys.npub(event.pubkey) != actor || isEncrypted(client.origin.url, workspace))
+                    throw EncryptionStateUnknown(workspace)
             }
         }
-        checkUrl(url, method, body)
+    }
+
+    suspend fun checkUrl(client: TowerClient, url: String, method: String, body: ByteArray?, boundary: WorkspaceBoundary, signer: EventSigner): EventSigner {
+        val uri = java.net.URI(url)
+        if ("${uri.scheme}://${uri.rawAuthority.lowercase()}" != client.origin.url || boundary.origin != client.origin.url)
+            throw EncryptionStateUnknown(boundary.workspaceId)
+        return checkRequest(client, method, uri.rawPath, body, boundary.appNpub, signer, boundary)
     }
 
     /** After `storage/prepare` succeeds in an encrypted workspace: later PUTs to the object must carry a sealed blob. */

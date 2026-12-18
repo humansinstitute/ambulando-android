@@ -99,8 +99,10 @@ class FreshCoreMessagingClient(
             method == "GET" && Regex("/resources/[a-f0-9-]{36}/grants").matches(suffix) ||
             Regex("/tables/[a-z_]+/(?:query|rows/[a-f0-9-]{36}(?:/objects(?:/[a-f0-9-]{36})?|/edit-sessions(?:/acquire|/[a-f0-9-]{36}/(?:renew|release))?)?)").matches(suffix))
         val url = boundary.origin + base + suffix
-        studio.otherstuff.ambulando.core.wsenc.EncryptedWorkspaceGuard.checkUrl(client, url, method, bytes)
-        val auth = NIP98.authorization(url, method, bytes, signer)
+        val requestSigner = studio.otherstuff.ambulando.core.wsenc.EncryptedWorkspaceGuard.checkUrl(
+            client, url, method, bytes, boundary, signer,
+        )
+        val auth = NIP98.authorization(url, method, bytes, requestSigner)
         guard()
         val response = client.transport.send(HttpRequest(method, url, mapOf("Authorization" to auth,
             "Accept" to if (binary && method == "GET") "application/octet-stream" else "application/json",

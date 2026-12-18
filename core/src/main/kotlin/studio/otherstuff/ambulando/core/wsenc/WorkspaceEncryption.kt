@@ -1,6 +1,10 @@
 package studio.otherstuff.ambulando.core.wsenc
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
+import studio.otherstuff.ambulando.core.nostr.EventSigner
+import studio.otherstuff.ambulando.core.transport.TowerAPI
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -80,22 +84,27 @@ object WorkspaceEncryption {
     /**
      * Learns the workspace's mode and, for an encrypted one, unwraps and installs every key wrapped to this identity.
      * [nip44] is the unlocked identity's NIP-44 (null while locked: keys already held still work, new ones wait).
-     * A failing or 404 state route changes nothing (and never un-marks an encrypted workspace).
+     * A missing route requires independent membership evidence and never grants process-wide plaintext access.
      */
     suspend fun refresh(
         client: TowerClient, workspaceId: String, signerNpub: String,
         nip44: (suspend (peerHex: String, text: String, decrypt: Boolean) -> String)?,
+        appNpub: String? = null,
     ): EncryptionState? {
         val origin = client.origin.url
         val w = workspaceId.lowercase()
         val body = try {
             client.request(path = "/api/v4/flightdeck-pg/workspaces/$w/sync-encryption")
         } catch (e: TowerError.Http) {
-            if (e.status == 404) markLearned(origin, w)
+            if (e.status == 404) {
+                forgetPlaintext(origin, w)
+                if (legacySigner(client, w, appNpub, signerNpub) != null)
+                    return EncryptionState(false, null, false, emptyList(), false)
+            }
             return if (isEncrypted(origin, w)) heldState(origin, w, signerNpub) else null
         }
         val o = try { json.parseToJsonElement(body.decodeToString()).jsonObject } catch (e: Exception) { return if (isEncrypted(origin, w)) heldState(origin, w, signerNpub) else null }
-        val enabled = (o["enabled"] as? JsonPrimitive)?.booleanOrNull == true
+        val enabled = explicitMode(o) ?: return if (isEncrypted(origin, w)) heldState(origin, w, signerNpub) else null
         if (!EncryptedWorkspaceGuard.observeServerState(origin, w, enabled)) { markLearned(origin, w); return EncryptionState(false, null, false, emptyList(), false) }
         markLearned(origin, w)
         val epoch = (o["epoch"] as? JsonPrimitive)?.longOrNull
@@ -128,30 +137,69 @@ object WorkspaceEncryption {
         return EncryptionState(true, current.takeIf { it > 0 }, s.rotationRequired, emptyList(), current == 0L || !s.ring.has(current))
     }
 
+    @Synchronized private fun forgetPlaintext(origin: String, workspaceId: String) {
+        learned.remove(key(origin, workspaceId))
+        EncryptedWorkspaceGuard.forgetPlaintext(origin, workspaceId)
+    }
+
     @Synchronized private fun markLearned(origin: String, workspaceId: String) {
         learned += key(origin, workspaceId)
         if (!isEncrypted(origin, workspaceId)) EncryptedWorkspaceGuard.markPlaintext(origin, workspaceId)
     }
 
-    /**
-     * Reads the workspace's state once before the first write the process makes into it (no plaintext race). Cheap after the first call.
-     * A 404 means the server has no such state (legacy plaintext). Any other failure leaves the workspace unresolved and throws
-     * [EncryptionStateUnknown]: the write waits, it is never sent as plaintext on a guess.
-     */
-    suspend fun ensureKnown(client: TowerClient, workspaceId: String) {
+    private fun explicitMode(state: JsonObject): Boolean? = when (state["enabled"]) {
+        JsonPrimitive(true) -> true
+        JsonPrimitive(false) -> false.takeIf {
+            listOf("epoch", "protocol", "encryption_epoch").all { state[it] == null || state[it] == JsonNull }
+        }
+        else -> null
+    }
+
+    // NStack genesis writes metadata.encryption.protocol. The top-level encryption summary is E1.
+    // Bind every signed page to the same actor. Never cache a 404 decision across requests.
+    private suspend fun legacySigner(client: TowerClient, w: String, app: String?, expected: String?): String? {
+        val origin = client.origin.url
+        if (app == null || isEncrypted(origin, w)) return null
+        val signer = client.signer ?: return null
+        var actor = expected
+        val discovery = TowerClient(client.origin, client.transport, EventSigner { template ->
+            signer.sign(template).also { event ->
+                val npub = NostrKeys.npub(event.pubkey) ?: throw EncryptionStateUnknown(w)
+                if (actor != null && actor != npub) throw EncryptionStateUnknown(w)
+                actor = npub
+            }
+        })
+        val row = try {
+            TowerAPI(discovery).workspaces().singleOrNull { it.id == w } ?: return null
+        } catch (e: CancellationException) { throw e } catch (_: Exception) { return null }
+        if (row.appNpub != app || row.role !in setOf("owner", "admin", "member", "guest", "agent", "app")) return null
+        val metadata = row.raw["metadata"] as? JsonObject ?: return null
+        if ((metadata["encryption"] as? JsonObject)?.get("protocol") == JsonPrimitive(NAMESPACE)) {
+            EncryptedWorkspaceGuard.markEncrypted(origin, w)
+            return null
+        }
+        val markers = listOf(metadata["encryption"], metadata["encryption_epoch"], metadata["sync_enc"],
+            row.raw["encryption_epoch"], row.raw["sync_enc"])
+        if (markers.any { it != null && it != JsonNull } || isEncrypted(origin, w)) return null
+        return actor
+    }
+
+    /** Returns the required signing identity for a single verified legacy request, or null for normal discovery. */
+    suspend fun ensureKnown(client: TowerClient, workspaceId: String, appNpub: String? = null, signerNpub: String? = null): String? {
         val origin = client.origin.url
         val w = workspaceId.lowercase()
-        if (!EncryptedWorkspaceGuard.discoveryRequired() || EncryptedWorkspaceGuard.isResolved(origin, w)) return
+        if (!EncryptedWorkspaceGuard.discoveryRequired() || EncryptedWorkspaceGuard.isResolved(origin, w)) return null
         val body = try {
-            client.request(path = "/api/v4/flightdeck-pg/workspaces/$w/sync-encryption")
+            client.request(path = TowerAPI.base(w) + "/sync-encryption")
         } catch (e: TowerError.Http) {
-            if (e.status == 404) { markLearned(origin, w); return }
+            if (e.status == 404) return legacySigner(client, w, appNpub, signerNpub) ?: throw EncryptionStateUnknown(w)
             throw EncryptionStateUnknown(w)
-        } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { throw EncryptionStateUnknown(w) }
-        val o = try { json.parseToJsonElement(body.decodeToString()).jsonObject } catch (e: Exception) { throw EncryptionStateUnknown(w) }
-        val enabled = (o["enabled"] as? JsonPrimitive)?.booleanOrNull ?: throw EncryptionStateUnknown(w)
+        } catch (e: CancellationException) { throw e } catch (_: Exception) { throw EncryptionStateUnknown(w) }
+        val o = try { json.parseToJsonElement(body.decodeToString()).jsonObject } catch (_: Exception) { throw EncryptionStateUnknown(w) }
+        val enabled = explicitMode(o) ?: throw EncryptionStateUnknown(w)
         EncryptedWorkspaceGuard.observeServerState(origin, w, enabled)
         markLearned(origin, w)
+        return null
     }
 
     // MARK: sealing (send)

@@ -22,7 +22,7 @@ private fun wsencKey(workspaceId: String) = "wsenc:$workspaceId"
  */
 suspend fun WorkspaceSync.learnEncryption(connection: ConnectionRecord, workspace: WorkspaceRecord): EncryptionState? {
     val state = try {
-        WorkspaceEncryption.refresh(api(connection).client, workspace.id, connection.signerNpub, identity)
+        WorkspaceEncryption.refresh(api(connection).client, workspace.id, connection.signerNpub, identity, workspace.appNpub)
     } catch (e: CancellationException) { throw e } catch (e: Exception) { null } ?: return null
     if (!state.enabled) return state
     if (state.installed.isNotEmpty()) {
