@@ -48,25 +48,33 @@ class FileObject(val bytes: ByteArray, val contentType: String?, val fileName: S
 /** Documents and files Tower lists in one page; `complete` is false when the page was full (possibly truncated). */
 data class ListResult<T>(val items: List<T>, val complete: Boolean)
 
+private val SK_DOC = studio.otherstuff.ambulando.core.wsenc.SealedKind.DOC
+
+private fun TowerAPI.sealed(kind: studio.otherstuff.ambulando.core.wsenc.SealedKind, workspaceId: String, rows: List<JsonObject>): List<JsonObject> =
+    studio.otherstuff.ambulando.core.wsenc.WorkspaceEncryption.openRecords(client.origin.url, workspaceId, kind, rows)
+
+private fun TowerAPI.sealedOne(kind: studio.otherstuff.ambulando.core.wsenc.SealedKind, workspaceId: String, row: JsonObject, what: String): JsonObject =
+    sealed(kind, workspaceId, listOf(row)).singleOrNull() ?: throw TowerError.Malformed(what)
+
 // MARK: Tasks
 
 suspend fun TowerAPI.channelTasks(workspaceId: String, appNpub: String, channelId: String): List<TaskRecord> {
     val rows = pages(TowerAPI.base(workspaceId) + "/channels/" + TowerAPI.uuid(channelId) + "/tasks", appNpub, "tasks")
-    val tasks = rows.map { TaskRecord.parse(it) }
+    val tasks = sealed(studio.otherstuff.ambulando.core.wsenc.SealedKind.TASK, workspaceId, rows).map { TaskRecord.parse(it) }
     if (!tasks.all { it.workspaceId == workspaceId && it.channelId == channelId }) throw TowerError.Malformed("tasks")
     return tasks
 }
 
 suspend fun TowerAPI.task(workspaceId: String, appNpub: String, taskId: String): TaskRecord {
     val o = obj(client.request(path = TowerAPI.base(workspaceId) + "/tasks/" + TowerAPI.uuid(taskId), appNpub = appNpub), "task")
-    val task = TaskRecord.parse(o.obj("task") ?: throw TowerError.Malformed("task"))
+    val task = TaskRecord.parse(sealedOne(studio.otherstuff.ambulando.core.wsenc.SealedKind.TASK, workspaceId, o.obj("task") ?: throw TowerError.Malformed("task"), "task"))
     if (task.workspaceId != workspaceId || task.id != taskId.lowercase()) throw TowerError.Malformed("task")
     return task
 }
 
 suspend fun TowerAPI.taskComments(workspaceId: String, appNpub: String, taskId: String): List<CommentRecord> {
     val rows = pages(TowerAPI.base(workspaceId) + "/tasks/" + TowerAPI.uuid(taskId) + "/comments", appNpub, "comments")
-    return rows.map { CommentRecord.parse(it, CommentRecord.Parent.TASK) }
+    return sealed(studio.otherstuff.ambulando.core.wsenc.SealedKind.TASK_COMMENT, workspaceId, rows).map { CommentRecord.parse(it, CommentRecord.Parent.TASK) }
         .filter { it.workspaceId == workspaceId && it.parentId == taskId.lowercase() }
 }
 
@@ -79,14 +87,14 @@ suspend fun TowerAPI.channelDocs(workspaceId: String, appNpub: String, channelId
         "docs",
     )
     val rows = o.objects("docs") ?: throw TowerError.Malformed("docs")
-    val docs = rows.map { DocRecord.parse(it) }
+    val docs = sealed(studio.otherstuff.ambulando.core.wsenc.SealedKind.DOC, workspaceId, rows).map { DocRecord.parse(it) }
     if (!docs.all { it.workspaceId == workspaceId && it.channelId == channelId }) throw TowerError.Malformed("docs")
     return ListResult(docs, rows.size < 200)
 }
 
 suspend fun TowerAPI.doc(workspaceId: String, appNpub: String, docId: String): DocRecord {
     val o = obj(client.request(path = TowerAPI.base(workspaceId) + "/docs/" + TowerAPI.uuid(docId), appNpub = appNpub), "document")
-    val doc = DocRecord.parse(o.obj("doc") ?: throw TowerError.Malformed("document"))
+    val doc = DocRecord.parse(sealedOne(studio.otherstuff.ambulando.core.wsenc.SealedKind.DOC, workspaceId, o.obj("doc") ?: throw TowerError.Malformed("document"), "document"))
     if (doc.workspaceId != workspaceId || doc.id != docId.lowercase()) throw TowerError.Malformed("document")
     return doc
 }
@@ -105,21 +113,23 @@ suspend fun TowerAPI.docBody(workspaceId: String, appNpub: String, docId: String
     if (row == null || body == null || body.string("encoding") != "base64" || bytes == null || objectId == null) {
         throw TowerError.Malformed("document body")
     }
-    val doc = DocRecord.parse(row)
+    val doc = DocRecord.parse(sealedOne(SK_DOC, workspaceId, row, "document body"))
     if (doc.workspaceId != workspaceId || doc.id != docId.lowercase() || doc.storageObjectId != objectId) throw TowerError.Malformed("document body")
     val computed = Sha256Hex.of(bytes)
     val reported = body.string("sha256_hex")?.lowercase()
     if (reported != null && reported != computed) throw DocumentBodyError.Integrity
+    // Sealed workspace: `sha256` stays the hash of the stored container (the server's compare-and-set base); `bytes` are the opened plaintext.
+    val readable = studio.otherstuff.ambulando.core.wsenc.WorkspaceEncryption.openBlob(client.origin.url, workspaceId, objectId, bytes)
     val record = DocBodyRecord(
         workspaceId = workspaceId, docId = doc.id, storageObjectId = objectId, sha256 = reported ?: computed,
-        contentType = body.string("content_type") ?: "", docRowVersion = doc.rowVersion, bytes = bytes, fetchedAt = TowerTime.now(),
+        contentType = if (readable === bytes) body.string("content_type") ?: "" else "text/markdown", docRowVersion = doc.rowVersion, bytes = readable, fetchedAt = TowerTime.now(),
     )
     return doc to record
 }
 
 suspend fun TowerAPI.docComments(workspaceId: String, appNpub: String, docId: String): List<CommentRecord> {
     val rows = pages(TowerAPI.base(workspaceId) + "/docs/" + TowerAPI.uuid(docId) + "/comments", appNpub, "comments")
-    return rows.map { CommentRecord.parse(it, CommentRecord.Parent.DOC) }
+    return sealed(studio.otherstuff.ambulando.core.wsenc.SealedKind.DOC_COMMENT, workspaceId, rows).map { CommentRecord.parse(it, CommentRecord.Parent.DOC) }
         .filter { it.workspaceId == workspaceId && it.parentId == docId.lowercase() }
 }
 
@@ -131,7 +141,7 @@ suspend fun TowerAPI.channelFiles(workspaceId: String, appNpub: String, channelI
         "files",
     )
     val rows = o.objects("files") ?: throw TowerError.Malformed("files")
-    val files = rows.map { FileRecord.parse(it) }
+    val files = sealed(studio.otherstuff.ambulando.core.wsenc.SealedKind.FILE, workspaceId, rows).map { FileRecord.parse(it) }
     if (!files.all { it.workspaceId == workspaceId && it.channelId == channelId }) throw TowerError.Malformed("files")
     return ListResult(files, rows.size < 200)
 }
@@ -144,7 +154,7 @@ suspend fun TowerAPI.channelFolders(workspaceId: String, appNpub: String, channe
         "folders",
     )
     val rows = o.objects("folders") ?: throw TowerError.Malformed("folders")
-    val folders = rows.map { FolderRecord.parse(it) }
+    val folders = sealed(studio.otherstuff.ambulando.core.wsenc.SealedKind.FOLDER, workspaceId, rows).map { FolderRecord.parse(it) }
     if (!folders.all { it.workspaceId == workspaceId && it.channelId == channelId }) throw TowerError.Malformed("folders")
     return ListResult(folders, rows.size < 200)
 }
@@ -160,12 +170,17 @@ suspend fun TowerAPI.fileObject(workspaceId: String, appNpub: String, fileId: St
     if (row == null || objectInfo == null || objectInfo.string("encoding") != "base64" || encoded == null) throw TowerError.Malformed("file")
     if (encoded.toByteArray(Charsets.UTF_8).size.toLong() / 4 * 3 > MAX_DOWNLOAD_BYTES) throw FileTransferError.TooLarge
     val bytes = runCatching { Base64.getDecoder().decode(encoded) }.getOrNull() ?: throw TowerError.Malformed("file")
-    val file = FileRecord.parse(row)
+    val file = FileRecord.parse(sealedOne(studio.otherstuff.ambulando.core.wsenc.SealedKind.FILE, workspaceId, row, "file"))
     if (file.workspaceId != workspaceId || file.id != fileId.lowercase()) throw TowerError.Malformed("file")
     val computed = Sha256Hex.of(bytes)
     val reported = objectInfo.string("sha256_hex")?.lowercase()
     if (reported != null && reported != computed) throw FileTransferError.Integrity
-    return FileObject(bytes, objectInfo.string("content_type"), objectInfo.string("file_name"), computed)
+    val encrypted = studio.otherstuff.ambulando.core.wsenc.EncryptedWorkspaceGuard.isEncrypted(client.origin.url, workspaceId)
+    if (!encrypted) return FileObject(bytes, objectInfo.string("content_type"), objectInfo.string("file_name"), computed)
+    // Sealed workspace: name and type come from the opened file record, never from storage metadata; bytes are opened and re-hashed.
+    val objectId = file.storageObjectId ?: throw TowerError.Malformed("file")
+    val plain = studio.otherstuff.ambulando.core.wsenc.WorkspaceEncryption.openBlob(client.origin.url, workspaceId, objectId, bytes)
+    return FileObject(plain, file.contentType, file.displayName, Sha256Hex.of(plain))
 }
 
 /** Raw storage content (`GET /api/v4/storage/:id/content`) for chat attachments, signed, on the pinned origin only. */
@@ -234,7 +249,7 @@ suspend fun TowerAPI.reactions(workspaceId: String, appNpub: String, targetType:
     val query = listOf("target_type" to targetType, "target_id" to TowerAPI.uuid(targetId), "limit" to "200")
     val o = obj(client.request(path = TowerAPI.base(workspaceId) + "/reactions", query = query, appNpub = appNpub), "reactions")
     val rows = o.objects("reactions") ?: throw TowerError.Malformed("reactions")
-    return rows.mapNotNull { runCatching { ReactionRecord.parse(it) }.getOrNull() }
+    return sealed(studio.otherstuff.ambulando.core.wsenc.SealedKind.REACTION, workspaceId, rows).mapNotNull { runCatching { ReactionRecord.parse(it) }.getOrNull() }
         .filter { it.workspaceId == workspaceId && it.targetId == targetId.lowercase() }
 }
 

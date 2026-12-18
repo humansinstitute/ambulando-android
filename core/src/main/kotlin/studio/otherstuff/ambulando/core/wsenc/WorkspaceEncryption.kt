@@ -128,7 +128,31 @@ object WorkspaceEncryption {
         return EncryptionState(true, current.takeIf { it > 0 }, s.rotationRequired, emptyList(), current == 0L || !s.ring.has(current))
     }
 
-    @Synchronized private fun markLearned(origin: String, workspaceId: String) { learned += key(origin, workspaceId) }
+    @Synchronized private fun markLearned(origin: String, workspaceId: String) {
+        learned += key(origin, workspaceId)
+        if (!isEncrypted(origin, workspaceId)) EncryptedWorkspaceGuard.markPlaintext(origin, workspaceId)
+    }
+
+    /**
+     * Reads the workspace's state once before the first write the process makes into it (no plaintext race). Cheap after the first call.
+     * A 404 means the server has no such state (legacy plaintext). Any other failure leaves the workspace unresolved and throws
+     * [EncryptionStateUnknown]: the write waits, it is never sent as plaintext on a guess.
+     */
+    suspend fun ensureKnown(client: TowerClient, workspaceId: String) {
+        val origin = client.origin.url
+        val w = workspaceId.lowercase()
+        if (!EncryptedWorkspaceGuard.discoveryRequired() || EncryptedWorkspaceGuard.isResolved(origin, w)) return
+        val body = try {
+            client.request(path = "/api/v4/flightdeck-pg/workspaces/$w/sync-encryption")
+        } catch (e: TowerError.Http) {
+            if (e.status == 404) { markLearned(origin, w); return }
+            throw EncryptionStateUnknown(w)
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { throw EncryptionStateUnknown(w) }
+        val o = try { json.parseToJsonElement(body.decodeToString()).jsonObject } catch (e: Exception) { throw EncryptionStateUnknown(w) }
+        val enabled = (o["enabled"] as? JsonPrimitive)?.booleanOrNull ?: throw EncryptionStateUnknown(w)
+        EncryptedWorkspaceGuard.observeServerState(origin, w, enabled)
+        markLearned(origin, w)
+    }
 
     // MARK: sealing (send)
 
@@ -186,8 +210,30 @@ object WorkspaceEncryption {
             is Opened.Waiting -> throw WorkspaceEncryptionException.KeyMissing(o.epoch)
             is Opened.Rejected -> null
         }
+        val kind = when (table) {
+            "tasks" -> SealedKind.TASK; "task_comments" -> SealedKind.TASK_COMMENT; "doc_comments" -> SealedKind.DOC_COMMENT
+            "docs" -> SealedKind.DOC; "files" -> SealedKind.FILE; "file_folders" -> SealedKind.FOLDER
+            "threads" -> SealedKind.THREAD; "reactions" -> SealedKind.REACTION; else -> null
+        }
+        if (kind != null) return when (val o = SealedRecords.open(origin, workspaceId, kind, row)) {
+            is Opened.Ready -> o.row
+            is Opened.Waiting -> throw WorkspaceEncryptionException.KeyMissing(o.epoch)
+            is Opened.Rejected -> null
+        }
         val text = row.toString()
         return if (text.contains("\"sync_enc\"") || text.contains("\"$PLACEHOLDER\"")) null else row
+    }
+
+    /** [openMessages] for any sealed record kind: waiting rows abort the page, rejected rows are dropped, legacy rows pass unchanged. */
+    fun openRecords(origin: String, workspaceId: String, kind: SealedKind, rows: List<JsonObject>): List<JsonObject> {
+        if (!isEncrypted(origin, workspaceId)) return rows
+        val out = ArrayList<JsonObject>(rows.size)
+        for (r in rows) when (val o = SealedRecords.open(origin, workspaceId, kind, r)) {
+            is Opened.Ready -> out += o.row
+            is Opened.Waiting -> throw WorkspaceEncryptionException.KeyMissing(o.epoch)
+            is Opened.Rejected -> Unit
+        }
+        return out
     }
 
     /**

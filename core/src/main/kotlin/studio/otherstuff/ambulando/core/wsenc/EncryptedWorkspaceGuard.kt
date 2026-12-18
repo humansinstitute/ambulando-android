@@ -10,6 +10,12 @@ import kotlinx.serialization.json.jsonObject
 class EncryptedWorkspaceRefused(val reason: String) : Exception("Not sent: $reason.", null, false, false)
 
 /**
+ * A write into a workspace whose sync-encryption state this process has not read yet. Nothing is signed or sent: a plaintext
+ * workspace is only ever treated as plaintext after its state said so (absent/null epoch), never by default. Retry after discovery.
+ */
+class EncryptionStateUnknown(workspaceId: String) : Exception("Not sent: the encryption state of workspace $workspaceId has not been read yet.", null, false, false)
+
+/**
  * Fail-closed policy for every signed request leaving the process ([studio.otherstuff.ambulando.core.transport.TowerClient]
  * consults it before signing). Legacy workspaces are not registered and are never affected. Once a workspace is known to be
  * sync-encrypted, only the routes the protocol marks available (messages, neutral storage, key routes) with a sealed `enc` body are allowed.
@@ -19,6 +25,17 @@ class EncryptedWorkspaceRefused(val reason: String) : Exception("Not sent: $reas
 object EncryptedWorkspaceGuard {
     private val encrypted = HashSet<String>()
     private val objects = HashSet<String>()
+    private val plaintext = HashSet<String>()
+
+    /**
+     * Whether a write into a workspace whose state was never read is refused ([EncryptionStateUnknown]). Always on in the app. The only
+     * off switch is the build property `ambulando.wsenc.skipDiscovery=true`, which the unit-test tasks set so that pre-existing fake
+     * transports need not model the state route; tests of this feature turn it back on with [enforceDiscovery].
+     */
+    @Volatile private var enforce = System.getProperty("ambulando.wsenc.skipDiscovery") != "true"
+    fun discoveryRequired() = enforce
+    /** Tests only. */
+    fun enforceDiscovery(on: Boolean) { enforce = on }
 
     private var marks: EncryptedWorkspaceMarks? = null
 
@@ -42,9 +59,14 @@ object EncryptedWorkspaceGuard {
         return isEncrypted(origin, workspaceId)
     }
 
+    /** The server answered that this workspace has no encryption epoch (a legacy plaintext workspace). Never overrides an encrypted mark. */
+    @Synchronized fun markPlaintext(origin: String, workspaceId: String) { val k = key(origin, workspaceId); if (k !in encrypted) plaintext += k }
+    /** True once this workspace is known encrypted, or its state was read as plaintext. Writes into an unresolved workspace are refused. */
+    @Synchronized fun isResolved(origin: String, workspaceId: String) = key(origin, workspaceId).let { it in encrypted || it in plaintext }
+
     @Synchronized fun isEncrypted(origin: String, workspaceId: String) = key(origin, workspaceId) in encrypted
     /** Tests only: clears in-memory state and detaches persistence. */
-    @Synchronized fun reset() { encrypted.clear(); objects.clear(); marks = null }
+    @Synchronized fun reset() { encrypted.clear(); objects.clear(); plaintext.clear(); marks = null; enforce = System.getProperty("ambulando.wsenc.skipDiscovery") != "true" }
     private fun key(origin: String, workspaceId: String) = "$origin|${workspaceId.lowercase()}"
     private fun objectKey(origin: String, id: String) = "$origin|${id.lowercase()}"
 
@@ -62,11 +84,47 @@ object EncryptedWorkspaceGuard {
     private val inviteAction = Regex("^/sync-encryption/invites/$UUID/(revoke|redeem)$")
     private val inviteCreateFields = setOf("invite_id", "wrap_pubkey", "proof_pubkey", "wraps", "expires_at")
 
+    /** One allowed content route of a sync-encrypted workspace (protocol 4.7) with the only body fields it accepts. */
+    private class RecordRoute(val method: String, val path: Regex, val allowed: Set<String>, val required: Set<String> = emptySet())
+    private val ID = "[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}"
+    private val cas = setOf("row_version", "expected_row_version")
+    private val taskStructure = setOf("priority", "thread_id", "mentions", "assigned_to_npub", "assigned_to_npubs", "parent_task_id", "predecessor_task_ids", "origin_notification_id")
+    private val docEditFields = setOf("enc", "storage_object_id", "base_version_id", "base_body_sha256_hex", "base_available", "lease_token", "editor_session_id", "mentions", "archived", "origin_notification_id") + cas
+    private val recordRoutes = listOf(
+        RecordRoute("POST", Regex("^/channels/$ID/tasks$"), setOf("id", "enc", "state", "client_request_id") + taskStructure, setOf("id", "enc")),
+        RecordRoute("PATCH", Regex("^/tasks/$ID$"), setOf("enc") + cas + taskStructure),
+        RecordRoute("POST", Regex("^/tasks/$ID/(?:state|move|assignments)$"), setOf("state", "scope_id", "channel_id", "assigned_to_npub", "assigned_to_npubs", "actor_id", "assignee_npub", "position", "after_task_id", "before_task_id", "client_request_id", "mutation_id") + cas),
+        RecordRoute("POST", Regex("^/tasks/$ID/comments$"), setOf("id", "enc", "thread_id", "mentions", "origin_notification_id"), setOf("id", "enc")),
+        RecordRoute("POST", Regex("^/(?:docs|files)/$ID/comments$"), setOf("id", "enc", "parent_comment_id", "mentions", "origin_notification_id"), setOf("id", "enc")),
+        RecordRoute("PATCH", Regex("^/(?:docs|files)/$ID/comments/$ID$"), setOf("comment_status", "expected_status_row_version") + cas, setOf("comment_status")),
+        RecordRoute("POST", Regex("^/channels/$ID/docs$"), setOf("id", "enc", "storage_object_id", "mentions", "origin_notification_id"), setOf("id", "enc")),
+        RecordRoute("PATCH", Regex("^/docs/$ID$"), docEditFields),
+        RecordRoute("POST", Regex("^/docs/$ID/(?:move|recoveries/$ID/(?:promote|discard))$"), setOf("scope_id", "channel_id", "position", "row_version", "base_body_sha256_hex", "lease_token")),
+        RecordRoute("POST", Regex("^/channels/$ID/files$"), setOf("id", "enc", "storage_object_id", "folder_id", "origin_notification_id"), setOf("id", "enc")),
+        RecordRoute("PATCH", Regex("^/files/$ID$"), setOf("enc", "folder_id", "archived", "origin_notification_id") + cas),
+        RecordRoute("POST", Regex("^/files/$ID/versions$"), setOf("base_version_id", "storage_object_id", "client_mutation_id"), setOf("storage_object_id")),
+        RecordRoute("POST", Regex("^/channels/$ID/file-folders$"), setOf("id", "enc", "parent_folder_id"), setOf("id", "enc")),
+        RecordRoute("PATCH", Regex("^/file-folders/$ID$"), setOf("enc", "parent_folder_id") + cas),
+        RecordRoute("POST", Regex("^/channels/$ID/threads$"), setOf("id", "enc", "source_message_id"), setOf("id", "enc")),
+        RecordRoute("PATCH", Regex("^/threads/$ID$"), setOf("enc") + cas, setOf("enc")),
+        RecordRoute("PATCH", Regex("^/threads/$ID/archive$"), setOf("archived") + cas),
+        RecordRoute("POST", Regex("^/reactions$"), setOf("id", "enc", "target_type", "target_id"), setOf("id", "enc", "target_type", "target_id")),
+        RecordRoute("POST", Regex("^/edit-leases/(?:acquire|renew|release)$"), setOf("resource_type", "resource_id", "record_type", "record_id", "lease_id", "lease_token", "editor_session_id", "protocol", "document_edit_protocol", "takeover_lease_id", "seconds", "ttl_seconds")),
+        // Structural deletes carry no content.
+        RecordRoute("DELETE", Regex("^/(?:messages|tasks|docs|files|file-folders|threads|reactions)/$ID$"), emptySet()),
+        RecordRoute("DELETE", Regex("^/(?:docs|files)/$ID/comments/$ID$"), emptySet()),
+        RecordRoute("DELETE", Regex("^/tasks/$ID/comments/$ID$"), emptySet()),
+        RecordRoute("DELETE", Regex("^/tasks/$ID/assignments/$ID$"), emptySet()),
+    )
+
     /** Throws [EncryptedWorkspaceRefused] unless the request is safe for its workspace's mode. Cheap for plaintext workspaces. */
     fun check(origin: String, method: String, path: String, body: ByteArray?) {
         val m = method.uppercase()
         if (m == "GET" || m == "HEAD") return
-        v5Route.matchEntire(path)?.let { if (isEncrypted(origin, it.groupValues[1])) throw EncryptedWorkspaceRefused("App Data writes are not supported in an encrypted workspace") }
+        v5Route.matchEntire(path)?.let {
+            if (isEncrypted(origin, it.groupValues[1])) throw EncryptedWorkspaceRefused("App Data writes are not supported in an encrypted workspace")
+            if (enforce && !isResolved(origin, it.groupValues[1])) throw EncryptionStateUnknown(it.groupValues[1])
+        }
         storageObject.matchEntire(path)?.let { match ->
             val tracked = synchronized(this) { objectKey(origin, match.groupValues[1]) in objects }
             if (tracked) {
@@ -77,8 +135,11 @@ object EncryptedWorkspaceGuard {
         }
         val route = workspaceRoute.matchEntire(path) ?: return
         val workspace = route.groupValues[1]
-        if (!isEncrypted(origin, workspace)) return
         val rest = route.groupValues[2]
+        // No plaintext race: the first write into a workspace needs its state to have been read (the redemption of a sync-encrypted
+        // invitation is by definition into an encrypted workspace the invitee cannot read yet).
+        if (enforce && !isResolved(origin, workspace) && !inviteAction.matches(rest)) throw EncryptionStateUnknown(workspace)
+        if (!isEncrypted(origin, workspace)) return
         val json = body?.let { runCatching { parse(it) }.getOrNull() }
         fun refuse(why: String): Nothing = throw EncryptedWorkspaceRefused(why)
         fun sealed(allowed: Set<String>, required: Set<String> = setOf("enc")) {
@@ -118,7 +179,19 @@ object EncryptedWorkspaceGuard {
                 if (!keyFields.containsAll(o.keys)) refuse("malformed key request")
             }
             m == "POST" && Regex("^/storage/[^/]+/complete$").matches(rest) -> Unit
-            else -> refuse("this action is not supported in an encrypted workspace yet")
+            else -> {
+                val spec = recordRoutes.firstOrNull { it.method == m && it.path.matches(rest) } ?: refuse("this action is not supported in an encrypted workspace yet")
+                if (spec.allowed.isEmpty()) { if (json != null && json.isNotEmpty()) refuse("this request carries no fields"); return }
+                val o = json ?: if (spec.required.isEmpty()) JsonObject(emptyMap()) else refuse("request body is not a sealed record")
+                if (!spec.allowed.containsAll(o.keys) || !o.keys.containsAll(spec.required)) refuse("request has fields that are not allowed in an encrypted workspace")
+                o["enc"]?.let { e -> try { SyncEnvelope.parse(e as? JsonObject ?: refuse("request body is not sealed")) } catch (ex: WorkspaceEncryptionException) { refuse("malformed encrypted envelope") } }
+                if (o.containsKey("mentions")) checkMentions(o)
+                // Encrypted edits are compare-and-set: an `enc` on a PATCH needs the row version it replaces (alias allowed, equal if both sent).
+                if (spec.method == "PATCH" && o.containsKey("enc") && !o.containsKey("row_version") && !o.containsKey("expected_row_version")) refuse("an encrypted edit needs its row_version")
+                val rv = o["row_version"]; val erv = o["expected_row_version"]
+                if (rv != null && erv != null && rv != erv) refuse("row_version and expected_row_version differ")
+                for (k in listOf("title", "body", "description", "summary", "display_name", "emoji", "metadata", "labels", "thread_title")) if (o.containsKey(k)) refuse("plaintext field $k is not allowed in an encrypted workspace")
+            }
         }
     }
 
@@ -130,6 +203,19 @@ object EncryptedWorkspaceGuard {
         val uri = runCatching { java.net.URI(url) }.getOrNull() ?: return
         val authority = uri.rawAuthority ?: return
         check("${uri.scheme}://${authority.lowercase()}", method, uri.rawPath ?: return, body)
+    }
+
+    /** [checkUrl] after reading the workspace's encryption state through [client] when this is the first write into it (no plaintext race). */
+    suspend fun checkUrl(client: studio.otherstuff.ambulando.core.transport.TowerClient, url: String, method: String, body: ByteArray?) {
+        if (!method.equals("GET", true) && !method.equals("HEAD", true)) {
+            val uri = runCatching { java.net.URI(url) }.getOrNull()
+            val path = uri?.rawPath
+            if (path != null && uri.rawAuthority != null) {
+                (workspaceRoute.matchEntire(path) ?: v5Route.matchEntire(path))?.takeIf { !inviteAction.matches(it.groupValues[2]) }
+                    ?.let { WorkspaceEncryption.ensureKnown(client, it.groupValues[1]) }
+            }
+        }
+        checkUrl(url, method, body)
     }
 
     /** After `storage/prepare` succeeds in an encrypted workspace: later PUTs to the object must carry a sealed blob. */

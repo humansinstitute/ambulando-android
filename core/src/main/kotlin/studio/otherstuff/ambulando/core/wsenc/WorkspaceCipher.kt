@@ -48,6 +48,14 @@ data class EncryptionContext(val workspaceId: String, val epoch: Long, val type:
         fun doc(workspaceId: String, epoch: Long, channelId: String, docId: String) = EncryptionContext(workspaceId, epoch, "doc", record(channelId, docId))
         fun task(workspaceId: String, epoch: Long, channelId: String, taskId: String) = EncryptionContext(workspaceId, epoch, "task", record(channelId, taskId))
         fun file(workspaceId: String, epoch: Long, storageObjectId: String) = EncryptionContext(workspaceId, epoch, "file", storageObjectId)
+        fun thread(workspaceId: String, epoch: Long, channelId: String, threadId: String) = EncryptionContext(workspaceId, epoch, "thread", record(channelId, threadId))
+        fun fileMeta(workspaceId: String, epoch: Long, channelId: String, fileId: String) = EncryptionContext(workspaceId, epoch, "filemeta", record(channelId, fileId))
+        fun folder(workspaceId: String, epoch: Long, channelId: String, folderId: String) = EncryptionContext(workspaceId, epoch, "folder", record(channelId, folderId))
+        /** `<parent task|doc|file id>:<comment id>`. */
+        fun comment(workspaceId: String, epoch: Long, parentId: String, commentId: String) = EncryptionContext(workspaceId, epoch, "comment", pair(parentId, commentId))
+        /** `<target id>:<reaction id>`. */
+        fun reaction(workspaceId: String, epoch: Long, targetId: String, reactionId: String) = EncryptionContext(workspaceId, epoch, "reaction", pair(targetId, reactionId))
+        fun profile(workspaceId: String, epoch: Long, actorId: String) = EncryptionContext(workspaceId, epoch, "profile", pair(workspaceId, actorId))
     }
 }
 

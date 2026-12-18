@@ -77,7 +77,7 @@ android {
     sourceSets.getByName("androidTest").kotlin.directories.add("../core/src/test/kotlin/studio/otherstuff/ambulando/core/onboarding/fixtures")
     sourceSets.getByName("androidTest").assets.directories.add("../core/src/test/resources")
     sourceSets.getByName("test").resources.srcDir("../core/src/test/resources")
-    testOptions { unitTests.isIncludeAndroidResources = true }
+    testOptions { unitTests.isIncludeAndroidResources = true; unitTests.all { it.systemProperty("ambulando.wsenc.skipDiscovery", "true") } }
     packaging { resources.excludes += setOf("/META-INF/{AL2.0,LGPL2.1}", "/META-INF/versions/**") }
     dependenciesInfo {
         // No Google-encrypted dependency blob in the APK (Zapstore/F-Droid friendly).

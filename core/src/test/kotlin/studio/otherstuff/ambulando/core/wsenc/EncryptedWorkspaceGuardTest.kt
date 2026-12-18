@@ -20,7 +20,7 @@ class EncryptedWorkspaceGuardTest {
     private val envelope = """{"v":1,"alg":"A256GCM","epoch":1,"nonce":"BwcHBwcHBwcHBwcH","ct":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}"""
     private val sig = """{"version":1}"""
 
-    @Before fun setUp() { EncryptedWorkspaceGuard.reset(); EncryptedWorkspaceGuard.markEncrypted(origin, enc) }
+    @Before fun setUp() { EncryptedWorkspaceGuard.reset(); EncryptedWorkspaceGuard.enforceDiscovery(true); EncryptedWorkspaceGuard.markEncrypted(origin, enc); EncryptedWorkspaceGuard.markPlaintext(origin, plain) }
     @After fun tearDown() = EncryptedWorkspaceGuard.reset()
 
     private fun refused(method: String, path: String, body: String?) =
@@ -95,8 +95,11 @@ class EncryptedWorkspaceGuardTest {
         // a workspace never seen as encrypted stays plaintext whatever the server answers
         assertFalse(EncryptedWorkspaceGuard.observeServerState(origin, "22222222-3333-4444-8555-666666666666", false))
         assertFalse(EncryptedWorkspaceGuard.observeServerState(origin, "22222222-3333-4444-8555-666666666666", null))
+        EncryptedWorkspaceGuard.markPlaintext(origin, "22222222-3333-4444-8555-666666666666")
         allowed("POST", "${base("22222222-3333-4444-8555-666666666666")}/channels/$channel/messages", plainBody)
         // another origin is a different boundary
+        assertThrows(EncryptionStateUnknown::class.java) { EncryptedWorkspaceGuard.check("https://other.example", "POST", path, plainBody.toByteArray()) }
+        EncryptedWorkspaceGuard.markPlaintext("https://other.example", plain)
         EncryptedWorkspaceGuard.check("https://other.example", "POST", path, plainBody.toByteArray())
     }
 
@@ -114,20 +117,70 @@ class EncryptedWorkspaceGuardTest {
         assertTrue(EncryptedWorkspaceGuard.observeServerState(origin, plain, null))
     }
 
-    @Test fun docsAndTasksAreRefusedUntilNStackSupportsThem() {
-        refused("POST", "${base(enc)}/channels/$channel/docs", """{"id":"$record","enc":$envelope}""")
-        refused("PATCH", "${base(enc)}/tasks/$record", """{"enc":$envelope,"expected_row_version":2,"state":"new"}""")
+    @Test fun sealedTasksCommentsDocsFilesAndReactionsAreAllowedPlaintextIsNot() {
+        allowed("POST", "${base(enc)}/channels/$channel/tasks", """{"id":"$record","enc":$envelope,"state":"new","priority":"sand","client_request_id":"c","assigned_to_npub":"npub1x"}""")
         refused("POST", "${base(enc)}/channels/$channel/tasks", """{"id":"$record","title":"secret","enc":$envelope}""")
         refused("POST", "${base(enc)}/channels/$channel/tasks", """{"title":"secret"}""")
-        refused("PATCH", "${base(enc)}/docs/$record", """{"body":"secret","expected_row_version":1}""")
+        refused("POST", "${base(enc)}/channels/$channel/tasks", """{"id":"$record","enc":$envelope,"metadata":{"k":"v"}}""")
+        allowed("PATCH", "${base(enc)}/tasks/$record", """{"enc":$envelope,"row_version":2,"priority":"rock"}""")
+        allowed("PATCH", "${base(enc)}/tasks/$record", """{"assigned_to_npub":"npub1x","row_version":2}""")
+        refused("PATCH", "${base(enc)}/tasks/$record", """{"enc":$envelope,"priority":"rock"}""") // compare-and-set needs a version
+        refused("PATCH", "${base(enc)}/tasks/$record", """{"enc":$envelope,"expected_row_version":2,"state":"new"}""")
+        refused("PATCH", "${base(enc)}/tasks/$record", """{"title":"secret","row_version":2}""")
+        allowed("POST", "${base(enc)}/tasks/$record/state", """{"state":"done"}""")
+        refused("POST", "${base(enc)}/tasks/$record/state", """{"state":"done","note":"secret"}""")
+        allowed("POST", "${base(enc)}/tasks/$record/comments", """{"id":"$record","enc":$envelope,"mentions":[{"type":"agent","npub":"npub1abc"}]}""")
+        refused("POST", "${base(enc)}/tasks/$record/comments", """{"id":"$record","body":"secret","enc":$envelope}""")
+        refused("POST", "${base(enc)}/tasks/$record/comments", """{"id":"$record","enc":$envelope,"mentions":[{"type":"agent","npub":"npub1abc","label":"A"}]}""")
+        allowed("POST", "${base(enc)}/docs/$record/comments", """{"id":"$record","enc":$envelope,"parent_comment_id":"$record"}""")
+        allowed("PATCH", "${base(enc)}/docs/$record/comments/$record", """{"comment_status":"resolved","row_version":2}""")
+        refused("PATCH", "${base(enc)}/docs/$record/comments/$record", """{"comment_status":"resolved","row_version":2,"enc":$envelope}""")
+        allowed("POST", "${base(enc)}/channels/$channel/docs", """{"id":"$record","enc":$envelope,"storage_object_id":"$record"}""")
+        refused("POST", "${base(enc)}/channels/$channel/docs", """{"id":"$record","enc":$envelope,"title":"secret"}""")
+        refused("POST", "${base(enc)}/channels/$channel/docs", """{"title":"secret","summary":"s"}""")
+        allowed("PATCH", "${base(enc)}/docs/$record", """{"enc":$envelope,"storage_object_id":"$record","row_version":4,"base_body_sha256_hex":"ab","lease_token":"t","base_available":true}""")
+        refused("PATCH", "${base(enc)}/docs/$record", """{"body":"secret","row_version":1}""")
+        refused("PATCH", "${base(enc)}/docs/$record", """{"summary":"secret","row_version":1}""")
+        allowed("POST", "${base(enc)}/channels/$channel/files", """{"id":"$record","enc":$envelope,"storage_object_id":"$record","folder_id":"$record"}""")
+        refused("POST", "${base(enc)}/channels/$channel/files", """{"id":"$record","enc":$envelope,"display_name":"secret.pdf"}""")
+        allowed("POST", "${base(enc)}/files/$record/versions", """{"storage_object_id":"$record","base_version_id":"v","client_mutation_id":"m"}""")
+        refused("POST", "${base(enc)}/files/$record/versions", """{"storage_object_id":"$record","summary":"secret"}""")
+        allowed("POST", "${base(enc)}/channels/$channel/file-folders", """{"id":"$record","enc":$envelope}""")
+        allowed("POST", "${base(enc)}/channels/$channel/threads", """{"id":"$record","enc":$envelope,"source_message_id":"$record"}""")
+        allowed("PATCH", "${base(enc)}/threads/$record", """{"enc":$envelope,"row_version":1}""")
+        allowed("POST", "${base(enc)}/reactions", """{"id":"$record","enc":$envelope,"target_type":"message","target_id":"$record"}""")
+        refused("POST", "${base(enc)}/reactions", """{"target_type":"message","target_id":"$record","emoji":"party"}""")
+        allowed("DELETE", "${base(enc)}/reactions/$record", null)
+        allowed("DELETE", "${base(enc)}/messages/$record", null)
+        refused("DELETE", "${base(enc)}/messages/$record", """{"reason":"secret"}""")
+        allowed("POST", "${base(enc)}/edit-leases/acquire", """{"resource_type":"document","resource_id":"$record"}""")
         allowed("POST", "${base(plain)}/channels/$channel/tasks", """{"title":"legacy is unaffected"}""")
+    }
+
+    @Test fun theFirstWriteIntoAnUnreadWorkspaceIsRefusedBeforeItCanLeakPlaintext() {
+        val fresh = "33333333-4444-4555-8666-777777777777"
+        for ((m, p, b) in listOf(Triple("POST", "${base(fresh)}/channels/$channel/messages", """{"body":"PLAINTEXT-MARKER"}"""),
+            Triple("POST", "${base(fresh)}/channels/$channel/tasks", """{"title":"PLAINTEXT-MARKER"}"""),
+            Triple("DELETE", "${base(fresh)}/messages/$record", null as String?), Triple("POST", "/api/v5/workspaces/$fresh/apps/npub1x/db/rows", """{"a":1}"""))) {
+            assertThrows(EncryptionStateUnknown::class.java) { EncryptedWorkspaceGuard.check(origin, m, p, b?.toByteArray()) }
+        }
+        allowed("GET", "${base(fresh)}/channels/$channel/messages", null) // reads never leak
+        // a legacy answer (no epoch) resolves it as plaintext; a restart forgets that and asks again
+        EncryptedWorkspaceGuard.markPlaintext(origin, fresh)
+        allowed("POST", "${base(fresh)}/channels/$channel/tasks", """{"title":"legacy"}""")
+        EncryptedWorkspaceGuard.markEncrypted(origin, fresh)
+        refused("POST", "${base(fresh)}/channels/$channel/tasks", """{"title":"PLAINTEXT-MARKER"}""")
+        // a plaintext verdict can never override an encrypted mark
+        EncryptedWorkspaceGuard.markPlaintext(origin, fresh)
+        assertTrue(EncryptedWorkspaceGuard.isEncrypted(origin, fresh))
+        // redeeming a sync-encrypted invitation is allowed into a workspace the invitee cannot read yet
+        allowed("POST", "${base("44444444-5555-4666-8777-888888888888")}/sync-encryption/invites/$record/redeem", """{"proof":{}}""")
     }
 
     @Test fun unsupportedSurfacesFailClosed() {
         refused("POST", "${base(enc)}/channels/$channel/canvases", """{"x":1}""")
         refused("POST", "${base(enc)}/messages/$record/reactions", """{"emoji":"+"}""")
-        refused("DELETE", "${base(enc)}/messages/$record", null)
-        refused("POST", "${base(enc)}/tasks/$record/state", """{"state":"done"}""")
+        refused("PUT", "${base(enc)}/channels/$channel/anything", """{"x":1}""")
         refused("POST", "/api/v5/workspaces/$enc/apps/npub1x/db/rows", """{"a":1}""")
         allowed("GET", "${base(enc)}/search", null) // reads are not blocked; the server refuses search itself
     }
@@ -161,6 +214,25 @@ class EncryptedWorkspaceGuardTest {
         try { client.exchange("POST", "${base(enc)}/channels/$channel/messages", null, """{"body":"PLAINTEXT-MARKER"}""".toByteArray()); fail() } catch (_: EncryptedWorkspaceRefused) {}
         try { client.request("POST", "${base(enc)}/channels/$channel/docs", jsonBody = """{"title":"PLAINTEXT-MARKER"}""".toByteArray()); fail() } catch (_: EncryptedWorkspaceRefused) {}
         assertEquals(1, sent)
+        // a never-read workspace: the state is read first; when it cannot be read nothing else is sent
+        val fresh = "33333333-4444-4555-8666-777777777777"
+        val seen = ArrayList<String>()
+        val failing = TowerClient(TowerOrigin(origin), object : HttpTransport { override suspend fun send(request: HttpRequest): HttpResponse { seen += request.method + " " + request.url; return HttpResponse(503, "{}".toByteArray()) } }, signer)
+        try { failing.exchange("POST", "${base(fresh)}/channels/$channel/tasks", null, """{"title":"PLAINTEXT-MARKER"}""".toByteArray()); fail() } catch (_: EncryptionStateUnknown) {}
+        assertEquals(1, seen.size); assertTrue(seen.single().startsWith("GET ") && seen.single().endsWith("${base(fresh)}/sync-encryption"))
+        // the state says encrypted: the plaintext write is refused and still never sent
+        val marker = ArrayList<String>()
+        val encrypted = TowerClient(TowerOrigin(origin), object : HttpTransport { override suspend fun send(request: HttpRequest): HttpResponse { marker += request.method; return HttpResponse(200, """{"enabled":true,"epoch":1}""".toByteArray()) } }, signer)
+        try { encrypted.exchange("POST", "${base(fresh)}/channels/$channel/tasks", null, """{"title":"PLAINTEXT-MARKER"}""".toByteArray()); fail() } catch (_: EncryptedWorkspaceRefused) {}
+        assertEquals(listOf("GET"), marker)
+        // a legacy workspace (enabled:false, no epoch) resolves as plaintext once and the writes go through
+        val other = "55555555-6666-4777-8888-999999999999"
+        val legacySeen = ArrayList<String>()
+        val legacy = TowerClient(TowerOrigin(origin), object : HttpTransport { override suspend fun send(request: HttpRequest): HttpResponse { legacySeen += request.method; return if (request.method == "GET") HttpResponse(200, """{"enabled":false,"epoch":null}""".toByteArray()) else HttpResponse(201, "{}".toByteArray()) } }, signer)
+        legacy.exchange("POST", "${base(other)}/channels/$channel/tasks", null, """{"title":"legacy"}""".toByteArray())
+        legacy.exchange("POST", "${base(other)}/channels/$channel/tasks", null, """{"title":"legacy 2"}""".toByteArray())
+        assertEquals(listOf("GET", "POST", "POST"), legacySeen)
+
         Unit
     }
 }

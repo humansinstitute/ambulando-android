@@ -101,7 +101,7 @@ class FreshCoreDocumentClient(
         require(suffix == "/resources/graph" || suffix == "/resources/transaction" ||
             Regex("/tables/[a-z_]+/(?:query|rows/[a-f0-9-]{36}(?:/objects(?:/[a-f0-9-]{36})?|/edit-sessions(?:/acquire|/[a-f0-9-]{36}/(?:renew|release))?)?)").matches(suffix))
         val url = boundary.origin + base + suffix
-        studio.otherstuff.ambulando.core.wsenc.EncryptedWorkspaceGuard.checkUrl(url, method, bytes)
+        studio.otherstuff.ambulando.core.wsenc.EncryptedWorkspaceGuard.checkUrl(client, url, method, bytes)
         val auth = NIP98.authorization(url, method, bytes, signer)
         guard()
         val response = client.transport.send(HttpRequest(method, url, mapOf("Authorization" to auth,

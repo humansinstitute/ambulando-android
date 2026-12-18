@@ -72,7 +72,7 @@ internal class FreshCorePersonalEngine(
     private suspend fun request(method: String, url: String, body: JsonObject?, appProfile: Boolean): JsonObject {
         guard()
         val bytes = body?.toString()?.toByteArray()
-        studio.otherstuff.ambulando.core.wsenc.EncryptedWorkspaceGuard.checkUrl(url, method, bytes)
+        studio.otherstuff.ambulando.core.wsenc.EncryptedWorkspaceGuard.checkUrl(client, url, method, bytes)
         val auth = NIP98.authorization(url,method,bytes,signer); guard()
         val r = client.transport.send(HttpRequest(method,url,mapOf("Authorization" to auth,"Accept" to "application/json","Content-Type" to "application/json") + if(appProfile) mapOf(AppDataApi.PROFILE_HEADER to profile) else emptyMap(),bytes))
         guard()

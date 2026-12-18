@@ -247,6 +247,10 @@ class TowerClient(val origin: TowerOrigin, val transport: HttpTransport, val sig
         if (typedManifestBase != null && path == "$typedManifestBase/manifests") {
             require(method == "GET" && query == listOf("status" to "staged") && jsonBody == null)
         }
+        if (!method.equals("GET", true) && !method.equals("HEAD", true)) {
+            // Before the first write into a workspace, read its encryption state (a GET, so this cannot recurse).
+            workspaceOf(path)?.let { studio.otherstuff.ambulando.core.wsenc.WorkspaceEncryption.ensureKnown(this, it) }
+        }
         studio.otherstuff.ambulando.core.wsenc.EncryptedWorkspaceGuard.check(origin.url, method, path, jsonBody)
         val url = origin.url(path, query, typedManifestBase)
         val headers = LinkedHashMap<String, String>()
@@ -256,6 +260,10 @@ class TowerClient(val origin: TowerOrigin, val transport: HttpTransport, val sig
         if (jsonBody != null) headers["Content-Type"] = "application/json"
         return HttpRequest(method.uppercase(), url, headers, jsonBody)
     }
+
+    private fun workspaceOf(path: String): String? =
+        Regex("^/api/v[45]/(?:flightdeck-pg/)?workspaces/([0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12})(?:/(.*))?$").matchEntire(path)
+            ?.takeIf { it.groupValues[2].let { rest -> !Regex("^sync-encryption/invites/[^/]+/redeem$").matches(rest) } }?.groupValues?.get(1)
 
     private suspend fun perform(request: HttpRequest, path: String): ByteArray {
         currentCoroutineContext().ensureActive()
