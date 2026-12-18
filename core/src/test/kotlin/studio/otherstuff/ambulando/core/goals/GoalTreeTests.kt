@@ -1,6 +1,7 @@
 package studio.otherstuff.ambulando.core.goals
 
 import org.junit.Assert.*
+import kotlinx.serialization.json.*
 import org.junit.Test
 import java.util.UUID
 
@@ -80,5 +81,17 @@ class GoalTreeTests {
         val saved = edit.apply(plannedGoal("New storyboards"))
         assertEquals("New storyboards", saved.name)
         assertEquals("2027-01-04", saved.targetDate)
+    }
+    @Test fun invalidCoordinatesFallBackToLayoutBeforeRendering() {
+        fun read(raw: String): GoalTree {
+            val data = Json.parseToJsonElement("""{"x":$raw,"y":-1e40}""")
+            return requireNotNull(plannedGoal("Rigs").copy(extra = JsonObject(mapOf(TREE_KEY to data))).tree)
+        }
+        for (value in listOf("\"NaN\"", "\"Infinity\"", "null", "1e999", "{}", "true")) {
+            assertNull(read(value).x)
+        }
+        assertEquals(100000f, read("1e40").x)
+        assertEquals(-100000f, read("0").y)
+        assertThrows(IllegalArgumentException::class.java) { GoalTree(x = Float.NaN).write(plannedGoal("Rigs")) }
     }
 }

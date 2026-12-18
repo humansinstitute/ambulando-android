@@ -46,7 +46,11 @@ data class GoalTree(
             fun ids(key: String) = data[key]?.jsonArray.orEmpty().map {
                 it.jsonPrimitive.content.also { id -> require(UUID.fromString(id).toString() == id) }
             }.toSet()
-            fun coordinate(key: String) = data[key]?.jsonPrimitive?.double?.coerceIn(-100000.0, 100000.0)?.toFloat()
+            fun coordinate(key: String): Float? {
+                val number = data[key] as? JsonPrimitive ?: return null
+                if (number.isString) return null
+                return number.doubleOrNull?.takeIf { it.isFinite() }?.coerceIn(-100000.0, 100000.0)?.toFloat()
+            }
             val saved = data["status"]?.jsonPrimitive?.content?.let { wire -> GoalPhase.entries.first { it.wire == wire } }
             val phase = if (goal.status == GoalStatus.COMPLETED) GoalPhase.DONE
                 else saved?.takeUnless { it == GoalPhase.DONE } ?: GoalPhase.WAIT
