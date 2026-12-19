@@ -1,5 +1,9 @@
 package studio.otherstuff.ambulando.core.appdata
 
+import studio.otherstuff.ambulando.core.workspaces.SiteLink
+import studio.otherstuff.ambulando.core.workspaces.decodeSite
+import studio.otherstuff.ambulando.core.workspaces.sitePath
+import studio.otherstuff.ambulando.core.workspaces.standardSiteWorkspace
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
 import org.junit.Assert.*
@@ -30,6 +34,58 @@ class FreshCoreTransportTest {
     private val secret = Hex.decode(TestKeys.SECRET_HEX)!!
     private val signer = EventSigner { NostrKeys.sign(it,secret) }
     private val schema = javaClass.getResource("/app-schema/ambulando-core-v1.json")!!.readText()
+    @Test fun privateLinksRequireTwoExplicitStandardStates() {
+        val standard = jsonObjectOf("workspace_id" to w,"mode" to "standard")
+        val plain = jsonObjectOf("enabled" to false)
+        assertTrue(boundary.standardSiteWorkspace(standard,plain))
+        for (mode in listOf("encrypted","unknown",null)) {
+            assertFalse(boundary.standardSiteWorkspace(jsonObjectOf("workspace_id" to w,"mode" to mode),plain))
+        }
+        assertFalse(boundary.copy(workspaceId = id(80)).standardSiteWorkspace(standard,plain))
+        assertFalse(boundary.standardSiteWorkspace(standard,JsonObject(emptyMap())))
+        assertFalse(boundary.standardSiteWorkspace(standard,jsonObjectOf("enabled" to true)))
+        assertFalse(boundary.standardSiteWorkspace(standard,jsonObjectOf("enabled" to false,"epoch" to 1)))
+    }
+
+    @Test fun privateSiteRowsCrossTheFullFreshCompositionOnlyForThisOwnerAndApp() = runBlocking {
+        val calls = mutableListOf<HttpRequest>()
+        val network = object : HttpTransport {
+            override suspend fun send(request: HttpRequest): HttpResponse {
+                calls += request
+                return HttpResponse(200,"{}".toByteArray())
+            }
+        }
+        val raw = TowerClient(TowerOrigin(boundary.origin),network,signer)
+        val backend = CoreBackendApi(raw,CoreBackendBoundary(boundary.origin,boundary.signerNpub),service) {
+            CoreBackendBoundary(boundary.origin,boundary.signerNpub)
+        }
+        val composition = FreshCoreComposition(raw,boundary,backend,schema,{ boundary },MemoryIntents())
+        val client = TowerClient(raw.origin,composition.transport,signer)
+        val path = boundary.sitePath()
+        val owner = boundary.signerNpub
+        val query = listOf("visibility" to "private","owner_npub" to owner,"limit" to "100","offset" to "0")
+        val site = SiteLink(1,w,id(5),channel,"Tracker","tracker.ambulando",19,"a".repeat(64),id(8))
+        val body = site.create(owner)
+        client.request(path = TowerAPI.base(w) + "/encryption/state",appNpub = app)
+        client.request(path = TowerAPI.base(w) + "/sync-encryption")
+        client.request("GET",path,query,app)
+        client.request("POST",path,appNpub = app,jsonBody = body.toString().toByteArray())
+        assertTrue(runCatching { client.request("GET",path,query.drop(2),app) }.isFailure)
+        assertTrue(runCatching { client.request("DELETE",path,appNpub = app) }.isFailure)
+        assertEquals(listOf("GET","GET","GET","POST"),calls.map { it.method })
+        assertTrue(calls.all { it.header("Authorization")?.startsWith("Nostr ") == true })
+        assertEquals(body,parseJsonObject(calls.last().body!!,"post"))
+        val row = JsonObject(body + mapOf("app_npub" to JsonPrimitive(app),"collection" to JsonPrimitive("ambulando_nsite_installs_v1")))
+        assertEquals(site,boundary.decodeSite(row))
+        assertNull(boundary.copy(signerNpub = service).decodeSite(row))
+        assertNull(boundary.copy(appNpub = service).decodeSite(row))
+        assertNull(boundary.copy(workspaceId = id(20)).decodeSite(row))
+        assertNull(boundary.decodeSite(JsonObject(row + ("visibility" to JsonPrimitive("public")))))
+        assertNull(boundary.decodeSite(JsonObject(row + ("row_id" to JsonPrimitive("collision")))))
+        assertTrue(runCatching { site.copy(sha256 = "A".repeat(64)) }.isFailure)
+        assertTrue(runCatching { site.copy(schema = 2) }.isFailure)
+    }
+
     private class MemoryIntents : FreshCoreIntentStore {
         val state = mutableMapOf<String,String>()
         var reject = false

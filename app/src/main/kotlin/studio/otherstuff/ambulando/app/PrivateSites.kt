@@ -7,29 +7,17 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import java.io.File
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.encodeToString
+import studio.otherstuff.ambulando.core.workspaces.*
 import kotlinx.serialization.json.Json
 import studio.otherstuff.ambulando.core.browser.*
 import studio.otherstuff.ambulando.core.store.*
 import studio.otherstuff.ambulando.core.sync.*
 import studio.otherstuff.ambulando.core.transport.*
 
-@Serializable
-internal data class InstalledSite(
-    val boundary: String, val file: String, val channel: String, val sourceScope: String?,
-    val revision: Long, val digest: String, val size: Long, val manifest: SiteManifest,
-    val installation: String? = null
-) {
-    val approvalScope get() = siteHash(Json.encodeToString(this).toByteArray())
-    val profile get() = "site-" + siteHash(("$boundary/$file" + installation?.let { "/$it" }.orEmpty()).toByteArray())
-    fun archive(root: File) = File(root,"$profile-$digest.zip")
-    fun accessible(row: FileRecord?) = row != null && !row.accessRemoved && !row.archived &&
-        row.channelId == channel && row.scopeId == sourceScope && row.storageObjectId != null &&
-        row.raw.string("record_state") != "deleted" && row.raw.string("deleted_at") == null
-}
+internal typealias InstalledSite = studio.otherstuff.ambulando.core.workspaces.InstalledSite
 
 internal fun FileRecord.isPrivatePackageCandidate() =
     displayName.endsWith(".zip",true) || contentType?.substringBefore(';') == "application/zip"
@@ -67,6 +55,16 @@ private suspend fun LocalStore.allowed(site: InstalledSite, workspace: String) =
     val store = model.active?.store ?: return
     val root = model.environment.baseDir
     val browser = model.browser
+    val runtime = model.active ?: return
+    if (browser.locked || model.viewLocked || runtime.workspace.accessRemoved ||
+        model.identityState?.npub != runtime.connection.signerNpub) return
+    key(runtime) {
+        val links by remember(runtime) {
+            store.liveQuery({ it.table in setOf(StoreTable.APP_STATE,StoreTable.FILES,StoreTable.CHANNELS,
+                StoreTable.SCOPES,StoreTable.WORKSPACES) }) { runtime.discoveredSites() }
+        }.collectAsState(emptyList())
+        links.forEach { link -> key(link.file) { LinkedCard(model,runtime,link) } }
+    }
     browser.installations.forEach { site ->
         AppsCard(site.manifest.name,site.manifest.alias,"Private NSite","apps.private",onOpen = {
             browser.launchSite(site)
@@ -78,7 +76,7 @@ private suspend fun LocalStore.allowed(site: InstalledSite, workspace: String) =
                         val installed = store.installs(key)
                         if (site in installed) {
                             withContext(NonCancellable + Dispatchers.Main.immediate) {
-                                store.writer.setState(key, Json.encodeToString(installed - site))
+                                store.writer.saveSiteSelection(key,installed - site,site.file,true)
                                 browser.updateSites(browser.installations - site,root)
                                 studio.otherstuff.ambulando.app.web.WebProfiles.clear(site.profile)
                                 withContext(Dispatchers.IO) { site.archive(root).delete() }
@@ -91,7 +89,51 @@ private suspend fun LocalStore.allowed(site: InstalledSite, workspace: String) =
     }
 }
 
-@Composable internal fun InstallSite(model: AppModel, file: FileRecord, cache: FileCache, version: FileVersionRecord?) {
+@Composable private fun LinkedCard(model: AppModel, runtime: WorkspaceRuntime, link: SiteLink) {
+    val scope = rememberCoroutineScope()
+    var checking by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf(false) }
+    var source by remember { mutableStateOf<FileRecord?>(null) }
+    var changed by remember { mutableStateOf(false) }
+    AppsCard(link.title,link.alias,if (checking) "Checking access…" else "Private NSite · Download on open",
+        "apps.private.link",!checking && source == null,onOpen = {
+            checking = true
+            failed = false
+            scope.launch {
+                try {
+                    val current = runtime.siteSource(link)
+                    require(current.isPrivatePackageCandidate())
+                    changed = !link.matches(current)
+                    source = current
+                } catch (e: CancellationException) { throw e }
+                catch (_: Exception) { failed = true }
+                finally { checking = false }
+            }
+        }, actions = {
+            if (LocalAppsManaging.current) TextButton(onClick = {
+                scope.launch {
+                    changes.withLock {
+                        val key = "private-sites:${runtime.boundary.id}"
+                        if (runtime.store.installs(key).none { it.file == link.file })
+                            runtime.store.writer.setState("$key:hidden:${link.file}","1")
+                    }
+                }
+            }) { Text("Remove from Apps") }
+        })
+    if (failed) Text("Cannot verify File access. Tap the app to retry.")
+    val current = source ?: return
+    if (changed) {
+        AlertDialog(onDismissRequest = { source = null }, title = { Text("File changed") },
+            text = { Text("The saved revision of ${link.title} no longer matches. Review revision ${current.rowVersion} before installing.") },
+            confirmButton = { TextButton(onClick = { changed = false }) { Text("Review latest") } },
+            dismissButton = { TextButton(onClick = { source = null }) { Text("Cancel") } })
+    } else {
+        InstallSite(model,current,requireNotNull(runtime.fileCache),null,link) { source = null }
+    }
+}
+
+@Composable internal fun InstallSite(model: AppModel, file: FileRecord, cache: FileCache, version: FileVersionRecord?,
+    link: SiteLink? = null, close: () -> Unit = {}) {
     val runtime = model.active ?: return
     val boundary = model.activeBoundaryId ?: return
     val c = runtime.connection
@@ -118,7 +160,7 @@ private suspend fun LocalStore.allowed(site: InstalledSite, workspace: String) =
         Button(onClick = { model.browser.launchSite(old) }) { Text("Open ${old.manifest.name}") }
         return
     }
-    Button(enabled = !busy, onClick = {
+    fun review() {
         attempt {
             require(file.sha256?.matches(Regex("[0-9a-f]{64}")) == true && file.rowVersion > 0 && (file.sizeBytes ?: 0L) in 1L..8388608L)
             val local = runtime.sync.downloadForExport(c,w,file,cache,version)
@@ -126,24 +168,36 @@ private suspend fun LocalStore.allowed(site: InstalledSite, workspace: String) =
                 require(local.length() == file.sizeBytes)
                 val bytes = local.readBytes()
                 val site = PrivateSite.verify(bytes,file.sizeBytes,file.sha256)
+                if (link != null && link.matches(file)) require(site.manifest.alias == link.alias)
                 InstalledSite(boundary,file.id,file.channelId,file.scopeId,file.rowVersion,
                     requireNotNull(file.sha256),requireNotNull(file.sizeBytes),site.manifest,
                     if (old == null) java.util.UUID.randomUUID().toString() else old.installation) to bytes
             }
         }
-    }) { Text(if (busy) "Checking…" else if (old == null) "Install private NSite" else "Review NSite update") }
-    if (failed) Text("Could not verify this NSite. Check File access, revision, package and alias.")
+    }
+    if (link != null) LaunchedEffect(link,file) { review() }
+    if (link == null) Button(enabled = !busy, onClick = { review() }) { Text(if (busy) "Checking…" else if (old == null) "Install private NSite" else "Review NSite update") }
+    if (failed) {
+        Text("Could not verify this NSite. Check File access, revision, package and alias.")
+        if (link != null) TextButton(onClick = close) { Text("Dismiss and retry from Apps") }
+    }
     val (site,bytes) = candidate ?: return
     val manifest = site.manifest
-    AlertDialog(onDismissRequest = { candidate = null }, title = { Text("Trust ${manifest.alias}?") }, text = {
+    AlertDialog(onDismissRequest = { candidate = null; close() }, title = { Text("Trust ${manifest.alias}?") }, text = {
         Text("${manifest.name} can read its saved data and send it to these destinations after installation. Signing and encryption require separate approval.\n\n" +
             manifest.origins.joinToString("\n").ifEmpty { "No network access" } +
             "\n\n${c.origin}\n${w.label}\n${c.signerNpub}\nFile ${site.file} · Revision ${site.revision}\nSHA-256 ${site.digest}",
             Modifier.verticalScroll(rememberScrollState()))
-    }, dismissButton = { TextButton(onClick = { candidate = null }) { Text("Cancel") } }, confirmButton = {
+    }, dismissButton = { TextButton(onClick = { candidate = null; close() }) { Text("Cancel") } }, confirmButton = {
         Button(onClick = {
             candidate = null
             attempt {
+                if (link != null) {
+                    val fresh = runtime.siteSource(link)
+                    require(fresh.rowVersion == file.rowVersion && fresh.sha256 == file.sha256 &&
+                        fresh.storageObjectId == file.storageObjectId && fresh.siteVersion() == file.siteVersion() &&
+                        fresh.scopeId == file.scopeId)
+                }
                 changes.withLock {
                     val all = store.installs(key)
                     val previous = all.singleOrNull { it.file == site.file }
@@ -158,9 +212,21 @@ private suspend fun LocalStore.allowed(site: InstalledSite, workspace: String) =
                             current.storageObjectId == file.storageObjectId && store.allowed(site,w.id))
                         check(model.active === runtime && !model.browser.locked && !model.viewLocked && !w.accessRemoved)
                     }) {
-                        store.writer.setState(key,Json.encodeToString(others + site))
+                        store.writer.saveSiteSelection(key,others + site,site.file,false)
+                        // The discovery card leaves composition as soon as SQLite publishes the install.
+                        if (link != null) model.act {
+                            val browser = model.browser
+                            withTimeoutOrNull(10_000) {
+                                snapshotFlow { site in browser.installations || model.active !== runtime || browser.locked }
+                                    .first { it }
+                                if (model.active === runtime && !model.viewLocked && !browser.locked &&
+                                    store.allowed(site,w.id)) browser.launchSite(site)
+                            }
+                        }
                     }
                 }
+                runtime.syncSiteLinks(force = true)
+                close()
             }
         }) { Text(if (old == null) "Trust and install" else "Trust and update") }
     })

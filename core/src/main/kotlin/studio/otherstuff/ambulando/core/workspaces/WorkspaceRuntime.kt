@@ -584,6 +584,7 @@ class WorkspaceRuntime(
             synchronized(gate) { if (!closed && activity.isCurrent(lease) && validated) writeActivity.resume() }
         }
         kickSenders()
+        syncSiteLinks()
     }
 
     suspend fun kickSenders() {

@@ -1,3 +1,7 @@
+## 0.9.182 (210)
+
+- Find private NSites installed on your other devices in Apps for the same standard workspace. Open a link to download and review it on this device. Signing approvals, browser data and removal stay local.
+
 ## 0.9.181 (209)
 
 - Allow all valid key requests for one installed private NSite for 60 minutes, 24 hours or 1 week. Check the remaining time or revoke above the app. Locking or restarting ends temporary access.

@@ -1,5 +1,6 @@
 package studio.otherstuff.ambulando.core.appdata
 
+import studio.otherstuff.ambulando.core.workspaces.sitePath
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -227,6 +228,23 @@ class FreshCoreTransport(
     }
     private suspend fun route(request: HttpRequest, path: String, q: Map<String,String>): HttpResponse {
         val method = request.method
+        // TowerClient must resolve workspace protection before it signs a v4 create.
+        if (method == "GET" && (path == "$legacy/sync-encryption" || path == "$legacy/encryption/state") && q.isEmpty() && request.body == null)
+            return client.transport.send(request)
+        if (path == boundary.sitePath()) {
+            val allowed = when (method) {
+                "GET" -> q["visibility"] == "private" && q["owner_npub"] == boundary.signerNpub &&
+                    q.keys.all { it in setOf("visibility","owner_npub","limit","offset") }
+                "POST" -> {
+                    val body = request.body?.let(::parseJsonObjectOrNull) ?: throw TowerError.UnsafePath
+                    val link = Json.decodeFromJsonElement<studio.otherstuff.ambulando.core.workspaces.SiteLink>(body.getValue("data"))
+                    q.isEmpty() && link.workspace == boundary.workspaceId && body == link.create(boundary.signerNpub)
+                }
+                else -> false
+            }
+            if (!allowed || request.header(TowerClient.APP_NPUB_HEADER) != boundary.appNpub) throw TowerError.UnsafePath
+            return client.transport.send(request)
+        }
         if (method != "GET" && q.keys.any { it != "row_version" }) return failure(501,"fresh_query_unsupported")
         if (method == "GET" && (path == TowerAPI.WORKSPACES_PATH || path == legacy)) {
             val w = backend.read(boundary.workspaceId)

@@ -160,3 +160,11 @@ managed from Manage Workspace through the same typed Tower routes the iPhone and
 - **Autopilot activation.** The only non-Tower hosts a signed request may reach are the HTTPS Autopilot origin the person types and
   confirms, and only at two exact paths (`/api/wapps/activation-catalog`, `/api/wapps/install-intents/process`).
 
+
+### Private NSite discovery
+
+The workspace runtime schedules discovery when the signed write gate opens and after local installation. The existing installed list in SQLite is the durable source for additive backfill. The client lists private rows in `ambulando_nsite_installs_v1` with the workspace app npub and the authenticated owner filter. It creates missing rows only. An occupied ID is never overwritten, even if the payload is incompatible. A failed or uncertain create is reconciled by listing again on the next resume. Fresh Core passes this exact collection through the signed v4 route. Discovery and each create require a signed workspace encryption state reporting standard mode and a separate sync encryption response reporting disabled. Missing or ambiguous responses stop sync.
+
+The row ID is lowercase hex SHA-256 over UTF-8 `ownerNpub-workspaceUUID-fileUUID`, with lowercase UUIDs. Schema 1 stores `workspace_id`, `file_id`, `channel_id`, `title`, `alias`, numeric File row `revision`, lowercase ZIP `sha256` and optional immutable `version_id`. Neither the ZIP nor the local browser profile, signing decisions or keys are in the row.
+
+Apps observes local state. Local installations take precedence. Removing a site records a device-local suppression marker in the same transaction as the selection change. Reinstalling from Files clears the marker. Opening a discovered link first checks File access and source metadata. A changed revision or digest requires a separate decision to review the current File. Only explicit local confirmation after package verification and another File check can create an installation and launch the app. Known File or channel revocations hide links. Existing installations continue using their own checked archive and approval scope.

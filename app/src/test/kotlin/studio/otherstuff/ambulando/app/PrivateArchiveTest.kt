@@ -13,6 +13,15 @@ class PrivateArchiveTest {
     private val site = InstalledSite("boundary","file","channel",null,1,"old",1,
         SiteManifest(1,"Garden","garden.ambulando",emptyList()),"first")
 
+    @Test fun build209RecordRetainsProfileAndConsentScope() {
+        val raw = """{"boundary":"boundary","file":"file","channel":"channel","sourceScope":null,"revision":1,"digest":"old","size":1,"manifest":{"version":1,"name":"Garden","alias":"garden.ambulando","origins":[]},"installation":"first"}"""
+        val saved = Json.decodeFromString<InstalledSite>(raw)
+        assertEquals(site,saved)
+        assertEquals(raw,Json.encodeToString(InstalledSite.serializer(),saved))
+        assertEquals(studio.otherstuff.ambulando.core.browser.siteHash(raw.toByteArray()),saved.approvalScope)
+        assertEquals("site-" + studio.otherstuff.ambulando.core.browser.siteHash("boundary/file/first".toByteArray()),saved.profile)
+    }
+
     @Test fun updateKeepsProfileAndReinstallRotatesIt() {
         val saved = Json.decodeFromString<InstalledSite>(Json.encodeToString(InstalledSite.serializer(),site))
         assertEquals(site.profile,saved.copy(revision = 2).profile)
