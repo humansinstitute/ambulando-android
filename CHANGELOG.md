@@ -1,3 +1,7 @@
+## 0.9.183 (211)
+
+- Choose whether a workspace Napplet can read public HTTPS data. Allow a day, a week or ongoing access, or deny it. Change your choice from the Napplet menu.
+
 ## 0.9.182 (210)
 
 - Find private NSites installed on your other devices in Apps for the same standard workspace. Open a link to download and review it on this device. Signing approvals, browser data and removal stay local.

@@ -50,6 +50,14 @@ import studio.otherstuff.ambulando.core.surfaces.*
     var newerData by remember(authorityKey) { mutableStateOf(false) }
     var access by remember(authorityKey) { mutableStateOf(false) }; var updatePending by remember(authorityKey) { mutableStateOf(false) }
     fun current()=model.activeBoundaryId==boundary && model.connection?.id==c.id && model.workspace?.id==w.id && model.workspace?.accessRemoved==false && services.unlocked && model.identityState is studio.otherstuff.ambulando.core.crypto.IdentityState.Unlocked && model.identityState?.npub==c.signerNpub && runCatching {NappletRuntimeContext.create(requireNotNull(model.connection),requireNotNull(model.workspace))==authority}.getOrDefault(false)
+    val internetPrefs = remember(context) {
+        context.getSharedPreferences("napplet-internet", android.content.Context.MODE_PRIVATE)
+    }
+    fun internetKey(i: NappletRuntimeInstallation) = "$authorityKey|${i.publisher}|${i.id}"
+    fun forgetInternet(i: NappletRuntimeInstallation) {
+        page?.internet?.interrupt()
+        internetPrefs.edit().remove(internetKey(i)).apply()
+    }
     fun clear() {
         playing?.let { binding -> page?.takeIf { it.session==binding.session }?.deliver(NappletRuntimeProtocol.mediaEvent(binding.session,binding.handle,"revoked")) }
         playing=null; bridge?.destroy(); bridge=null
@@ -79,7 +87,10 @@ import studio.otherstuff.ambulando.core.surfaces.*
             }
         } catch(e: CancellationException) { throw e } catch(e: Exception) {
             if(!transientNappletFailure(e) || installation==null || !trusted) {
-                if(!transientNappletFailure(e) && current()) sync.forgetLocal(id,installation)
+                if(!transientNappletFailure(e) && current()) {
+                    installation?.let(::forgetInternet)
+                    sync.forgetLocal(id,installation)
+                }
                 stop()
             } else notice="Showing saved content. The app could not be refreshed."
         } finally { checking=false; if(foreground && visible && trusted && failure==null && current()) page?.resume() }
@@ -125,7 +136,14 @@ import studio.otherstuff.ambulando.core.surfaces.*
         if(!visible || page!=null || !trusted || !foreground || !current() || failure!=null || i==null || bytes==null || access) return@LaunchedEffect
         if(NappletRuntimeProtocol.support(i.manifest)!=null) return@LaunchedEffect
         withContext(Dispatchers.Main.immediate) {
-        NappletRuntimeWebHost.create(context,bytes,i.manifest,accept={ request ->
+        lateinit var internet: studio.otherstuff.ambulando.app.web.NappletInternet
+        internet = studio.otherstuff.ambulando.app.web.NappletInternet(
+            internetPrefs, internetKey(i)
+        ) {
+            page?.internet === internet && trusted && foreground && visible && !access &&
+                failure == null && installation?.bundle == i.bundle && current()
+        }
+        NappletRuntimeWebHost.create(context,bytes,i.manifest,internet=internet,accept={ request ->
             val op=NappletRuntimeProtocol.text(request,"operation"); val session=NappletRuntimeProtocol.text(request,"session")
             if(!trusted || !foreground || !visible || !current() || failure!=null || page?.session?.let { it!=session }==true) false
             else if(op=="dirty") { dirty=request["dirty"]==JsonPrimitive(true); dirtyRevision++; true }
@@ -222,7 +240,7 @@ import studio.otherstuff.ambulando.core.surfaces.*
             page=host
             bridge=runCatching { sync.bridge(i,host.session,mediaLimit()) }.getOrNull()
             host.observeGestures { gesture.touched() }
-        },onFailure={stop()})
+        },onFailure={internet.close(); stop()})
         }
     }
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
@@ -233,14 +251,15 @@ import studio.otherstuff.ambulando.core.surfaces.*
                 HostMenuAction("Update app","runtime.update",!busy) { scope.launch {gate.withLock {refresh()}} },
                 HostMenuAction(if(newerData) "Reload · new saved data available" else "Reload",if(newerData) "runtime.reloadSaved" else "runtime.reload",!busy && trusted && installation!=null) { act { newerData=false; epoch++ } },
                 HostMenuAction("Access and data","runtime.access",!busy && installation!=null) { act { access=true; epoch++ } },
-                if(trusted) HostMenuAction("Forget approval","runtime.forget",!busy) { act { installation?.let { notice=if(approvals.forget(it)) "Approval forgotten. Saved data is unchanged." else "Approval could not be forgotten." }; sync.invalidate(id); trusted=false } } else null))
+                if(page != null) HostMenuAction("Internet access","runtime.internet",true) { page?.internet?.review() } else null,
+                if(trusted) HostMenuAction("Forget approval","runtime.forget",!busy) { act { installation?.let { forgetInternet(it); notice=if(approvals.forget(it)) "Approval forgotten. Saved data is unchanged." else "Approval could not be forgotten." }; sync.invalidate(id); trusted=false } } else null))
         notice?.let { Text(it,Modifier.padding(12.dp)) }
         val i=installation
         val unsupported=i?.let { NappletRuntimeProtocol.support(it.manifest) }
         when {
             failure!=null -> Text(failure!!,Modifier.padding(16.dp))
             i==null -> LinearProgressIndicator(Modifier.fillMaxWidth())
-            access -> NappletRuntimeAccess(model,sync,i,onChanged={ access=false; epoch++; scope.launch { gate.withLock {refresh()} } },onRemoved={approvals.forget(i); clear(); sync.invalidate(id); onClose()})
+            access -> NappletRuntimeAccess(model,sync,i,onChanged={ access=false; epoch++; scope.launch { gate.withLock {refresh()} } },onRemoved={forgetInternet(i); approvals.forget(i); clear(); sync.invalidate(id); onClose()})
             unsupported!=null -> Text(unsupported,Modifier.padding(16.dp))
             !trusted -> {
                 Text("Run ${NappletRuntimeProtocol.text(i.manifest,"title")}? Publisher: ${i.publisher}. Only run publishers you trust. This app requests:",Modifier.padding(16.dp))
@@ -257,6 +276,7 @@ import studio.otherstuff.ambulando.core.surfaces.*
             else -> page?.let { host -> key(host.session) { AndroidView(factory={host.view},update={it.visibility=if(!foreground || !visible) android.view.View.INVISIBLE else android.view.View.VISIBLE},modifier=Modifier.fillMaxWidth().weight(1f).testTag("runtime.host")) } }
         }
     }
+    page?.internet?.Dialog(id)
     val installed=installation
     playing?.let { binding -> if(installed!=null) bridge?.let { b ->
         NappletPlayer(binding,{ sync.media(installed,b,binding) },{ sync.mediaRecheck(installed,b,binding) }) { state,code ->

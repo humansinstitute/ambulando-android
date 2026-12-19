@@ -49,4 +49,70 @@ class NappletRuntimeWebHostTest {
         assertEquals("reply|0|false",title)
         i.runOnMainSync { assertFalse(host.view.settings.domStorageEnabled); assertTrue(host.view.settings.blockNetworkLoads); assertFalse(host.view.settings.allowFileAccess); host.destroy() }
     }
+
+    @Test fun internetDecisionsSurviveRemountAndStayIsolated() {
+        val i = InstrumentationRegistry.getInstrumentation()
+        val prefs = i.targetContext.getSharedPreferences("test-network", 0)
+        prefs.edit().clear().putLong("one", Long.MAX_VALUE).putLong("two", -1).commit()
+        fun checkPage(key: String, script: String, expected: String) {
+            lateinit var host: NappletRuntimeWebHost
+            i.runOnMainSync {
+                val access = NappletInternet(prefs, key) { true }
+                host = NappletRuntimeWebHost.create(i.targetContext, """<script>
+                    const get=window.runtime.network.fetch;
+                    (async()=>{ $script })().then(v=>document.title='result:'+v,
+                        e=>document.title='result:denied');
+                    </script>""", JsonObject(emptyMap()), access, { false }, {}).getOrThrow()
+            }
+            try {
+                val deadline = System.currentTimeMillis()+45000
+                var title = ""
+                while (!title.startsWith("result:") && System.currentTimeMillis()<deadline) {
+                    i.runOnMainSync { title=host.view.title.orEmpty() }
+                    Thread.sleep(100)
+                }
+                assertEquals("result:$expected", title)
+            } finally { i.runOnMainSync { host.destroy() } }
+        }
+        checkPage("two", "try { await get('https://example.com') } catch(e) { return e.message }", "Internet access denied")
+        checkPage("one", "return await get('https://127.0.0.1')", "denied")
+        checkPage("one", "return await get('https://example.com',{method:'POST'})", "denied")
+        checkPage("one", "return await get('http://example.com')", "denied")
+        if (InstrumentationRegistry.getArguments().getString("live") == "yes") {
+            val live = """
+                try { await get('https://invalid.invalid'); return false }
+                catch (e) { if (/denied|permission/i.test(e.message)) return false }
+                const url='https://api.coinbase.com/v2/prices/BTC-USD/spot';
+                const [a,b]=await Promise.all([get(url),get(url,{method:'GET'})]);
+                return a instanceof Response && a.ok && b.status===200 &&
+                    Number((await a.json()).data.amount)>0 && JSON.parse(await b.text()).data.base==='BTC';
+            """
+            repeat(2) { checkPage("one", live, "true") }
+        }
+    }
+
+    /** Optional local bundle fixture, never packaged in the app. */
+    @Test fun installedBundleStatus() {
+        val expected = InstrumentationRegistry.getArguments().getString("expectedStatus") ?: return
+        val i = InstrumentationRegistry.getInstrumentation()
+        val html = i.targetContext.openFileInput("fixture.html").bufferedReader().use { it.readText() }
+        val prefs = i.targetContext.getSharedPreferences("fixture-network", 0)
+        prefs.edit().putLong("test", Long.MAX_VALUE).commit()
+        lateinit var host: NappletRuntimeWebHost
+        i.runOnMainSync {
+            host = NappletRuntimeWebHost.create(i.targetContext, html, JsonObject(emptyMap()),
+                NappletInternet(prefs, "test") { true }, { false }, {}).getOrThrow()
+        }
+        val status = java.util.concurrent.atomic.AtomicReference("")
+        try {
+            val deadline = System.currentTimeMillis()+45000
+            while (!status.get().contains(expected) && System.currentTimeMillis()<deadline) {
+                i.runOnMainSync {
+                    host.view.evaluateJavascript("document.getElementById('status')?.textContent") { status.set(it) }
+                }
+                Thread.sleep(250)
+            }
+            assertTrue(status.get(), status.get().contains(expected))
+        } finally { i.runOnMainSync { host.destroy() } }
+    }
 }

@@ -41,7 +41,11 @@ object SiteFetch {
     }
 
     fun execute(site: SiteManifest, r: SiteRequest, active: () -> Boolean): SiteResponse {
-        val request = build(site,r)
+        return send(build(site,r), r.id, limit, active)
+    }
+
+    internal fun send(request: Request, id: Int, limit: Int, active: () -> Boolean, register: (Call) -> Unit = {}): SiteResponse {
+        check(active())
         val client = OkHttpClient.Builder().proxy(Proxy.NO_PROXY).followRedirects(false).followSslRedirects(false)
             .retryOnConnectionFailure(false).callTimeout(30,TimeUnit.SECONDS)
             .dns(object : Dns {
@@ -51,12 +55,12 @@ object SiteFetch {
                 it.proceed(it.request())
             }.build()
         try {
-            client.newCall(request).execute().use { response ->
+            client.newCall(request).also(register).execute().use { response ->
                 require(!response.isRedirect && active())
                 val bytes = response.peekBody(limit+1L).bytes()
                 require(bytes.size <= limit)
                 val safe = response.headers.names().filterNot { it.startsWith("set-cookie",true) }.associateWith { response.header(it).orEmpty() }
-                return SiteResponse(r.id,response.code,safe,Base64.getEncoder().encodeToString(bytes))
+                return SiteResponse(id,response.code,safe,Base64.getEncoder().encodeToString(bytes))
             }
         } finally { client.connectionPool.evictAll() }
     }
