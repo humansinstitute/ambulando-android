@@ -63,7 +63,7 @@ import java.util.UUID
     val scope = rememberCoroutineScope()
     GoalsRefresh(model, goals)
     val ready = state.space as? GoalsSpaceState.Ready
-    GoalsOverview(state, controller = goals, canAdd = ready != null && services.unlocked && !w.accessRemoved, onAdd = { creating = true }, onSettings = { access = true },
+    GoalsOverview(state, controller = goals, focusKey = "${model.activeBoundaryId}|${w.appNpub}|${w.id}", canAdd = ready != null && services.unlocked && !w.accessRemoved, onAdd = { creating = true }, onSettings = { access = true },
         onRetry = { scope.launch { goals.refresh() } }, onOpen = { services.open(WorkRoute.Goal(w.id, it)) }, setup = { GoalsSetupCard(goals, it) })
     ready?.let { if (access) AgentAccessDialog(goals, it) { access = false } }
     if (creating) GoalEditorDialog(null, onDismiss = { creating = false }) { name, description, start, target ->
@@ -76,7 +76,7 @@ import java.util.UUID
 /** The Goals page itself, free of controllers so it can be exercised with any state: header, Add goal, settings, then every goal as a card. */
 @Composable internal fun GoalsOverview(
     state: GoalsController.State, canAdd: Boolean, onAdd: () -> Unit, onSettings: () -> Unit, onRetry: () -> Unit, onOpen: (String) -> Unit,
-    setup: @Composable (GoalsSpaceState.NeedsSetup) -> Unit, controller: GoalsController? = null,
+    setup: @Composable (GoalsSpaceState.NeedsSetup) -> Unit, controller: GoalsController? = null, focusKey: String? = null,
 ) {
     var showClosed by rememberSaveable { mutableStateOf(false) }
     var filter by rememberSaveable(controller) { mutableStateOf(PlanFilter.ALL) }
@@ -101,35 +101,76 @@ import java.util.UUID
             }
         }
         if ((!state.loaded || state.loading && state.goals.isEmpty()) && state.error == null) LinearProgressIndicator(Modifier.fillMaxWidth().testTag("goals.loading"))
-        var mode by rememberSaveable(controller) { mutableStateOf("Goals") }
+        val context = androidx.compose.ui.platform.LocalContext.current
+        val preferences = remember { context.getSharedPreferences("goal-focus", 0) }
+        var choice by rememberSaveable(controller, focusKey) {
+            mutableStateOf(focusKey?.let { preferences.getString("view|$it", null) })
+        }
+        fun choose(label: String) {
+            choice = label
+            if (focusKey != null) preferences.edit().putString("view|$focusKey", label).apply()
+        }
+        var hide by rememberSaveable(controller) { mutableStateOf(false) }
+        val views = key(controller, focusKey) { androidx.compose.runtime.saveable.rememberSaveableStateHolder() }
         var table by rememberSaveable(controller) { mutableStateOf(false) }
         val graph = remember(state.goals) { graphOf(state.goals) }
-        val matches = remember(graph, filter) { filter.applyTo(state.goals, graph) }
+        val ranked = remember(graph) { rankedOutputs(state.goals, graph) }
+        val outputs = remember(graph, hide) { if (hide) ranked.filterNot { it.finished() } else ranked }
+        val initial = remember(graph) { initialOutcome(ranked, graph) }
+        val mode = when {
+            outputs.isEmpty() && (choice == null || choice == "Focus") -> "Goals"
+            choice != null -> choice
+            initial != null -> "Focus"
+            else -> "Goals"
+        }
+        val matches = remember(graph, filter, hide) { filter.applyTo(state.goals, graph).filterNot { hide && it.finished() } }
         val active = matches.filter { filter != PlanFilter.ALL || it.goal.status == GoalStatus.ACTIVE }
         val closed = if (filter == PlanFilter.ALL) matches.filter { it.goal.status != GoalStatus.ACTIVE } else emptyList()
-        if (state.goals.isNotEmpty()) Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (state.goals.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             var menu by remember { mutableStateOf(false) }
             Box {
                 FilterChip(filter != PlanFilter.ALL, { menu = true }, { Text("${filter.label} · ${matches.size}") },
                     trailingIcon = { Icon(Icons.Outlined.ArrowDropDown, "Filter goals") })
                 DropdownMenu(menu, { menu = false }) {
                     for (option in PlanFilter.entries) DropdownMenuItem(
-                        text = { Text(option.label) }, onClick = { filter = option; menu = false })
+                        text = { Text(option.label) }, onClick = {
+                            filter = option
+                            if (option == PlanFilter.DONE) hide = false
+                            if (mode == "Focus" && option != PlanFilter.ALL) choice = "Goals"
+                            menu = false })
                 }
             }
+            Spacer(Modifier.width(8.dp))
+            FilterChip(hide, {
+                hide = !hide
+                if (hide && filter == PlanFilter.DONE) filter = PlanFilter.ALL
+                if (!hide) showClosed = true
+            }, { Text(if (hide) "Show completed" else "Hide completed") })
             if (filter != PlanFilter.ALL) TextButton({ filter = PlanFilter.ALL }) { Text("Clear") }
         }
         if (state.goals.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp)) {
+            if (outputs.isNotEmpty()) {
+                FilterChip(mode == "Focus", { choose("Focus"); filter = PlanFilter.ALL }, { Text("Focus") })
+                TextButton({ choose("Tree"); filter = PlanFilter.ALL }) { Text("Full board") }
+            }
             for (label in listOf("Goals", "Split", "Tree")) {
-                FilterChip(mode == label, { mode = label }, { Text(label) })
+                FilterChip(mode == label, { choose(label) }, { Text(label) })
                 Spacer(Modifier.width(6.dp))
             }
-            if (mode != "Tree") TextButton({ table = !table }) { Text(if (table) "Cards" else "Table") }
+            if (mode == "Goals" || mode == "Split") TextButton({ table = !table }) { Text(if (table) "Cards" else "Table") }
         }
-        if (mode != "Goals" && state.goals.isNotEmpty()) {
-            GoalBoard(state.goals, matches, graph, filter, controller,
+        if (mode == "Focus" && outputs.isNotEmpty()) {
+            views.SaveableStateProvider("focus") {
+                OutcomeView(outputs, state.goals, hide, focusKey, controller, ready?.channel?.id?.takeIf { canAdd }, onOpen)
+            }
+            return@Column
+        }
+        if (mode in listOf("Split", "Tree") && state.goals.isNotEmpty()) {
+            views.SaveableStateProvider("tree") {
+                GoalBoard(state.goals, matches, graph, filter, controller,
                 ready?.channel?.id?.takeIf { canAdd }, onOpen,
-                Modifier.fillMaxWidth().fillMaxHeight(if (mode == "Tree") 1f else .48f))
+                Modifier.fillMaxWidth().fillMaxHeight(if (mode == "Tree") 1f else .48f), hide)
+            }
             if (mode == "Tree") return@Column
         }
         // Cards fill the width: one column on a phone, more on a tablet or desktop window. Every accessible goal scrolls into view.

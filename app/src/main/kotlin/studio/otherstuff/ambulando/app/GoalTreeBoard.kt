@@ -63,8 +63,8 @@ private data class Move(val id: String, val from: GoalTree, val to: GoalTree)
 
 @Composable
 internal fun GoalBoard(all: List<GoalDocument>, matches: List<GoalDocument>, graph: GoalGraph, filter: PlanFilter, goals: GoalsController?, writable: String?,
-                       open: (String) -> Unit, modifier: Modifier) {
-    val docs = if (filter == PlanFilter.READY) all else matches
+                       open: (String) -> Unit, modifier: Modifier, hideCompleted: Boolean = false) {
+    val docs = if (filter == PlanFilter.READY) all.filterNot { hideCompleted && it.finished() } else matches
     var compact by rememberSaveable(goals) { mutableStateOf(true) }
     var viewport by remember { mutableStateOf(IntSize.Zero) }
     val density = LocalDensity.current.density

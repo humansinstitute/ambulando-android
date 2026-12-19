@@ -42,6 +42,9 @@ internal fun GoalPlanEditor(goals: GoalsController, doc: GoalDocument, state: Go
             TextButton({ expanded = !expanded }) { Text(if (expanded) "Collapse plan" else "Edit plan & links") }
             PlanLabel(doc, graph)
         }
+        Text(stepStatus(doc, graph, docs.associateBy { it.id }))
+        if (!readOnly && (state.space as? GoalsSpaceState.Ready)?.channel?.id == doc.file.channelId)
+            AddStep(doc, goals)
         if (!expanded) return@Column
         if (readOnly || (state.space as? GoalsSpaceState.Ready)?.channel?.id != doc.file.channelId ||
             doc.file.raw.string("goals_authority") != "relational") {
@@ -57,7 +60,7 @@ internal fun GoalPlanEditor(goals: GoalsController, doc: GoalDocument, state: Go
         var title by remember(doc.id) { mutableStateOf("") }
         OutlinedTextField(title, { title = it }, Modifier.fillMaxWidth(), label = { Text("New goal name") }, singleLine = true)
         Row(Modifier.horizontalScroll(rememberScrollState())) {
-            for (relation in listOf(Relation.BEFORE, Relation.AFTER, Relation.CHILD)) {
+            for (relation in listOf(Relation.AFTER, Relation.CHILD)) {
                 TextButton({
                     val name = title
                     save {

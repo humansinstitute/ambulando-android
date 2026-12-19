@@ -36,6 +36,26 @@ class GoalsOverviewUiTest {
         "v", Goal.create(name, description, "2026-11-26", target).copy(checkpoints = checkpoints, status = status),
     )
 
+    @Test fun focusRequiresUniqueActiveMarkedLeaderAndSeparatesBlockedFromWaiting() {
+        fun item(n: Int, tree: GoalTree): GoalDocument {
+            val base = doc(java.util.UUID(0, n.toLong()).toString(), "Outcome $n")
+            return base.copy(goal = tree.write(base.goal))
+        }
+        val work = item(1, GoalTree(phase = GoalPhase.WORK))
+        val blocked = item(2, GoalTree(before = setOf(work.id), phase = GoalPhase.BLOCK, blocker = "Permit"))
+        val first = item(3, GoalTree(deliverable = true, before = setOf(blocked.id)))
+        val second = item(4, GoalTree(deliverable = true, before = setOf(work.id)))
+        val inferred = item(5, GoalTree(before = setOf(work.id, blocked.id)))
+        val rows = listOf(work, blocked, first, second, inferred)
+        val graph = graphOf(rows)
+        val outputs = rankedOutputs(rows, graph)
+        assertNull(initialOutcome(outputs, graph))
+        assertEquals(first, initialOutcome(outputs - second, graph))
+        assertEquals("Blocked · Permit\nWaiting for Outcome 1", stepStatus(blocked, graph, rows.associateBy { it.id }))
+        assertEquals("Ready · Underway", stepStatus(work, graph, rows.associateBy { it.id }))
+        assertFalse(graph.ready(work.id))
+    }
+
     @Test fun filtersUseCompleteGraphAndRespectImportMarkers() {
         fun planned(index: Int, tree: GoalTree, imported: Boolean = false): GoalDocument {
             val item = doc(java.util.UUID(0, index.toLong()).toString(), "Goal $index")

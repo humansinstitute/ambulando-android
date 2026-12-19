@@ -19,6 +19,48 @@ import studio.otherstuff.ambulando.core.transport.FileRecord
 class GoalGestureDeviceTest {
     @get:Rule val compose = createComposeRule()
 
+    @Test fun switchOutcomeExpandAndReturnToBoard() {
+        fun id(n: Int) = java.util.UUID(0, n.toLong()).toString()
+        fun item(n: Int, name: String, tree: GoalTree) = GoalDocument(
+            FileRecord(id(100), id(n), null, id(101), null, null, "$n.goal.json",
+                contentType = Goal.MIME, sizeBytes = null, sha256 = null, createdAt = "", updatedAt = ""),
+            "v1", tree.write(Goal.create(name, "Example")))
+        val docs = listOf(
+            item(1, "Film", GoalTree(deliverable = true)),
+            item(2, "Release", GoalTree(deliverable = true, before = setOf(id(3), id(4), id(5)))),
+            item(3, "Service", GoalTree(before = setOf(id(6), id(7)))),
+            item(4, "Store", GoalTree(phase = GoalPhase.BLOCK, blocker = "Approval")),
+            item(5, "Policy", GoalTree(phase = GoalPhase.DONE)),
+            item(6, "Testing", GoalTree(phase = GoalPhase.WORK, before = setOf(id(5)))),
+            item(7, "Review", GoalTree()),
+            item(8, "Camera", GoalTree(parents = setOf(id(1)))))
+        assertEquals(listOf(docs[0], docs[6], docs[7]), PlanFilter.READY.applyTo(docs, graphOf(docs)))
+        var opened: String? = null
+        compose.setContent {
+            AmbulandoTheme {
+                GoalsOverview(GoalsController.State(loaded = true, goals = docs), false, {}, {}, {}, { opened = it }, setup = {})
+            }
+        }
+        compose.onNodeWithText("Waiting for Service, Store").assertExists()
+        compose.onNodeWithText("Ready to work on · Testing, Review").performScrollTo().assertExists()
+        compose.onNodeWithText("Expand branch").performScrollTo().performClick()
+        compose.onNodeWithText("Ready · Underway").performScrollTo().performClick()
+        assertEquals(id(6), opened)
+        compose.onNodeWithText("Hide completed").performClick()
+        compose.onNodeWithText("Show completed").performClick()
+        compose.onNodeWithText("Film").performClick()
+        compose.onNodeWithText("Camera").assertExists()
+        compose.onNodeWithText("Full board").performClick()
+        compose.onNodeWithTag("goal.board").assertExists()
+        compose.onNodeWithText("+").performScrollTo().performClick()
+        val zoom = compose.onNodeWithText("%", substring = true).fetchSemanticsNode()
+            .config[androidx.compose.ui.semantics.SemanticsProperties.Text].single().text
+        compose.onNodeWithText("Focus").performClick()
+        compose.onNodeWithText("Camera").assertExists()
+        compose.onNodeWithText("Full board").performClick()
+        compose.onNodeWithText(zoom).assertExists()
+    }
+
     @Test fun renderedBoardFocusPinchClearAndOpen() {
         val docs = (1..9).map { i ->
             val file = FileRecord("11111111-1111-4111-8111-111111111111", "g$i", null,

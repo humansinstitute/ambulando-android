@@ -1,3 +1,8 @@
+## 0.9.186 (214)
+
+- Focus on an outcome, expand its branches and see which steps are ready, waiting or blocked.
+- Add a prerequisite from goal details, hide completed work and return to the full board at the same zoom and position.
+
 ## 0.9.185 (213)
 
 - Open a goal from Tree or Split with one tap and return to the same view.

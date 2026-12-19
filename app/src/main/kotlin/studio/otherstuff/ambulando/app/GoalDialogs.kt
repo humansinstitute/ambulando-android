@@ -64,16 +64,18 @@ private fun readable(e: Exception): String = when (e) {
 }
 
 /** Name, description and optional date-only start/target. [existing] null creates a goal. */
-@Composable internal fun GoalEditorDialog(existing: Goal?, onDismiss: () -> Unit, onSave: suspend (String, String, String?, String?) -> Unit) {
+@Composable internal fun GoalEditorDialog(existing: Goal?, onDismiss: () -> Unit, prerequisiteFor: String? = null, onSave: suspend (String, String, String?, String?) -> Unit) {
     var name by rememberSaveable { mutableStateOf(existing?.name ?: "") }
     var description by rememberSaveable { mutableStateOf(existing?.displayDescription ?: "") }
     var start by rememberSaveable { mutableStateOf(existing?.startDate) }
     var target by rememberSaveable { mutableStateOf(existing?.targetDate) }
     val issue = GoalForm.goalIssue(name, description, start, target)
     GoalFormSheet(
-        title = if (existing == null) "New goal" else "Edit goal", confirmLabel = if (existing == null) "Create" else "Save", tag = "goal.input",
+        title = if (prerequisiteFor != null) "Add step" else if (existing == null) "New goal" else "Edit goal",
+        confirmLabel = if (existing == null) "Create" else "Save", tag = "goal.input",
         issue = issue, onDismiss = onDismiss, save = { onSave(name.trim(), description.trim(), start, target) },
     ) { first, error ->
+        if (prerequisiteFor != null) Text("This step must finish before $prerequisiteFor.")
         FormField("Name", "goal.input.name.label", counter = name.length to Goal.MAX_NAME) { focused ->
             FieldText(name, { name = it; error() }, "What are you working toward?", focused, Modifier.focusRequester(first).testTag("goal.input.name"), singleLine = true)
         }
