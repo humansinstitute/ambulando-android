@@ -141,23 +141,25 @@ object NIP07Sites {
 }
 
 /** Independent, account-bound capabilities. Legacy connection answers never populate this store. */
-data class NIP07Grant(val origin: String, val account: String, val operation: String)
+data class NIP07Grant(val origin: String, val account: String, val operation: String, val scope: String? = null)
 
 object NIP07Grants {
     const val STATE_KEY = "browser.operations.v1"
     fun encode(grants: Set<NIP07Grant>): String = JsonFields.encode(JsonArray(grants.map {
-        JsonArray(listOf(JsonPrimitive(it.origin), JsonPrimitive(it.account), JsonPrimitive(it.operation)))
+        JsonArray(listOf(JsonPrimitive(it.origin), JsonPrimitive(it.account), JsonPrimitive(it.operation)) + listOfNotNull(it.scope?.let { id -> JsonPrimitive(id) }))
     }))
     fun decode(text: String?): Set<NIP07Grant> = runCatching {
         (kotlinx.serialization.json.Json.parseToJsonElement(text ?: "[]") as JsonArray).mapNotNull { value ->
             val row = value as? JsonArray ?: return@mapNotNull null
-            if (row.size != 3) return@mapNotNull null
+            if (row.size !in 3..4) return@mapNotNull null
             val origin = JsonFields.string(row[0]) ?: return@mapNotNull null
             val account = JsonFields.string(row[1]) ?: return@mapNotNull null
             val operation = JsonFields.string(row[2]) ?: return@mapNotNull null
+            val scope = if (row.size == 4) JsonFields.string(row[3])?.takeIf { it.matches(Regex("[a-f0-9]{64}")) }
+                ?: return@mapNotNull null else null
             if (BrowserURLPolicy.origin(parseUri(origin)) != origin || !account.matches(Regex("[0-9a-f]{64}")) ||
-                !(operation in setOf("encrypt", "decrypt") || operation.removePrefix("sign:").toIntOrNull()?.let { operation == "sign:$it" && it in 0..65535 } == true)) null
-            else NIP07Grant(origin, account, operation)
+                !(scope != null && operation == "connect" || operation in setOf("encrypt", "decrypt") || operation.removePrefix("sign:").toIntOrNull()?.let { operation == "sign:$it" && it in 0..65535 } == true)) null
+            else NIP07Grant(origin, account, operation, scope)
         }.toSet()
     }.getOrDefault(emptySet())
 }
@@ -171,7 +173,7 @@ fun interface NIP07SitePersistence {
  * The page a request came from: the tab, the document loaded in it (a new number on every main-frame commit) and its
  * HTTPS origin as the web view reported it.
  */
-data class NIP07Context(val tabId: UUID, val documentId: Long, val origin: String, val installation: SiteManifest? = null)
+data class NIP07Context(val tabId: UUID, val documentId: Long, val origin: String, val installation: SiteManifest? = null, val scope: String? = null)
 
 /** A question shown to the user in a native sheet. */
 data class NIP07Prompt(
@@ -193,7 +195,7 @@ sealed interface NIP07Decision {
      * `remember`: persist only this operation (and event kind when signing), exact origin and active account.
      * Connection answers remain in their separate, account-scoped store.
      */
-    data class Allow(val remember: Boolean) : NIP07Decision
+    data class Allow(val remember: Boolean, val hour: Boolean = false, internal val until: Long = Long.MAX_VALUE) : NIP07Decision
     data class Deny(val remember: Boolean) : NIP07Decision
 }
 
@@ -237,6 +239,7 @@ class NIP07Broker(
     grants: Set<NIP07Grant> = emptySet(),
     private val persistGrants: (Set<NIP07Grant>) -> Unit = {},
     private val accountSigner: (suspend (String, NostrEventTemplate) -> NostrEvent)? = null,
+    private val elapsed: () -> Long = { System.nanoTime() / 1_000_000 },
 ) {
     companion object {
         const val MAX_PROMPTS_PER_TAB = 4
@@ -245,12 +248,48 @@ class NIP07Broker(
     private val lock = Any()
     private val promptList = ArrayList<NIP07Prompt>()
     private var authorizationRevision = 0L
+    private val installationRevisions = mutableMapOf<String, Long>()
+    private fun revisionFor(context: NIP07Context) =
+        authorizationRevision + (installationRevisions[context.scope] ?: 0L)
+    private val unsaved = mutableSetOf<String>()
+    val unsavedRevocations get() = synchronized(lock) { unsaved.toSet() }
     private val documentRevisions = HashMap<UUID, Long>()
     private fun documentRevision(context: NIP07Context): Long = synchronized(lock) { documentRevisions[context.tabId] ?: 0L }
     private var lockedState = locked
     private var siteMap = sites.toMap()
     private var operationGrants = grants.toSet()
     val grants: Set<NIP07Grant> get() = synchronized(lock) { operationGrants.toSet() }
+    // Only the native installation supplies a scope. Timers never enter the persisted grant set.
+    private val deadlines = mutableMapOf<NIP07Grant, Long>()
+    private val pending = mutableMapOf<UUID, NIP07Grant>()
+    private fun timer(grant: NIP07Grant) = grant.copy(operation = "*")
+    private fun automatic(grant: NIP07Grant): NIP07Decision.Allow? {
+        if (grant in operationGrants) return NIP07Decision.Allow(false)
+        val until = deadlines[timer(grant)] ?: return null
+        return if (elapsed() < until) NIP07Decision.Allow(false, until = until) else null
+    }
+
+    fun remaining(scope: String): Long = synchronized(lock) {
+        deadlines.filterKeys { it.scope == scope }.values.maxOrNull()?.let { (it - elapsed()).coerceAtLeast(0) } ?: 0
+    }
+
+    fun revokeInstallation(scope: String) {
+        synchronized(lock) {
+            installationRevisions[scope] = (installationRevisions[scope] ?: 0L) + 1
+            deadlines.keys.removeAll { it.scope == scope }
+            operationGrants = operationGrants.filterNot { it.scope == scope }.toSet()
+            try {
+                persistGrants(operationGrants)
+                unsaved.remove(scope)
+            } catch (_: Exception) {
+                // Never let storage failure prevent local invalidation or prompt cancellation.
+                unsaved.add(scope)
+            }
+        }
+        cancel { it.context.scope == scope }
+        changed()
+    }
+
     private val waiters = HashMap<UUID, CompletableDeferred<NIP07Decision?>>()
 
     /** Called after `prompts`, `sites` or `locked` change. */
@@ -267,6 +306,7 @@ class NIP07Broker(
     suspend fun handle(method: String, params: JsonElement?, context: NIP07Context, isCurrent: () -> Boolean): NIP07Result<NIP07Reply> {
         if (locked) return NIP07Result.Failure(NIP07Error.Locked)
         if (!isCurrent() || BrowserURLPolicy.origin(parseUri(context.origin)) != context.origin) return NIP07Result.Failure(NIP07Error.PageChanged)
+        if (context.installation != null && context.origin != "https://${context.installation.alias}") return failure(NIP07Error.Denied)
         val parsed = when (val r = NIP07Method.parse(method, params, nowSeconds())) {
             is NIP07Result.Success -> r.value
             is NIP07Result.Failure -> return r
@@ -284,12 +324,14 @@ class NIP07Broker(
 
     private suspend fun crypt(call: NIP07Method.Cipher, context: NIP07Context, isCurrent: () -> Boolean): NIP07Result<NIP07Reply> {
         val operation = cipher ?: return failure(NIP07Error.Unsupported("nip44"))
-        val revision = synchronized(lock) { authorizationRevision }
+        val revision = synchronized(lock) { revisionFor(context) }
         val pageRevision = documentRevision(context)
+        var until = Long.MAX_VALUE
         fun invalid(): NIP07Error? {
+            if (elapsed() >= until) return NIP07Error.Denied
             if (locked) return NIP07Error.Locked
             if (!isCurrent() || pageRevision != documentRevision(context)) return NIP07Error.PageChanged
-            if (synchronized(lock) { revision != authorizationRevision } || sites[context.origin] == NIP07SitePermission.DENIED) return NIP07Error.Denied
+            if (synchronized(lock) { revision != revisionFor(context) } || sites[context.origin] == NIP07SitePermission.DENIED) return NIP07Error.Denied
             return null
         }
         return try {
@@ -300,10 +342,11 @@ class NIP07Broker(
             val grant = NIP07Grant(context.origin, own, if (call.decrypt) "decrypt" else "encrypt")
             var remember = false
             if (context.installation != null || grant !in grants) {
-                when (val answer = ask(NIP07Prompt.Kind.Cipher(call.peer, call.decrypt), context, isCurrent, own)) {
+                when (val answer = ask(NIP07Prompt.Kind.Cipher(call.peer, call.decrypt), context, isCurrent, own, revision)) {
                     is NIP07Result.Failure -> return answer
                     is NIP07Result.Success -> {
                         val decision = answer.value as? NIP07Decision.Allow ?: return failure(NIP07Error.Denied)
+                        until = decision.until
                         remember = context.installation == null && decision.remember
                     }
                 }
@@ -326,32 +369,37 @@ class NIP07Broker(
     }
 
     private suspend fun connect(context: NIP07Context, isCurrent: () -> Boolean): NIP07Result<NIP07Reply> {
-        val revision = synchronized(lock) { authorizationRevision }
+        val revision = synchronized(lock) { revisionFor(context) }
         val pageRevision = documentRevision(context)
         return try {
             val own = publicKey()
+            var until = Long.MAX_VALUE
             var remember: NIP07SitePermission? = null
             when (sites[context.origin].takeIf { context.installation == null }) {
                 NIP07SitePermission.DENIED -> return failure(NIP07Error.Denied)
                 NIP07SitePermission.ALLOWED -> Unit
-                null -> when (val answer = ask(NIP07Prompt.Kind.Connect, context, isCurrent, own)) {
+                null -> when (val answer = ask(NIP07Prompt.Kind.Connect, context, isCurrent, own, revision)) {
                     is NIP07Result.Failure -> return answer
                     is NIP07Result.Success -> when (val d = answer.value) {
                         is NIP07Decision.Deny -> {
                             if (context.installation == null && d.remember && publicKey() == own && isCurrent()) synchronized(lock) {
-                                if (!lockedState && revision == authorizationRevision) setSite(context.origin, NIP07SitePermission.DENIED)
+                                if (!lockedState && revision == revisionFor(context)) setSite(context.origin, NIP07SitePermission.DENIED)
                             }
                             return failure(NIP07Error.Denied)
                         }
-                        is NIP07Decision.Allow -> if (context.installation == null && d.remember) remember = NIP07SitePermission.ALLOWED
+                        is NIP07Decision.Allow -> {
+                            until = d.until
+                            if (context.installation == null && d.remember) remember = NIP07SitePermission.ALLOWED
+                        }
                     }
                 }
             }
             if (publicKey() != own) return failure(NIP07Error.Denied)
             if (locked) return failure(NIP07Error.Locked)
+            if (elapsed() >= until) return failure(NIP07Error.Denied)
             if (!isCurrent() || pageRevision != documentRevision(context)) return failure(NIP07Error.PageChanged)
             synchronized(lock) {
-                if (revision != authorizationRevision || pageRevision != documentRevision(context)) return failure(NIP07Error.Denied)
+                if (revision != revisionFor(context) || pageRevision != documentRevision(context)) return failure(NIP07Error.Denied)
                 if (remember != null) setSite(context.origin, remember)
             }
             NIP07Result.Success(NIP07Reply.PublicKey(own))
@@ -368,7 +416,7 @@ class NIP07Broker(
             if (target == null || target.size != 2 || !context.installation.permits(target[1])) return failure(NIP07Error.Denied)
         }
         if (sites[context.origin] == NIP07SitePermission.DENIED) return failure(NIP07Error.Denied)
-        val revision = synchronized(lock) { authorizationRevision }
+        val revision = synchronized(lock) { revisionFor(context) }
         val pageRevision = documentRevision(context)
         val own = try {
             publicKey()
@@ -378,19 +426,22 @@ class NIP07Broker(
             return failure(if (locked) NIP07Error.Locked else NIP07Error.Invalid("no identity"))
         }
         if (requested != null && requested != own) return failure(NIP07Error.Invalid("the event's pubkey is not this identity"))
+        var until = Long.MAX_VALUE
         fun invalid(): NIP07Error? = when {
+            elapsed() >= until -> NIP07Error.Denied
             locked -> NIP07Error.Locked
             !isCurrent() || pageRevision != documentRevision(context) -> NIP07Error.PageChanged
-            synchronized(lock) { revision != authorizationRevision } || sites[context.origin] == NIP07SitePermission.DENIED -> NIP07Error.Denied
+            synchronized(lock) { revision != revisionFor(context) } || sites[context.origin] == NIP07SitePermission.DENIED -> NIP07Error.Denied
             else -> null
         }
         val grant = NIP07Grant(context.origin, own, "sign:${template.kind}")
         var remember = false
         if (context.installation != null || grant !in grants) {
-            when (val answer = ask(NIP07Prompt.Kind.Sign(template), context, isCurrent, own)) {
+            when (val answer = ask(NIP07Prompt.Kind.Sign(template), context, isCurrent, own, revision)) {
                 is NIP07Result.Failure -> return answer
                 is NIP07Result.Success -> {
                     val decision = answer.value as? NIP07Decision.Allow ?: return failure(NIP07Error.Denied)
+                    until = decision.until
                     remember = context.installation == null && decision.remember
                 }
             }
@@ -424,21 +475,32 @@ class NIP07Broker(
         return true
     }
 
-    private suspend fun ask(kind: NIP07Prompt.Kind, context: NIP07Context, isCurrent: () -> Boolean, expectedAccount: String? = null): NIP07Result<NIP07Decision> {
+    private suspend fun ask(kind: NIP07Prompt.Kind, context: NIP07Context, isCurrent: () -> Boolean, expectedAccount: String, revision: Long): NIP07Result<NIP07Decision> {
         if (synchronized(lock) { promptList.count { it.context.tabId == context.tabId } } >= MAX_PROMPTS_PER_TAB) return failure(NIP07Error.Busy)
-        val revision = synchronized(lock) { authorizationRevision }
         val pageRevision = documentRevision(context)
         val key = try { publicKey() } catch (e: kotlin.coroutines.cancellation.CancellationException) { throw e } catch (_: Exception) { return failure(NIP07Error.Locked) }
-        if (expectedAccount != null && key != expectedAccount) return failure(NIP07Error.Denied)
+        if (key != expectedAccount) return failure(NIP07Error.Denied)
         val npub = NostrKeys.npub(key)
         // The key read above suspends; the page or lock may have changed meanwhile.
         if (locked) return failure(NIP07Error.Locked)
         if (!isCurrent() || pageRevision != documentRevision(context)) return failure(NIP07Error.PageChanged)
         val prompt = NIP07Prompt(UUID.randomUUID(), context, kind, npub)
+        val grant = context.scope?.takeIf { context.installation != null }?.let {
+            val operation = when (kind) {
+                NIP07Prompt.Kind.Connect -> "connect"
+                is NIP07Prompt.Kind.Sign -> "sign:${kind.event.kind}"
+                is NIP07Prompt.Kind.Cipher -> if (kind.decrypt) "decrypt" else "encrypt"
+            }
+            NIP07Grant(context.origin, key, operation, it)
+        }
         val waiter = CompletableDeferred<NIP07Decision?>()
         synchronized(lock) {
-            if (lockedState || revision != authorizationRevision || pageRevision != documentRevision(context)) return failure(NIP07Error.Denied)
+            if (lockedState || revision != revisionFor(context) || pageRevision != documentRevision(context)) return failure(NIP07Error.Denied)
             if (promptList.count { it.context.tabId == context.tabId } >= MAX_PROMPTS_PER_TAB) return failure(NIP07Error.Busy)
+            if (grant != null) {
+                automatic(grant)?.let { return NIP07Result.Success(it) }
+                pending[prompt.id] = grant
+            }
             waiters[prompt.id] = waiter
             promptList.add(prompt)
         }
@@ -449,11 +511,40 @@ class NIP07Broker(
             finish(prompt.id, null)
             throw e
         } ?: return failure(if (locked) NIP07Error.Locked else if (isCurrent()) NIP07Error.Closed else NIP07Error.PageChanged)
+        if (decision is NIP07Decision.Allow && grant != null && (decision.remember || decision.hour)) {
+            if (publicKey() != key || !isCurrent()) return failure(NIP07Error.Denied)
+            val ready = synchronized(lock) {
+                if (lockedState || revision != revisionFor(context) || pageRevision != documentRevision(context))
+                    return failure(NIP07Error.Denied)
+                if (grant.scope in unsaved) return failure(NIP07Error.Denied)
+                if (decision.hour) {
+                    if (elapsed() >= decision.until) return failure(NIP07Error.Denied)
+                    deadlines[timer(grant)] = decision.until
+                } else {
+                    val saved = operationGrants + grant
+                    try {
+                        persistGrants(saved)
+                    } catch (_: Exception) {
+                        return failure(NIP07Error.Denied)
+                    }
+                    operationGrants = saved
+                }
+                pending.mapNotNull { (id, key) -> automatic(key)?.let { id to it } }
+            }
+            // Waking a queued request never renews the window. Each caller still checks
+            // account, document and authorization revision before using the key.
+            ready.forEach { (id, answer) -> finish(id, answer) }
+            changed()
+        }
         return NIP07Result.Success(decision)
     }
 
     /** The user's answer to a prompt (from the sheet). */
-    fun resolve(id: UUID, decision: NIP07Decision) = finish(id, decision)
+    fun resolve(id: UUID, decision: NIP07Decision) {
+        val answer = if (decision is NIP07Decision.Allow && decision.hour)
+            decision.copy(until = elapsed() + 3_600_000L) else decision
+        finish(id, answer)
+    }
 
     /** Cancels what the tab's earlier documents asked (called on every main-frame commit). */
     fun documentChanged(tabId: UUID, documentId: Long) {
@@ -471,6 +562,7 @@ class NIP07Broker(
         synchronized(lock) {
             if (value == lockedState) return
             authorizationRevision++
+            if (value) deadlines.clear()
             lockedState = value
 
         }
@@ -482,7 +574,7 @@ class NIP07Broker(
     fun forget(origin: String) {
         synchronized(lock) {
             authorizationRevision++
-            operationGrants = operationGrants.filterNot { it.origin == origin }.toSet()
+            operationGrants = operationGrants.filterNot { it.origin == origin && it.scope == null }.toSet()
             siteMap = siteMap - origin
             persistGrants(operationGrants)
             persist.save(siteMap)
@@ -506,6 +598,7 @@ class NIP07Broker(
     fun reset() {
         synchronized(lock) {
             authorizationRevision++
+            deadlines.clear()
             operationGrants = emptySet()
             siteMap = emptyMap()
             persistGrants(operationGrants)
@@ -533,6 +626,7 @@ class NIP07Broker(
     private fun finish(id: UUID, decision: NIP07Decision?) {
         val waiter = synchronized(lock) {
             promptList.removeAll { it.id == id }
+            pending.remove(id)
             waiters.remove(id)
         }
         waiter?.complete(decision)

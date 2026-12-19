@@ -23,6 +23,7 @@ internal data class InstalledSite(
     val revision: Long, val digest: String, val size: Long, val manifest: SiteManifest,
     val installation: String? = null
 ) {
+    val approvalScope get() = siteHash(Json.encodeToString(this).toByteArray())
     val profile get() = "site-" + siteHash(("$boundary/$file" + installation?.let { "/$it" }.orEmpty()).toByteArray())
     fun archive(root: File) = File(root,"$profile-$digest.zip")
     fun accessible(row: FileRecord?) = row != null && !row.accessRemoved && !row.archived &&

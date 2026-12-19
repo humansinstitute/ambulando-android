@@ -16,7 +16,11 @@ import studio.otherstuff.ambulando.core.nostr.*
 
 /** Optional authorized package in debug cache only. No requests leave this fixture. */
 class PrivateDeploymentTest {
-    @Test fun adminDeployment() = runBlocking {
+    @Test fun adminDeployment() = deploy("once")
+    @Test fun rememberTypes() = deploy("type")
+    @Test fun temporaryApproval() = deploy("hour")
+
+    private fun deploy(mode: String) = runBlocking {
         val device = InstrumentationRegistry.getInstrumentation()
         val context = device.targetContext
         val input = File(context.cacheDir,"deployment.zip")
@@ -94,10 +98,20 @@ class PrivateDeploymentTest {
         try {
             var state = ""
             var prompts = 0
+            val kinds = mutableListOf<String>()
+            val decision = NIP07Decision.Allow(mode == "type", hour = mode == "hour")
             for (i in 1..450) {
                 Thread.sleep(100)
                 device.runOnMainSync {
-                    browser.prompt?.let { prompts++; browser.answer(it,NIP07Decision.Allow(false)) }
+                    browser.prompt?.let {
+                        prompts++
+                        kinds.add(when (val kind = it.kind) {
+                            NIP07Prompt.Kind.Connect -> "connect"
+                            is NIP07Prompt.Kind.Sign -> "sign:${kind.event.kind}"
+                            is NIP07Prompt.Kind.Cipher -> if (kind.decrypt) "decrypt" else "encrypt"
+                        })
+                        browser.answer(it, decision)
+                    }
                     browser.selected?.webView?.evaluateJavascript("""
                       (()=>{if(document.querySelector('#open')?.onclick && !window.started){
                         window.started=true;document.querySelector('#open').click()
@@ -109,7 +123,13 @@ class PrivateDeploymentTest {
                 }
                 if ("POST query" in history) break
             }
-            assertTrue("state=$state requests=$history prompts=$prompts", "POST query" in history && policy && prompts > history.size)
+            android.util.Log.i("DeploymentEvidence", "$mode prompts=$prompts kinds=$kinds requests=$history")
+            assertTrue("state=$state requests=$history prompts=$prompts", "POST query" in history && policy)
+            when (mode) {
+                "once" -> assertTrue(prompts > history.size)
+                "type" -> assertEquals(kinds.distinct(), kinds)
+                "hour" -> assertEquals(1, prompts)
+            }
             device.runOnMainSync {
                 browser.selected!!.webView.evaluateJavascript("""
                     (async()=>{
@@ -133,7 +153,7 @@ class PrivateDeploymentTest {
                 if (complete) break
             }
             assertTrue(complete)
-            assertEquals(2,cipherApprovals)
+            assertEquals(if (mode == "hour") 0 else 2,cipherApprovals)
             device.runOnMainSync {
                 val tab = browser.selected!!
                 assertTrue(browser.go(site.manifest.alias,tab))

@@ -11,6 +11,7 @@ import org.junit.Rule
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -132,6 +133,19 @@ class PrivateIsolationTest {
             await { browser.prompt != null }
             device.runOnMainSync { browser.answer(browser.prompt!!,NIP07Decision.Deny(false)) }
             await { browser.selected?.title == "denied" }
+            assertNotEquals(site.approvalScope, other.approvalScope)
+            assertNotEquals(site.approvalScope, site.copy(revision = site.revision + 1).approvalScope)
+            assertNotEquals(site.approvalScope, site.copy(installation = "new").approvalScope)
+            js("nostr.getPublicKey().then(()=>document.title='allowed')")
+            await { browser.prompt != null }
+            compose.onNodeWithTag("nostr.hour").performScrollTo().performClick()
+            await { browser.selected?.title == "allowed" }
+            compose.onNodeWithText("All key requests · 60 min").assertExists()
+            compose.onNodeWithTag("nostr.revoke").performClick()
+            js("nostr.getPublicKey().catch(()=>document.title='revoked')")
+            await { browser.prompt != null }
+            device.runOnMainSync { browser.answer(browser.prompt!!,NIP07Decision.Deny(false)) }
+            await { browser.selected?.title == "revoked" }
             val gate = java.util.concurrent.CountDownLatch(1)
             val entered = java.util.concurrent.atomic.AtomicInteger()
             browser.siteTransport = { _, request, _ ->

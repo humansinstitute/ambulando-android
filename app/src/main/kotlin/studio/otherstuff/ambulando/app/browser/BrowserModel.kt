@@ -377,9 +377,19 @@ class BrowserModel(private val context: Context) {
         accountSigner: (suspend (String, NostrEventTemplate) -> NostrEvent)? = null,
     ) {
         broker?.setLocked(true)
-        val made = NIP07Broker(locked, savedSites, publicKey, sign, persist, cipher, grants = grants, persistGrants = persistGrants, accountSigner = accountSigner)
-        made.onChange = { scope.launch { if (broker !== made) return@launch; prompt = made.current; this@BrowserModel.locked = made.locked; sites = made.sites; operationGrants = made.grants } }
+        val made = NIP07Broker(locked, savedSites, publicKey, sign, persist, cipher, grants = grants, persistGrants = persistGrants, accountSigner = accountSigner, elapsed = android.os.SystemClock::elapsedRealtime)
+        made.onChange = {
+            scope.launch {
+                if (broker !== made) return@launch
+                prompt = made.current
+                this@BrowserModel.locked = made.locked
+                sites = made.sites
+                operationGrants = made.grants
+                approvalEpoch++
+            }
+        }
         broker = made
+        approvalEpoch++
         prompt = made.current
         this.locked = locked
         sites = savedSites
@@ -753,6 +763,12 @@ class BrowserModel(private val context: Context) {
 
     // Signing state
 
+    internal var approvalEpoch by mutableStateOf(0L)
+        private set
+    internal fun revocationPending(scope: String) = broker?.unsavedRevocations?.contains(scope) == true
+    internal fun remaining(scope: String) = broker?.remaining(scope) ?: 0L
+    internal fun revokeInstallation(scope: String) = broker?.revokeInstallation(scope)
+
     fun answer(prompt: NIP07Prompt, decision: NIP07Decision) { broker?.resolve(prompt.id, decision) }
 
     fun updateLocked(value: Boolean) {
@@ -822,7 +838,7 @@ class BrowserModel(private val context: Context) {
         }
         val method = (request["method"] as? JsonPrimitive)?.content ?: ""
         val documentId = tab.documentId
-        val requestContext = NIP07Context(tab.id, documentId, origin, tab.site?.manifest)
+        val requestContext = NIP07Context(tab.id, documentId, origin, tab.site?.manifest, tab.site?.approvalScope)
         if (tab.site != null && !privateApprovals.tryAcquire()) {
             reply.postMessage(answer(id, false, "Too many pending requests."))
             return

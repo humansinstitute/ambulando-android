@@ -1,5 +1,7 @@
 package studio.otherstuff.ambulando.app.browser
 
+import kotlinx.coroutines.async
+import kotlinx.coroutines.CoroutineStart
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.*
@@ -62,5 +64,57 @@ class BrowserConsentRestartTest {
             instrumentation.runOnMainSync { assertNull(browser.prompt); browser.revoke(grant) }
             assertTrue(BrowserConsentPersistence(instrumentation.targetContext, account).load().isEmpty())
         } finally { instrumentation.runOnMainSync { browser.closeAll() }; consent.save(emptySet()) }
+    }
+
+    private fun privateSession(write: Boolean) = kotlinx.coroutines.runBlocking {
+        val context = instrumentation.targetContext
+        val disk = BrowserConsentPersistence(context, "$account-private")
+        if (write) disk.save(emptySet())
+        val site = SiteManifest(1, "Garden", "garden.ambulando", emptyList())
+        val scope = "a".repeat(64)
+        val page = NIP07Context(java.util.UUID.randomUUID(), 1, "https://garden.ambulando", site, scope)
+        val broker = NIP07Broker(false, publicKey = { own }, signer = { NostrKeys.sign(it, secret) },
+            grants = disk.load(), persistGrants = disk::save)
+        val connect = async(start = CoroutineStart.UNDISPATCHED) {
+            broker.handle("getPublicKey", null, page) { true }
+        }
+        if (write) broker.resolve(requireNotNull(broker.current).id, NIP07Decision.Allow(true))
+        else assertNull(broker.current)
+        assertTrue(connect.await() is NIP07Result.Success)
+        assertTrue(BrowserConsentPersistence(context, "$account-other").load().isEmpty())
+        val sign = async(start = CoroutineStart.UNDISPATCHED) {
+            val event = kotlinx.serialization.json.Json.parseToJsonElement("""{"kind":1,"tags":[],"content":"fixture"}""")
+            broker.handle("signEvent", event, page) { true }
+        }
+        if (write) {
+            broker.resolve(requireNotNull(broker.current).id, NIP07Decision.Allow(false, hour = true))
+            assertTrue(sign.await() is NIP07Result.Success)
+            assertTrue(broker.remaining(scope) > 0)
+        } else {
+            assertEquals(0L, broker.remaining(scope))
+            assertNotNull(broker.current)
+            broker.revokeInstallation(scope)
+            assertTrue(sign.await() is NIP07Result.Failure)
+            assertTrue(disk.load().isEmpty())
+        }
+    }
+
+    @Test fun cPrivateWrite() = privateSession(true)
+    @Test fun dPrivateRestart() = privateSession(false)
+
+    @Test fun failedCommitCannotRestoreRevokedGrant() {
+        val context = instrumentation.targetContext
+        val name = "$account-failure"
+        val store = BrowserConsentPersistence(context, name)
+        val first = grant.copy(scope = "a".repeat(64))
+        val other = grant.copy(scope = "b".repeat(64))
+        store.save(setOf(first, other))
+        try {
+            val failing = BrowserConsentPersistence(context, name) { false }
+            assertTrue(runCatching { failing.save(setOf(other)) }.isFailure)
+            assertEquals(setOf(other), BrowserConsentPersistence(context, name).load())
+            store.save(setOf(other))
+            assertEquals(setOf(other), store.load())
+        } finally { store.save(emptySet()) }
     }
 }

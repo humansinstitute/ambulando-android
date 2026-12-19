@@ -1,3 +1,7 @@
+## 0.9.180 (208)
+
+- Remember one key request type for an installed private NSite or allow all valid key requests for 60 minutes. Review and revoke permissions above the app. Locking ends the timer.
+
 ## 0.9.179 (207)
 
 - Install private NSites from channel ZIP Files. Review the package identity and HTTPS destinations before installing or updating.

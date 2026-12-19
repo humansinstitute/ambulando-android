@@ -108,6 +108,31 @@ fun BrowserScreen(browser: BrowserModel) {
         if (tab != null && tab.canGoBack) browser.back(tab) else browser.hide()
     }
     Column(Modifier.fillMaxSize().background(amb.background).statusBarsPadding().testTag("browser")) {
+        tab?.site?.let { site ->
+            val scope = remember(site) { site.approvalScope }
+            val saved = browser.operationGrants.filter { it.scope == scope }
+            val minutes by androidx.compose.runtime.produceState(0L, scope, browser.approvalEpoch) {
+                while (true) {
+                    val left = browser.remaining(scope)
+                    value = (left + 59_999) / 60_000
+                    if (left == 0L) break
+                    kotlinx.coroutines.delay(minOf(left, 1000L))
+                }
+            }
+            val retry = remember(scope, browser.approvalEpoch) { browser.revocationPending(scope) }
+            if (retry || minutes > 0 || saved.isNotEmpty()) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    val status = listOfNotNull(
+                        if (minutes > 0) "All key requests · $minutes min" else null,
+                        if (saved.isNotEmpty()) "Remembered " + saved.joinToString(limit = 3) { it.operation } else null
+                    ).joinToString(" · ")
+                    Text(if (retry) "Revoked in memory. Could not save. Retry before restarting." else status, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
+                    TextButton(onClick = { browser.revokeInstallation(scope) }, modifier = Modifier.testTag("nostr.revoke")) {
+                        Text(if (retry) "Retry revoke" else "Revoke all")
+                    }
+                }
+            }
+        }
         val unavailable = browser.unavailable
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when {
@@ -248,9 +273,9 @@ private fun BottomBar(browser: BrowserModel, tab: BrowserTab?) {
                             DropdownMenuItem(text = { Text("Close tab") }, leadingIcon = { Icon(Icons.Outlined.Close, null) }, onClick = { menu = false; browser.close(tab) })
                             DropdownMenuItem(text = { Text("Revoke page camera, microphone and location") }, onClick = { menu = false; browser.revokePagePermissions(tab) })
                             val origin = tab.origin
-                            if (origin != null && (browser.sites[origin] != null || browser.operationGrants.any { it.origin == origin })) {
+                            if (tab.site == null && origin != null && (browser.sites[origin] != null || browser.operationGrants.any { it.origin == origin && it.scope == null })) {
                                 HorizontalDivider()
-                                browser.operationGrants.filter { it.origin == origin }.sortedBy { it.operation }.forEach { grant ->
+                                browser.operationGrants.filter { it.origin == origin && it.scope == null }.sortedBy { it.operation }.forEach { grant ->
                                     val label = when (grant.operation) {
                                         "encrypt" -> "encryption"
                                         "decrypt" -> "decryption"
@@ -393,6 +418,28 @@ fun NostrApprovalSheet(prompt: NIP07Prompt, decide: (NIP07Decision) -> Unit) {
             PrimaryButton("Allow once", onClick = { decide(NIP07Decision.Allow(false)) }, modifier = Modifier.fillMaxWidth().testTag("nostr.allow"))
             if (prompt.context.installation == null) OutlinedButton(onClick = { decide(NIP07Decision.Allow(true)) }, modifier = Modifier.fillMaxWidth().testTag("nostr.always")) {
                 Text("Always allow for this site")
+            }
+            if (prompt.context.installation != null && prompt.context.scope != null) {
+                val type = when (kind) {
+                    NIP07Prompt.Kind.Connect -> "public key access"
+                    is NIP07Prompt.Kind.Sign -> "signing kind ${kind.event.kind}"
+                    is NIP07Prompt.Kind.Cipher -> "self-${if (kind.decrypt) "decryption" else "encryption"}"
+                }
+                if (kind is NIP07Prompt.Kind.Sign && kind.event.kind == 27235) {
+                    Text("This signing type can authorize reads and writes at every approved destination.",
+                        style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                }
+                Text("Only for this installed version, account and workspace. Remembering covers every $type request until revoked. " +
+                    "Allowing all key requests includes your public key, signing any event kind, and encrypting or decrypting your own data. " +
+                    "The app can act as you and send data to its approved destinations. No extra file or network access. " +
+                    "The hour ends early on lock or restart. Revoke above the app.",
+                    style = MaterialTheme.typography.bodySmall)
+                OutlinedButton(onClick = { decide(NIP07Decision.Allow(true)) }, modifier = Modifier.fillMaxWidth().testTag("nostr.type")) {
+                    Text("Remember $type until revoked")
+                }
+                OutlinedButton(onClick = { decide(NIP07Decision.Allow(false, hour = true)) }, modifier = Modifier.fillMaxWidth().testTag("nostr.hour")) {
+                    Text("Allow all key requests for 60 minutes")
+                }
             }
             OutlinedButton(onClick = { decide(NIP07Decision.Deny(false)) }, modifier = Modifier.fillMaxWidth().testTag("nostr.deny")) { Text("Deny") }
 

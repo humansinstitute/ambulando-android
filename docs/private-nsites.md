@@ -8,6 +8,15 @@ Open a newer revision of the same File and choose **Review NSite update**. Check
 
 For imports, check the alias and destinations before choosing **Choose files once**. Android then lets you select documents for that request. Cancel to share nothing. Camera, microphone capture and folder selection are unavailable in private tabs. Generated backups still use Android’s save picker. Close and reopen the app to load the verified archive again.
 
+## Key approvals
+
+Review the alias and request before choosing **Deny** or **Allow once**. Two broader choices apply only to this installed version in the current account and workspace.
+
+- **Remember** saves one type until revoked, including across restarts. Signing covers every event of the displayed kind, including different content. Kind 27235 can authorize reads and writes across the app’s approved destinations. Public key access, self-encryption and self-decryption are separate types.
+- **Allow all key requests for 60 minutes** lets the app read your public key, sign any valid event as you, and encrypt or decrypt your own data without another prompt. It can send that data to its approved destinations. The timer starts once and ends early on lock or restart. Previously remembered types remain in effect.
+
+Both choices apply to matching requests already waiting. Neither expands network access or allows file imports. The bar above the app shows active permissions. Choose **Revoke all** there to clear both types of approval for this installation. This cannot undo actions the app already took.
+
 ## Packaging
 
 Use a ZIP up to 8 MiB containing exactly two root members. Both must be UTF-8, stored or deflated, with no archive comment. Keep inline HTML, CSS and scripts in `index.html` (16 MiB maximum). The `nsite.json` manifest is limited to 16 KiB.
@@ -18,7 +27,7 @@ Use a ZIP up to 8 MiB containing exactly two root members. Both must be UTF-8, s
 
 Use a lowercase label of 1–13 letters, digits or interior hyphens. Supply an empty array for an offline app or up to 16 distinct HTTPS origins with no path or trailing slash. The only legacy exception is the exact digest-pinned offline archive and page already trusted by Mac build 360.
 
-The package runs in a persistent WebView profile scoped to the workspace boundary and File. Package data never enters the general Browser profile. Native fetch accepts buffered HTTPS requests to declared destinations with public IPv4 addresses, explicit credentials, no cookie jar, no proxy and no redirects. Request and response bodies are limited to 8 MiB. Up to four private fetches can run across tabs. Excess requests fail immediately. Remote scripts, frames, form submissions and page network loads are disabled. Each request for a public key, signature or self NIP-44 operation requires a fresh decision. A kind 27235 event must have one URL tag targeting an approved destination. Server roles still govern schema and data access.
+The package runs in a persistent WebView profile scoped to the workspace boundary and File. Package data never enters the general Browser profile. Native fetch accepts buffered HTTPS requests to declared destinations with public IPv4 addresses, explicit credentials, no cookie jar, no proxy and no redirects. Request and response bodies are limited to 8 MiB. Up to four private fetches can run across tabs. Excess requests fail immediately. Remote scripts, frames, form submissions and page network loads are disabled. A kind 27235 event must have one URL tag targeting an approved destination. Server roles still govern schema and data access.
 
 ## Device verification
 

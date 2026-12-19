@@ -19,6 +19,21 @@ import java.util.UUID
 class BrowserConsentUiTest {
     @get:Rule val compose = createComposeRule()
 
+    @Test fun installedAppChoices() {
+        val manifest = SiteManifest(1,"Garden","garden.ambulando",emptyList())
+        val context = NIP07Context(UUID.randomUUID(), 1, "https://garden.ambulando", manifest, "a".repeat(64))
+        val kind = NIP07Prompt.Kind.Sign(NostrEventTemplate(27235, emptyList(), "fixture", 1))
+        val prompt = NIP07Prompt(UUID.randomUUID(), context, kind, null)
+        var decision: NIP07Decision? = null
+        compose.setContent { AmbulandoTheme { NostrApprovalSheet(prompt) { decision = it } } }
+        compose.onNodeWithText("Remember signing kind 27235 until revoked").assertExists()
+        for ((tag, expected) in listOf("allow" to NIP07Decision.Allow(false), "type" to NIP07Decision.Allow(true),
+            "hour" to NIP07Decision.Allow(false, hour = true), "deny" to NIP07Decision.Deny(false))) {
+            compose.onNodeWithTag("nostr.$tag").performScrollTo().performClick()
+            compose.runOnIdle { assertEquals(expected, decision) }
+        }
+    }
+
     @Test fun explicitChoicesNameTheOperationAndAccount() {
         val context = NIP07Context(UUID.randomUUID(), 1, "https://sample.example:8443")
         val own = NostrKeys.publicKeyHex(ByteArray(32) { 1 })
