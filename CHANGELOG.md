@@ -1,3 +1,7 @@
+## 0.9.184 (212)
+
+- Cancel running Napplet internet requests when timed access expires or you shorten the grant.
+
 ## 0.9.183 (211)
 
 - Choose whether a workspace Napplet can read public HTTPS data. Allow a day, a week or ongoing access, or deny it. Change your choice from the Napplet menu.

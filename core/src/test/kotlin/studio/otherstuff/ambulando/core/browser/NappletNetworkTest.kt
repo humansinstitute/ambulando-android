@@ -5,6 +5,31 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NappletNetworkTest {
+    @Test fun expiryCancelsStalledHttpAndAllowsLaterRecovery() {
+        mockwebserver3.MockWebServer().use { server ->
+            server.start()
+            server.enqueue(mockwebserver3.MockResponse.Builder().body("late")
+                .bodyDelay(3, java.util.concurrent.TimeUnit.SECONDS).build())
+            server.enqueue(mockwebserver3.MockResponse.Builder().body("fresh").build())
+            val client = okhttp3.OkHttpClient()
+            fun call() = client.newCall(okhttp3.Request.Builder().url(server.url("/")).build())
+            val expired = call()
+            NappletNetwork.limitToGrant(expired, System.currentTimeMillis())
+            assertTrue(expired.isCanceled())
+            val slow = call()
+            NappletNetwork.limitToGrant(slow, System.currentTimeMillis() + 700)
+            assertThrows(java.io.IOException::class.java) {
+                slow.execute().use { it.body.string() }
+            }
+            assertTrue(slow.isCanceled())
+            assertEquals(1, server.requestCount)
+            val fresh = call()
+            NappletNetwork.limitToGrant(fresh, Long.MAX_VALUE)
+            assertFalse(fresh.timeout().hasDeadline())
+            fresh.execute().use { assertEquals("fresh", it.body.string()) }
+        }
+    }
+
     @Test fun expiryAndDenial() {
         val now = 1000L
         for (days in listOf(1,7)) {

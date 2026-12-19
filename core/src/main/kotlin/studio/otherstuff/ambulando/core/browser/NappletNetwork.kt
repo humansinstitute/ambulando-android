@@ -14,6 +14,14 @@ object NappletNetwork {
         else -> null
     }
 
+    /** Set before execute so OkHttp cancels a stalled exchange at the earlier of both limits. */
+    fun limitToGrant(call: okhttp3.Call, until: Long) {
+        if (until == Long.MAX_VALUE) return
+        val now = System.currentTimeMillis()
+        if (until <= now) call.cancel()
+        else call.timeout().deadline(until - now, java.util.concurrent.TimeUnit.MILLISECONDS)
+    }
+
     fun request(raw: String): Request {
         require(raw.length <= 4096 && raw.startsWith("https://", true))
         require(raw.none { it <= ' ' || it == '\\' || it == '#' })

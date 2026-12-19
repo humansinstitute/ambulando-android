@@ -29,3 +29,6 @@ Use **Internet access** in the Napplet menu to change it. A grant covers
 any public destination, so only allow apps you trust with their readable data.
 Changing the decision does not retract requests already sent. Pausing or
 closing a page invalidates outstanding results. Ordinary HTML stays sandboxed.
+
+Android 212 also sets a transport deadline for each timed grant. Expiry
+cancels an active exchange. Shortening access cancels existing calls.

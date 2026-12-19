@@ -114,8 +114,9 @@ class NappletInternet(
                     2 -> now + 7 * NappletNetwork.DAY
                     else -> NappletNetwork.DENIED
                 }
+                val preferencesBeforeChange = preferences.getLong(key, 0)
                 preferences.edit().putLong(key, until).apply()
-                if (until == NappletNetwork.DENIED) {
+                if (until == NappletNetwork.DENIED || until < preferencesBeforeChange) {
                     generation++
                     calls.forEach { it.cancel() }
                 }
@@ -168,6 +169,7 @@ class NappletInternet(
                         Json.encodeToString(NappletNetwork.get(id, parts[2], { request ->
                             call = request
                             calls.add(request)
+                            NappletNetwork.limitToGrant(request, preferences.getLong(key, 0))
                             if (!active()) request.cancel()
                         }, ::active))
                     }
