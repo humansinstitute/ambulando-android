@@ -15,6 +15,15 @@ class GoalTreeTests {
     private val join = GoalTree(before = setOf(sets, rigs), x = -18.5f, y = 310f, deliverable = true)
     private val nodes = mapOf(root to done, sets to path, rigs to path, launch to join)
 
+    @Test fun choicesExcludeCyclesDuplicatesSelfAndIncompletePredecessorsInBothDirections() {
+        val graph = GoalGraph(nodes + ("waiting" to GoalTree()) + ("finished" to done))
+        assertEquals(setOf(rigs, "finished"), graph.eligibleEndpoints(sets, parent = false, choosingSource = true))
+        assertEquals(setOf("waiting"), graph.eligibleEndpoints(launch, parent = false, choosingSource = false))
+        assertFalse(sets in graph.eligibleEndpoints(launch, parent = true, choosingSource = true))
+        assertFalse(launch in graph.eligibleEndpoints(sets, parent = true, choosingSource = false))
+        assertTrue("waiting" in graph.eligibleEndpoints(sets, parent = true, choosingSource = true))
+    }
+
     @Test fun launchVideosNeedsBothParallelPathsAfterReload() {
         val saved = join.write(plannedGoal("Launch Videos", deadline = "2027-02-01"))
         val loaded = Goal.parse(saved.encode().toByteArray())

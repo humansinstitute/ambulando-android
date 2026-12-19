@@ -145,9 +145,12 @@ internal fun RelationEditor(links: List<GoalRelation>, docs: List<GoalDocument>,
     }
     source?.let { first ->
         fun replace(item: GoalDocument) = if (first) draft.copy(source = item) else draft.copy(target = item)
-        GoalSearch(eligible.filter {
-            val next = replace(it)
-            next.source.id != next.target.id && next.source.id !in next.inputs(requireNotNull(next.target.goal.tree))
-        }, { source = null }) { draft = replace(it); source = null }
+        val options = remember(docs, draft, first, writable) {
+            val graph = graphOf(docs.filter { it.file.channelId == writable })
+            val fixed = if (first) draft.target.id else draft.source.id
+            val allowed = graph.eligibleEndpoints(fixed, original.parent, first, original)
+            eligible.filter { it.id in allowed }
+        }
+        GoalSearch(options, { source = null }) { draft = replace(it); source = null }
     }
 }

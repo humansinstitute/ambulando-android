@@ -168,16 +168,18 @@ class GoalsRelationalTests {
         tables["goals"] = listOf(base, row(b, GoalTree(before = setOf(id))), row(c, GoalTree()))
         val batches = mutableListOf<List<JsonObject>>()
         var refuse = false
+        var disconnected = false
         val transport = object : HttpTransport {
             override suspend fun send(request: HttpRequest): HttpResponse {
                 val body = Json.parseToJsonElement(request.body!!.decodeToString()).jsonObject
                 return when (request.url.substringAfterLast('/')) {
                     "status" -> response(jsonObjectOf("version" to 1, "authority" to jsonObjectOf("mode" to "active")))
-                    "query" -> response(jsonObjectOf("version" to 1, "generation" to batches.size.toString(),
+                    "query" -> if (disconnected) throw java.io.IOException("Offline after delete") else response(jsonObjectOf("version" to 1, "generation" to batches.size.toString(),
                         "has_more" to false, "rows" to JsonArray(tables.getValue(body.string("table")!!))))
                     "batch" -> {
                         val ops = body.getValue("operations").jsonArray.map { it.jsonObject }
                         batches.add(ops)
+                        if (ops.any { it.obj("data")?.string("tombstoned_at") != null }) disconnected = true
                         assertTrue(ops.none { it.string("kind") == "delete" })
                         val updates = ops.filter { it.string("table") == "goals" }
                         assertEquals(updates.size, ops.count { it.string("table") == "goal_history" })
@@ -226,6 +228,8 @@ class GoalsRelationalTests {
             mutation = PlanMutation.Replace(relation, null))
         val deleted = removed.single { it.id == id }
         assertEquals(setOf(b, c), delete(deleted).map { it.id }.toSet())
+        assertTrue(disconnected)
+        disconnected = false
         val stamps = batches.last().filter { it.string("table") in setOf("goals", "goal_history") }
             .map { it.getValue("data").jsonObject.string("tombstoned_at") }
         assertEquals(2, stamps.size)

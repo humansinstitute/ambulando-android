@@ -113,6 +113,30 @@ class GoalGraph(val nodes: Map<String, GoalTree>) {
     fun canStart(id: String) = runCatching { completed.containsAll(nodes.getValue(id).before) }.getOrDefault(false)
     fun ready(id: String) = nodes[id]?.phase == GoalPhase.WAIT && canStart(id)
 
+    /** Traverse once per picker, including hidden and archived nodes in the cycle check. */
+    fun eligibleEndpoints(fixed: String, parent: Boolean, choosingSource: Boolean, removing: GoalRelation? = null): Set<String> {
+        if (fixed !in nodes) return emptySet()
+        fun links(node: GoalTree) = if (parent) node.parents else node.before
+        val adjacent = mutableMapOf<String, MutableList<String>>()
+        for ((target, node) in nodes) for (source in links(node)) {
+            if (removing != null && removing.parent == parent && removing.source.id == source && removing.target.id == target) continue
+            val start = if (choosingSource) source else target
+            adjacent.getOrPut(start) { mutableListOf() }.add(if (choosingSource) target else source)
+        }
+        val blocked = mutableSetOf<String>()
+        val queue = ArrayDeque(listOf(fixed))
+        while (queue.isNotEmpty()) {
+            val key = queue.removeFirst()
+            if (blocked.add(key)) queue.addAll(adjacent[key].orEmpty())
+        }
+        return nodes.keys.filterTo(mutableSetOf()) { id ->
+            val source = if (choosingSource) id else fixed
+            val target = nodes.getValue(if (choosingSource) fixed else id)
+            id !in blocked && source !in links(target) &&
+                (parent || target.phase != GoalPhase.DONE || runCatching { source in completed }.getOrDefault(false))
+        }
+    }
+
     /** Return changed rows plus all revision guards, including prerequisites of a status promotion. */
     fun transition(id: String, next: GoalTree): Map<String, GoalTree> {
         val old = nodes.getValue(id)

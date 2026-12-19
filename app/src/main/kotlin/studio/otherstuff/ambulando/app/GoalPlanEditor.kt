@@ -79,6 +79,12 @@ internal fun GoalPlanEditor(goals: GoalsController, doc: GoalDocument, state: Go
             label = { Text("Find a goal to link") }, singleLine = true)
         if (linking) Text("Reuse a goal in several plans. Child groups it here. Predecessor makes completion required.")
         val hints = remember(docs, graph) { duplicateGoalHints(docs, graph) }
+        val allowed = remember(graph, doc.id, linking) {
+            if (!linking) emptyMap() else Relation.entries.associateWith { relation ->
+                graph.eligibleEndpoints(doc.id, relation == Relation.CHILD || relation == Relation.PARENT,
+                    relation == Relation.PARENT || relation == Relation.BEFORE)
+            }
+        }
         val candidates = docs.filter { it.id != doc.id && it.id in graph.nodes && it.goal.status != GoalStatus.ARCHIVED }
         val options = if (linking) goalMatches(candidates, hints, query) else candidates
         if (linking && options.isEmpty()) Text("No matching goals")
@@ -92,7 +98,7 @@ internal fun GoalPlanEditor(goals: GoalsController, doc: GoalDocument, state: Go
                 if (hint != null) Text(hint, style = MaterialTheme.typography.bodySmall)
                 Row(Modifier.horizontalScroll(rememberScrollState())) {
                     for ((relation, active) in linked) {
-                        if (!linking && !active) continue
+                        if (!active && other.id !in allowed[relation].orEmpty()) continue
                         FilterChip(active, {
                             val reverse = relation == Relation.CHILD || relation == Relation.AFTER
                             val edge = GoalRelation(if (reverse) doc else other, if (reverse) other else doc,

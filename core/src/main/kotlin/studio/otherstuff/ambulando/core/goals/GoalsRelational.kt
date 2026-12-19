@@ -251,6 +251,8 @@ class GoalsRelational(private val api: TowerAPI, private val owner: String, priv
                 (old.before - next.before) + (next.before - old.before)
             if (mutation is PlanMutation.Add) {
                 val peer = mutation.source
+                if (peer.id in next.before && next.phase == GoalPhase.DONE && !GoalGraph(graph.nodes + (doc.id to next)).canStart(doc.id))
+                    throw GoalError.Invalid("Reopen the completed goal before adding an unfinished predecessor.")
                 if (peer.file.workspaceId != workspace || peer.file.channelId != channel ||
                     endpoints != setOf(peer.id) || peer.versionId != docs[peer.id]?.versionId)
                     throw GoalError.Conflict("The selected goal changed. Reopen the plan.")
@@ -274,6 +276,9 @@ class GoalsRelational(private val api: TowerAPI, private val owner: String, priv
         if (ops.size > 3000 || JsonArray(ops).toString().length > 3999000)
             throw GoalError.Invalid("This change exceeds the atomic save limit.")
         submit(channel, ops)
+        // The acknowledgement and durable marker complete deletion. The regular foreground
+        // refresh reconciles other rows independently, even if the connection drops now.
+        if (mutation == PlanMutation.Delete) return docs.values.filterNot { it.id == doc.id }
         return list(channel)
     }
 
