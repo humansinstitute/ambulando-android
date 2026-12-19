@@ -20,9 +20,10 @@ import studio.otherstuff.ambulando.core.transport.*
 @Serializable
 internal data class InstalledSite(
     val boundary: String, val file: String, val channel: String, val sourceScope: String?,
-    val revision: Long, val digest: String, val size: Long, val manifest: SiteManifest
+    val revision: Long, val digest: String, val size: Long, val manifest: SiteManifest,
+    val installation: String? = null
 ) {
-    val profile get() = "site-" + siteHash("$boundary/$file".toByteArray())
+    val profile get() = "site-" + siteHash(("$boundary/$file" + installation?.let { "/$it" }.orEmpty()).toByteArray())
     fun archive(root: File) = File(root,"$profile-$digest.zip")
     fun accessible(row: FileRecord?) = row != null && !row.accessRemoved && !row.archived &&
         row.channelId == channel && row.scopeId == sourceScope && row.storageObjectId != null &&
@@ -75,8 +76,12 @@ private suspend fun LocalStore.allowed(site: InstalledSite, workspace: String) =
                         val key = "private-sites:${site.boundary}"
                         val installed = store.installs(key)
                         if (site in installed) {
-                            store.writer.setState(key, Json.encodeToString(installed - site))
-                            withContext(Dispatchers.IO) { site.archive(root).delete() }
+                            withContext(NonCancellable + Dispatchers.Main.immediate) {
+                                store.writer.setState(key, Json.encodeToString(installed - site))
+                                browser.updateSites(browser.installations - site,root)
+                                studio.otherstuff.ambulando.app.web.WebProfiles.clear(site.profile)
+                                withContext(Dispatchers.IO) { site.archive(root).delete() }
+                            }
                         }
                     }
                 }
@@ -121,7 +126,8 @@ private suspend fun LocalStore.allowed(site: InstalledSite, workspace: String) =
                 val bytes = local.readBytes()
                 val site = PrivateSite.verify(bytes,file.sizeBytes,file.sha256)
                 InstalledSite(boundary,file.id,file.channelId,file.scopeId,file.rowVersion,
-                    requireNotNull(file.sha256),requireNotNull(file.sizeBytes),site.manifest) to bytes
+                    requireNotNull(file.sha256),requireNotNull(file.sizeBytes),site.manifest,
+                    if (old == null) java.util.UUID.randomUUID().toString() else old.installation) to bytes
             }
         }
     }) { Text(if (busy) "Checking…" else if (old == null) "Install private NSite" else "Review NSite update") }
@@ -145,21 +151,51 @@ private suspend fun LocalStore.allowed(site: InstalledSite, workspace: String) =
                     val others = all.filterNot { it.file == site.file }
                     require(others.none { it.manifest.alias == manifest.alias })
                     require(store.allowed(site,w.id))
-                    withContext(Dispatchers.IO) {
-                        val temp = File.createTempFile("site",".tmp",root)
-                        try { temp.writeBytes(bytes); check(temp.renameTo(site.archive(root))) }
-                        finally { temp.delete() }
-                    }
-                    val current = store.reader.file(w.id,site.file)
-                    require(current?.rowVersion == site.revision && (current.sha256 == site.digest || current.sha256 == null && current.storageObjectId != null) &&
-                        current.storageObjectId == file.storageObjectId && store.allowed(site,w.id))
-                    check(model.active === runtime && !model.browser.locked && !model.viewLocked && !w.accessRemoved)
-                    store.writer.setState(key,Json.encodeToString(others + site))
-                    if (previous != null && previous.digest != site.digest) {
-                        withContext(Dispatchers.IO) { previous.archive(root).delete() }
+                    commitSiteArchive(root,site,previous,bytes, validate = {
+                        val current = store.reader.file(w.id,site.file)
+                        require(current?.rowVersion == site.revision && (current.sha256 == site.digest || current.sha256 == null && current.storageObjectId != null) &&
+                            current.storageObjectId == file.storageObjectId && store.allowed(site,w.id))
+                        check(model.active === runtime && !model.browser.locked && !model.viewLocked && !w.accessRemoved)
+                    }) {
+                        store.writer.setState(key,Json.encodeToString(others + site))
                     }
                 }
             }
         }) { Text(if (old == null) "Trust and install" else "Trust and update") }
     })
+}
+
+// The caller serializes installation changes. Keep the old ZIP until the state write succeeds.
+internal suspend fun commitSiteArchive(
+    root: File, site: InstalledSite, previous: InstalledSite?, bytes: ByteArray,
+    validate: suspend () -> Unit, commit: suspend () -> Unit
+) {
+    val target = site.archive(root)
+    val prior = previous?.archive(root)
+    require(prior != target)
+    var temp: File? = null
+    var promoted = false
+    var committed = false
+    try {
+        withContext(Dispatchers.IO) {
+            File.createTempFile("site",".tmp",root).also { temp = it }.writeBytes(bytes)
+        }
+        validate()
+        currentCoroutineContext().ensureActive()
+        withContext(NonCancellable) {
+            withContext(Dispatchers.IO) {
+                check(requireNotNull(temp).renameTo(target))
+                promoted = true
+            }
+            validate()
+            commit()
+            committed = true
+        }
+    } finally {
+        withContext(NonCancellable + Dispatchers.IO) {
+            temp?.delete()
+            if (promoted && !committed) target.delete()
+            if (committed) prior?.delete()
+        }
+    }
 }

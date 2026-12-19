@@ -68,7 +68,28 @@ class PrivateFileInstallTest {
                 val tab = model.browser.selected!!
                 model.browser.handleLink("https://${site.manifest.alias}/")
                 assertSame(tab,model.browser.selected)
+                model.browser.hide()
             }
+            val original = model.browser.installations.single { it.file == file.id }
+            assertNotNull(original.installation)
+            compose.onNodeWithTag("apps.manage").performScrollTo().performClick()
+            compose.onNodeWithText("Remove from Apps").performScrollTo().performClick()
+            compose.waitUntil(10000) {
+                original !in model.browser.installations && model.browser.tabs.none { it.site == original } &&
+                    !original.archive(model.environment.baseDir).exists()
+            }
+            compose.runOnIdle { model.section = AppSection.FILES }
+            compose.waitUntil(15000) {
+                compose.onAllNodesWithText("Install private NSite").fetchSemanticsNodes().isNotEmpty() ||
+                    compose.onAllNodesWithText(name).fetchSemanticsNodes().isNotEmpty()
+            }
+            if (compose.onAllNodesWithText("Install private NSite").fetchSemanticsNodes().isEmpty()) tap(name)
+            tap("Install private NSite")
+            tap("Trust and install")
+            compose.waitUntil(10000) { model.browser.installations.any { it.file == file.id } }
+            val fresh = model.browser.installations.single { it.file == file.id }
+            assertNotEquals(original.profile,fresh.profile)
+            assertEquals(original.digest,fresh.digest)
         }
     }
 }

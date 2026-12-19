@@ -7,7 +7,13 @@ import android.webkit.WebChromeClient
 import android.webkit.URLUtil
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -190,8 +196,31 @@ internal fun BrowserFileFlows(browser: BrowserModel) {
             runCatching { pick.launch(request.intent(context)) }.onFailure { request.finish(null); request.cleanup(); activePicker = null; browser.fileSelection = null; request.tab.refusal = "Capture app unavailable." }
         } else { request?.finish(null); request?.cleanup(); if (browser.fileSelection === request) browser.fileSelection = null; activePicker = null }
     }
-    LaunchedEffect(browser.fileSelection) {
-        browser.fileSelection?.let { request ->
+    val selection = browser.fileSelection
+    val site = selection?.tab?.site
+    var approved by remember(selection) { mutableStateOf(false) }
+    if (selection != null && site != null && !approved) {
+        fun deny() {
+            if (browser.fileSelection === selection) browser.fileSelection = null
+            selection.finish(null)
+        }
+        AlertDialog(
+            onDismissRequest = ::deny,
+            title = { Text("Choose files for ${site.manifest.alias}?") },
+            text = { Text("This app can read and save the files you select." +
+                if (site.manifest.origins.isEmpty()) " It has no network access."
+                else " It can send them to " + site.manifest.origins.joinToString(", "),
+                Modifier.verticalScroll(rememberScrollState())) },
+            confirmButton = { TextButton(onClick = { approved = true }) {
+                Text("Choose files once")
+            } },
+            dismissButton = { TextButton(onClick = ::deny) { Text("Cancel") } }
+        )
+    }
+    LaunchedEffect(selection,approved) {
+        if (site != null && !approved) return@LaunchedEffect
+        selection?.let { request ->
+            if (browser.fileSelection !== request) return@LaunchedEffect
             if (activePicker != null && activePicker !== request) {
                 request.finish(null); browser.fileSelection = null
                 request.tab.refusal = "Finish or cancel the previous picker first."

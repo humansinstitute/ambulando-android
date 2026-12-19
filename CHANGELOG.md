@@ -2,6 +2,7 @@
 
 - Install private NSites from channel ZIP Files. Review the package identity and HTTPS destinations before installing or updating.
 - Open an installed app from Apps, a chat link or its Browser alias. Each app keeps its own local storage and asks before using your account for signing or encryption.
+- Private apps ask before importing files. Updates keep saved data and reinstalling starts fresh.
 
 ## 0.9.178 (206)
 

@@ -138,7 +138,7 @@ fun BrowserScreen(browser: BrowserModel) {
         BottomBar(browser, tab)
     }
     if (browser.showingTabs) TabsSheet(browser)
-    browser.prompt?.let { prompt -> NostrApprovalSheet(prompt) { browser.answer(prompt, it) } }
+    browser.prompt?.let { prompt -> androidx.compose.runtime.key(prompt.id) { NostrApprovalSheet(prompt) { browser.answer(prompt, it) } } }
     browser.pendingExternal?.let { request ->
         val url = request.url
         val scheme = url.substringBefore(':')
@@ -225,7 +225,7 @@ private fun BottomBar(browser: BrowserModel, tab: BrowserTab?) {
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                         if (tab != null) {
                             if (tab.loading) DropdownMenuItem(text = { Text("Stop loading") }, leadingIcon = { Icon(Icons.Outlined.Close, null) }, onClick = { menu = false; tab.webView.stopLoading() })
-                            else if (!tab.isBlank) DropdownMenuItem(text = { Text("Reload") }, leadingIcon = { Icon(Icons.Outlined.Refresh, null) }, onClick = { menu = false; browser.reload(tab) })
+                            else if (!tab.isBlank && tab.site == null) DropdownMenuItem(text = { Text("Reload") }, leadingIcon = { Icon(Icons.Outlined.Refresh, null) }, onClick = { menu = false; browser.reload(tab) })
                             val url = tab.url
                             if (tab.site == null && url != null && url.startsWith("https://")) {
                                 DropdownMenuItem(text = { Text("Share") }, leadingIcon = { Icon(Icons.Outlined.Share, null) }, onClick = {
@@ -339,15 +339,38 @@ fun NostrApprovalSheet(prompt: NIP07Prompt, decide: (NIP07Decision) -> Unit) {
                 Text("What will be signed", style = MaterialTheme.typography.labelLarge, color = amb.mutedForeground)
                 Labeled("Kind", "${event.kind} · ${kindName(event.kind)}")
                 Labeled("Time", DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.MEDIUM).format(Date(event.createdAt * 1000)))
-                if (event.content.isEmpty()) Text("No content", color = amb.mutedForeground)
-                else Text(if (prompt.context.installation != null) event.content else event.content.take(4000), style = MaterialTheme.typography.bodySmall.copy(fontFamily = GeistMono),
-                    modifier = Modifier.fillMaxWidth().background(amb.muted, RoundedCornerShape(Amb.radiusControl)).padding(8.dp).testTag("nostr.content"))
                 if (prompt.context.installation != null) {
-                    event.tags.forEach { tag ->
-                        Text(kotlinx.serialization.json.JsonArray(tag.map { kotlinx.serialization.json.JsonPrimitive(it) }).toString(),
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = GeistMono))
+                    val lines by androidx.compose.runtime.produceState<List<String>?>(null, event) {
+                        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                            buildList<String> {
+                                addAll(reviewChunks(event.content.ifEmpty { "No content" }))
+                                add("Tags (${event.tags.size})")
+                                event.tags.forEach { tag ->
+                                    addAll(reviewChunks(kotlinx.serialization.json.JsonArray(tag.map {
+                                        kotlinx.serialization.json.JsonPrimitive(it)
+                                    }).toString()))
+                                }
+                            }
+                        }
                     }
-                } else event.tags.take(20).forEach { tag -> Text(tag.joinToString(" · "), style = MaterialTheme.typography.labelSmall.copy(fontFamily = GeistMono), maxLines = 2, overflow = TextOverflow.Ellipsis) }
+                    val details = lines
+                    if (details == null) {
+                        Text("Preparing event…")
+                        return@Column
+                    }
+                    androidx.compose.runtime.key(prompt.id) {
+                        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 320.dp).testTag("nostr.content")) {
+                            items(details.size) { index ->
+                                Text(details[index],style = MaterialTheme.typography.bodySmall.copy(fontFamily = GeistMono))
+                            }
+                        }
+                    }
+                } else {
+                    if (event.content.isEmpty()) Text("No content", color = amb.mutedForeground)
+                    else Text(event.content.take(4000), style = MaterialTheme.typography.bodySmall.copy(fontFamily = GeistMono),
+                        modifier = Modifier.fillMaxWidth().background(amb.muted, RoundedCornerShape(Amb.radiusControl)).padding(8.dp).testTag("nostr.content"))
+                    event.tags.take(20).forEach { tag -> Text(tag.joinToString(" · "), style = MaterialTheme.typography.labelSmall.copy(fontFamily = GeistMono), maxLines = 2, overflow = TextOverflow.Ellipsis) }
+                }
                 if (prompt.context.installation == null && event.tags.size > 20) Text("and ${event.tags.size - 20} more", style = MaterialTheme.typography.labelSmall, color = amb.mutedForeground)
             }
             if (cipher != null) Labeled("Peer key", cipher.peer)
@@ -398,4 +421,14 @@ fun kindName(kind: Int): String = when (kind) {
     27235 -> "HTTP sign-in (NIP-98)"
     30023 -> "Article"
     else -> "Other"
+}
+
+internal fun reviewChunks(value: String): List<String> = buildList {
+    var start = 0
+    while (start < value.length) {
+        var end = minOf(start + 1024,value.length)
+        if (end < value.length && value[end - 1].isHighSurrogate()) end--
+        add(value.substring(start,end))
+        start = end
+    }
 }

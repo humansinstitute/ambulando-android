@@ -8,6 +8,12 @@ import java.util.zip.ZipOutputStream
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.Rule
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.junit4.createComposeRule
 import studio.otherstuff.ambulando.app.ui.theme.AmbulandoTheme
 import studio.otherstuff.ambulando.app.InstalledSite
@@ -24,6 +30,22 @@ class PrivateIsolationTest {
             Thread.sleep(50)
         }
         error("Timed out waiting for private page")
+    }
+
+    @Test fun largeConsentCanReachLastTag() {
+        val site = SiteManifest(1,"Garden","garden.ambulando",emptyList())
+        val context = NIP07Context(UUID.randomUUID(),1,"https://garden.ambulando",site)
+        val event = studio.otherstuff.ambulando.core.nostr.NostrEventTemplate(
+            1,List(2000) { listOf("t",it.toString()) },"a".repeat(256 * 1024))
+        val prompt = NIP07Prompt(UUID.randomUUID(),context,NIP07Prompt.Kind.Sign(event),null)
+        compose.setContent { AmbulandoTheme { NostrApprovalSheet(prompt) {} } }
+        compose.waitUntil(10000) {
+            runCatching { compose.onNodeWithTag("nostr.content").fetchSemanticsNode() }.isSuccess
+        }
+        compose.onNodeWithText("""["t","1999"]""").assertDoesNotExist()
+        compose.onNodeWithTag("nostr.content").performScrollToIndex(256 + 2000)
+        compose.onNodeWithText("""["t","1999"]""").assertExists()
+        compose.onNodeWithTag("nostr.always").assertDoesNotExist()
     }
 
     @Test fun persistentProfilesConsentAndRevocation() {
@@ -74,6 +96,25 @@ class PrivateIsolationTest {
             }
             compose.setContent { AmbulandoTheme { BrowserScreen(browser) } }
             compose.waitForIdle()
+            js("""(()=>{const input=document.createElement('input');input.type='file';
+                document.body.appendChild(input);document.onclick=e=>{
+                  if(e.target!==input) input.click()
+                };document.title='ready'})()""")
+            await { browser.selected?.title == "ready" }
+            fun tapPage() = compose.onNodeWithTag("browser.page").performTouchInput { click() }
+            tapPage()
+            await { browser.fileSelection != null }
+            compose.onNodeWithText("Choose files once").assertExists()
+            compose.onNodeWithText("Cancel").performClick()
+            await { browser.fileSelection == null }
+            tapPage()
+            await { browser.fileSelection != null }
+            compose.onNodeWithText("Choose files once").performClick()
+            compose.waitUntil(10000) {
+                device.uiAutomation.rootInActiveWindow?.packageName?.toString()?.contains("documentsui") == true
+            }
+            device.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
+            await { browser.fileSelection == null }
             js("document.title=String(confirm('Proceed?'))")
             await { browser.dialog != null }
             device.runOnMainSync {
@@ -86,12 +127,34 @@ class PrivateIsolationTest {
             await { browser.prompt != null }
             device.runOnMainSync { browser.answer(browser.prompt!!,NIP07Decision.Deny(false)) }
             await { browser.selected?.title == "denied" }
+            val gate = java.util.concurrent.CountDownLatch(1)
+            val entered = java.util.concurrent.atomic.AtomicInteger()
+            browser.siteTransport = { _, request, _ ->
+                entered.incrementAndGet()
+                check(gate.await(10,java.util.concurrent.TimeUnit.SECONDS))
+                SiteResponse(request.id,200,emptyMap(),"")
+            }
+            try {
+                js("""privateHTTPS.onmessage=e=>{
+                    const r=JSON.parse(e.data);
+                    if(r.error) document.title='rejected'+r.id
+                };
+                for(let id=1;id<=5;id++) privateHTTPS.postMessage(JSON.stringify({
+                    id,url:'https://example.org/',method:'GET',headers:{},body:null
+                }))""")
+                await { entered.get() == 4 && browser.selected?.title == "rejected5" }
+            } finally { gate.countDown() }
+            js("""privateHTTPS.postMessage('{"id":99,"url":"'+'x'.repeat(12000001)+'"}')""")
+            await { browser.selected?.title == "rejected99" }
             open(other,"empty")
             open(site,"saved")
             device.runOnMainSync {
                 browser.updateSites(emptyList(),root)
                 assertTrue(browser.tabs.none { it.site != null })
             }
+            val fresh = site.copy(installation = UUID.randomUUID().toString())
+            archive.copyTo(fresh.archive(root))
+            open(fresh,"empty")
         } finally {
             device.runOnMainSync { browser.closeAll() }
             root.deleteRecursively()

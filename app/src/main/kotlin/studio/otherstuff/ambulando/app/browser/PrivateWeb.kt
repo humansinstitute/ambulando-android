@@ -20,6 +20,7 @@ private const val FETCH = """
     const response = JSON.parse(event.data), waiter = pending.get(response.id);
     if (!waiter) return;
     pending.delete(response.id);
+    clearTimeout(waiter.timer);
     if (!response.status) return waiter.reject(new TypeError('Private request denied or failed'));
     try {
       const data = waiter.head || [204,205,304].includes(response.status) ? null :
@@ -38,6 +39,7 @@ private const val FETCH = """
   URL.revokeObjectURL = url => { blobs.delete(String(url)); revoke(url); };
   window.fetch = async (input, options) => {
     if (typeof input === 'string' && blobs.has(input)) return new Response(blobs.get(input));
+    if (pending.size >= 4) throw new TypeError("Too many private requests");
     const request = new Request(input, options);
     let body = null;
     if (request.body !== null) {
@@ -49,12 +51,27 @@ private const val FETCH = """
     }
     const id = ++sequence;
     return new Promise((resolve,reject)=>{
-      pending.set(id,{resolve,reject,head:request.method==='HEAD'});
-      bridge.postMessage(JSON.stringify({id,url:request.url,method:request.method,headers:Object.fromEntries(request.headers),body}));
+      if (pending.size >= 4) throw new TypeError("Too many private requests");
+      const raw = JSON.stringify({id,url:request.url,method:request.method,headers:Object.fromEntries(request.headers),body});
+      if (raw.length > 12000000) throw new TypeError("Request too large");
+      const timer = setTimeout(()=>{
+        pending.delete(id);
+        reject(new TypeError("Private request timed out"));
+      }, 35000);
+      pending.set(id,{resolve,reject,timer,head:request.method==='HEAD'});
+      try { bridge.postMessage(raw); }
+      catch(e) { clearTimeout(timer); pending.delete(id); reject(e); }
     });
   };
 })();
 """
+
+// Shared across tabs. Never queue a coroutine retaining an untrusted message.
+private val slots = java.util.concurrent.Semaphore(4)
+private val requestPrefix = Regex("""^\s*\{\s*"id"\s*:\s*([0-9]{1,10})\s*[,}]""")
+
+internal fun bridgeId(raw: String) =
+    requestPrefix.find(raw.take(64))?.groupValues?.get(1)?.toIntOrNull() ?: 0
 
 internal fun BrowserModel.attachFetch(tab: BrowserTab, scope: CoroutineScope) {
     val site = requireNotNull(tab.site)
@@ -65,19 +82,27 @@ internal fun BrowserModel.attachFetch(tab: BrowserTab, scope: CoroutineScope) {
         val document = tab.documentId
         fun current() = !locked && presented && selected === tab && tab.origin == origin &&
             tab.documentId == document && site in installations
-        if (!main || source.toString().trimEnd('/') != origin || !current()) return@addWebMessageListener
-        val raw = message.data ?: return@addWebMessageListener
-        if (raw.length > 12000000) return@addWebMessageListener
+        if (!main || source.toString().trimEnd('/') != origin) return@addWebMessageListener
+        val raw = runCatching { message.data }.getOrNull().orEmpty()
+        // The bridge always writes the numeric ID first, even on oversized messages.
+        val id = bridgeId(raw)
+        val denied = """{"id":$id,"error":"denied"}"""
+        fun respond(text: String) {
+            if (tab.documentId == document && tab in tabs) runCatching { reply.postMessage(text) }
+        }
+        if (id <= 0 || raw.length > 12_000_000 || !current() || !slots.tryAcquire()) {
+            respond(denied)
+            return@addWebMessageListener
+        }
         scope.launch {
-            var id = 0
             val text = try {
                 withContext(Dispatchers.IO) {
                     val request = Json.decodeFromString<SiteRequest>(raw)
-                    id = request.id
+                    require(request.id == id)
                     Json.encodeToString(siteTransport(site.manifest,request,::current))
                 }
-            } catch (_: Exception) { """{"id":$id}""" }
-            if (tab.documentId == document && tab in tabs) runCatching { reply.postMessage(text) }
-        }
+            } catch (_: Exception) { denied }
+            respond(if (current()) text else denied)
+        }.invokeOnCompletion { slots.release() }
     }
 }

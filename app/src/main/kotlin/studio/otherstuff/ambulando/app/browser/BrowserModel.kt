@@ -137,7 +137,7 @@ class BrowserModel(private val context: Context) {
               };
               const send = value => new Promise((resolve,reject) => {
                 const id=++seq; pending.set(id,{resolve,reject});
-                window.ambulandoFiles.postMessage(JSON.stringify({...value,id}));
+                window.ambulandoFiles.postMessage(JSON.stringify({id,...value}));
                 setTimeout(()=>{if(pending.delete(id))reject(new Error('Download timed out.'));},30000);
               });
               const exportResponse = async (response, filename='download') => {
@@ -256,6 +256,8 @@ class BrowserModel(private val context: Context) {
     var download by mutableStateOf<BrowserDownload?>(null)
     var fileTransfer by mutableStateOf<BrowserFileTransfer?>(null)
     private var fileEpoch = 0L
+    private val privateExports = java.util.concurrent.Semaphore(4)
+    private val privateApprovals = java.util.concurrent.Semaphore(8)
     private val fileMutex = kotlinx.coroutines.sync.Mutex()
     private var generated: BrowserGenerated? = null
     private val uploads = mutableListOf<BrowserFileSelection>()
@@ -630,12 +632,20 @@ class BrowserModel(private val context: Context) {
         """.trimIndent(), setOf("*"))
         WebViewCompat.addDocumentStartJavaScript(webView, FILE_SCRIPT, setOf("*"))
         WebViewCompat.addWebMessageListener(webView, "ambulandoFiles", setOf("*")) { _, message, origin, main, reply ->
-            val raw = message.data.orEmpty()
+            val raw = runCatching { message.data }.getOrNull().orEmpty()
+            if (site != null && main && raw.length > 64 * 1024) {
+                reply.postMessage("""{"id":${bridgeId(raw)},"error":"Export message too large"}""")
+                return@addWebMessageListener
+            }
             if (main && presented && tab === selected && tab.origin != null && tab.origin == BrowserURLPolicy.origin(runCatching { URI(origin.toString()) }.getOrNull()) && raw.length <= 64 * 1024) {
                 val document = tab.documentId
                 val source = tab.origin
                 val epoch = fileEpoch
                 fun current() = fileEpoch == epoch && tab.documentId == document && tab.origin == source && tab === selected && presented
+                if (site != null && !privateExports.tryAcquire()) {
+                    reply.postMessage("""{"id":${bridgeId(raw)},"error":"Too many exports"}""")
+                    return@addWebMessageListener
+                }
                 scope.launch {
                     fileMutex.withLock {
                         if (!current()) return@withLock
@@ -674,7 +684,7 @@ class BrowserModel(private val context: Context) {
                         outcome.exceptionOrNull()?.let { if (current()) tab.refusal = it.message?.take(200) ?: "Page export failed."; if (exportTouched && generated?.tab === tab) { generated?.cancel(); generated = null } }
                         if (current()) runCatching { reply.postMessage(buildJsonObject { put("id", id); outcome.exceptionOrNull()?.let { put("error", it.message ?: "Page export failed.") } }.toString()) }
                     }
-                }
+                }.invokeOnCompletion { if (site != null) privateExports.release() }
             }
         }
         WebViewCompat.addDocumentStartJavaScript(webView, NOSTR_SCRIPT, setOf("*"))
@@ -774,7 +784,12 @@ class BrowserModel(private val context: Context) {
         tabs.forEach { it.webView.clearCache(true) }
     }
 
-    fun reload(tab: BrowserTab) { tab.refusal = null; tab.pendingNavigationURL = tab.webView.url; tab.webView.reload() }
+    fun reload(tab: BrowserTab) {
+        if (tab.site != null) return
+        tab.refusal = null
+        tab.pendingNavigationURL = tab.webView.url
+        tab.webView.reload()
+    }
     fun back(tab: BrowserTab) { tab.refusal = null; tab.webView.goBack() }
     fun forward(tab: BrowserTab) { tab.refusal = null; tab.webView.goForward() }
 
@@ -792,8 +807,11 @@ class BrowserModel(private val context: Context) {
 
     private fun onBridgeMessage(tab: BrowserTab, message: WebMessageCompat, sourceOrigin: Uri, isMainFrame: Boolean, reply: JavaScriptReplyProxy) {
         val broker = broker ?: return
-        val raw = message.data ?: return
-        if (raw.length > 512 * 1024) return
+        val raw = runCatching { message.data }.getOrNull() ?: return
+        if (raw.length > 512 * 1024) {
+            reply.postMessage(answer(bridgeId(raw), false, "Request too large."))
+            return
+        }
         val request = runCatching { WireJson.parseToJsonElement(raw).jsonObject }.getOrNull() ?: return
         val id = runCatching { request["id"]!!.jsonPrimitive.int }.getOrNull() ?: return
         val origin = BrowserURLPolicy.origin(runCatching { URI(sourceOrigin.toString()) }.getOrNull())
@@ -805,6 +823,10 @@ class BrowserModel(private val context: Context) {
         val method = (request["method"] as? JsonPrimitive)?.content ?: ""
         val documentId = tab.documentId
         val requestContext = NIP07Context(tab.id, documentId, origin, tab.site?.manifest)
+        if (tab.site != null && !privateApprovals.tryAcquire()) {
+            reply.postMessage(answer(id, false, "Too many pending requests."))
+            return
+        }
         scope.launch {
             val result = broker.handle(method, request["params"], requestContext) {
                 presented && (tab.site == null || (selected === tab && tab.site in installations && origin == "https://${tab.site.manifest.alias}")) && tab.documentId == documentId && tab.origin == origin && tabs.any { it.id == tab.id }
@@ -815,7 +837,7 @@ class BrowserModel(private val context: Context) {
                 is NIP07Result.Failure -> answer(id, false, result.error.message)
             }
             runCatching { reply.postMessage(text) }
-        }
+        }.invokeOnCompletion { if (tab.site != null) privateApprovals.release() }
     }
 
     private fun answer(id: Int, ok: Boolean, error: String?, value: kotlinx.serialization.json.JsonElement? = null): String =
@@ -935,6 +957,12 @@ class BrowserModel(private val context: Context) {
         }
 
         override fun onShowFileChooser(view: WebView, callback: android.webkit.ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
+            if (tab.site != null && (locked || tab.site !in installations || params.isCaptureEnabled ||
+                    params.mode !in 0..1 || tab.directoryRequested)) {
+                tab.directoryRequested = false
+                callback.onReceiveValue(null)
+                return true
+            }
             if (!presented || tab !== selected || tab.origin == null || fileSelection != null) { callback.onReceiveValue(null); return true }
             fileSelection = BrowserFileSelection(tab, params, callback, tab.directoryRequested).also { uploads += it; tab.directoryRequested = false }
             return true
