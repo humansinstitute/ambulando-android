@@ -27,6 +27,17 @@ class EncryptedWorkspaceGuardTest {
         assertThrows(EncryptedWorkspaceRefused::class.java) { EncryptedWorkspaceGuard.check(origin, method, path, body?.toByteArray()) }
     private fun allowed(method: String, path: String, body: String?) = EncryptedWorkspaceGuard.check(origin, method, path, body?.toByteArray())
 
+    @Test fun agentSetupOnlyAcceptsStructuralFields() {
+        val key = studio.otherstuff.ambulando.core.support.TestKeys.NPUB
+        val path = base(enc)
+        allowed("POST", "$path/members", """{"member_npub":"$key","role":"member","kind":"agent"}""")
+        refused("POST", "$path/members", """{"member_npub":"$key","role":"admin","kind":"agent"}""")
+        allowed("POST", "$path/groups/$record/members", """{"member_npub":"$key"}""")
+        refused("POST", "$path/groups/$record/members", """{"member_npub":"$key","name":"private"}""")
+        allowed("DELETE", "$path/groups/$record/members/$record", null)
+        refused("PUT", "$path/agent-notifications/access-profile", """{"actor_npub":"$key","scope":"workspace","profile":"notification_only","text":"private"}""")
+    }
+
     @Test fun legacyWorkspaceIsUntouched() {
         allowed("POST", "${base(plain)}/channels/$channel/messages", """{"body":"hello","metadata":{}}""")
         allowed("POST", "${base(plain)}/channels/$channel/tasks", """{"title":"t"}""")

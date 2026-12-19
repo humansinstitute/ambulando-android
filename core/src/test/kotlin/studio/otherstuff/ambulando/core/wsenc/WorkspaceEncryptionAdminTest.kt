@@ -103,6 +103,52 @@ class WorkspaceEncryptionAdminTest {
         return SealedRecords.sealTask(s, "11111111-2222-4333-8444-555555555555", "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff", text, null).canonicalJson()
     }
 
+    @Test fun notificationProfileRecoveryReadsBeforeWritingAndBindsEachRequest(): Unit = runBlocking {
+        val ws = java.util.UUID.randomUUID().toString()
+        EncryptedWorkspaceGuard.markEncrypted(origin, ws)
+        val agent = TestKeys.syntheticNpub(0x31)
+        val nonces = mutableSetOf<String>()
+        val methods = mutableListOf<String>()
+        var saved = false
+        val transport = object : HttpTransport {
+            override suspend fun send(request: HttpRequest): HttpResponse {
+                val event = Json.parseToJsonElement(java.util.Base64.getDecoder().decode(request.header("Authorization")!!.removePrefix("Nostr ")).decodeToString()).jsonObject
+                val nonce = event["tags"]!!.jsonArray.single { it.jsonArray.first() == JsonPrimitive("nonce") }.jsonArray[1].jsonPrimitive.content
+                assertTrue(nonces.add(nonce))
+                methods += request.method
+                if (request.method == "PUT") {
+                    assertEquals(jsonObjectOf("actor_npub" to agent, "scope" to "workspace", "profile" to "notification_only"),
+                        Json.parseToJsonElement(request.body!!.decodeToString()))
+                    saved = true
+                } else assertTrue(request.url.endsWith("?actor_npub=$agent"))
+                return HttpResponse(200, jsonObjectOf("actor_npub" to agent, "profile" to if (saved) JsonPrimitive("notification_only") else JsonNull).toString().toByteArray())
+            }
+        }
+        repeat(2) {
+            studio.otherstuff.ambulando.core.management.ensureNotificationProfile(TowerClient(TowerOrigin(origin), transport, alice.identity), ws, agent, alice.npub)
+        }
+        assertEquals(listOf("GET", "PUT", "GET", "GET"), methods)
+    }
+
+    @Test fun agentRecoveryTargetsOnlyTheReviewedAgentAndVerifiesDelivery(): Unit = runBlocking {
+        val n = Nstack()
+        val client = client(n, alice)
+        val ws = WorkspaceEncryptionAdmin.create(client, alice.npub, alice.nip44).workspaceId
+        val agent = TestKeys.syntheticNpub(0x31)
+        n.members += bob.npub
+        n.members += agent
+        try { WorkspaceEncryptionAdmin.ensureAgentKey(client, ws, alice.npub, agent, null); fail() }
+        catch (error: TowerError.Http) { assertEquals("agent_key_missing", error.code) }
+        WorkspaceEncryptionAdmin.ensureAgentKey(client, ws, alice.npub, agent, alice.nip44)
+        assertNull(n.wraps[bob.npub])
+        val first = n.wraps.getValue(agent).getValue(1)
+        WorkspaceEncryptionAdmin.ensureAgentKey(client, ws, alice.npub, agent, null)
+        assertEquals(first, n.wraps.getValue(agent).getValue(1))
+        n.rotationRequired = true
+        try { WorkspaceEncryptionAdmin.ensureAgentKey(client, ws, alice.npub, agent, alice.nip44); fail() }
+        catch (error: TowerError.Http) { assertEquals("key_state_unavailable", error.code) }
+    }
+
     @Test fun createPublishRotateAndReadHistoryEndToEnd(): Unit = runBlocking {
         val n = Nstack()
         val created = WorkspaceEncryptionAdmin.create(client(n, alice), alice.npub, alice.nip44)

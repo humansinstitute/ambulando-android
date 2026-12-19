@@ -109,6 +109,38 @@ class WorkspaceAdministrator(
     val workspaceId: String get() = workspace.id
     val signerNpub: String get() = connection.signerNpub
 
+    val encryptedWorkspace get() = studio.otherstuff.ambulando.core.wsenc.WorkspaceEncryption.isEncrypted(origin.url, workspace.id)
+
+    /** Only the recipient can create its subscription. The administrator can prepare its access. */
+    suspend fun prepareAgent(actorId: String, npub: String) = writeLock.withLock {
+        job("admin:prepare-agent:$actorId") {
+            requireOpen()
+            if (!encryptedWorkspace || !writeApi.membership().canAdminister)
+                throw ManagementError.Forbidden("Refresh the encrypted workspace and check administrator permissions.")
+            val member = fetchRows(AdministrationList.MEMBERS).singleOrNull { it.id == actorId && it.fields["npub"] == npub }
+            if (member == null || member.fields["role"] == "app" ||
+                !(member.fields["kind"] == "agent" || member.fields["kind"] == "human" && member.fields["role"] == "agent"))
+                throw ManagementError.Invalid("Agent membership changed. Refresh Members before trying again.")
+            requireOpen()
+            val client = writeClient.guardedBy { isOpen }
+            val nip44 = studio.otherstuff.ambulando.core.wsenc.unlockedNip44(identity, signerNpub)
+            try {
+                studio.otherstuff.ambulando.core.wsenc.WorkspaceEncryptionAdmin.ensureAgentKey(client, workspace.id, signerNpub, npub, nip44)
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { throw ManagementError.Invalid("Key delivery unconfirmed. Check connectivity, unlock a device with the current key and retry after any rotation.") }
+            requireOpen()
+            val groups = fetchRows(AdministrationList.GROUPS)
+            for (name in listOf("Workspace", "Agents")) {
+                val group = groups.singleOrNull { it.fields["kind"] == "system" && it.fields["name"] == name }
+                if (group == null || !GroupDirectory.contains(group, npub))
+                    throw ManagementError.Invalid("Missing automatic $name membership. Refresh Groups and retry after NStack reconciles this agent.")
+            }
+            requireOpen()
+            if (!writeApi.membership().canAdminister) throw ManagementError.Forbidden("Administrator access changed. Refresh Members.")
+            ensureNotificationProfile(client, workspace.id, npub, signerNpub)
+        }
+    }
+
     // MARK: Fresh authority
 
     /** A fresh `/me`. Failure is not a default: the caller must treat authority as unknown. */
@@ -603,5 +635,31 @@ class WorkspaceAdministrator(
         fun decodeStrings(text: String): Map<String, String>? = runCatching {
             (TowerJson.parseToJsonElement(text) as JsonObject).mapNotNull { (k, v) -> (v as? JsonPrimitive)?.takeIf { it.isString }?.let { k to it.content } }.toMap()
         }.getOrNull()
+    }
+}
+
+internal suspend fun ensureNotificationProfile(base: TowerClient, workspaceId: String, npub: String, signerNpub: String) {
+    val client = TowerClient(base.origin, base.transport, studio.otherstuff.ambulando.core.nostr.EventSigner { template ->
+        val signed = requireNotNull(base.signer).sign(template.copy(tags = template.tags + listOf(listOf("nonce", java.util.UUID.randomUUID().toString()))))
+        if (NostrKeys.npub(signed.pubkey) != signerNpub) throw ManagementError.Locked
+        signed
+    })
+    val path = TowerAPI.base(workspaceId) + "/agent-notifications/access-profile"
+    suspend fun confirmed(): Boolean {
+        val profile = parseJsonObject(client.request(path = path, query = listOf("actor_npub" to npub)), "notification profile")
+        if (profile.string("actor_npub") != npub) throw ManagementError.Invalid("Agent identity changed. Refresh Members.")
+        return when (profile["profile"]) {
+            JsonPrimitive("notification_only") -> true
+            kotlinx.serialization.json.JsonNull -> false
+            else -> throw ManagementError.Invalid("Unknown agent profile. Check NStack compatibility before retrying.")
+        }
+    }
+    try {
+        if (confirmed()) return
+        val body = jsonObjectOf("actor_npub" to npub, "profile" to "notification_only", "scope" to "workspace")
+        client.request("PUT", path, jsonBody = jsonBody(body))
+        if (!confirmed()) throw ManagementError.Invalid("Notification profile unconfirmed. Retry to check the saved profile.")
+    } catch (error: TowerError.Http) {
+        throw ManagementError.Invalid("Notification profile refused (HTTP ${error.status}). Check workspace management access and encrypted agent support, then retry.")
     }
 }

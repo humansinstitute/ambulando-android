@@ -279,6 +279,17 @@ class AdministrationUiTest {
         assertEquals("/channels/${SampleIds.DESIGN}/grants/group/$designers", writes.last { it.method == "DELETE" }.path)
     }
 
+    @Test fun automaticGroupShowsMembershipWithoutTheManualEditor() {
+        setUp(SampleViewer.ADMIN)
+        show(AdminRoute.Group(SampleAdministration.GROUP_EVERYONE))
+        waitTag("admin.group.automatic")
+        compose.onNodeWithText("Membership follows workspace membership.").assertExists()
+        assertTrue(goneTag("admin.pick.member"))
+        assertTrue(goneTag("admin.field.npub"))
+        assertTrue(goneTag("admin.pick.child"))
+        assertTrue(writes.isEmpty())
+    }
+
     @Test fun groupNestingShowsWhyAnAttachmentIsNotOfferedAndDetachingNeedsConfirmation() {
         setUp(SampleViewer.ADMIN)
         show(AdminRoute.Group(SampleAdministration.GROUP_REVIEWERS))

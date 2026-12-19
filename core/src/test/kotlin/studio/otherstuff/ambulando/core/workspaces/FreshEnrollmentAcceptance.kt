@@ -73,14 +73,13 @@ internal suspend fun checkNativeEnrollment(raw:TowerClient,boundary:WorkspaceBou
         val controller=FreshCoreAgentEnrollment(client,boundary,backend,schema,{boundary},FreshCoreSqliteIntentStore(store))
         val review=controller.pending()!!
         approvedReview=review
-        val result=controller.approve(review)
-        assertTrue(result.configured);assertFalse("Replay must not reenable another device's disabled watcher",result.serviceEnabled)
-        assertEquals("One exact idempotent core replay",writesAfterUnknown+1,coreWrites)
-        assertEquals("Core replay must preserve frozen mutation/body",coreBodies.first(),coreBodies.last())
+        try { controller.approve(review); fail("Disabled watcher must stay pending") }
+        catch (error: TowerError.Http) { assertEquals("watcher_disabled", error.code) }
+        assertEquals("Confirmed profile must not be written again", writesAfterUnknown, coreWrites)
         assertEquals("Replay must not change actual binding/resource revisions or state",snapshot,state(review,store))
-        assertNull(controller.pending())
+        assertEquals(review, controller.pending())
     }
-    assertEquals(2,approvals)
+    assertEquals(1,approvals)
     println("NATIVE_ENROLLMENT=actual NStack owner binding/grants; nonmutating review; unknown host approval; exact SQLite reopen retry; disabled current status retained; host route simulated, no actual execution claim")
     return approvedReview!!
 }

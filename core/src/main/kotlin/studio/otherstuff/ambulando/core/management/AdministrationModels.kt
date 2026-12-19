@@ -137,6 +137,21 @@ data class ActivationApp(
 
 /** Local directory operations. Nothing here is sent to Tower or to a public profile service. */
 object GroupDirectory {
+    fun automaticMembership(row: AdministrationRow, encrypted: Boolean): String? =
+        automaticMembership(row.fields["kind"], row.fields["name"] ?: row.title, encrypted || row.raw["membership_managed"] == JsonPrimitive(true))
+
+    internal fun automaticMembership(kind: String?, name: String, managed: Boolean): String? {
+        if (kind == "workspace_member") return "Membership follows workspace membership."
+        if (!managed || kind != "system") return null
+        return when (name.lowercase()) {
+            "admins" -> "Automatic · Administrator roles determine membership."
+            "agents" -> "Automatic · All workspace agents join on enrolment and leave on removal."
+            "people" -> "Automatic · All human workspace members."
+            "workspace", "workspace members" -> "Automatic · All workspace members."
+            else -> null
+        }
+    }
+
     fun search(rows: List<AdministrationRow>, query: String): List<AdministrationRow> {
         return rows.distinctBy { it.id }.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.title })
             .rankedIdentities(query) { listOf(it.title, it.detail, it.id) + it.aliases }

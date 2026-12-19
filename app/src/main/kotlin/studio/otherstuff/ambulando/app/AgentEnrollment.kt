@@ -62,7 +62,15 @@ import studio.otherstuff.ambulando.core.transport.*
     var result by remember {mutableStateOf<FreshCoreAgentEnrollment.Result?>(null)}
     var channelMenu by remember {mutableStateOf(false)}
     var profileMenu by remember {mutableStateOf(false)}
+    var stage by remember { mutableStateOf("") }
     fun message(failure:Exception):String=when((failure as? TowerError.Http)?.code) {
+        "runtime_actor_unavailable"->"Confirm this key belongs to an agent member in Members, then retry."
+        "agent_key_missing","key_state_unavailable"->"Ask a key holder to finish rotation and publish missing workspace keys, then retry."
+        "agent_groups_pending"->"NStack has not confirmed both Workspace and Agents membership. Refresh Groups and retry without inviting again."
+        "runtime_profile_changed"->"Check that this agent is enabled on the original host, then review setup again."
+        "watcher_disabled"->"Enable this subscription in Autopilot, then retry."
+        "watcher_stopped","watcher_error"->"Check the subscription and watcher logs in Autopilot. Restart the watcher and retry."
+        "agent_activity_pending"->"No live signed activity yet. Mention this agent in the selected channel, then retry while it is working."
         "channel_owner_required"->"Only this channel’s owner can connect an agent."
         "workspace_owner_add_agent_required"->"Ask the workspace owner to add this agent, then review the connection again."
         "agent_dm_participant_required"->"Choose a channel, or a direct conversation that already includes this agent."
@@ -73,11 +81,11 @@ import studio.otherstuff.ambulando.core.transport.*
         else->if((failure as? TowerError.Http)?.status in setOf(404,503)) "This Autopilot installation is not ready for agent enrollment." else "Could not finish setup. Retry the saved request, or review the current state."
     }
     fun perform(action:suspend ()->Unit) {
-        busy=true;error=null
+        busy=true;error=null;stage=""
         model.act {
             try {runtime.engine.perform("agent-enrollment:${boundary.workspaceId}",studio.otherstuff.ambulando.core.sync.SyncPriority.USER) {withContext(Dispatchers.IO) {check(current()) {"Workspace changed"};action()}}}
             catch(cancel:kotlinx.coroutines.CancellationException) {throw cancel}
-            catch(failure:Exception) {if(current()) error=message(failure)}
+            catch(failure:Exception) {if(current()) error=listOf(stage,message(failure)).filter { it.isNotEmpty() }.joinToString(" · ")}
             finally {if(current()) busy=false}
         }
     }
@@ -94,10 +102,7 @@ import studio.otherstuff.ambulando.core.transport.*
     AlertDialog(onDismissRequest=::dismiss,title={Text(if(review==null) "Connect an agent" else if(retry) "Resume agent setup" else "Review agent connection")},text={
         Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)) {
             if(result!=null) {
-                Text(when {result!!.error!=null->"The connection is saved, but the watcher needs attention in Autopilot. No agent task has been started."
-                    !result!!.serviceEnabled->"The connection is saved. Its watcher is currently disabled."
-                    result!!.serviceRunning->"The watcher is running and waiting for new authorized mentions. No agent task has been started."
-                    else->"The connection is saved. Autopilot has not confirmed that the watcher is running."})
+                Text("Subscription running. Verified live signed activity from this agent in the selected channel.")
                 if(fixedChannel==null) Text("Inbox delivery is a separate permission under Access in the agent’s details.")
             } else if(review!=null) {
                 Text("3 · Check the details before approving", style = MaterialTheme.typography.titleSmall)
@@ -137,6 +142,7 @@ import studio.otherstuff.ambulando.core.transport.*
                         else "Read access is required. Existing grants are preserved; this never adds channel management rights.")
                 }
             }
+            if (busy && stage.isNotEmpty()) Text(stage)
             error?.let {Text(it,color=MaterialTheme.colorScheme.error,modifier=Modifier.testTag("agents.enrollment.error"))}
         }
     },confirmButton={
@@ -148,7 +154,7 @@ import studio.otherstuff.ambulando.core.transport.*
             } else perform {
                 retry=true
                 val approved=review!!
-                val saved=controller.approve(approved)
+                val saved=controller.approve(approved, studio.otherstuff.ambulando.core.wsenc.unlockedNip44(model.identity, boundary.signerNpub)) { stage=it }
                 check(current());result=saved;retry=false
                 runtime.sync.refreshAgents(runtime.connection,runtime.workspace,channels.map {it.id},force=true)
                 if(saved.configured) onConnected?.invoke(approved,saved)
@@ -167,6 +173,7 @@ import studio.otherstuff.ambulando.core.transport.*
         Text("Agent: $agent");Text(npub);Text("Channel: $channel");Text("Autopilot: $host")
         if(addsMember) Text("Add this agent as a workspace member.")
         Text(if(editing) "Allow channel reading and contribution, including messages, tasks, documents and files under channel rules." else "Add channel read access. Existing permissions are preserved.")
+        Text("In an encrypted workspace, this shares available workspace keys, including history, with the agent if its current key is missing.")
         Text("Allow app-data signing for this agent in this workspace. Record permissions still apply. The watcher can publish signed progress; it receives no channel management rights.")
         Text("This does not install or upgrade a schema, grant inbox delivery, or start an agent task.")
     }

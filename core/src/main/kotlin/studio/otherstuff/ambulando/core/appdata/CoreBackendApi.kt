@@ -83,7 +83,7 @@ data class CoreBackendCapabilities(val workspaceId: String, val ready: Boolean, 
 }
 data class CoreBackendInstallation(val appNpub: String, val appSlug: String, val version: Long, val sha256: String)
 data class CoreAuthorityMember(val actorId: String, val npub: String, val kind: String, val role: String)
-data class CoreAuthorityGroup(val groupId: String, val name: String, val kind: String)
+data class CoreAuthorityGroup(val groupId: String, val name: String, val kind: String, val membershipManaged: Boolean = false)
 data class CoreAuthorityGroupMember(val groupId: String, val actorId: String)
 data class CoreAuthoritySnapshot(val workspaceId: String, val revision: String, val members: List<CoreAuthorityMember>, val groups: List<CoreAuthorityGroup>, val groupMembers: List<CoreAuthorityGroupMember>)
 sealed interface CoreAuthorityOperation {
@@ -204,7 +204,7 @@ class CoreBackendApi(client: TowerClient, val boundary: CoreBackendBoundary, val
         val result = send("GET", "/api/v5/workspaces/$workspaceId/authority")
         if (result.coreText("workspace_id") != workspaceId) coreFailure("authority_binding_mismatch")
         val members = result.coreObjects("members", 1000).map { CoreAuthorityMember(coreUuid(it.coreText("actor_id") ?: coreFailure("malformed_authority")), coreNpub(it.coreText("npub") ?: coreFailure("malformed_authority")), it.coreText("kind")?.takeIf { k -> k in setOf("human", "agent", "app", "service") } ?: coreFailure("malformed_authority"), it.coreText("role")?.takeIf { r -> r in setOf("owner", "admin", "member", "guest", "agent", "app") } ?: coreFailure("malformed_authority")) }
-        val groups = result.coreObjects("groups", 1000).map { CoreAuthorityGroup(coreUuid(it.coreText("id") ?: coreFailure("malformed_authority")), coreString(it.coreText("name") ?: coreFailure("malformed_authority"), 1, 128), it.coreText("kind")?.takeIf { k -> k in setOf("system", "workspace", "scope", "channel", "dm", "agent", "app", "custom") } ?: coreFailure("malformed_authority")) }
+        val groups = result.coreObjects("groups", 1000).map { CoreAuthorityGroup(coreUuid(it.coreText("id") ?: coreFailure("malformed_authority")), coreString(it.coreText("name") ?: coreFailure("malformed_authority"), 1, 128), it.coreText("kind")?.takeIf { k -> k in setOf("system", "workspace", "scope", "channel", "dm", "agent", "app", "custom") } ?: coreFailure("malformed_authority"), it["membership_managed"] == JsonPrimitive(true)) }
         if (members.map { it.actorId }.toSet().size != members.size || members.map { it.npub }.toSet().size != members.size || groups.map { it.groupId }.toSet().size != groups.size) coreFailure("duplicate_authority_identity")
         val links = result.coreObjects("group_memberships", 1000).map { CoreAuthorityGroupMember(coreUuid(it.coreText("group_id") ?: coreFailure("malformed_authority")), coreUuid(it.coreText("actor_id") ?: coreFailure("malformed_authority"))) }
         if (links.toSet().size != links.size || links.any { link -> members.none { it.actorId == link.actorId } || groups.none { it.groupId == link.groupId } }) coreFailure("foreign_authority_link")

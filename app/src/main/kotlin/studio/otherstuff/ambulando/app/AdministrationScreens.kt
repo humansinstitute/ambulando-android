@@ -318,7 +318,7 @@ private fun MemberAddPage(session: AdministrationSession, back: () -> Unit) {
     AdminPage("Add workspace member", session, back, "admin.memberAddPage") {
         AdminField(form, "npub", "Full public key (npub)")
         AdminChoice(form, "kind", "Member type", listOf("human" to "Person", "agent" to "Agent"))
-        Text("Adds a member with the member role. Use a group or channel grant to give access.", style = MaterialTheme.typography.bodySmall)
+        Text("Adds a member with the member role. For an encrypted agent, open Profile and access after adding to resume enrolment.", style = MaterialTheme.typography.bodySmall)
         SaveBar(form, session, allowed = session.canAdminister, confirmTitle = "Add this member?",
             confirmText = "Adds ${form["npub"].take(16)}… to ${session.workspaceLabel} as a member. Tower confirms the identity.") {
             send(session, form, AdministrationCommand.AddMember(form["npub"].trim(), form["kind"]))
@@ -340,6 +340,23 @@ private fun MemberProfilePage(session: AdministrationSession, nav: AdminNavigati
     AdminPage("Edit member display name", session, back, "admin.memberProfilePage") {
         Text(session.personRow(row).title)
         WhereAccess(session, nav, AccessSubject(actorId, false, row.fields["npub"]), row.title)
+        val npub = row.fields["npub"]
+        if (session.admin.encryptedWorkspace && npub != null && (row.fields["kind"] == "agent" || row.fields["role"] == "agent")) {
+            var confirm by remember(actorId) { mutableStateOf(false) }
+            Text("Encrypted agent enrolment", style = MaterialTheme.typography.titleSmall)
+            Text("Check membership, key delivery, automatic groups and the notification delivery profile. The agent’s host must subscribe and connect.")
+            TextButton(enabled = session.canAdminister && session.phase !is Phase.Working, onClick = { confirm = true }) {
+                Text("Resume agent enrolment")
+            }
+            if (confirm) ConfirmDialog(
+                "Prepare this agent?", "Share available workspace keys including history with $npub if missing. Set notification-only delivery and remove this agent from manager event feeds. Existing API permissions stay unchanged.", "Prepare agent", "admin.agent.prepare",
+                onConfirm = {
+                    confirm = false
+                    session.run("Checking agent setup…", "Key and delivery profile confirmed. Resume on the agent’s host to subscribe. Connectivity is unverified.",
+                        block = { session.admin.prepareAgent(actorId, npub) })
+                }, onDismiss = { confirm = false },
+            )
+        }
         AdminField(form, "name", "Display name")
         SaveBar(form, session, allowed = session.canAdminister, confirmTitle = "Change this display name?",
             confirmText = "The new name is shown to everyone in ${session.workspaceLabel}.") {
@@ -373,7 +390,7 @@ private fun GroupsPage(session: AdministrationSession, push: (AdminRoute) -> Uni
             TextButton(onClick = { push(AdminRoute.Group(group.id)) }, modifier = Modifier.fillMaxWidth().testTag("admin.group.${group.id}")) {
                 Column(Modifier.fillMaxWidth()) {
                     Text(group.title)
-                    Text("${group.children.size} people · ${group.childGroupIds.size} nested groups" + (group.fields["kind"]?.let { " · $it" } ?: ""), style = MaterialTheme.typography.bodySmall)
+                    Text("${group.children.size} members · ${group.childGroupIds.size} nested groups" + (GroupDirectory.automaticMembership(group, session.admin.encryptedWorkspace)?.let { " · $it" } ?: if (group.fields["kind"] == "custom") " · Manual membership" else " · System group"), style = MaterialTheme.typography.bodySmall)
                 }
             }
         }
@@ -408,27 +425,29 @@ private fun GroupPage(session: AdministrationSession, nav: AdminNavigation, grou
             Text("This group is no longer available. Refresh the groups.", modifier = Modifier.testTag("admin.group.gone"))
             return@AdminPage
         }
-        Text("${group.children.size} people · ${group.childGroupIds.size} nested groups", style = MaterialTheme.typography.bodySmall)
+        Text("${group.children.size} members · ${group.childGroupIds.size} nested groups", style = MaterialTheme.typography.bodySmall)
         WhereAccess(session, nav, AccessSubject(groupId, true), group.title)
+        val automatic = GroupDirectory.automaticMembership(group, session.admin.encryptedWorkspace)
+        automatic?.let { Text(it, modifier = Modifier.testTag("admin.group.automatic")) }
         val editable = session.canAdminister && group.fields["kind"] !in setOf("system", "workspace_member")
-        if (!editable) Text("Membership is protected or you do not have permission to change it.")
+        if (!editable && automatic == null) Text("Membership is protected or you do not have permission to change it.")
         Text("Members", style = MaterialTheme.typography.titleSmall)
         for (person in group.children) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 RowSummary(person, "admin.group.person.${person.id}", person.fields["npub"]?.let { shortKey(it) })
-                TextButton(
+                if (automatic == null) TextButton(
                     onClick = { removal = AccessSubject(person.id, false, person.fields["npub"]); pending = Triple("Remove from group?", "Remove ${person.title} from ${group.title}.") { session.write(AdministrationCommand.RemoveGroupMember(groupId, person.id)) } },
                     enabled = editable && session.phase !is Phase.Working, modifier = Modifier.testTag("admin.group.person.remove.${person.id}"),
                 ) { Text("Remove") }
             }
         }
-        if (group.children.isEmpty()) Text("No direct people.", style = MaterialTheme.typography.bodySmall)
+        if (group.children.isEmpty()) Text("No direct members recorded.", style = MaterialTheme.typography.bodySmall)
         Text("Nested groups", style = MaterialTheme.typography.titleSmall)
         for (childId in group.childGroupIds) {
             val child = groups.firstOrNull { it.id == childId }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(child?.title ?: "Unavailable group", modifier = Modifier.testTag("admin.group.child.$childId"))
-                TextButton(
+                if (automatic == null) TextButton(
                     onClick = { removal = AccessSubject(childId, true); pending = Triple("Detach this group?", "Detach ${child?.title ?: "group"} from ${group.title}.") { session.write(AdministrationCommand.ChildGroup(groupId, childId, remove = true)) } },
                     enabled = editable && session.phase !is Phase.Working, modifier = Modifier.testTag("admin.group.child.detach.$childId"),
                 ) { Text("Detach") }
@@ -436,6 +455,7 @@ private fun GroupPage(session: AdministrationSession, nav: AdminNavigation, grou
         }
         if (group.childGroupIds.isEmpty()) Text("No nested groups.", style = MaterialTheme.typography.bodySmall)
 
+        if (automatic != null) return@AdminPage
         Text("Add a person", style = MaterialTheme.typography.titleSmall)
         val inGroup = group.children.mapNotNull { it.fields["npub"] }.toSet()
         RowPicker(form, "member", "Workspace member", members.filter { it.fields["npub"] != null }.map {

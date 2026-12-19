@@ -38,6 +38,22 @@ internal class FreshCoreAgents(private val e:FreshCorePersonalEngine,private val
         if(connection.string("container_id")!=roster.string("container_id") || resource.string("parent_resource_id")!=roster.string("container_id")) throw TowerError.Http(409,"runtime_channel_binding_mismatch",null)
         return Binding(roster,connection,actor,producer,graph,enabled,members)
     }
+    suspend fun hasLiveActivity(review: FreshCoreAgentEnrollment.Review): Boolean {
+        val v = review.value
+        val bound = binding(e.read("workspace_agents", v.string("roster_id")!!))
+        if (bound.roster.string("runtime_actor_npub") != review.botNpub ||
+            bound.roster.string("runtime_installation_id") != v.string("installation_id") ||
+            bound.roster.string("container_id") != review.channelId ||
+            bound.connection.string("id") != v.string("connection_id") ||
+            bound.connection.string("endpoint_url") != review.hostOrigin ||
+            bound.producer != v.string("producer_id")) throw TowerError.Http(409, "enrollment_review_changed", null)
+        val live = e.all("agent_activities", "container_id", JsonPrimitive(bound.producer)).any { row ->
+            row.string("state") in setOf("queued", "working", "waiting") &&
+                activity(bound, row, review.channelId, emptyMap())?.bool("fresh_live_proof") == true
+        }
+        return live && e.graph()["access_revision"] == bound.graph["access_revision"]
+    }
+
     suspend fun route(method:String,p:List<String>,q:Map<String,String>,input:JsonObject):JsonObject {
         if(p.firstOrNull()=="workspace-agents") {
             if(p.size==3 && p[2]=="notification-producer-grant") return grant(method,e.read("workspace_agents",e.uuid(p[1])),input)

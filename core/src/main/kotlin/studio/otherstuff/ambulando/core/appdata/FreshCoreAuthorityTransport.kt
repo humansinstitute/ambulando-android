@@ -28,7 +28,7 @@ class FreshCoreAuthorityTransport(
             val authority=backend.authority(boundary.workspaceId);engine.guard()
             if(p[0]=="groups" || p==listOf("members")) {
                 if(request.method=="GET" && p==listOf("groups")) return@withContext engine.response(jsonObjectOf("groups" to authority.groups.map { group ->
-                    jsonObjectOf("id" to group.groupId,"group_id" to group.groupId,"name" to group.name,"kind" to group.kind,
+                    jsonObjectOf("id" to group.groupId,"group_id" to group.groupId,"name" to group.name,"kind" to group.kind,"membership_managed" to group.membershipManaged,
                         "members" to authority.groupMembers.filter {it.groupId==group.groupId}.map {link -> actor(authority.members.single {it.actorId==link.actorId})})
                 },"next_cursor" to null))
                 val ops=when {

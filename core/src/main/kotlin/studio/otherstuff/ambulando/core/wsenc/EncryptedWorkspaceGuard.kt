@@ -163,6 +163,29 @@ object EncryptedWorkspaceGuard {
             try { SyncEnvelope.parse(o.getValue("enc") as? JsonObject ?: refuse("request body is not sealed")) } catch (e: WorkspaceEncryptionException) { refuse("malformed encrypted envelope") }
         }
         when {
+            m == "POST" && rest == "/members" -> {
+                val o = json ?: refuse("missing membership")
+                if (o.keys != setOf("member_npub", "role", "kind") || o["role"] != JsonPrimitive("member") ||
+                    o["kind"] != JsonPrimitive("agent") || !NostrKeys.isValidNpub(o["member_npub"]?.jsonPrimitiveContent() ?: ""))
+                    refuse("only an agent member identity is allowed")
+            }
+            m == "POST" && Regex("^/groups/$UUID/members$").matches(rest) -> {
+                val o = json ?: refuse("missing member")
+                val existing = o.keys == setOf("member_npub")
+                val enrol = o.keys == setOf("member_npub", "ensure_workspace_member", "kind") &&
+                    o["ensure_workspace_member"] == JsonPrimitive(true) &&
+                    o["kind"] in setOf(JsonPrimitive("agent"), JsonPrimitive("human"))
+                if ((!existing && !enrol) || !NostrKeys.isValidNpub(o["member_npub"]?.jsonPrimitiveContent() ?: ""))
+                    refuse("invalid group membership")
+            }
+            m == "DELETE" && Regex("^/groups/$UUID/members/$UUID$").matches(rest) ->
+                if (body != null) refuse("group removal takes no body")
+            m == "PUT" && rest == "/agent-notifications/access-profile" -> {
+                val o = json ?: refuse("missing notification profile")
+                if (o.keys != setOf("actor_npub", "scope", "profile") || o["scope"] != JsonPrimitive("workspace") ||
+                    o["profile"] != JsonPrimitive("notification_only") || !NostrKeys.isValidNpub(o["actor_npub"]?.jsonPrimitiveContent() ?: ""))
+                    refuse("invalid notification profile")
+            }
             m == "POST" && messagesCreate.matches(rest) -> { sealed(messageFields, setOf("enc", "message_signature")); if (json!!.containsKey("mentions")) checkMentions(json) }
             m == "PATCH" && messagesPatch.matches(rest) -> {
                 sealed(messageEdit, setOf("enc", "row_version", "message_signature"))

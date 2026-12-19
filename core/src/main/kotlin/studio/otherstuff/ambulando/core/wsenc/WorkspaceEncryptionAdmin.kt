@@ -65,15 +65,36 @@ object WorkspaceEncryptionAdmin {
     private suspend fun state(client: TowerClient, ws: String): JsonObject =
         json.parseToJsonElement(client.request(path = "$BASE/workspaces/$ws/sync-encryption").decodeToString()).jsonObject
 
+    internal suspend fun ensureAgentKey(client: TowerClient, workspaceId: String, signer: String, agent: String, nip44: Nip44?) {
+        suspend fun missing(): Boolean {
+            val status = state(client, workspaceId)
+            if (status["enabled"] == JsonPrimitive(false) && !WorkspaceEncryption.isEncrypted(client.origin.url, workspaceId) &&
+                listOf("epoch", "protocol", "encryption_epoch").all { status[it] == null || status[it] == kotlinx.serialization.json.JsonNull }) return false
+            if (status["enabled"] == JsonPrimitive(true)) EncryptedWorkspaceGuard.markEncrypted(client.origin.url, workspaceId)
+            val recipients = status["members_missing_key"] as? JsonArray
+            if (status["enabled"] != JsonPrimitive(true) || ((status["epoch"] as? JsonPrimitive)?.longOrNull ?: 0) < 1 || status["rotation_required"] != JsonPrimitive(false) ||
+                recipients == null || recipients.any { it !is JsonPrimitive || !it.isString || !NostrKeys.isValidNpub(it.content) })
+                throw TowerError.Http(409, "key_state_unavailable", null)
+            return JsonPrimitive(agent) in recipients
+        }
+        if (!missing()) return
+        if (nip44 != null) {
+            WorkspaceEncryption.refresh(client, workspaceId, signer, nip44)
+            publishMissing(client, workspaceId, signer, nip44, agent)
+        }
+        if (missing()) throw TowerError.Http(409, "agent_key_missing", null)
+    }
+
     /**
      * Gives every member and agent that has no key yet a wrap of every epoch this device holds (4.3, late members receive the history too).
      * Idempotent; run by whoever holds the keys, after discovery and whenever the member list changes. Returns the npubs that were served.
      */
-    suspend fun publishMissing(client: TowerClient, workspaceId: String, signerNpub: String, nip44: Nip44): List<String> {
+    suspend fun publishMissing(client: TowerClient, workspaceId: String, signerNpub: String, nip44: Nip44, only: String? = null): List<String> {
         val ws = workspaceId.lowercase()
         val st = state(client, ws)
         if ((st["enabled"] as? JsonPrimitive)?.booleanOrNull != true) return emptyList()
-        val missing = ((st["members_missing_key"] as? JsonArray).orEmpty()).mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.filter { it != signerNpub }
+        if (only != null && st["rotation_required"] != JsonPrimitive(false)) throw TowerError.Http(409, "key_state_unavailable", null)
+        val missing = ((st["members_missing_key"] as? JsonArray).orEmpty()).mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.filter { it != signerNpub && (only == null || it == only) }
         if (missing.isEmpty()) return emptyList()
         val session = WorkspaceEncryption.session(client.origin.url, ws, signerNpub)
         val current = ((st["epoch"] as? JsonPrimitive)?.longOrNull ?: session.ring.currentEpoch())

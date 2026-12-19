@@ -104,3 +104,13 @@ export JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home"
 # Dedicated emulator only (synthetic data):
 ./gradlew --offline :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=studio.otherstuff.ambulando.app.integration.AdministrationFlowTest
 ```
+
+## Agent enrolment and automatic groups
+
+In encrypted workspaces and groups explicitly marked `membership_managed: true`, NStack maintains Workspace, Admins, People and Agents from current membership and roles. Android displays the returned members and hides manual controls on system groups. Legacy unencrypted enrolment does not require these group links. A custom group with the same display name retains its controls. In encrypted workspaces the existing structural routes support adding and removing members of an existing custom group.
+
+For a local agent in an encrypted workspace, open Members → Profile and access → Resume agent enrolment. The administrator confirms the target and notification-only delivery, which leaves API permissions unchanged. Android rechecks the current agent identity, publishes missing wrapped keys only for that agent, verifies current key availability and both automatic memberships, then reads the agent’s notification profile. It sets the profile only when absent and checks it again after writing. Retry rereads server state, including after a lost response. Presence of a wrapped key does not establish decryption on the host.
+
+The local agent host holds the recipient signer and consumer ID. It must create or recover its own subscription, then establish connectivity. Android cannot use the administrator signature for this step. A successful profile check leaves host connectivity unverified.
+
+Connect agent uses the separate Autopilot app consumer contract in supported App Data workspaces. Its saved review and confirmed profile are scoped to the workspace boundary. A retry reads the current subscription before approving an absent one. A disabled watcher stays disabled. Completion requires a matching binding, a healthy running watcher and live signed activity tied to the channel, producer and source message. Mention an idle agent and retry while it is working.

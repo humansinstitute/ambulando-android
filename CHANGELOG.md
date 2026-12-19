@@ -1,3 +1,9 @@
+## 0.9.177 (205)
+
+- In encrypted workspaces and where NStack confirms automatic membership, Groups explains who automatically joins Workspace, Admins, People and Agents. Custom groups keep their membership controls.
+- Resume encrypted agent setup from Members → Profile and access. Check key delivery and group membership before setting notification delivery. Finish the subscription on the agent’s host.
+- Connect agent keeps incomplete Autopilot setup available for retry and checks signed activity before confirming connectivity.
+
 ## 0.9.176 (204)
 
 - Create a new workspace with encryption on, or join one with a secret invitation code. Tasks, comments, reactions, documents, files and chat are encrypted on this device before they are sent, and open normally here, including search. Existing workspaces are unchanged.
