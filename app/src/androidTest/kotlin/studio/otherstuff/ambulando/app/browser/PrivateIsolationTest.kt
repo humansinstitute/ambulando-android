@@ -42,8 +42,13 @@ class PrivateIsolationTest {
         compose.waitUntil(10000) {
             runCatching { compose.onNodeWithTag("nostr.content").fetchSemanticsNode() }.isSuccess
         }
+        compose.onNodeWithText("Content").assertExists()
+        compose.onNodeWithText("Tags (2000)").assertDoesNotExist()
+        compose.onNodeWithTag("nostr.content").performScrollToIndex(1 + 256)
+        compose.onNodeWithText("Tags (2000)").assertExists()
+        compose.onNodeWithText("""["t","0"]""").assertExists()
         compose.onNodeWithText("""["t","1999"]""").assertDoesNotExist()
-        compose.onNodeWithTag("nostr.content").performScrollToIndex(256 + 2000)
+        compose.onNodeWithTag("nostr.content").performScrollToIndex(1 + 256 + 2000)
         compose.onNodeWithText("""["t","1999"]""").assertExists()
         compose.onNodeWithTag("nostr.always").assertDoesNotExist()
     }

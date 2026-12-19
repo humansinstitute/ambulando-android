@@ -340,11 +340,10 @@ fun NostrApprovalSheet(prompt: NIP07Prompt, decide: (NIP07Decision) -> Unit) {
                 Labeled("Kind", "${event.kind} · ${kindName(event.kind)}")
                 Labeled("Time", DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.MEDIUM).format(Date(event.createdAt * 1000)))
                 if (prompt.context.installation != null) {
-                    val lines by androidx.compose.runtime.produceState<List<String>?>(null, event) {
+                    val lines by androidx.compose.runtime.produceState<Pair<List<String>, List<String>>?>(null, event) {
                         value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                            buildList<String> {
-                                addAll(reviewChunks(event.content.ifEmpty { "No content" }))
-                                add("Tags (${event.tags.size})")
+                            val content = reviewChunks(event.content.ifEmpty { "No content" })
+                            content to buildList {
                                 event.tags.forEach { tag ->
                                     addAll(reviewChunks(kotlinx.serialization.json.JsonArray(tag.map {
                                         kotlinx.serialization.json.JsonPrimitive(it)
@@ -360,8 +359,21 @@ fun NostrApprovalSheet(prompt: NIP07Prompt, decide: (NIP07Decision) -> Unit) {
                     }
                     androidx.compose.runtime.key(prompt.id) {
                         LazyColumn(Modifier.fillMaxWidth().heightIn(max = 320.dp).testTag("nostr.content")) {
-                            items(details.size) { index ->
-                                Text(details[index],style = MaterialTheme.typography.bodySmall.copy(fontFamily = GeistMono))
+                            val (content, tags) = details
+                            item {
+                                Text("Content", style = MaterialTheme.typography.titleSmall,
+                                    modifier = Modifier.padding(bottom = 6.dp))
+                            }
+                            items(content) { chunk ->
+                                Text(chunk, style = MaterialTheme.typography.bodySmall.copy(fontFamily = GeistMono),
+                                    modifier = Modifier.fillMaxWidth().background(amb.muted).padding(10.dp))
+                            }
+                            item {
+                                Text("Tags (${event.tags.size})", style = MaterialTheme.typography.titleSmall,
+                                    modifier = Modifier.padding(top = 16.dp, bottom = 6.dp))
+                            }
+                            items(tags) { chunk ->
+                                Text(chunk, style = MaterialTheme.typography.bodySmall.copy(fontFamily = GeistMono))
                             }
                         }
                     }
