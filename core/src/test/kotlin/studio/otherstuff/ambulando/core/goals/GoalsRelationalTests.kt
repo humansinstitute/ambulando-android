@@ -391,7 +391,7 @@ class GoalsRelationalTests {
         val scope = jsonObjectOf("workspace_id" to id, "channel_id" to id, "owner_npub" to TestKeys.NPUB,
             "id" to id, "revision" to 4)
         val marker = JsonObject(scope + jsonObjectOf("mode" to "relational", "contract_version" to 1, "schema_version" to "ambulando-goals-relational-1"))
-        val parent = JsonObject(scope + jsonObjectOf("name" to "Launch Videos", "description" to "Launch",
+        var parent = JsonObject(scope + jsonObjectOf("name" to "Launch Videos", "description" to "Launch",
             "status" to "active", "created_at" to "2026-11-27T00:00:00Z", "updated_at" to "2026-11-27T00:00:00Z",
             "extensions" to "{}"))
         val repo = repository(api(object : HttpTransport {
@@ -411,6 +411,13 @@ class GoalsRelationalTests {
                 return response(jsonObjectOf("version" to 1, "generation" to "1", "rows" to JsonArray(rows), "has_more" to false))
             }
         }))
+        val active = parent
+        parent = JsonObject(parent + jsonObjectOf("status" to "completed"))
+        val done = repo.list(id).single()
+        val denied = runCatching { repo.changeTree(id, done, done.goal.tree!!, plannedGoal("Extra step"), true) }
+        assertEquals("Reopen this goal before adding a step.", denied.exceptionOrNull()?.message)
+        assertEquals(0, batches.size)
+        parent = active
         val doc = repo.list(id).single()
         val failed = runCatching { repo.changeTree(id, doc, GoalTree(), plannedGoal("People and Agent Rigs"), true) }
         assertEquals(403, (failed.exceptionOrNull() as TowerError.Http).status)

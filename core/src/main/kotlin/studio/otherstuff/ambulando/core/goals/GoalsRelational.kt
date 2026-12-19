@@ -233,6 +233,8 @@ class GoalsRelational(private val api: TowerAPI, private val owner: String, priv
             val tree = GoalTree.read(newGoal)
             graph.checkChange(id, tree)
             if (predecessor) {
+                if (current.goal.status == GoalStatus.COMPLETED)
+                    throw GoalError.Invalid("Reopen this goal before adding a step.")
                 require(tree.before.isEmpty() && tree.parents.isEmpty())
                 val updated = next.copy(before = next.before + id)
                 // The inserted row is its own guard. It has no incoming edges.
