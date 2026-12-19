@@ -210,6 +210,9 @@ private data class QueuedHtml(val file: Deferred<FileRecord>, val channel: Strin
             }
             kotlinx.coroutines.currentCoroutineContext().ensureActive()
             check(currentBoundary())
+            if (received.isPrivatePackageCandidate()) {
+                store.writer.cacheVerifiedArtefact(received,::currentBoundary)
+            }
             file = received
         }
         catch (e: kotlinx.coroutines.CancellationException) { throw e }

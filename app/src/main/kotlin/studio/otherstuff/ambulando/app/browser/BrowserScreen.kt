@@ -163,7 +163,7 @@ fun BrowserScreen(browser: BrowserModel) {
         AlertDialog(
             onDismissRequest = { d.reply(false); browser.dialog = null },
             title = { Text(d.origin) },
-            text = { Column { Text(d.message); if (d.defaultValue != null) TextField(value = value, onValueChange = { value = it }, modifier = Modifier.testTag("browser.dialog.input")) } },
+            text = { Column(Modifier.verticalScroll(rememberScrollState())) { Text(d.message); if (d.defaultValue != null) TextField(value = value, onValueChange = { value = it }, modifier = Modifier.testTag("browser.dialog.input")) } },
             confirmButton = { TextButton(onClick = { d.reply(true, value); browser.dialog = null }) { Text("OK") } },
             dismissButton = if (d.confirm) ({ TextButton(onClick = { d.reply(false); browser.dialog = null }) { Text("Cancel") } }) else null,
         )
@@ -227,7 +227,7 @@ private fun BottomBar(browser: BrowserModel, tab: BrowserTab?) {
                             if (tab.loading) DropdownMenuItem(text = { Text("Stop loading") }, leadingIcon = { Icon(Icons.Outlined.Close, null) }, onClick = { menu = false; tab.webView.stopLoading() })
                             else if (!tab.isBlank) DropdownMenuItem(text = { Text("Reload") }, leadingIcon = { Icon(Icons.Outlined.Refresh, null) }, onClick = { menu = false; browser.reload(tab) })
                             val url = tab.url
-                            if (url != null && url.startsWith("https://")) {
+                            if (tab.site == null && url != null && url.startsWith("https://")) {
                                 DropdownMenuItem(text = { Text("Share") }, leadingIcon = { Icon(Icons.Outlined.Share, null) }, onClick = {
                                     menu = false
                                     context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, url), null))
@@ -340,18 +340,23 @@ fun NostrApprovalSheet(prompt: NIP07Prompt, decide: (NIP07Decision) -> Unit) {
                 Labeled("Kind", "${event.kind} · ${kindName(event.kind)}")
                 Labeled("Time", DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.MEDIUM).format(Date(event.createdAt * 1000)))
                 if (event.content.isEmpty()) Text("No content", color = amb.mutedForeground)
-                else Text(event.content.take(4000), style = MaterialTheme.typography.bodySmall.copy(fontFamily = GeistMono),
+                else Text(if (prompt.context.installation != null) event.content else event.content.take(4000), style = MaterialTheme.typography.bodySmall.copy(fontFamily = GeistMono),
                     modifier = Modifier.fillMaxWidth().background(amb.muted, RoundedCornerShape(Amb.radiusControl)).padding(8.dp).testTag("nostr.content"))
-                event.tags.take(20).forEach { tag -> Text(tag.joinToString(" · "), style = MaterialTheme.typography.labelSmall.copy(fontFamily = GeistMono), maxLines = 2, overflow = TextOverflow.Ellipsis) }
-                if (event.tags.size > 20) Text("and ${event.tags.size - 20} more", style = MaterialTheme.typography.labelSmall, color = amb.mutedForeground)
+                if (prompt.context.installation != null) {
+                    event.tags.forEach { tag ->
+                        Text(kotlinx.serialization.json.JsonArray(tag.map { kotlinx.serialization.json.JsonPrimitive(it) }).toString(),
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = GeistMono))
+                    }
+                } else event.tags.take(20).forEach { tag -> Text(tag.joinToString(" · "), style = MaterialTheme.typography.labelSmall.copy(fontFamily = GeistMono), maxLines = 2, overflow = TextOverflow.Ellipsis) }
+                if (prompt.context.installation == null && event.tags.size > 20) Text("and ${event.tags.size - 20} more", style = MaterialTheme.typography.labelSmall, color = amb.mutedForeground)
             }
             if (cipher != null) Labeled("Peer key", cipher.peer)
             prompt.npub?.let { Labeled("Your key", shortNpub(it)) }
-            Text(if (connect) "Allow once shares your public key for this request. Always allow remembers this site for this account."
+            if (prompt.context.installation == null) Text(if (connect) "Allow once shares your public key for this request. Always allow remembers this site for this account."
                 else "Always allow remembers only ${if (cipher != null) (if (cipher.decrypt) "decryption" else "encryption") else "signing kind ${(kind as NIP07Prompt.Kind.Sign).event.kind}"} for this exact site and account. Revoke it in the browser menu.",
                 style = MaterialTheme.typography.labelSmall, color = amb.mutedForeground)
             PrimaryButton("Allow once", onClick = { decide(NIP07Decision.Allow(false)) }, modifier = Modifier.fillMaxWidth().testTag("nostr.allow"))
-            OutlinedButton(onClick = { decide(NIP07Decision.Allow(true)) }, modifier = Modifier.fillMaxWidth().testTag("nostr.always")) {
+            if (prompt.context.installation == null) OutlinedButton(onClick = { decide(NIP07Decision.Allow(true)) }, modifier = Modifier.fillMaxWidth().testTag("nostr.always")) {
                 Text("Always allow for this site")
             }
             OutlinedButton(onClick = { decide(NIP07Decision.Deny(false)) }, modifier = Modifier.fillMaxWidth().testTag("nostr.deny")) { Text("Deny") }

@@ -280,6 +280,7 @@ internal fun fileIcon(contentType: String?): androidx.compose.ui.graphics.vector
         DetailValue("Channel", "#" + (channelNames[file.channelId] ?: "channel"), last = false)
         DetailValue("Updated", studio.otherstuff.ambulando.app.ui.chat.ChatTime.label(file.updatedAt), last = file.description.isNullOrBlank())
         file.description?.takeIf { it.isNotBlank() }?.let { GroupedRow(first = false, last = true) { Text(it, fontSize = AmbType.footnote, color = amb.foreground) } }
+        if (canFetch) InstallSite(model, file, cache, version)
         if (file.accessRemoved) AccessRemovedNote(Modifier.padding(horizontal = 32.dp, vertical = 8.dp))
         Spacer(Modifier.height(16.dp))
         if (previewKind != PreviewKind.NONE) {

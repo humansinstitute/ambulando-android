@@ -171,7 +171,7 @@ fun interface NIP07SitePersistence {
  * The page a request came from: the tab, the document loaded in it (a new number on every main-frame commit) and its
  * HTTPS origin as the web view reported it.
  */
-data class NIP07Context(val tabId: UUID, val documentId: Long, val origin: String)
+data class NIP07Context(val tabId: UUID, val documentId: Long, val origin: String, val installation: SiteManifest? = null)
 
 /** A question shown to the user in a native sheet. */
 data class NIP07Prompt(
@@ -296,14 +296,15 @@ class NIP07Broker(
             invalid()?.let { return failure(it) }
             val own = publicKey()
             invalid()?.let { return failure(it) }
+            if (context.installation != null && call.peer != own) return failure(NIP07Error.Denied)
             val grant = NIP07Grant(context.origin, own, if (call.decrypt) "decrypt" else "encrypt")
             var remember = false
-            if (grant !in grants) {
+            if (context.installation != null || grant !in grants) {
                 when (val answer = ask(NIP07Prompt.Kind.Cipher(call.peer, call.decrypt), context, isCurrent, own)) {
                     is NIP07Result.Failure -> return answer
                     is NIP07Result.Success -> {
                         val decision = answer.value as? NIP07Decision.Allow ?: return failure(NIP07Error.Denied)
-                        remember = decision.remember
+                        remember = context.installation == null && decision.remember
                     }
                 }
             }
@@ -330,19 +331,19 @@ class NIP07Broker(
         return try {
             val own = publicKey()
             var remember: NIP07SitePermission? = null
-            when (sites[context.origin]) {
+            when (sites[context.origin].takeIf { context.installation == null }) {
                 NIP07SitePermission.DENIED -> return failure(NIP07Error.Denied)
                 NIP07SitePermission.ALLOWED -> Unit
                 null -> when (val answer = ask(NIP07Prompt.Kind.Connect, context, isCurrent, own)) {
                     is NIP07Result.Failure -> return answer
                     is NIP07Result.Success -> when (val d = answer.value) {
                         is NIP07Decision.Deny -> {
-                            if (d.remember && publicKey() == own && isCurrent()) synchronized(lock) {
+                            if (context.installation == null && d.remember && publicKey() == own && isCurrent()) synchronized(lock) {
                                 if (!lockedState && revision == authorizationRevision) setSite(context.origin, NIP07SitePermission.DENIED)
                             }
                             return failure(NIP07Error.Denied)
                         }
-                        is NIP07Decision.Allow -> if (d.remember) remember = NIP07SitePermission.ALLOWED
+                        is NIP07Decision.Allow -> if (context.installation == null && d.remember) remember = NIP07SitePermission.ALLOWED
                     }
                 }
             }
@@ -362,6 +363,10 @@ class NIP07Broker(
     }
 
     private suspend fun sign(template: NostrEventTemplate, requested: String?, context: NIP07Context, isCurrent: () -> Boolean): NIP07Result<NIP07Reply> {
+        if (context.installation != null && template.kind == 27235) {
+            val target = template.tags.singleOrNull { it.firstOrNull() == "u" }
+            if (target == null || target.size != 2 || !context.installation.permits(target[1])) return failure(NIP07Error.Denied)
+        }
         if (sites[context.origin] == NIP07SitePermission.DENIED) return failure(NIP07Error.Denied)
         val revision = synchronized(lock) { authorizationRevision }
         val pageRevision = documentRevision(context)
@@ -381,12 +386,12 @@ class NIP07Broker(
         }
         val grant = NIP07Grant(context.origin, own, "sign:${template.kind}")
         var remember = false
-        if (grant !in grants) {
+        if (context.installation != null || grant !in grants) {
             when (val answer = ask(NIP07Prompt.Kind.Sign(template), context, isCurrent, own)) {
                 is NIP07Result.Failure -> return answer
                 is NIP07Result.Success -> {
                     val decision = answer.value as? NIP07Decision.Allow ?: return failure(NIP07Error.Denied)
-                    remember = decision.remember
+                    remember = context.installation == null && decision.remember
                 }
             }
         }

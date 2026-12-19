@@ -156,6 +156,7 @@ import studio.otherstuff.ambulando.core.docs.DocumentRender
     var chooser by remember { mutableStateOf(false) }
     val c = model.connection ?: return
     val w = model.workspace
+    ObserveSites(model)
     val activeScheduler = model.engine
     val syncStatus by activeScheduler.status.collectAsState()
     LaunchedEffect(activeScheduler, syncStatus) { activeScheduler.observeActiveFailures(syncStatus) }

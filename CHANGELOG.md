@@ -1,3 +1,8 @@
+## 0.9.179 (207)
+
+- Install private NSites from channel ZIP Files. Review the package identity and HTTPS destinations before installing or updating.
+- Open an installed app from Apps, a chat link or its Browser alias. Each app keeps its own local storage and asks before using your account for signing or encryption.
+
 ## 0.9.178 (206)
 
 - Filter Cards, Table, Split and Tree by deliverables, ready work, completed goals or explicit blockers. Ready to build keeps the rest of the tree visible in grey.

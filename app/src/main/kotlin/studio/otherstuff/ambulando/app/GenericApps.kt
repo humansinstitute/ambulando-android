@@ -81,6 +81,7 @@ import studio.otherstuff.ambulando.app.ui.nav.*
         if(model.activeBoundaryId==boundary) installed=result
     }
     content({
+        PrivateCards(model)
         installed.distinctBy { it.first.id }.forEach { (file,b) -> key("file:${file.id}") {
             AppsCard(b.title, null, "File Napplet", "apps.generic", services.unlocked && !w.accessRemoved && !file.accessRemoved,
                 icon=b.icon, onOpen={services.open(WorkRoute.File(w.id,file.id))}, actions={

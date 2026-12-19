@@ -54,10 +54,17 @@ import studio.otherstuff.ambulando.core.store.LocalStore
 import studio.otherstuff.ambulando.core.store.setState
 import studio.otherstuff.ambulando.core.store.state
 import java.net.URI
+import studio.otherstuff.ambulando.app.InstalledSite
+import studio.otherstuff.ambulando.core.browser.PrivateSite
+import studio.otherstuff.ambulando.core.browser.SiteManifest
+import studio.otherstuff.ambulando.core.browser.SiteFetch
+import studio.otherstuff.ambulando.core.browser.SiteRequest
+import studio.otherstuff.ambulando.core.browser.SiteResponse
+import kotlinx.coroutines.withContext
 import java.util.UUID
 
 /** One browser tab: a live WebView (page, scroll and history stay while other tabs or Ambulando are shown). */
-class BrowserTab internal constructor(val webView: WebView, val openerId: UUID? = null) {
+class BrowserTab internal constructor(val webView: WebView, val openerId: UUID? = null, internal val site: InstalledSite? = null) {
     val id: UUID = UUID.randomUUID()
     var title by mutableStateOf("")
     var url by mutableStateOf<String?>(null)
@@ -114,6 +121,7 @@ class BrowserDialog(val tab: BrowserTab, val origin: String, val message: String
  * Website data lives in the browser's own WebView profile, separate from editors and artefacts.
  */
 class BrowserModel(private val context: Context) {
+    internal var siteTransport: (SiteManifest, SiteRequest, () -> Boolean) -> SiteResponse = SiteFetch::execute
     companion object {
         const val BRIDGE = "ambulandoNostr"
         const val MAX_TABS = 12
@@ -290,7 +298,10 @@ class BrowserModel(private val context: Context) {
         pendingExternal = null
     }
     private fun showDialog(tab: BrowserTab, url: String?, message: String?, result: JsResult, confirm: Boolean, value: String? = null): Boolean {
-        val origin = BrowserURLPolicy.origin(url?.let { BrowserURLPolicy.navigationAddress(it) })
+        // loadDataWithBaseURL can report the data URL for a script dialog. The isolated
+        // profile has one verified document and cannot navigate to another page.
+        val origin = tab.site?.let { "https://${it.manifest.alias}" }
+            ?: BrowserURLPolicy.origin(url?.let { BrowserURLPolicy.navigationAddress(it) })
         if (tab !== selected || !presented || origin == null || origin != tab.origin || dialog != null) {
             result.cancel(); return true
         }
@@ -326,7 +337,7 @@ class BrowserModel(private val context: Context) {
     private var restoredSession = false
     private fun persistTabs() {
         if (!restoredSession) return
-        val safe = tabs.filter { it.restorable && it.url?.let(BrowserFilePolicy::https) == true }
+        val safe = tabs.filter { it.site == null && it.restorable && it.url?.let(BrowserFilePolicy::https) == true }
         val urls = org.json.JSONArray(safe.map { it.url })
         sessionPrefs.edit().putString("urls", urls.toString()).putInt("selected", safe.indexOf(selected).coerceAtLeast(0)).apply()
     }
@@ -386,7 +397,7 @@ class BrowserModel(private val context: Context) {
     fun favourite(tab: BrowserTab?): BrowserFavourite? = tab?.takeUnless { it.isBlank }?.url?.let { favouriteList.favourite(it) }
 
     /** Whether the menu can offer to save this tab's page (an HTTPS page the browser opens). */
-    fun canSaveFavourite(tab: BrowserTab?): Boolean = tab?.url?.takeUnless { tab.isBlank }?.let { BrowserFavourites.opens(it) } == true
+    fun canSaveFavourite(tab: BrowserTab?): Boolean = tab?.site == null && tab?.url?.takeUnless { tab.isBlank }?.let { BrowserFavourites.opens(it) } == true
 
     /** Adds the tab's page to the favourites (or removes it if it is one), then looks for the icon the page advertises. */
     fun toggleFavourite(tab: BrowserTab) {
@@ -443,7 +454,55 @@ class BrowserModel(private val context: Context) {
     // Tabs
 
     /** Opens [url] (or an empty tab for the address field) as a new tab and shows the browser. */
+    internal var installations by mutableStateOf(emptyList<InstalledSite>())
+        private set
+    private lateinit var siteRoot: java.io.File
+    private val opening = mutableSetOf<InstalledSite>()
+
+    internal fun updateSites(sites: List<InstalledSite>, root: java.io.File) {
+        siteRoot = root
+        installations = sites
+        tabs.filter { it.site != null && it.site !in sites }.forEach(::close)
+    }
+
+    internal fun launchSite(site: InstalledSite) {
+        if (locked || site !in installations) return
+        restoreTabs()
+        tabs.firstOrNull { it.site == site }?.let { select(it); presented = true; return }
+        if (!opening.add(site)) return
+        scope.launch {
+            try {
+                val page = withContext(Dispatchers.IO) {
+                    val archive = site.archive(siteRoot)
+                    require(archive.length() == site.size)
+                    val verified = PrivateSite.verify(archive.readBytes(),site.size,site.digest)
+                    require(verified.manifest == site.manifest)
+                    SITE_POLICY + verified.html
+                }
+                if (locked || site !in installations) return@launch
+                presented = true
+                cancelPageUI()
+                cancelFileRequests()
+                val tab = addTab(site = site) ?: return@launch
+                val url = "https://${site.manifest.alias}/"
+                tab.url = url
+                tab.webView.loadDataWithBaseURL(url,page,"text/html","utf-8",null)
+            } catch (_: Exception) {
+                if (site in installations) { show(); selected?.refusal = "Cannot verify this installation. Remove it and reinstall from Files." }
+            } finally { opening.remove(site) }
+        }
+    }
+
+    private fun privateAddress(text: String): Boolean {
+        val host = BrowserURLPolicy.typedAddress(text)?.host?.lowercase()?.trimEnd('.') ?: return false
+        if (!host.endsWith(".ambulando")) return false
+        val site = installations.singleOrNull { it.manifest.alias == host }
+        if (site != null) launchSite(site) else { show(); selected?.refusal = "Install this private NSite from Files first." }
+        return true
+    }
+
     fun open(url: String?) {
+        if (url != null && privateAddress(url)) return
         restoreTabs()
         cancelPageUI()
         cancelFileRequests()
@@ -458,6 +517,7 @@ class BrowserModel(private val context: Context) {
      * the address is not one the browser opens.
      */
     fun launch(url: String): Boolean {
+        if (privateAddress(url)) return true
         val uri = BrowserURLPolicy.navigationAddress(url) ?: return false
         if (BrowserURLPolicy.decide(uri, mainFrame = true) != BrowserURLPolicy.Decision.Load) return false
         val existing = tabs.firstOrNull { it.launchURL == url }
@@ -493,6 +553,7 @@ class BrowserModel(private val context: Context) {
         tab.webView.stopLoading()
         if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) WebViewCompat.removeWebMessageListener(tab.webView, BRIDGE)
         WebViewCompat.removeWebMessageListener(tab.webView, "ambulandoFiles")
+        if (tab.site != null) WebViewCompat.removeWebMessageListener(tab.webView, "privateHTTPS")
         tab.webView.destroy()
         tabs.removeAt(index)
         if (selectedId == tab.id) selectedId = tabs.firstOrNull { it.id == tab.openerId }?.id ?: tabs.getOrNull(index)?.id ?: tabs.lastOrNull()?.id
@@ -503,7 +564,7 @@ class BrowserModel(private val context: Context) {
     fun closeAll() { tabs.toList().forEach { close(it) } }
 
     @SuppressLint("SetJavaScriptEnabled")
-    private fun addTab(opener: BrowserTab? = null): BrowserTab? {
+    private fun addTab(opener: BrowserTab? = null, site: InstalledSite? = null): BrowserTab? {
         if (!WebProfiles.supported || !WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) ||
             !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
         ) {
@@ -525,7 +586,7 @@ class BrowserModel(private val context: Context) {
             )
         }
         try {
-            WebProfiles.assign(webView, WebProfiles.BROWSER)
+            WebProfiles.assign(webView, site?.profile ?: WebProfiles.BROWSER)
         } catch (e: WebSurfaceUnavailable) {
             webView.destroy()
             unavailable = e.message
@@ -546,10 +607,14 @@ class BrowserModel(private val context: Context) {
             useWideViewPort = true
             loadWithOverviewMode = true
         }
-        val tab = BrowserTab(webView, opener?.id)
+        val tab = BrowserTab(webView, opener?.id, site)
         webView.webViewClient = TabClient(tab)
         webView.webChromeClient = TabChrome(tab)
-        webView.setDownloadListener { url, _, disposition, mime, _ ->
+        if (site != null) {
+            webView.settings.blockNetworkLoads = true
+            webView.settings.setGeolocationEnabled(false)
+            attachFetch(tab,scope)
+        } else webView.setDownloadListener { url, _, disposition, mime, _ ->
             requestDownload(tab, url, android.webkit.URLUtil.guessFileName(url, disposition, mime), mime)
         }
         WebViewCompat.addDocumentStartJavaScript(webView, """
@@ -580,6 +645,8 @@ class BrowserModel(private val context: Context) {
                             val request = WireJson.parseToJsonElement(raw).jsonObject
                             id = request["id"]?.jsonPrimitive?.int ?: 0
                             when {
+                                site != null && (request["directory"] != null || request["url"] != null) ->
+                                    error("Private NSites may only export locally generated files.")
                                 request["directory"] != null -> { tab.directoryRequested = true }
                                 request["error"] != null -> { tab.refusal = request["error"]!!.jsonPrimitive.content.take(200) }
                                 request["start"] != null -> {
@@ -621,6 +688,7 @@ class BrowserModel(private val context: Context) {
 
     /** Loads an address typed in the address field. Returns false if it is not one the browser opens. */
     fun go(text: String, tab: BrowserTab): Boolean {
+        if (privateAddress(text)) return true
         val uri = BrowserURLPolicy.typedAddress(text) ?: run {
             tab.refusal = "Enter an HTTPS address, for example example.com."
             return false
@@ -630,6 +698,8 @@ class BrowserModel(private val context: Context) {
     }
 
     fun load(url: String, tab: BrowserTab) {
+        if (privateAddress(url)) return
+        if (tab.site != null) { open(url); return }
         val uri = BrowserURLPolicy.navigationAddress(url) ?: run { tab.refusal = "This address could not be read."; return }
         when (val decision = BrowserURLPolicy.decide(uri, mainFrame = true)) {
             BrowserURLPolicy.Decision.Load -> {
@@ -653,6 +723,7 @@ class BrowserModel(private val context: Context) {
      * false so the caller hands them to Android as before.
      */
     fun handleLink(url: String): Boolean {
+        if (privateAddress(url)) return true
         val uri = BrowserURLPolicy.navigationAddress(url) ?: return false
         return when (val decision = BrowserURLPolicy.decide(uri, mainFrame = true)) {
             BrowserURLPolicy.Decision.Load -> { open(url); true }
@@ -677,7 +748,7 @@ class BrowserModel(private val context: Context) {
     fun updateLocked(value: Boolean) {
         locked = value
         broker?.setLocked(value)
-        if (value) { cancelFileRequests(); cancelPageUI() }
+        if (value) { tabs.filter { it.site != null }.forEach(::close); cancelFileRequests(); cancelPageUI() }
     }
 
     fun revoke(grant: studio.otherstuff.ambulando.core.browser.NIP07Grant) { broker?.revoke(grant) }
@@ -733,10 +804,10 @@ class BrowserModel(private val context: Context) {
         }
         val method = (request["method"] as? JsonPrimitive)?.content ?: ""
         val documentId = tab.documentId
-        val requestContext = NIP07Context(tab.id, documentId, origin)
+        val requestContext = NIP07Context(tab.id, documentId, origin, tab.site?.manifest)
         scope.launch {
             val result = broker.handle(method, request["params"], requestContext) {
-                presented && tab.documentId == documentId && tab.origin == origin && tabs.any { it.id == tab.id }
+                presented && (tab.site == null || (selected === tab && tab.site in installations && origin == "https://${tab.site.manifest.alias}")) && tab.documentId == documentId && tab.origin == origin && tabs.any { it.id == tab.id }
             }
             if (tab.documentId != documentId || tabs.none { it.id == tab.id }) return@launch
             val text = when (result) {
@@ -757,6 +828,7 @@ class BrowserModel(private val context: Context) {
 
     private inner class TabClient(private val tab: BrowserTab) : WebViewClient() {
         override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): android.webkit.WebResourceResponse? {
+            if (tab.site != null || request.url.host?.lowercase()?.trimEnd('.')?.endsWith(".ambulando") == true) return android.webkit.WebResourceResponse("text/plain","utf-8",byteArrayOf().inputStream())
             if (request.isForMainFrame) tab.restorable = request.method.equals("GET", ignoreCase = true)
             return null
         }
@@ -794,6 +866,8 @@ class BrowserModel(private val context: Context) {
         }
 
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+            if (tab.site != null) return true
+            if (request.isForMainFrame && privateAddress(request.url.toString())) return true
             val uri = BrowserURLPolicy.navigationAddress(request.url.toString()) ?: run {
                 if (request.isForMainFrame) tab.refusal = "This address could not be read."
                 return true
@@ -848,6 +922,7 @@ class BrowserModel(private val context: Context) {
 
         /** Popups (`target=_blank`, `window.open`) become tabs; their first navigation still passes the URL policy. */
         override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message): Boolean {
+            if (tab.site != null) { return false }
             if (!isUserGesture) return false
             val transport = resultMsg.obj as? WebView.WebViewTransport ?: return false
             val child = addTab(opener = tab) ?: return false
@@ -877,6 +952,7 @@ class BrowserModel(private val context: Context) {
         }
         override fun onHideCustomView() { if (fullscreen?.tab === tab) exitFullscreen() }
         override fun onPermissionRequest(request: PermissionRequest) {
+            if (tab.site != null) { request.deny(); return }
             val origin = BrowserURLPolicy.origin(BrowserURLPolicy.navigationAddress(request.origin.toString()))
             val supported = request.resources.filter { it == PermissionRequest.RESOURCE_VIDEO_CAPTURE || it == PermissionRequest.RESOURCE_AUDIO_CAPTURE }
             if (tab !== selected || !presented || origin == null || origin != tab.origin || permission != null || supported.isEmpty()) { request.deny(); return }
@@ -886,6 +962,7 @@ class BrowserModel(private val context: Context) {
         }
         override fun onPermissionRequestCanceled(request: PermissionRequest) { if (permission?.token === request) { permission?.finish(false); permission = null } }
         override fun onGeolocationPermissionsShowPrompt(origin: String?, callback: GeolocationPermissions.Callback) {
+            if (tab.site != null) { callback.invoke(origin,false,false); return }
             val normalized = origin?.let { BrowserURLPolicy.origin(BrowserURLPolicy.navigationAddress(it)) }
             if (tab !== selected || !presented || normalized == null || normalized != tab.origin || permission != null) { callback.invoke(origin, false, false); return }
             permission = BrowserPermission(tab, normalized, listOf(android.Manifest.permission.ACCESS_COARSE_LOCATION, android.Manifest.permission.ACCESS_FINE_LOCATION)) { allowed -> if (allowed) grantedPageTabs += tab; callback.invoke(origin, allowed, false) }
