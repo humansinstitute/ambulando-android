@@ -18,6 +18,8 @@ import studio.otherstuff.ambulando.core.goals.*
 import studio.otherstuff.ambulando.core.nostr.Bech32
 import studio.otherstuff.ambulando.core.sample.*
 import studio.otherstuff.ambulando.core.store.*
+import studio.otherstuff.ambulando.core.transport.HttpRequest
+import studio.otherstuff.ambulando.core.transport.HttpResponse
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -38,6 +40,7 @@ class GoalsEntryLatencyDeviceTest {
         val identity=IdentityService(File(root,"vault"),Memory())
         val npub=runBlocking{identity.importIdentity(Bech32.encode("nsec",ByteArray(32){31}),"123456").npub!!}
         val tower=SampleTower(File(root,"tower")).also{it.prepare(npub)}
+        tower.nativeRelationalFixture = ::standardGoalFixtureState
         lateinit var model:AppModel
         compose.runOnUiThread {model=AppModel(AppEnvironment.Sample(context),context,AppSessionDependencies(identity,tower,tower.events),restoreInteractiveIdentity=false)}
         val release=CompletableDeferred<Unit>();val requests=AtomicInteger()
@@ -98,4 +101,12 @@ class GoalsEntryLatencyDeviceTest {
             root.deleteRecursively()
         }
     }
+}
+
+// Model the existing discovery response for the isolated sample server only.
+internal fun standardGoalFixtureState(request: HttpRequest): HttpResponse? {
+    val path = "${SampleHosts.ORIGIN}/api/v4/flightdeck-pg/workspaces/${SampleIds.STUDIO}/sync-encryption"
+    return if (request.method == "GET" && request.url == path)
+        HttpResponse(200, """{"enabled":false,"epoch":null}""".toByteArray())
+    else null
 }

@@ -59,3 +59,26 @@ internal fun boardLayout(ids: List<String>, nodes: Map<String, GoalTree>, levels
     }
     return positions
 }
+
+internal fun BoardCamera.transform(anchor: Offset, delta: Offset, factor: Float, fit: Float): BoardCamera {
+    val next = (zoom * factor).coerceIn(minOf(.25f, fit), 3f)
+    return BoardCamera(next, anchor + delta - (anchor - pan) * (next / zoom))
+}
+
+/** Largest safe reduction shared by both axes. Scaling positions alone leaves type at full size. */
+internal fun compactScale(points: Collection<Offset>): Float {
+    val items = points.toList()
+    var scale = .5f
+    for (i in items.indices) for (j in 0 until i) {
+        val distance = items[i] - items[j]
+        scale = max(scale, min((cardWidth + 12) / abs(distance.x), (cardHeight + 12) / abs(distance.y)))
+        if (scale >= 1f) return 1f
+    }
+    return scale
+}
+
+/** Display-only collision corrections must never become part of a shared move. */
+internal fun savedPosition(node: GoalTree, original: Offset, target: Offset, spacing: Float): Offset {
+    val base = if (node.x != null && node.y != null) Offset(node.x!!, node.y!!) else original
+    return base + (target - original * spacing) / spacing
+}

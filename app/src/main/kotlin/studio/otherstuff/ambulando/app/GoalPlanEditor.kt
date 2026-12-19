@@ -74,13 +74,20 @@ internal fun GoalPlanEditor(goals: GoalsController, doc: GoalDocument, state: Go
         }
         var linking by remember { mutableStateOf(false) }
         TextButton({ linking = !linking }) { Text(if (linking) "Hide choices" else "Link existing") }
+        var query by remember(doc.id) { mutableStateOf("") }
+        if (linking) OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(),
+            label = { Text("Find a goal to link") }, singleLine = true)
         if (linking) Text("Reuse a goal in several plans. Child groups it here. Predecessor makes completion required.")
+        val hints = remember(docs, graph) { duplicateGoalHints(docs, graph) }
         for (other in docs.filter { it.id != doc.id && it.id in graph.nodes && it.goal.status != GoalStatus.ARCHIVED }) key(other.id) {
             val target = graph.nodes.getValue(other.id)
             val linked = mapOf(Relation.PARENT to (other.id in node.parents), Relation.CHILD to (doc.id in target.parents),
                 Relation.BEFORE to (other.id in node.before), Relation.AFTER to (doc.id in target.before))
+            val hint = hints[other.id]
+            if (linking && !other.goal.name.contains(query.trim(), true) && !hint.orEmpty().contains(query.trim(), true)) continue
             if (linking || true in linked.values) {
                 Text(other.goal.name, style = MaterialTheme.typography.titleSmall)
+                if (hint != null) Text(hint, style = MaterialTheme.typography.bodySmall)
                 Row(Modifier.horizontalScroll(rememberScrollState())) {
                     for ((relation, active) in linked) {
                         if (!linking && !active) continue
@@ -188,4 +195,19 @@ internal fun BlockerEditor(reason: String, base: String, current: String, input:
         TextButton(reload) { Text("Use latest blocker") }
     }
     TextButton(submit, enabled = base == current) { Text("Save blocker") }
+}
+
+internal fun duplicateGoalHints(docs: List<GoalDocument>, graph: GoalGraph): Map<String, String> {
+    val names = docs.associate { it.id to it.goal.name }
+    val repeated = docs.groupBy { it.goal.name.trim().lowercase() }.values.filter { it.size > 1 }.flatten()
+    return repeated.associate { doc ->
+        val before = graph.predecessors(doc.id).mapNotNull(names::get)
+        val after = graph.nodes.filterValues { doc.id in it.before }.keys.mapNotNull(names::get)
+        val hint = buildList {
+            if (before.isNotEmpty()) add("After " + before.joinToString())
+            if (after.isNotEmpty()) add("Before " + after.joinToString())
+            add("#" + doc.id.take(6))
+        }
+        doc.id to hint.joinToString(" · ")
+    }
 }

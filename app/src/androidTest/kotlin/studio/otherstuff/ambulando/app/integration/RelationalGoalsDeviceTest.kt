@@ -31,6 +31,7 @@ class RelationalGoalsDeviceTest {
         if(application.activeModel==null){val source=AppEnvironment.Sample(context).baseDir;check(source.parentFile==context.cacheDir);source.deleteRecursively()}
         lateinit var model:AppModel
         instrumentation.runOnMainSync{model=application.model(AppEnvironment.Sample(context))}
+        model.sampleTower!!.nativeRelationalFixture = ::standardGoalFixtureState
         ActivityScenario.launch<MainActivity>(Intent(context,MainActivity::class.java).putExtra(AppEnvironment.SAMPLE_EXTRA,true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)).use {
             fun waitFor(test:()->Boolean){val deadline=SystemClock.elapsedRealtime()+30000;while(!test()){check(SystemClock.elapsedRealtime()<deadline){"Native fixture readiness timed out"};SystemClock.sleep(50)}}
             waitFor{model.workspaces.any{it.id==SampleIds.STUDIO}}
@@ -53,7 +54,10 @@ class RelationalGoalsDeviceTest {
                     val body=Json.parseToJsonElement(request.body!!.toString(Charsets.UTF_8)).jsonObject
                     fun reply(value:JsonObject,status:Int=200)=HttpResponse(status,value.toString().toByteArray())
                     return when(request.url.substringAfterLast('/')) {
-                        "status"->reply(jsonObjectOf("version" to 1,"authority" to jsonObjectOf("mode" to "active","revision" to "1"),"fence" to jsonObjectOf("active" to true,"revision" to "1")))
+                        // Only the seeded channel has SQL authority. The workspace view also probes other channels.
+                        "status" -> if (body.string("channel_id") != channel)
+                            reply(jsonObjectOf("version" to 1, "authority" to JsonNull))
+                        else reply(jsonObjectOf("version" to 1,"authority" to jsonObjectOf("mode" to "active","revision" to "1"),"fence" to jsonObjectOf("active" to true,"revision" to "1")))
                         "read"->{val row=tables.getValue("goals").firstOrNull{it.string("id")==body.string("id")};if(row==null)reply(jsonObjectOf("code" to "row_not_found"),404)else reply(jsonObjectOf("version" to 1,"generation" to generation.toString(),"channel_id" to channel,"row" to row))}
                         "query"->{if(body.string("generation")?.let{it!=generation.toString()}==true)reply(jsonObjectOf("code" to "snapshot_changed"),409)else reply(jsonObjectOf("version" to 1,"generation" to generation.toString(),"rows" to JsonArray(tables.getValue(body.string("table")!!)),"has_more" to false,"next_after" to null))}
                         "batch"->{val op=body.string("operation_id")!!;val text=body.toString();val previous=receipts[op]
@@ -72,8 +76,8 @@ class RelationalGoalsDeviceTest {
                         else->reply(jsonObjectOf("code" to "unknown_operation"),404)
                     }
                 }}
-                model.sampleTower!!.nativeRelationalFixture={ request -> if(request.url.contains("/db/native-v1/")) transport.send(request) else null }
-                val referenceController=model.goalsController()!!;referenceController.refresh()
+                model.sampleTower!!.nativeRelationalFixture={ request -> if(request.url.contains("/db/native-v1/")) transport.send(request) else standardGoalFixtureState(request) }
+                val referenceController=model.goalsController(allAccessible = true)!!;referenceController.refresh()
                 val api=model.fileNappletAPI(c,GoalsTransport(transport,transport));val local=GoalsLocalContent(model.store,w.id,c.signerNpub,"device-relational-fixture")
                 var controller=GoalsController(api,w.id,w.appNpub,c.signerNpub,local){true};controller.refresh()
                 assertEquals(legacy.id,controller.state.value.goals.single().id)
@@ -102,9 +106,9 @@ class RelationalGoalsDeviceTest {
                 // An agent's SQL batch emits no File event. Keep the screen open and wait for its bounded read poll.
                 val editedRow=tables.getValue("goals").first{it.string("id")==sqlCreated.id}
                 tables["goals"]=tables.getValue("goals").map{if(it===editedRow)JsonObject(it+jsonObjectOf("name" to "Agent update while visible","revision" to (flexibleLong(it["revision"])!!+1).toString()))else it}.toMutableList();generation++
-                // LaunchedEffect delays use the Compose test clock, not waitUntil's wall clock.
+                // Lifecycle dispatch may run the 30-second poll on Main outside the Compose clock.
                 compose.mainClock.advanceTimeBy(31_000)
-                try { compose.waitUntil(15000){compose.onAllNodesWithTag("goal.name").fetchSemanticsNodes().any{it.config[androidx.compose.ui.semantics.SemanticsProperties.Text].joinToString{t->t.text}=="Agent update while visible"}} }
+                try { compose.waitUntil(45000){compose.onAllNodesWithTag("goal.name").fetchSemanticsNodes().any{it.config[androidx.compose.ui.semantics.SemanticsProperties.Text].joinToString{t->t.text}=="Agent update while visible"}} }
                 catch(e:Throwable){throw AssertionError("SQL foreground refresh: activity=${model.active!!.activity.isOpen}, lifecycle=${instrumentation.targetContext.javaClass.simpleName}, state=${referenceController.state.value.goals.map{it.goal.name}}, error=${referenceController.state.value.error}",e)}
                 offline=true;val reopened=GoalsController(api,w.id,w.appNpub,c.signerNpub,local){true};reopened.refresh();assertEquals(2,reopened.state.value.goals.size);assertNotNull(reopened.state.value.error)
                 assertEquals(legacy.versionId,originalApi.readLegacyGoal(w.id,w.appNpub,legacy.id).versionId)

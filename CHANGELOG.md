@@ -1,3 +1,9 @@
+## 0.9.178 (206)
+
+- Filter Cards, Table, Split and Tree by deliverables, ready work, completed goals or explicit blockers. Ready to build keeps the rest of the tree visible in grey.
+- Pinch or scroll to zoom, drag the background to pan and tap a goal to centre it. Toggle Compact to see the original spacing without changing saved positions.
+- Search by name when linking an existing goal.
+
 ## 0.9.177 (205)
 
 - In encrypted workspaces and where NStack confirms automatic membership, Groups explains who automatically joins Workspace, Admins, People and Agents. Custom groups keep their membership controls.

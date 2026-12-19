@@ -78,8 +78,7 @@ import java.util.UUID
     setup: @Composable (GoalsSpaceState.NeedsSetup) -> Unit, controller: GoalsController? = null,
 ) {
     var showClosed by remember { mutableStateOf(false) }
-    val active = state.goals.filter { it.goal.status == GoalStatus.ACTIVE }
-    val closed = state.goals.filter { it.goal.status != GoalStatus.ACTIVE }
+    var filter by remember(controller) { mutableStateOf(PlanFilter.ALL) }
     val ready = state.space as? GoalsSpaceState.Ready
     Column(Modifier.fillMaxSize().background(Amb.colors.canvas)) {
         Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -104,6 +103,21 @@ import java.util.UUID
         var mode by remember(controller) { mutableStateOf("Goals") }
         var table by remember(controller) { mutableStateOf(false) }
         val graph = remember(state.goals) { graphOf(state.goals) }
+        val matches = remember(graph, filter) { filter.applyTo(state.goals, graph) }
+        val active = matches.filter { filter != PlanFilter.ALL || it.goal.status == GoalStatus.ACTIVE }
+        val closed = if (filter == PlanFilter.ALL) matches.filter { it.goal.status != GoalStatus.ACTIVE } else emptyList()
+        if (state.goals.isNotEmpty()) Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            var menu by remember { mutableStateOf(false) }
+            Box {
+                FilterChip(filter != PlanFilter.ALL, { menu = true }, { Text("${filter.label} · ${matches.size}") },
+                    trailingIcon = { Icon(Icons.Outlined.ArrowDropDown, "Filter goals") })
+                DropdownMenu(menu, { menu = false }) {
+                    for (option in PlanFilter.entries) DropdownMenuItem(
+                        text = { Text(option.label) }, onClick = { filter = option; menu = false })
+                }
+            }
+            if (filter != PlanFilter.ALL) TextButton({ filter = PlanFilter.ALL }) { Text("Clear") }
+        }
         if (state.goals.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp)) {
             for (label in listOf("Goals", "Split", "Tree")) {
                 FilterChip(mode == label, { mode = label }, { Text(label) })
@@ -112,7 +126,7 @@ import java.util.UUID
             if (mode != "Tree") TextButton({ table = !table }) { Text(if (table) "Cards" else "Table") }
         }
         if (mode != "Goals" && state.goals.isNotEmpty()) {
-            GoalBoard(state.goals, controller,
+            GoalBoard(state.goals, matches, graph, filter, controller,
                 ready?.channel?.id?.takeIf { canAdd }, onOpen,
                 Modifier.fillMaxWidth().fillMaxHeight(if (mode == "Tree") 1f else .48f))
             if (mode == "Tree") return@Column
@@ -133,6 +147,9 @@ import java.util.UUID
             }
             if (state.loaded && !state.loading && state.goals.isEmpty() && state.unreadable.isEmpty()) item("empty", span = { GridItemSpan(maxLineSpan) }) {
                 EmptyNote("No goals yet", Icons.Outlined.Flag, "A goal is something you are working toward, with checkpoints along the way and the chats, tasks and documents that help. This view combines goals you can access across this workspace.")
+            }
+            if (filter != PlanFilter.ALL && matches.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
+                Text("No matching goals")
             }
             items(active, key = { it.id }) { PlanRow(it, graph, table, onOpen) }
             if (closed.isNotEmpty()) {
@@ -239,8 +256,13 @@ internal val GoalGridCells = GridCells.Adaptive(minSize = 340.dp)
     val state by goals.state.collectAsState()
     var resolving by remember(goals,fileId) { mutableStateOf(true) }
     LaunchedEffect(goals,fileId) { try { goals.refresh() } finally { resolving=false } }
+    // A changed revision removes the stale row before its replacement is read.
+    // Keep the screen's refresh coroutine alive across that gap, without showing the old row.
+    val present = state.goals.any { it.id == fileId }
+    var opened by remember(goals, fileId) { mutableStateOf(false) }
+    if (present && !opened) SideEffect { opened = true }
     when {
-        state.goals.any { it.id == fileId } -> GoalScreen(model, fileId)
+        present || (opened && state.loading) -> GoalScreen(model, fileId)
         resolving -> LinearProgressIndicator(Modifier.fillMaxWidth().testTag("goal.file.loading"))
         record != null && (state.space as? GoalsSpaceState.Ready)?.channel?.id == record.channelId ->
             Text(state.error ?: "This goal is unavailable.",modifier=Modifier.testTag("goal.file.unavailable"))
@@ -289,7 +311,7 @@ internal val GoalGridCells = GridCells.Adaptive(minSize = 340.dp)
     }
     if (doc == null) {
         Column(Modifier.fillMaxSize().padding(24.dp)) {
-            if (!state.loaded) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (!state.loaded || state.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
             else Text("This goal is not available.", color = Amb.colors.mutedForeground, modifier = Modifier.testTag("goal.missing"))
         }
         return

@@ -13,6 +13,7 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.*
+import kotlinx.serialization.json.*
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -35,6 +36,98 @@ class GoalsOverviewUiTest {
         "v", Goal.create(name, description, "2026-11-26", target).copy(checkpoints = checkpoints, status = status),
     )
 
+    @Test fun filtersUseCompleteGraphAndRespectImportMarkers() {
+        fun planned(index: Int, tree: GoalTree, imported: Boolean = false): GoalDocument {
+            val item = doc(java.util.UUID(0, index.toLong()).toString(), "Goal $index")
+            val base = if (!imported) item.goal else item.goal.copy(extra = buildJsonObject {
+                put(TREE_KEY, buildJsonObject { put("whiteboard_source_id", "source") })
+            })
+            return item.copy(goal = tree.write(base))
+        }
+        val done = planned(1, GoalTree(phase = GoalPhase.DONE))
+        val next = planned(2, GoalTree(before = setOf(done.id)))
+        val blocked = planned(3, GoalTree(phase = GoalPhase.BLOCK, parents = setOf(next.id), deliverable = true))
+        val waiting = planned(4, GoalTree(before = setOf(blocked.id), deliverable = true), true)
+        val missing = planned(5, GoalTree(before = setOf(java.util.UUID.randomUUID().toString())), true)
+        val imported = planned(6, GoalTree(), true)
+        val standalone = planned(7, GoalTree())
+        val archived = doc("old", "Old", status = GoalStatus.ARCHIVED)
+        val all = listOf(done, next, blocked, waiting, missing, imported, standalone, archived)
+        val graph = graphOf(all)
+        assertEquals(listOf(next, waiting, standalone), PlanFilter.OUTPUT.applyTo(all, graph))
+        assertEquals(listOf(next, imported, standalone), PlanFilter.READY.applyTo(all, graph))
+        assertEquals(listOf(blocked), PlanFilter.BLOCK.applyTo(all, graph))
+        assertEquals(listOf(done), PlanFilter.DONE.applyTo(all, graph))
+        assertEquals(all, PlanFilter.ALL.applyTo(all, graph))
+    }
+
+    @Test fun repeatedNamesHaveDependencyContext() {
+        val docs = listOf(doc("a", "Stage"), doc("b", "Stage"), doc("c", "Launch"))
+        val graph = GoalGraph(mapOf("a" to GoalTree(), "b" to GoalTree(before = setOf("c")),
+            "c" to GoalTree(before = setOf("a"))))
+        val hints = duplicateGoalHints(docs, graph)
+        assertTrue(hints.getValue("a").contains("Before Launch"))
+        assertTrue(hints.getValue("b").contains("After Launch"))
+        assertFalse("c" in hints)
+    }
+
+    @Test fun readyKeepsSplitContextAndCompletedOpensWithoutExpandingClosed() {
+        show(410, state(goals.take(2) + goals[4]), Calls())
+        compose.onNodeWithText("All · 3").performClick()
+        compose.onNodeWithText("Ready to build").performClick()
+        compose.onNodeWithText("Table").performClick()
+        compose.onNodeWithText("Split").performClick()
+        compose.onAllNodesWithText(goals[4].goal.name).assertCountEquals(1)
+        compose.onNodeWithText("Tree").performClick()
+        compose.onNodeWithText("Ready to build · 2").performClick()
+        compose.onNodeWithText("Completed").performClick()
+        compose.onNodeWithText(goals[0].goal.name).assertDoesNotExist()
+        compose.onNode(hasText("Goals") and hasClickAction()).performClick()
+        compose.onNodeWithText(goals[4].goal.name).assertIsDisplayed()
+        compose.onNodeWithText("Clear").performClick()
+        compose.onNodeWithText("All · 3").assertExists()
+    }
+
+    @Test fun optionalLocalWhiteboardProjection() {
+        val path = System.getenv("GOAL_PLAN_FIXTURE") ?: return
+        val rows = Json.parseToJsonElement(java.io.File(path).readText()).jsonObject.getValue("nodes").jsonArray
+        fun id(source: JsonElement) = java.util.UUID.nameUUIDFromBytes(source.jsonPrimitive.content.toByteArray()).toString()
+        val all = rows.map { row ->
+            val node = row.jsonObject
+            val item = doc(id(node.getValue("id")), "Step ${rows.indexOf(row) + 1}")
+            val base = item.goal.copy(extra = buildJsonObject {
+                put(TREE_KEY, buildJsonObject { put("whiteboard_source_id", item.id) })
+            })
+            val tree = GoalTree(
+                phase = GoalPhase.entries.single { it.wire == node.getValue("status").jsonPrimitive.content },
+                before = node.getValue("predecessors").jsonArray.map(::id).toSet(),
+                deliverable = node.getValue("deliverable").jsonPrimitive.boolean,
+                x = node.getValue("x").jsonPrimitive.float, y = node.getValue("y").jsonPrimitive.float)
+            item.copy(goal = tree.write(base))
+        }
+        val graph = graphOf(all)
+        assertEquals(29, graph.nodes.size)
+        assertEquals(23, graph.nodes.values.sumOf { it.before.size })
+        assertEquals(6, PlanFilter.OUTPUT.applyTo(all, graph).size)
+        val layout = boardLayout(all.map { it.id }, graph.nodes, graph.levels(), .5f)
+        val scale = compactScale(layout.values)
+        assertTrue(scale < .7f)
+        show(410, state(all), Calls())
+        compose.onNodeWithText("Tree").performClick()
+        shot("import-compact")
+        compose.onNodeWithText("Compact").performClick()
+        shot("import-original")
+        compose.onNodeWithText("Compact").performClick()
+        compose.onNodeWithText("All · 29").performClick()
+        compose.onNodeWithText("Deliverables only").performClick()
+        compose.onNodeWithText("Deliverables only · 6").assertIsDisplayed()
+        shot("import-outputs")
+        compose.onNodeWithText("Deliverables only · 6").performClick()
+        compose.onNodeWithText("Ready to build").performClick()
+        compose.onNodeWithText("Ready to build · 3").assertIsDisplayed()
+        shot("import-ready")
+        println("Plan count ${all.size}, ready ${PlanFilter.READY.applyTo(all, graph).size}, spacing $scale")
+    }
     private val cps = listOf(GoalCheckpoint("a", "A", reached = true), GoalCheckpoint("b", "B"), GoalCheckpoint("c", "C"), GoalCheckpoint("d", "D"))
     private val goals = listOf(
         doc("g1", "Training sign up onboarding to Ambulando", checkpoints = cps),
@@ -75,7 +168,7 @@ class GoalsOverviewUiTest {
         all.forEach { compose.onNodeWithText(it.goal.name).assertIsDisplayed() }
         shot("full-tree")
         compose.onNodeWithText("Seventh goal").performClick()
-        compose.onNodeWithText("Edit selected").performClick()
+        compose.onNodeWithText("Edit & links").performClick()
         assertEquals(listOf("g7"), calls.opened)
         compose.onNodeWithText("Fit all").performClick()
         all.forEach { compose.onNodeWithText(it.goal.name).assertIsDisplayed() }
@@ -164,7 +257,7 @@ class GoalsOverviewUiTest {
         compose.onAllNodesWithText("Launch Videos").assertCountEquals(2)
         compose.onNodeWithText("Tree").performClick()
         compose.onNodeWithText("Launch Videos").performClick()
-        compose.onNodeWithText("Edit selected").performClick()
+        compose.onNodeWithText("Edit & links").performClick()
         assertEquals(listOf("launch"), calls.opened)
     }
     @Test fun childBlockerDraftSurvivesRemoteChangeAndCannotOverwriteIt() {

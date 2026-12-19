@@ -8,6 +8,12 @@ import studio.otherstuff.ambulando.core.goals.GoalTree
 import kotlin.math.abs
 
 class GoalBoardLayoutTest {
+    @Test fun horizontalMoveOfDisplacedCardPreservesSavedHeight() {
+        val node = GoalTree(x = 20f, y = 40f)
+        val displayed = Offset(400f, 240f)
+        assertEquals(Offset(60f, 40f), savedPosition(node, displayed, Offset(220f, 120f), .5f))
+    }
+
     @Test fun everyCardFitsWithNegativeCoordinatesOutliersCollisionsAndMissingMetadata() {
         val nodes = mapOf("a" to GoalTree(x = -100000f, y = -500f),
             "b" to GoalTree(x = 100000f, y = 400f),
