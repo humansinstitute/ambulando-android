@@ -87,7 +87,7 @@ class BrowserConsentRestartTest {
             broker.handle("signEvent", event, page) { true }
         }
         if (write) {
-            broker.resolve(requireNotNull(broker.current).id, NIP07Decision.Allow(false, hour = true))
+            broker.resolve(requireNotNull(broker.current).id, NIP07Decision.Allow(false, NIP07Decision.Window.WEEK))
             assertTrue(sign.await() is NIP07Result.Success)
             assertTrue(broker.remaining(scope) > 0)
         } else {

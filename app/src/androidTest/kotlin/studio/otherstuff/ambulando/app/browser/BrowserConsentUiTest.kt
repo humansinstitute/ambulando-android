@@ -27,8 +27,13 @@ class BrowserConsentUiTest {
         var decision: NIP07Decision? = null
         compose.setContent { AmbulandoTheme { NostrApprovalSheet(prompt) { decision = it } } }
         compose.onNodeWithText("Remember signing kind 27235 until revoked").assertExists()
+        for (duration in listOf("60 minutes", "24 hours", "1 week")) {
+            compose.onNodeWithText("Allow all key requests for this app · $duration").assertExists()
+        }
         for ((tag, expected) in listOf("allow" to NIP07Decision.Allow(false), "type" to NIP07Decision.Allow(true),
-            "hour" to NIP07Decision.Allow(false, hour = true), "deny" to NIP07Decision.Deny(false))) {
+            "hour" to NIP07Decision.Allow(false, NIP07Decision.Window.HOUR),
+            "day" to NIP07Decision.Allow(false, NIP07Decision.Window.DAY),
+            "week" to NIP07Decision.Allow(false, NIP07Decision.Window.WEEK), "deny" to NIP07Decision.Deny(false))) {
             compose.onNodeWithTag("nostr.$tag").performScrollTo().performClick()
             compose.runOnIdle { assertEquals(expected, decision) }
         }

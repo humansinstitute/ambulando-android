@@ -1,3 +1,7 @@
+## 0.9.181 (209)
+
+- Allow all valid key requests for one installed private NSite for 60 minutes, 24 hours or 1 week. Check the remaining time or revoke above the app. Locking or restarting ends temporary access.
+
 ## 0.9.180 (208)
 
 - Remember one key request type for an installed private NSite or allow all valid key requests for 60 minutes. Review and revoke permissions above the app. Locking ends the timer.

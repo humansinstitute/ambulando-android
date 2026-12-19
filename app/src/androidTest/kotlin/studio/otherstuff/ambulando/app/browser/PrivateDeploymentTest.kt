@@ -19,6 +19,8 @@ class PrivateDeploymentTest {
     @Test fun adminDeployment() = deploy("once")
     @Test fun rememberTypes() = deploy("type")
     @Test fun temporaryApproval() = deploy("hour")
+    @Test fun dailyApproval() = deploy("day")
+    @Test fun weeklyApproval() = deploy("week")
 
     private fun deploy(mode: String) = runBlocking {
         val device = InstrumentationRegistry.getInstrumentation()
@@ -99,7 +101,7 @@ class PrivateDeploymentTest {
             var state = ""
             var prompts = 0
             val kinds = mutableListOf<String>()
-            val decision = NIP07Decision.Allow(mode == "type", hour = mode == "hour")
+            val decision = NIP07Decision.Allow(mode == "type", NIP07Decision.Window.entries.find { it.name.lowercase() == mode })
             for (i in 1..450) {
                 Thread.sleep(100)
                 device.runOnMainSync {
@@ -128,7 +130,7 @@ class PrivateDeploymentTest {
             when (mode) {
                 "once" -> assertTrue(prompts > history.size)
                 "type" -> assertEquals(kinds.distinct(), kinds)
-                "hour" -> assertEquals(1, prompts)
+                "hour", "day", "week" -> assertEquals(1, prompts)
             }
             device.runOnMainSync {
                 browser.selected!!.webView.evaluateJavascript("""
@@ -153,7 +155,7 @@ class PrivateDeploymentTest {
                 if (complete) break
             }
             assertTrue(complete)
-            assertEquals(if (mode == "hour") 0 else 2,cipherApprovals)
+            assertEquals(if (decision.window != null) 0 else 2,cipherApprovals)
             device.runOnMainSync {
                 val tab = browser.selected!!
                 assertTrue(browser.go(site.manifest.alias,tab))

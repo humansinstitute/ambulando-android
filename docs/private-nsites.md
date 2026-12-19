@@ -13,7 +13,7 @@ For imports, check the alias and destinations before choosing **Choose files onc
 Review the alias and request before choosing **Deny** or **Allow once**. Two broader choices apply only to this installed version in the current account and workspace.
 
 - **Remember** saves one type until revoked, including across restarts. Signing covers every event of the displayed kind, including different content. Kind 27235 can authorize reads and writes across the app’s approved destinations. Public key access, self-encryption and self-decryption are separate types.
-- **Allow all key requests for 60 minutes** lets the app read your public key, sign any valid event as you, and encrypt or decrypt your own data without another prompt. It can send that data to its approved destinations. The timer starts once and ends early on lock or restart. Previously remembered types remain in effect.
+- **Allow all key requests for this app** for **60 minutes**, **24 hours** or **1 week** lets the app read your public key, sign any valid event as you, and encrypt or decrypt your own data without another prompt. It can send that data to its approved destinations. The timer starts when you approve. Requests never extend it. Locking or restarting the process ends it early. The remaining time above the app rounds up to the next minute. Previously remembered types remain in effect.
 
 Both choices apply to matching requests already waiting. Neither expands network access or allows file imports. The bar above the app shows active permissions. Choose **Revoke all** there to clear both types of approval for this installation. This cannot undo actions the app already took.
 

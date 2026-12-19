@@ -191,11 +191,15 @@ data class NIP07Prompt(
 }
 
 sealed interface NIP07Decision {
+    enum class Window(val millis: Long) {
+        HOUR(3_600_000L), DAY(86_400_000L), WEEK(604_800_000L)
+    }
+
     /**
      * `remember`: persist only this operation (and event kind when signing), exact origin and active account.
      * Connection answers remain in their separate, account-scoped store.
      */
-    data class Allow(val remember: Boolean, val hour: Boolean = false, internal val until: Long = Long.MAX_VALUE) : NIP07Decision
+    data class Allow(val remember: Boolean, val window: Window? = null, internal val until: Long = Long.MAX_VALUE) : NIP07Decision
     data class Deny(val remember: Boolean) : NIP07Decision
 }
 
@@ -511,13 +515,13 @@ class NIP07Broker(
             finish(prompt.id, null)
             throw e
         } ?: return failure(if (locked) NIP07Error.Locked else if (isCurrent()) NIP07Error.Closed else NIP07Error.PageChanged)
-        if (decision is NIP07Decision.Allow && grant != null && (decision.remember || decision.hour)) {
+        if (decision is NIP07Decision.Allow && grant != null && (decision.remember || decision.window != null)) {
             if (publicKey() != key || !isCurrent()) return failure(NIP07Error.Denied)
             val ready = synchronized(lock) {
                 if (lockedState || revision != revisionFor(context) || pageRevision != documentRevision(context))
                     return failure(NIP07Error.Denied)
                 if (grant.scope in unsaved) return failure(NIP07Error.Denied)
-                if (decision.hour) {
+                if (decision.window != null) {
                     if (elapsed() >= decision.until) return failure(NIP07Error.Denied)
                     deadlines[timer(grant)] = decision.until
                 } else {
@@ -541,8 +545,8 @@ class NIP07Broker(
 
     /** The user's answer to a prompt (from the sheet). */
     fun resolve(id: UUID, decision: NIP07Decision) {
-        val answer = if (decision is NIP07Decision.Allow && decision.hour)
-            decision.copy(until = elapsed() + 3_600_000L) else decision
+        val answer = if (decision is NIP07Decision.Allow && decision.window != null)
+            decision.copy(until = elapsed() + decision.window.millis) else decision
         finish(id, answer)
     }
 

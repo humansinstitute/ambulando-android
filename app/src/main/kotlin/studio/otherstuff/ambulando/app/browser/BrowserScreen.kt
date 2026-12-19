@@ -123,7 +123,11 @@ fun BrowserScreen(browser: BrowserModel) {
             if (retry || minutes > 0 || saved.isNotEmpty()) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                     val status = listOfNotNull(
-                        if (minutes > 0) "All key requests · $minutes min" else null,
+                        if (minutes > 0) "All key requests · " + when {
+                            minutes <= 60 -> "$minutes min"
+                            minutes < 1440 -> "${minutes / 60} h ${minutes % 60} min"
+                            else -> "${minutes / 1440} d ${minutes / 60 % 24} h ${minutes % 60} min"
+                        } else null,
                         if (saved.isNotEmpty()) "Remembered " + saved.joinToString(limit = 3) { it.operation } else null
                     ).joinToString(" · ")
                     Text(if (retry) "Revoked in memory. Could not save. Retry before restarting." else status, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
@@ -432,13 +436,21 @@ fun NostrApprovalSheet(prompt: NIP07Prompt, decide: (NIP07Decision) -> Unit) {
                 Text("Only for this installed version, account and workspace. Remembering covers every $type request until revoked. " +
                     "Allowing all key requests includes your public key, signing any event kind, and encrypting or decrypting your own data. " +
                     "The app can act as you and send data to its approved destinations. No extra file or network access. " +
-                    "The hour ends early on lock or restart. Revoke above the app.",
+                    "The timer ends early on lock or restart. Revoke above the app.",
                     style = MaterialTheme.typography.bodySmall)
                 OutlinedButton(onClick = { decide(NIP07Decision.Allow(true)) }, modifier = Modifier.fillMaxWidth().testTag("nostr.type")) {
                     Text("Remember $type until revoked")
                 }
-                OutlinedButton(onClick = { decide(NIP07Decision.Allow(false, hour = true)) }, modifier = Modifier.fillMaxWidth().testTag("nostr.hour")) {
-                    Text("Allow all key requests for 60 minutes")
+                for (window in NIP07Decision.Window.entries) {
+                    val duration = when (window) {
+                        NIP07Decision.Window.HOUR -> "60 minutes"
+                        NIP07Decision.Window.DAY -> "24 hours"
+                        NIP07Decision.Window.WEEK -> "1 week"
+                    }
+                    OutlinedButton(
+                        onClick = { decide(NIP07Decision.Allow(false, window)) },
+                        modifier = Modifier.fillMaxWidth().testTag("nostr.${window.name.lowercase()}")
+                    ) { Text("Allow all key requests for this app · $duration") }
                 }
             }
             OutlinedButton(onClick = { decide(NIP07Decision.Deny(false)) }, modifier = Modifier.fillMaxWidth().testTag("nostr.deny")) { Text("Deny") }

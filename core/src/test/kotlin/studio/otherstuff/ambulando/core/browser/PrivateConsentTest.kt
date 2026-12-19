@@ -33,14 +33,19 @@ class PrivateConsentTest {
         }
     }
 
-    @Test fun installationPolicyQueueRestartAndExpiry() = runBlocking {
+    @Test fun hourDeadline() = checkWindow(NIP07Decision.Window.HOUR, 3_600_000L)
+    @Test fun dayDeadline() = checkWindow(NIP07Decision.Window.DAY, 86_400_000L)
+    @Test fun weekDeadline() = checkWindow(NIP07Decision.Window.WEEK, 604_800_000L)
+
+    private fun checkWindow(window: NIP07Decision.Window, duration: Long) = runBlocking {
         val secret = ByteArray(32) { 3 }
         val own = NostrKeys.publicKeyHex(secret)
+        var active = own
         val manifest = SiteManifest(1,"Garden","garden.ambulando",listOf("https://api.example.org"))
         val ctx = NIP07Context(UUID.randomUUID(),1,"https://garden.ambulando",manifest,"a".repeat(64))
         var disk = ""
         var clock = 100L
-        fun restart() = NIP07Broker(false, publicKey = { own }, signer = { NostrKeys.sign(it,secret) },
+        fun restart() = NIP07Broker(false, publicKey = { active }, signer = { NostrKeys.sign(it,secret) },
             cipher = { _,_,_,_ -> "result" }, grants = NIP07Grants.decode(disk),
             persistGrants = { disk = NIP07Grants.encode(it) }, elapsed = { clock })
         var broker = restart()
@@ -63,18 +68,30 @@ class PrivateConsentTest {
         assertTrue(other.await() is NIP07Result.Failure)
         val request = sign(2)
         val queued = sign(3)
-        answer(NIP07Decision.Allow(false, hour = true))
+        answer(NIP07Decision.Allow(false, window))
         assertTrue(request.await() is NIP07Result.Success)
         assertTrue(queued.await() is NIP07Result.Success)
         val bad = Json.parseToJsonElement("""{"kind":27235,"content":"","tags":[["u","https://other.org"]]}""")
         assertTrue(broker.handle("signEvent",bad,ctx) { true } is NIP07Result.Failure)
         val peer = buildJsonObject { put("pubkey","02".repeat(32)); put("text","private") }
         assertTrue(broker.handle("nip44.encrypt",peer,ctx) { true } is NIP07Result.Failure)
-        clock += 3_599_999
+        assertEquals(duration, broker.remaining(ctx.scope!!))
+        val isolated = sign(4, ctx.copy(scope = "b".repeat(64)))
+        answer(NIP07Decision.Deny(false))
+        assertTrue(isolated.await() is NIP07Result.Failure)
+        active = NostrKeys.publicKeyHex(ByteArray(32) { 4 })
+        val switched = sign(4)
+        answer(NIP07Decision.Deny(false))
+        assertTrue(switched.await() is NIP07Result.Failure)
+        active = own
+        assertTrue(sign(4, ctx.copy(origin = "https://other.ambulando")).await() is NIP07Result.Failure)
+        clock += duration - 1
         assertTrue(sign(4).await() is NIP07Result.Success)
+        assertEquals(1L, broker.remaining(ctx.scope!!))
         clock++
+        assertEquals(0L, broker.remaining(ctx.scope!!))
         val expired = sign(4)
-        answer(NIP07Decision.Allow(false, hour = true))
+        answer(NIP07Decision.Allow(false, window))
         assertTrue(expired.await() is NIP07Result.Success)
         assertEquals(0L, restart().remaining(ctx.scope!!))
         broker.setLocked(true)
@@ -120,11 +137,11 @@ class PrivateConsentTest {
         val site = SiteManifest(1,"Garden","garden.ambulando",emptyList())
         val page = NIP07Context(UUID.randomUUID(),1,"https://garden.ambulando",site,"a".repeat(64))
         val broker = NIP07Broker(false, publicKey = { own }, signer = {
-            elapsed = 3_600_000
+            elapsed = 604_800_000
             NostrKeys.sign(it,secret)
         }, elapsed = { elapsed })
         val connect = async(start = CoroutineStart.UNDISPATCHED) { broker.handle("getPublicKey",null,page) { true } }
-        broker.resolve(broker.current!!.id,NIP07Decision.Allow(false,hour = true))
+        broker.resolve(broker.current!!.id,NIP07Decision.Allow(false, NIP07Decision.Window.WEEK))
         assertTrue(connect.await() is NIP07Result.Success)
         val event = Json.parseToJsonElement("""{"kind":1,"tags":[],"content":"fixture"}""")
         assertTrue(broker.handle("signEvent",event,page) { true } is NIP07Result.Failure)
