@@ -33,12 +33,14 @@ class GoalGestureDeviceTest {
             item(5, "Policy", GoalTree(phase = GoalPhase.DONE)),
             item(6, "Testing", GoalTree(phase = GoalPhase.WORK, before = setOf(id(5)))),
             item(7, "Review", GoalTree()),
-            item(8, "Camera", GoalTree(parents = setOf(id(1)))))
+            item(8, "Camera", GoalTree(parents = setOf(id(1)))),
+            item(9, "Record", GoalTree(parents = setOf(id(1)), before = setOf(id(8)))))
+        val live = mutableStateOf(docs)
         assertEquals(listOf(docs[0], docs[6], docs[7]), PlanFilter.READY.applyTo(docs, graphOf(docs)))
         var opened: String? = null
         compose.setContent {
             AmbulandoTheme {
-                GoalsOverview(GoalsController.State(loaded = true, goals = docs), false, {}, {}, {}, { opened = it }, setup = {})
+                GoalsOverview(GoalsController.State(loaded = true, goals = live.value), false, {}, {}, {}, { opened = it }, setup = {})
             }
         }
         compose.onNodeWithText("Waiting for Service, Store").assertExists()
@@ -49,14 +51,23 @@ class GoalGestureDeviceTest {
         compose.onNodeWithText("Hide completed").performClick()
         compose.onNodeWithText("Show completed").performClick()
         compose.onNodeWithText("Film").performClick()
-        compose.onNodeWithText("Camera").assertExists()
+        compose.onNodeWithText("Expand branch").performScrollTo().performClick()
+        compose.onAllNodesWithText("Camera").assertCountEquals(2)
         compose.onNodeWithText("Full board").performClick()
         compose.onNodeWithTag("goal.board").assertExists()
         compose.onNodeWithText("+").performScrollTo().performClick()
         val zoom = compose.onNodeWithText("%", substring = true).fetchSemanticsNode()
             .config[androidx.compose.ui.semantics.SemanticsProperties.Text].single().text
+        val board = compose.onNodeWithTag("goal.board")
+        board.performTouchInput { swipe(center, center + Offset(25f, 30f)) }
+        val before = compose.onNodeWithText("Record").fetchSemanticsNode().boundsInRoot
+        compose.runOnIdle { live.value = docs.dropLast(1) }
+        compose.waitForIdle()
+        compose.runOnIdle { live.value = docs }
+        compose.onNodeWithText(zoom).assertExists()
+        assertEquals(before, compose.onNodeWithText("Record").fetchSemanticsNode().boundsInRoot)
         compose.onNodeWithText("Focus").performClick()
-        compose.onNodeWithText("Camera").assertExists()
+        compose.onAllNodesWithText("Camera").assertCountEquals(2)
         compose.onNodeWithText("Full board").performClick()
         compose.onNodeWithText(zoom).assertExists()
     }

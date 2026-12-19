@@ -51,19 +51,18 @@ internal fun stepStatus(doc: GoalDocument, graph: GoalGraph, rows: Map<String, G
     }.joinToString("\n")
 }
 
+internal fun GoalDocument.canAddStep() = file.raw.string("goals_authority") == "relational" &&
+    goal.status == GoalStatus.ACTIVE && goal.tree != null && !finished()
+
 @Composable
-internal fun AddStep(doc: GoalDocument, goals: GoalsController) {
-    val node = doc.goal.tree ?: return
-    if (doc.file.raw.string("goals_authority") != "relational" || doc.goal.status != GoalStatus.ACTIVE || doc.finished()) return
-    var adding by remember(doc.id) { mutableStateOf(false) }
-    Button({ adding = true }) { Text("Add step") }
-    if (adding) GoalEditorDialog(null, { adding = false }, prerequisiteFor = doc.goal.name) { name, description, start, target ->
-        goals.changeTree(doc, node, GoalTree().write(plannedGoal(name, description, start, target)), predecessor = true)
-        adding = false
+internal fun StepDialog(doc: GoalDocument, goals: GoalsController, dismiss: () -> Unit) {
+    GoalEditorDialog(null, dismiss, prerequisiteFor = doc.goal.name) { name, description, start, target ->
+        goals.changeTree(doc, requireNotNull(doc.goal.tree), GoalTree().write(plannedGoal(name, description, start, target)), predecessor = true)
+        dismiss()
     }
 }
 
-private data class Step(val doc: GoalDocument, val depth: Int, val children: Boolean, val grouped: Boolean, val summary: String)
+private data class Step(val key: String, val doc: GoalDocument, val depth: Int, val children: Boolean, val grouped: Boolean, val summary: String)
 
 private class OutcomePlan(docs: List<GoalDocument>, val hide: Boolean) {
     val graph = graphOf(docs)
@@ -93,23 +92,25 @@ private class OutcomePlan(docs: List<GoalDocument>, val hide: Boolean) {
     }
 
     fun steps(root: String, expanded: List<String>) = buildList {
-        val seen = mutableSetOf(root)
-        val gates = children(root)
-        val direct = gates.mapTo(hashSetOf()) { it.id }
-        val pending = ArrayDeque(gates.map { Triple(it, 0, root) })
+        // A shared prerequisite belongs under every expanded path, even when it is also a grouped sibling.
+        val pending = ArrayDeque(children(root).map { it to listOf(root) })
         while (pending.isNotEmpty()) {
-            val (doc, depth, parent) = pending.removeFirst()
-            if (depth > 0 && doc.id in direct || !seen.add(doc.id)) continue
-            val next = children(doc.id)
-            add(Step(doc, depth, next.isNotEmpty(), doc.id !in graph.predecessors(parent), if (depth == 0) summary(doc.id) else ""))
-            if (doc.id in expanded) next.asReversed().forEach { pending.addFirst(Triple(it, depth + 1, doc.id)) }
+            val (doc, ancestors) = pending.removeFirst()
+            if (doc.id in ancestors) continue
+            val path = ancestors + doc.id
+            val key = path.joinToString("/")
+            val next = children(doc.id).filterNot { it.id in path }
+            val depth = ancestors.size - 1
+            add(Step(key, doc, depth, next.isNotEmpty(), doc.id !in graph.predecessors(ancestors.last()),
+                if (depth == 0) summary(doc.id) else ""))
+            if (key in expanded) next.asReversed().forEach { pending.addFirst(it to path) }
         }
     }
 }
 
 @Composable
 internal fun OutcomeView(outputs: List<GoalDocument>, all: List<GoalDocument>, hide: Boolean, focusKey: String?,
-                         controller: GoalsController?, writable: String?, open: (String) -> Unit) {
+                         writable: String?, addStep: (GoalDocument) -> Unit, open: (String) -> Unit) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("goal-focus", 0) }
     var selected by rememberSaveable { mutableStateOf(focusKey?.let { prefs.getString(it, null) }) }
@@ -131,10 +132,10 @@ internal fun OutcomeView(outputs: List<GoalDocument>, all: List<GoalDocument>, h
                 Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                     TextButton({ open(root.id) }) { Text(root.goal.name, style = MaterialTheme.typography.titleLarge) }
                     Text(stepStatus(root, plan.graph, plan.rows))
-                    if (controller != null && writable == root.file.channelId) AddStep(root, controller)
+                    if (writable == root.file.channelId && root.canAddStep()) Button({ addStep(root) }) { Text("Add step") }
                 }
             }
-            items(steps, key = { it.doc.id }) { step ->
+            items(steps, key = { it.key }) { step ->
                 val doc = step.doc
                 OutlinedCard(Modifier.padding(start = (step.depth.coerceAtMost(5) * 12).dp).fillMaxWidth()) {
                     Column(Modifier.fillMaxWidth().clickable { open(doc.id) }.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -144,8 +145,8 @@ internal fun OutcomeView(outputs: List<GoalDocument>, all: List<GoalDocument>, h
                         if (step.summary.isNotEmpty()) Text(step.summary, style = MaterialTheme.typography.bodyMedium)
                     }
                     if (step.children) TextButton({
-                        expanded = if (doc.id in expanded) expanded - doc.id else expanded + doc.id
-                    }) { Text(if (doc.id in expanded) "Collapse branch" else "Expand branch") }
+                        expanded = if (step.key in expanded) expanded - step.key else expanded + step.key
+                    }) { Text(if (step.key in expanded) "Collapse branch" else "Expand branch") }
                 }
             }
         }

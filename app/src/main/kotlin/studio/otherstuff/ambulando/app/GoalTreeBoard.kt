@@ -86,7 +86,7 @@ internal fun GoalBoard(all: List<GoalDocument>, matches: List<GoalDocument>, gra
     val fullLayout = remember(original, spacing) { original.mapValues { it.value * spacing } }
     val layout = remember(visible, fullLayout) { visible.associate { it.id to fullLayout.getValue(it.id) } }
     val fitted = remember(layout, viewport, density) { fitBoard(layout.values, viewport, density) }
-    val cameraState = rememberSaveable(goals, fullLayout.keys, compact, saver = cameraSaver) { mutableStateOf<BoardCamera?>(null) }
+    val cameraState = rememberSaveable(goals, compact, saver = cameraSaver) { mutableStateOf<BoardCamera?>(null) }
     var camera by cameraState
     // Ready changes emphasis only. Fit a narrower subset, then keep the current
     // selection and camera when clearing it back to the full plan.

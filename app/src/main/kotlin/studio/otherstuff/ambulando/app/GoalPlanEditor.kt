@@ -43,8 +43,11 @@ internal fun GoalPlanEditor(goals: GoalsController, doc: GoalDocument, state: Go
             PlanLabel(doc, graph)
         }
         Text(stepStatus(doc, graph, docs.associateBy { it.id }))
-        if (!readOnly && (state.space as? GoalsSpaceState.Ready)?.channel?.id == doc.file.channelId)
-            AddStep(doc, goals)
+        if (!readOnly && (state.space as? GoalsSpaceState.Ready)?.channel?.id == doc.file.channelId && doc.canAddStep()) {
+            var adding by remember(doc.id) { mutableStateOf<GoalDocument?>(null) }
+            Button({ adding = doc }) { Text("Add step") }
+            adding?.let { StepDialog(it, goals) { adding = null } }
+        }
         if (!expanded) return@Column
         if (readOnly || (state.space as? GoalsSpaceState.Ready)?.channel?.id != doc.file.channelId ||
             doc.file.raw.string("goals_authority") != "relational") {

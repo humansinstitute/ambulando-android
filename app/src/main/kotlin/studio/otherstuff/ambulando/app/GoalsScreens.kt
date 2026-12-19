@@ -159,9 +159,11 @@ import java.util.UUID
             }
             if (mode == "Goals" || mode == "Split") TextButton({ table = !table }) { Text(if (table) "Cards" else "Table") }
         }
+        var adding by remember(controller, focusKey) { mutableStateOf<GoalDocument?>(null) }
+        if (controller != null) adding?.let { StepDialog(it, controller) { adding = null } }
         if (mode == "Focus" && outputs.isNotEmpty()) {
             views.SaveableStateProvider("focus") {
-                OutcomeView(outputs, state.goals, hide, focusKey, controller, ready?.channel?.id?.takeIf { canAdd }, onOpen)
+                OutcomeView(outputs, state.goals, hide, focusKey, ready?.channel?.id?.takeIf { canAdd && controller != null }, { adding = it }, onOpen)
             }
             return@Column
         }
