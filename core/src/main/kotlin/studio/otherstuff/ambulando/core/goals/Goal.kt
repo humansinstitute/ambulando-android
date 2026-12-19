@@ -200,6 +200,7 @@ data class GoalLink(
 
 sealed class GoalError(message: String) : Exception(message, null, false, false) {
     class Invalid(message: String) : GoalError(message)
+    data object Retired : GoalError("This goal was deleted.")
     /** A newer app version wrote this goal; it is left exactly as stored. */
     data object Unsupported : GoalError("This goal was saved by a newer version of the app. Update to open it.")
     /** An edit's expectation no longer holds because the goal changed elsewhere. */

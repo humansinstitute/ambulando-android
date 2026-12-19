@@ -11,6 +11,7 @@ internal fun Modifier.boardGestures(
     cameraKey: Any, layout: Map<String, Offset>, editable: Set<String>, density: Float, fit: BoardCamera,
     camera: () -> BoardCamera, update: (BoardCamera) -> Unit,
     preview: (Pair<String, Offset>?) -> Unit, commit: (String, Offset) -> Unit,
+    tap: (Offset, Float) -> Unit = { _, _ -> },
 ) = pointerInput(cameraKey, layout, editable, density, fit) {
     awaitEachGesture {
         val first = awaitPointerEvent(PointerEventPass.Initial)
@@ -30,14 +31,16 @@ internal fun Modifier.boardGestures(
         val hit = layout.entries.firstOrNull { (_, pos) ->
             val delta = point - pos
             delta.x in 0f..cardWidth && delta.y in 0f..cardHeight
-        }?.key?.takeIf { it in editable }
+        }?.key
+        if (hit == null) down.consume()
+        val draggable = hit?.takeIf { it in editable }
         var multi = false
         var moved = false
         var target: Offset? = null
         try {
             while (true) {
                 val event = awaitPointerEvent(PointerEventPass.Initial)
-                if (event.type == PointerEventType.Scroll) continue
+                if (event.type == PointerEventType.Scroll) { multi = true; continue }
                 val fingers = event.changes.count { it.pressed }
                 if (fingers > 1) {
                     multi = true
@@ -50,9 +53,9 @@ internal fun Modifier.boardGestures(
                         multi && fingers > 1 -> update(camera().transform(event.calculateCentroid(useCurrent = false),
                             event.calculatePan(), event.calculateZoom(), fit.zoom))
                         multi -> Unit
-                        hit != null -> {
-                            target = layout.getValue(hit) + delta / scale
-                            preview(hit to target)
+                        draggable != null -> {
+                            target = layout.getValue(draggable) + delta / scale
+                            preview(draggable to target)
                         }
                         else -> update(initial.copy(pan = initial.pan + delta))
                     }
@@ -60,7 +63,8 @@ internal fun Modifier.boardGestures(
                 }
                 if (fingers == 0) break
             }
-            if (!multi && hit != null && target != null) commit(hit, target)
+            if (!multi && draggable != null && target != null) commit(draggable, target)
+            if (!multi && !moved && hit == null) tap(point, initial.zoom)
         } finally {
             preview(null)
         }

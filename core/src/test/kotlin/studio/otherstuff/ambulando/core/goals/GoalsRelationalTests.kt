@@ -117,12 +117,123 @@ class GoalsRelationalTests {
         }finally{directory.deleteRecursively()}
     }
 
+    @Test fun replayedDeleteRecordsMarkerBeforeClearingPendingAndRejectsDelayedSnapshots(): Unit = runBlocking {
+        var pending: JsonObject? = null
+        var deleted = false
+        var drop = true
+        val fixture = Json.parseToJsonElement(javaClass.getResource("/goals/relational-current-v1.json")!!.readText())
+        val tables = fixture.jsonObject.getValue("tables").jsonObject
+        val transport = object : HttpTransport {
+            override suspend fun send(request: HttpRequest): HttpResponse {
+                val body = Json.parseToJsonElement(request.body!!.decodeToString()).jsonObject
+                if (request.url.endsWith("/query")) {
+                    // An earlier query finishes after the replay with a pre-delete generation.
+                    return response(jsonObjectOf("version" to 1, "generation" to "1", "has_more" to false,
+                        "rows" to tables.getValue(body.string("table")!!)))
+                }
+                assertTrue(request.url.endsWith("/batch"))
+                assertEquals(pending, body)
+                if (drop) { drop = false; throw java.io.IOException("Response lost") }
+                return response(jsonObjectOf("version" to 1))
+            }
+        }
+        fun repo() = GoalsRelational(api(transport), TestKeys.NPUB, id, TestKeys.NPUB, "npub1fixture",
+            loadPending = { pending }, savePending = { if (it == null) assertTrue(deleted); pending = it },
+            rememberDeleted = { assertEquals(id, it); deleted = true }, wasDeleted = { deleted && it == id })
+        val op = jsonObjectOf("table" to "goals", "kind" to "update", "id" to id,
+            "expected_revision" to 7, "data" to jsonObjectOf("tombstoned_at" to "2026-12-19T00:00:00Z"))
+        assertTrue(runCatching { repo().submit(id, listOf(op)) }.exceptionOrNull() is java.io.IOException)
+        assertFalse(deleted)
+        assertTrue(runCatching { repo().submit(id, emptyList()) }.exceptionOrNull() is GoalSaveFailed)
+        assertTrue(deleted)
+        assertNull(pending)
+        assertTrue(repo().list(id).isEmpty())
+        assertTrue(runCatching { repo().read(id) }.exceptionOrNull() is GoalError.Retired)
+    }
+
     @Test fun stagingBeforeFenceKeepsLegacyButFencedOrObservedNeverDowngrades():Unit=runBlocking {
         var fenced=false
         val a=api(object:HttpTransport {override suspend fun send(request:HttpRequest)=response(jsonObjectOf("version" to 1,"authority" to jsonObjectOf("mode" to "staging","revision" to "1"),"fence" to jsonObjectOf("active" to fenced,"revision" to "2")))})
         assertEquals("legacy",repository(a).mode(id));fenced=true;assertEquals("frozen",repository(a).mode(id));fenced=false
         assertEquals("frozen",GoalsRelational(a,TestKeys.NPUB,id,TestKeys.NPUB,TestKeys.NPUB,hadChannelAuthority={it==id}).mode(id))
     }
+    @Test fun linkMovesAndTombstonesUseGuardedHistoryBatches(): Unit = runBlocking {
+        val fixture = Json.parseToJsonElement(javaClass.getResource("/goals/relational-current-v1.json")!!.readText())
+        val tables = fixture.jsonObject.getValue("tables").jsonObject.mapValues { (_, v) -> v.jsonArray.map { it.jsonObject } }.toMutableMap()
+        val base = tables.getValue("goals").single()
+        val b = "22222222-2222-4222-8222-222222222222"
+        val c = "33333333-3333-4333-8333-333333333333"
+        fun row(key: String, tree: GoalTree) = JsonObject(base + jsonObjectOf("id" to key,
+            "extensions" to tree.write(plannedGoal("Test")).extra.toString()))
+        tables["goals"] = listOf(base, row(b, GoalTree(before = setOf(id))), row(c, GoalTree()))
+        val batches = mutableListOf<List<JsonObject>>()
+        var refuse = false
+        val transport = object : HttpTransport {
+            override suspend fun send(request: HttpRequest): HttpResponse {
+                val body = Json.parseToJsonElement(request.body!!.decodeToString()).jsonObject
+                return when (request.url.substringAfterLast('/')) {
+                    "status" -> response(jsonObjectOf("version" to 1, "authority" to jsonObjectOf("mode" to "active")))
+                    "query" -> response(jsonObjectOf("version" to 1, "generation" to batches.size.toString(),
+                        "has_more" to false, "rows" to JsonArray(tables.getValue(body.string("table")!!))))
+                    "batch" -> {
+                        val ops = body.getValue("operations").jsonArray.map { it.jsonObject }
+                        batches.add(ops)
+                        assertTrue(ops.none { it.string("kind") == "delete" })
+                        val updates = ops.filter { it.string("table") == "goals" }
+                        assertEquals(updates.size, ops.count { it.string("table") == "goal_history" })
+                        if (refuse) return HttpResponse(409, """{"code":"row_conflict"}""".toByteArray())
+                        tables["goals"] = tables.getValue("goals").map { row ->
+                            val update = updates.singleOrNull { it.string("id") == row.string("id") }
+                            if (update == null) row else {
+                                assertEquals(flexibleLong(row["revision"]), flexibleLong(update["expected_revision"]))
+                                JsonObject(row + update.getValue("data").jsonObject +
+                                    ("revision" to JsonPrimitive(update.getValue("expected_revision").jsonPrimitive.int + 1)))
+                            }
+                        }
+                        response(jsonObjectOf("version" to 1))
+                    }
+                    else -> error("Unexpected route")
+                }
+            }
+        }
+        val repo = GoalsRelational(api(transport), TestKeys.NPUB, id, TestKeys.NPUB, "npub1fixture")
+        suspend fun delete(doc: GoalDocument) = repo.changeTree(id, doc, doc.goal.tree!!, null, false, mutation = PlanMutation.Delete)
+        val docs = repo.list(id).associateBy { it.id }
+        val a = docs.getValue(id)
+        val old = GoalRelation(a, docs.getValue(b), false)
+        val next = old.copy(target = docs.getValue(c))
+        assertTrue(runCatching { delete(a) }.exceptionOrNull() is GoalError.Invalid)
+        assertTrue(runCatching { delete(a.copy(versionId = "sql:1")) }.exceptionOrNull() is GoalError.Conflict)
+        assertTrue(runCatching { old.replace(docs, old.copy(target = a)) }.isFailure)
+        assertTrue(runCatching { old.replace(docs, next.copy(target = next.target.copy(versionId = "stale"))) }.isFailure)
+        assertTrue(runCatching { old.replace(docs, old) }.isFailure)
+        val loop = a.copy(goal = GoalTree(before = setOf(c)).write(a.goal))
+        assertTrue(runCatching { old.replace(docs + (id to loop), next) }.isFailure)
+        assertTrue(batches.isEmpty())
+        suspend fun move() = repo.changeTree(id, old.target, old.target.goal.tree!!, null, false,
+            mutation = PlanMutation.Replace(old, next))
+        refuse = true
+        assertTrue(runCatching { move() }.isFailure)
+        assertEquals(setOf(id), repo.list(id).single { it.id == b }.goal.tree!!.before)
+        refuse = false
+        val moved = move().associateBy { it.id }
+        assertEquals(2, batches.size)
+        assertEquals(3, batches.last().count { it.string("table") == "goals" })
+        assertEquals(emptySet<String>(), moved.getValue(b).goal.tree!!.before)
+        assertEquals(setOf(id), moved.getValue(c).goal.tree!!.before)
+        val relation = GoalRelation(moved.getValue(id), moved.getValue(c), false)
+        val removed = repo.changeTree(id, relation.target, relation.target.goal.tree!!, null, false,
+            mutation = PlanMutation.Replace(relation, null))
+        val deleted = removed.single { it.id == id }
+        assertEquals(setOf(b, c), delete(deleted).map { it.id }.toSet())
+        val stamps = batches.last().filter { it.string("table") in setOf("goals", "goal_history") }
+            .map { it.getValue("data").jsonObject.string("tombstoned_at") }
+        assertEquals(2, stamps.size)
+        assertNotNull(stamps.distinct().single())
+        assertTrue(runCatching { delete(deleted) }.isFailure)
+        assertEquals(4, batches.size)
+    }
+
     @Test fun promotionGuardsSourceAndCommitsBothHistoriesInOneBatch(): Unit = runBlocking {
         val fixture = Json.parseToJsonElement(javaClass.getResource("/goals/relational-current-v1.json")!!.readText())
         val tables = fixture.jsonObject.getValue("tables").jsonObject.mapValues { (_, v) -> v.jsonArray.map { it.jsonObject } }.toMutableMap()

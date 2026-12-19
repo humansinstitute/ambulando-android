@@ -25,6 +25,7 @@ import studio.otherstuff.ambulando.app.ui.theme.OutlinedButton
 import studio.otherstuff.ambulando.app.ui.theme.TextButton
 import studio.otherstuff.ambulando.app.ui.theme.IconButton
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -77,8 +78,8 @@ import java.util.UUID
     state: GoalsController.State, canAdd: Boolean, onAdd: () -> Unit, onSettings: () -> Unit, onRetry: () -> Unit, onOpen: (String) -> Unit,
     setup: @Composable (GoalsSpaceState.NeedsSetup) -> Unit, controller: GoalsController? = null,
 ) {
-    var showClosed by remember { mutableStateOf(false) }
-    var filter by remember(controller) { mutableStateOf(PlanFilter.ALL) }
+    var showClosed by rememberSaveable { mutableStateOf(false) }
+    var filter by rememberSaveable(controller) { mutableStateOf(PlanFilter.ALL) }
     val ready = state.space as? GoalsSpaceState.Ready
     Column(Modifier.fillMaxSize().background(Amb.colors.canvas)) {
         Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -100,8 +101,8 @@ import java.util.UUID
             }
         }
         if ((!state.loaded || state.loading && state.goals.isEmpty()) && state.error == null) LinearProgressIndicator(Modifier.fillMaxWidth().testTag("goals.loading"))
-        var mode by remember(controller) { mutableStateOf("Goals") }
-        var table by remember(controller) { mutableStateOf(false) }
+        var mode by rememberSaveable(controller) { mutableStateOf("Goals") }
+        var table by rememberSaveable(controller) { mutableStateOf(false) }
         val graph = remember(state.goals) { graphOf(state.goals) }
         val matches = remember(graph, filter) { filter.applyTo(state.goals, graph) }
         val active = matches.filter { filter != PlanFilter.ALL || it.goal.status == GoalStatus.ACTIVE }
@@ -151,14 +152,14 @@ import java.util.UUID
             if (filter != PlanFilter.ALL && matches.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
                 Text("No matching goals")
             }
-            items(active, key = { it.id }) { PlanRow(it, graph, table, onOpen) }
+            items(active, key = { it.id }) { PlanRow(it, graph, table, onOpen, controller, canAdd && ready?.channel?.id == it.file.channelId) }
             if (closed.isNotEmpty()) {
                 item("closed", span = { GridItemSpan(maxLineSpan) }) {
                     TextButton(onClick = { showClosed = !showClosed }, modifier = Modifier.testTag("goals.closed")) {
                         Text((if (showClosed) "Hide " else "Show ") + "completed and archived (${closed.size})")
                     }
                 }
-                if (showClosed) items(closed, key = { "c" + it.id }) { PlanRow(it, graph, table, onOpen) }
+                if (showClosed) items(closed, key = { "c" + it.id }) { PlanRow(it, graph, table, onOpen, controller, canAdd && ready?.channel?.id == it.file.channelId) }
             }
             items(state.unreadable, key = { "u" + it.fileId }) { bad ->
                 Column(Modifier.fillMaxWidth().border(BorderStroke(1.dp, Amb.colors.border), RoundedCornerShape(Amb.radiusPanel)).padding(14.dp).testTag("goals.unreadable")) {
@@ -175,7 +176,14 @@ internal val GoalGridCells = GridCells.Adaptive(minSize = 340.dp)
 
 /** A goal in Home's card language, given room: name and checkpoint dots, a readable description, a progress bar, count and dates. */
 @OptIn(ExperimentalLayoutApi::class)
-@Composable private fun PlanRow(doc: GoalDocument, graph: GoalGraph, table: Boolean, open: (String) -> Unit) {
+@Composable private fun PlanRow(doc: GoalDocument, graph: GoalGraph, table: Boolean, open: (String) -> Unit, controller: GoalsController?, writable: Boolean) {
+    Row {
+        Box(Modifier.weight(1f)) { PlanContent(doc, graph, table, open) }
+        if (controller != null) GoalActions(doc, controller, writable)
+    }
+}
+
+@Composable private fun PlanContent(doc: GoalDocument, graph: GoalGraph, table: Boolean, open: (String) -> Unit) {
     if (table) Row(Modifier.fillMaxWidth().clickable { open(doc.id) }.padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(doc.goal.name, Modifier.weight(1f))
@@ -280,7 +288,6 @@ internal val GoalGridCells = GridCells.Adaptive(minSize = 340.dp)
     val doc = state.goals.firstOrNull { it.id == fileId }
     val scope = rememberCoroutineScope()
     var message by remember(fileId) { mutableStateOf<String?>(null) }
-    var editing by remember(fileId) { mutableStateOf<Goal?>(null) }
     var checkpoint by remember(fileId) { mutableStateOf<GoalCheckpoint?>(null) }
     var addingCheckpoint by remember(fileId) { mutableStateOf(false) }
     var linking by remember(fileId) { mutableStateOf(false) }
@@ -331,7 +338,10 @@ internal val GoalGridCells = GridCells.Adaptive(minSize = 340.dp)
                     Text(if (goal.status == GoalStatus.ACTIVE) "GOAL" else "GOAL · ${goal.status.wire.uppercase()}", fontSize = AmbType.caption2, color = Amb.colors.mutedForeground)
                     Text(goal.name, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold, color = Amb.colors.foreground, modifier = Modifier.padding(top = 4.dp).testTag("goal.name"))
                 }
-                OutlinedButton(onClick = { editing = goal }, enabled = !readOnly, modifier = Modifier.padding(start = 8.dp).testTag("goal.edit")) { Text("Edit goal") }
+                val exit = studio.otherstuff.ambulando.app.ui.shell.LocalRouteExit.current
+                GoalActions(doc, goals, !readOnly && (state.space as? GoalsSpaceState.Ready)?.channel?.id == doc.file.channelId) {
+                    exit?.invoke() ?: services.open(WorkRoute.Goals(w.id))
+                }
             }
             Row(Modifier.padding(top = 12.dp)) { GoalDiscussButton(model, doc, readOnly) }
             Text(goal.displayDescription, fontSize = 17.sp, color = Amb.colors.mutedForeground, modifier = Modifier.padding(top = 12.dp).testTag("goal.description"))
@@ -448,11 +458,6 @@ internal val GoalGridCells = GridCells.Adaptive(minSize = 340.dp)
                 fontSize = AmbType.caption, color = Amb.colors.mutedForeground, modifier = Modifier.padding(top = 14.dp, bottom = 24.dp))
         }
     }
-    editing?.let { base -> GoalEditorDialog(base, onDismiss = { editing = null }) { name, description, start, target ->
-        val edit = GoalEdit.Details(base, name, description, start, target)
-        if (edit.apply(base) != base) goals.edit(fileId, edit)
-        editing = null
-    } }
     if (addingCheckpoint) CheckpointDialog(null, onDismiss = { addingCheckpoint = false }) { title, date, description ->
         goals.edit(fileId, GoalEdit.AddCheckpoint(GoalCheckpoint(UUID.randomUUID().toString().replace("-", "").take(16), title.trim(), date, description?.trim()?.ifEmpty { null })))
         addingCheckpoint = false
@@ -471,11 +476,9 @@ internal val GoalGridCells = GridCells.Adaptive(minSize = 340.dp)
                     Text("The goal becomes a child and predecessor of ${source.goal.name}. It replaces this checklist entry.")
                     Box {
                         TextButton({ choosing = true }) { Text(existing?.let { "Reuse · " + it.goal.name } ?: "Create new goal") }
-                        DropdownMenu(choosing, { choosing = false }) {
-                            DropdownMenuItem(text = { Text("Create new goal") }, onClick = { existing = null; choosing = false })
-                            for (item in options) DropdownMenuItem(
-                                text = { Text("${item.goal.name} · ${item.id.take(8)}") },
-                                onClick = { existing = item; choosing = false })
+                        if (choosing) GoalSearch(options, { choosing = false }, { existing = null; choosing = false }) {
+                            existing = it
+                            choosing = false
                         }
                     }
                     Text(if (existing == null) "Choose an existing goal above to reuse it across plans."

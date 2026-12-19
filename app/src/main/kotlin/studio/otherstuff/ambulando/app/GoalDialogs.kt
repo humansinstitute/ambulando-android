@@ -411,22 +411,33 @@ private suspend fun linkCandidates(model: AppModel, type: GoalLinkType, query: S
             val choices = state.goals.filter { it.goal.status != GoalStatus.ARCHIVED }
             if (!state.loaded) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 12.dp))
             else if (choices.isEmpty()) Text("You have no goals yet. Create one from Apps → Goals.", color = Amb.colors.mutedForeground, modifier = Modifier.padding(vertical = 16.dp))
-            choices.forEach { doc ->
-                val has = doc.goal.links.any { it.type == type && it.recordId == recordId }
-                Row(Modifier.fillMaxWidth().clickable(enabled = !has) {
-                    scope.launch {
-                        message = try { goals.edit(doc.id, GoalEdit.Link(GoalLink(type, recordId, channelId))); onDismiss(); null }
-                        catch (e: kotlinx.coroutines.CancellationException) { throw e }
-                        catch (e: Exception) { readable(e) }
+            var query by remember { mutableStateOf("") }
+            val hints = remember(choices) { duplicateGoalHints(choices, graphOf(choices)) }
+            val results = goalMatches(choices, hints, query)
+            if (choices.isNotEmpty()) {
+                OutlinedTextField(query, { query = it }, label = { Text("Find a goal") }, singleLine = true)
+                if (results.isEmpty()) Text("No matching goals")
+            }
+            LazyColumn(Modifier.heightIn(max = 320.dp)) {
+                items(results, key = { it.id }) { doc ->
+                    val has = doc.goal.links.any { it.type == type && it.recordId == recordId }
+                    Row(Modifier.fillMaxWidth().clickable(enabled = !has) {
+                        scope.launch {
+                            message = try { goals.edit(doc.id, GoalEdit.Link(GoalLink(type, recordId, channelId))); onDismiss(); null }
+                            catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                            catch (e: Exception) { readable(e) }
+                        }
+                    }.padding(vertical = 12.dp).testTag("addtogoal.goal"), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(doc.goal.name, color = if (has) Amb.colors.mutedForeground else Amb.colors.foreground)
+                            hints[doc.id]?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                            Text(GoalFormat.progress(doc.goal), fontSize = AmbType.caption, color = Amb.colors.mutedForeground)
+                        }
+                        if (has) Text("Added", fontSize = AmbType.caption, color = Amb.colors.mutedForeground)
                     }
-                }.padding(vertical = 12.dp).testTag("addtogoal.goal"), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(doc.goal.name, color = if (has) Amb.colors.mutedForeground else Amb.colors.foreground)
-                        Text(GoalFormat.progress(doc.goal), fontSize = AmbType.caption, color = Amb.colors.mutedForeground)
-                    }
-                    if (has) Text("Added", fontSize = AmbType.caption, color = Amb.colors.mutedForeground)
                 }
             }
+            TextButton(onDismiss) { Text("Cancel") }
             message?.let { Text(it, color = Amb.colors.destructive, fontSize = AmbType.footnote, modifier = Modifier.testTag("addtogoal.error")) }
             Spacer(Modifier.height(20.dp))
         }

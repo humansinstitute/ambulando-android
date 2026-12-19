@@ -65,7 +65,7 @@ class GoalsLocalContent(private val store: LocalStore, private val workspace: St
                 }.getOrNull() ?: continue
                 // Access can be withdrawn while disk bytes are being read.
                 val current = store.reader.file(workspace, file.id)
-                if (!store.reader.isChannelAccessRemoved(workspace, channel.id) && current?.accessRemoved == false && current.storageObjectId == file.storageObjectId && current.sha256 == file.sha256 && current.raw.string("current_version_id") == file.raw.string("current_version_id") && current.raw.obj("current_version")?.string("id") == file.raw.obj("current_version")?.string("id") && GoalFiles.isGoal(current)) goals += document
+                if (store.reader.state(deletionKey(file.id)) == null && !store.reader.isChannelAccessRemoved(workspace, channel.id) && current?.accessRemoved == false && current.storageObjectId == file.storageObjectId && current.sha256 == file.sha256 && current.raw.string("current_version_id") == file.raw.string("current_version_id") && current.raw.obj("current_version")?.string("id") == file.raw.obj("current_version")?.string("id") && GoalFiles.isGoal(current)) goals += document
             }
         }
         return goals.takeIf { it.isNotEmpty() }?.let { GoalsController.State(loaded = true, goals = it.sortedWith(GoalFocus.comparator)) }
@@ -125,6 +125,14 @@ class GoalsLocalContent(private val store: LocalStore, private val workspace: St
         return saved to next
     }
     suspend fun token(): String? = store.reader.state(key)
+    // Shared by Home and Workspace Goals. A retained legacy File must never revive a deleted SQL goal.
+    private fun deletionKey(id: String) = "goals.deleted.v1:$viewer:$workspace:$binding:$id"
+    suspend fun wasDeleted(id: String) = store.reader.state(deletionKey(id)) != null
+    suspend fun markDeleted(id: String) {
+        val key = deletionKey(id)
+        if (store.reader.state(key) == null) store.writer.setState(key, "1")
+    }
+
     suspend fun remove(file: String) = store.writer.markAccessRemoved(workspace,AccessTarget.File(file))
     suspend fun visible(state: GoalsController.State): GoalsController.State {
         val space=state.space as? GoalsSpaceState.Ready
@@ -148,6 +156,7 @@ class GoalsLocalContent(private val store: LocalStore, private val workspace: St
             channel?.raw?.string("record_state")=="deleted" || channel?.raw?.string("archived_at")!=null
     }
     private suspend fun hidden(file: FileRecord): Boolean {
+        if (wasDeleted(file.id)) return true
         val known = store.reader.file(workspace,file.id)
         val channel = store.reader.channel(workspace,file.channelId)
         return store.reader.isChannelAccessRemoved(workspace,file.channelId) || channel?.accessRemoved == true ||

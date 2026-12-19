@@ -49,6 +49,7 @@ suspend fun TowerAPI.threadGoalMetadata(workspace: String, app: String, threadId
     val id = GoalAssociation.read(metadata) ?: return JsonObject(emptyMap())
     // Verifies kind, content schema, digest and normal goal ACL before a new output is associated.
     try { readGoal(workspace, app, id) }
+    catch (_: GoalError.Retired) { return JsonObject(emptyMap()) }
     catch (e: TowerError.Http) { if (e.status != 403) throw e }
     return GoalAssociation.metadata(id)
 }

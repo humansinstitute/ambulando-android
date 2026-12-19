@@ -14,6 +14,8 @@ class GoalsRelational(private val api: TowerAPI, private val owner: String, priv
     private val loadPending: suspend () -> JsonObject? = { null },
     private val savePending: suspend (JsonObject?) -> Unit = {},
     private val rememberChannelAuthority: suspend (String) -> Unit = {},
+    private val wasDeleted: suspend (String) -> Boolean = { false },
+    private val rememberDeleted: suspend (String) -> Unit = {},
     private val hadChannelAuthority: suspend (String) -> Boolean = { false }) {
     private val observedChannels = ConcurrentHashMap.newKeySet<String>()
     private suspend fun channelWasRelational(channel: String) = channel in observedChannels || hadChannelAuthority(channel)
@@ -114,8 +116,17 @@ class GoalsRelational(private val api: TowerAPI, private val owner: String, priv
             GoalDocument(FileRecord.parse(raw),"sql:$revision",goal)
         }
     }
-    suspend fun list(channel:String):List<GoalDocument> = documents(snapshot(channel))
+    suspend fun list(channel: String): List<GoalDocument> {
+        val snapshot = snapshot(channel)
+        val visible = documents(snapshot)
+        for (row in snapshot.tables.getValue("goals")) {
+            if (row.string("tombstoned_at") != null && row.string("owner_npub") == viewer)
+                rememberDeleted(TowerAPI.uuid(requireNotNull(row.string("id"))))
+        }
+        return visible.filterNot { wasDeleted(it.id) }
+    }
     suspend fun read(id:String):GoalDocument {
+        if (wasDeleted(id)) throw GoalError.Retired
         // Resolve the actual row ACL first. An explicit reference is not personal-goal discovery, and primary 403
         // must remain 403 for identity-only discussion metadata, including viewers without their own Goals home.
         val found=try {request("read",jsonObjectOf("version" to 1,"table" to "goals","id" to TowerAPI.uuid(id)))}
@@ -136,15 +147,33 @@ class GoalsRelational(private val api: TowerAPI, private val owner: String, priv
         val channel=found.string("channel_id") ?: throw TowerError.Malformed("goal channel")
         val rowOwner=row.string("owner_npub") ?: throw TowerError.Malformed("goal owner")
         if(flexibleInt(found["version"])!=1 || row.string("channel_id")!=channel || row.string("workspace_id")!=workspace || row.string("id")!=id)throw TowerError.Malformed("goal reference scope")
-        return documents(snapshot(channel),rowOwner).firstOrNull{it.id==id} ?: throw GoalError.Invalid("This goal is unavailable.")
+        suspend fun checkRetired(value: JsonObject) {
+            if (value.string("tombstoned_at") != null) {
+                rememberDeleted(id)
+                throw GoalError.Retired
+            }
+        }
+        checkRetired(row)
+        val snapshot = snapshot(channel)
+        val document = documents(snapshot,rowOwner).firstOrNull{it.id==id}
+        snapshot.tables.getValue("goals").singleOrNull { it.string("id") == id }?.let { checkRetired(it) }
+        if (wasDeleted(id)) throw GoalError.Retired
+        if (document == null) throw GoalError.Invalid("This goal is unavailable.")
+        return document
     }
+    private fun checkNewGoal(goal: Goal, linkedTo: String? = null) {
+        val node = goal.tree ?: throw GoalError.Unsupported
+        if ((node.parents + node.before).any { it != linkedTo } || goal.checkpointTargets.isNotEmpty())
+            throw GoalError.Invalid("Create links from the current plan.")
+    }
+
     suspend fun create(channel:String,goal:Goal):GoalDocument = when(mode(channel)) {
         "legacy"->api.createLegacyGoal(workspace,app,channel,goal)
-        "relational"->{documents(snapshot(channel));verifyNewTargets(null,goal);val id=UUID.randomUUID().toString();val rows=rows(goal,id,channel,1);submit(channel,insert(rows));list(channel).first{it.id==id}}
+        "relational"->{checkNewGoal(goal);documents(snapshot(channel));verifyNewTargets(null,goal);val id=UUID.randomUUID().toString();val rows=rows(goal,id,channel,1);submit(channel,insert(rows));list(channel).first{it.id==id}}
         else->throw GoalSaveFailed("Goals are read-only during migration.",true)
     }
-    suspend fun changeTree(channel: String, doc: GoalDocument, next: GoalTree, newGoal: Goal?, predecessor: Boolean, status: GoalStatus? = null, checkpoint: String? = null, existing: GoalDocument? = null): List<GoalDocument> {
-        if (mode(channel) != "relational" || doc.file.channelId != channel)
+    internal suspend fun changeTree(channel: String, doc: GoalDocument, next: GoalTree, newGoal: Goal?, predecessor: Boolean, status: GoalStatus? = null, checkpoint: String? = null, existing: GoalDocument? = null, mutation: PlanMutation? = null): List<GoalDocument> {
+        if (mode(channel) != "relational" || doc.file.channelId != channel || doc.file.workspaceId != workspace)
             throw GoalError.Invalid("Tree changes require native Goals storage in your channel.")
         val snapshot = snapshot(channel)
         val marker = snapshot.tables.getValue("goals_authority").singleOrNull()
@@ -164,7 +193,15 @@ class GoalsRelational(private val api: TowerAPI, private val owner: String, priv
             if (status != null) changes[doc.id] = changes.getValue(doc.id).copy(status = status)
         }
         val ops = mutableListOf<JsonObject>()
-        if (checkpoint != null) {
+        if (mutation is PlanMutation.Replace) {
+            changes.putAll(mutation.link.replace(docs, mutation.next))
+        } else if (mutation == PlanMutation.Delete) {
+            if (doc.file.workspaceId != workspace || current.goal.checkpointTargets.isNotEmpty() ||
+                graph.component(doc.id).size > 1 || graph.nodes.getValue(doc.id).let { it.before.isNotEmpty() || it.parents.isNotEmpty() } ||
+                docs.values.any { doc.id in it.goal.checkpointTargets.values })
+                throw GoalError.Invalid("Remove plan links first. Goals tied to promoted checkpoints cannot be deleted.")
+            changes[doc.id] = current.goal
+        } else if (checkpoint != null) {
             require(newGoal == null && status == null && !predecessor && next == current.goal.tree)
             val id = existing?.id ?: checkpointTarget(workspace, channel, doc.id, checkpoint)
             val target = docs[id]
@@ -191,6 +228,7 @@ class GoalsRelational(private val api: TowerAPI, private val owner: String, priv
         } else if (newGoal != null) {
             require(next == current.goal.tree)
             val id = UUID.randomUUID().toString()
+            checkNewGoal(newGoal, doc.id)
             verifyNewTargets(null, newGoal)
             val tree = GoalTree.read(newGoal)
             graph.checkChange(id, tree)
@@ -208,6 +246,20 @@ class GoalsRelational(private val api: TowerAPI, private val owner: String, priv
             }
             ops += insert(rows(newGoal, id, channel, 1))
         } else {
+            val old = graph.nodes.getValue(doc.id)
+            val endpoints = (old.parents - next.parents) + (next.parents - old.parents) +
+                (old.before - next.before) + (next.before - old.before)
+            if (mutation is PlanMutation.Add) {
+                val peer = mutation.source
+                if (peer.file.workspaceId != workspace || peer.file.channelId != channel ||
+                    endpoints != setOf(peer.id) || peer.versionId != docs[peer.id]?.versionId)
+                    throw GoalError.Conflict("The selected goal changed. Reopen the plan.")
+            }
+            for (id in endpoints) {
+                val other = docs[id] ?: throw GoalError.Invalid("Goal unavailable.")
+                if (other.goal.status == GoalStatus.ARCHIVED) throw GoalError.Invalid("Restore archived goals before editing links.")
+                changes[id] = other.goal
+            }
             graph.checkChange(doc.id, next)
             applyTransition(graph, next)
         }
@@ -215,7 +267,7 @@ class GoalsRelational(private val api: TowerAPI, private val owner: String, priv
         for ((id, goal) in changes) {
             val original = originals.getValue(id)
             val revision = requireNotNull(flexibleLong(original["revision"]))
-            val version = rows(goal, id, channel, revision + 1, original.string("created_at"))
+            val version = rows(goal, id, channel, revision + 1, original.string("created_at"), mutation == PlanMutation.Delete)
             ops += operation("update", "goals", version.getValue("goals").single(), revision)
             ops += insert(version.filterKeys { it.endsWith("history") })
         }
@@ -284,7 +336,15 @@ class GoalsRelational(private val api: TowerAPI, private val owner: String, priv
         val pending = loadPending()
         if (pending == null) savePending(body)
         try {
-            request("batch", pending ?: body)
+            val sent = pending ?: body
+            request("batch", sent)
+            // A recovered batch can be a different operation from the attempted edit.
+            // Record confirmed deletions before dropping the only durable replay evidence.
+            for (op in sent.objects("operations").orEmpty()) {
+                if (op.string("table") == "goals" && op.string("kind") == "update" &&
+                    op.obj("data")?.string("tombstoned_at") != null)
+                    rememberDeleted(TowerAPI.uuid(requireNotNull(op.string("id"))))
+            }
             savePending(null)
             if (pending != null) throw GoalSaveFailed("The previous save was recovered. Reload goals before making another change.",false)
         }
@@ -293,7 +353,7 @@ class GoalsRelational(private val api: TowerAPI, private val owner: String, priv
             throw e
         }
     }
-    private fun rows(goal:Goal,id:String,channel:String,revision:Long,createdAt:String?=null):Map<String,List<JsonObject>> {
+    private fun rows(goal:Goal,id:String,channel:String,revision:Long,createdAt:String?=null, deleted:Boolean=false):Map<String,List<JsonObject>> {
         goal.validated();val now=Instant.now().toString();val scope=jsonObjectOf("workspace_id" to workspace,"channel_id" to channel,"owner_npub" to viewer,"goal_id" to id,"revision" to revision)
         val g=goal.toJson();val known=setOf("schema","schema_version","name","description","status","start_date","target_date","focus_rank","default_channel_id","checkpoints","links","pinned_refs")
         val parent=buildJsonObject {
@@ -301,7 +361,7 @@ class GoalsRelational(private val api: TowerAPI, private val owner: String, priv
             for(k in listOf("name","description","status","start_date","target_date","default_channel_id")) put(k,g[k]?:JsonNull)
             val rank=GoalFocus.rank(goal);put("focus_rank",rank?.let(::JsonPrimitive)?:JsonNull)
             put("extensions",JsonObject(goal.extra.filterKeys{it!="focus_rank" || rank==null}).toString());put("present_fields",JsonArray(g.keys.filter{it in known}.map(::JsonPrimitive)))
-            put("created_at",createdAt?:now);put("updated_at",now);put("updated_by_npub",viewer);put("tombstoned_at",JsonNull)
+            put("created_at",createdAt?:now);put("updated_at",now);put("updated_by_npub",viewer);put("tombstoned_at",if (deleted) JsonPrimitive(now) else JsonNull)
         }
         val cps=goal.checkpoints.mapIndexed { pos,c -> buildJsonObject {
             scope.forEach{(k,v)->put(k,v)};put("id","$id:cp:${c.id}");put("checkpoint_id",c.id);put("title",c.title);put("date",c.date?.let(::JsonPrimitive)?:JsonNull);put("description",c.description?.let(::JsonPrimitive)?:JsonNull);put("reached",c.reached);put("position",pos);put("extensions",c.extra.toString());put("present_fields",JsonArray(c.toJson().keys.map(::JsonPrimitive)))

@@ -191,24 +191,43 @@ class GoalsController(
         updateTree(doc, next, newGoal, predecessor, null)
     }
 
+    suspend fun addRelation(link: GoalRelation) = gate.withLock {
+        val node = link.target.goal.tree ?: throw GoalError.Unsupported
+        val ids = link.inputs(node)
+        if (link.source.id in ids) throw GoalError.Invalid("This link already exists.")
+        val next = if (link.parent) node.copy(parents = ids + link.source.id) else node.copy(before = ids + link.source.id)
+        updateTree(link.target, next, null, false, null, mutation = PlanMutation.Add(link.source))
+    }
+
+    suspend fun replaceRelation(link: GoalRelation, next: GoalRelation?) = gate.withLock {
+        val doc = link.target
+        updateTree(doc, doc.goal.tree ?: throw GoalError.Unsupported, null, false, null,
+            mutation = PlanMutation.Replace(link, next))
+    }
+
+    suspend fun delete(doc: GoalDocument) = gate.withLock {
+        updateTree(doc, doc.goal.tree ?: throw GoalError.Unsupported, null, false, null, mutation = PlanMutation.Delete)
+    }
+
     suspend fun promoteCheckpoint(doc: GoalDocument, checkpoint: String, existing: GoalDocument? = null) = gate.withLock {
         updateTree(doc, doc.goal.tree ?: throw GoalError.Unsupported, null, false, null, checkpoint, existing)
     }
 
     private suspend fun updateTree(doc: GoalDocument, next: GoalTree, newGoal: Goal?, predecessor: Boolean,
-                                   status: GoalStatus?, checkpoint: String? = null, existing: GoalDocument? = null) {
+                                   status: GoalStatus?, checkpoint: String? = null, existing: GoalDocument? = null, mutation: PlanMutation? = null) {
         check(current())
         val channel = (_state.value.space as? GoalsSpaceState.Ready)?.channel?.id
             ?: throw GoalError.Invalid("Set up goals first.")
         val repository = api.goalsRelational ?: throw GoalError.Invalid("Native Goals storage is required.")
-        val saved = withContext(Dispatchers.IO) { repository.changeTree(channel, doc, next, newGoal, predecessor, status, checkpoint, existing) }
+        val saved = withContext(Dispatchers.IO) { repository.changeTree(channel, doc, next, newGoal, predecessor, status, checkpoint, existing, mutation) }
         check(current())
         observedHeads = observedHeads?.filterValues { it.channelId != channel }?.plus(saved.associate { it.id to it.file })
-        _state.update { state ->
-            state.copy(goals = (state.goals.filter { it.file.channelId != channel } + saved).sortedWith(order))
-        }
-        local?.save(_state.value)
+        fun merged(state: State) = state.copy(goals = (state.goals.filter { it.file.channelId != channel } + saved).sortedWith(order))
+        // Persist before removing the composable that owns the save coroutine and its navigation callback.
         GoalGraph.from(saved).validate()
+        local?.save(merged(_state.value))
+        check(current())
+        _state.update(::merged)
     }
 
     suspend fun create(goal: Goal): GoalDocument = gate.withLock {
@@ -268,6 +287,7 @@ class GoalsController(
 
     private suspend fun publish(doc: GoalDocument) {
         check(current())
+        if (local?.wasDeleted(doc.id) == true) throw GoalError.Invalid("This goal was deleted.")
         observedHeads=observedHeads?.plus(doc.id to doc.file)
         _state.update { s -> s.copy(goals = (s.goals.filterNot { it.id == doc.id } + doc).sortedWith(order), loading = false, loaded = true, error = null) }
         local?.save(_state.value)

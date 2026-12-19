@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.graphics.PathEffect
@@ -44,13 +45,27 @@ internal fun graphOf(docs: List<GoalDocument>) = GoalGraph(docs.mapNotNull { doc
     doc.goal.tree?.let { doc.id to it }
 }.toMap())
 
+private fun linkAnchor(parent: Boolean) = if (parent) cardCenter + Offset(16f, 16f) else cardCenter
+
+internal fun lineDistance(point: Offset, start: Offset, end: Offset): Float {
+    val v = end - start
+    val d = point - start
+    val t = ((d.x * v.x + d.y * v.y) / v.getDistanceSquared().coerceAtLeast(.001f)).coerceIn(0f, 1f)
+    return (d - v * t).getDistance()
+}
+
+private val cameraSaver = listSaver<MutableState<BoardCamera?>, Float>(
+    save = { state -> state.value?.let { listOf(it.zoom, it.pan.x, it.pan.y) }.orEmpty() },
+    restore = { mutableStateOf(if (it.isEmpty()) null else BoardCamera(it[0], Offset(it[1], it[2]))) }
+)
+
 private data class Move(val id: String, val from: GoalTree, val to: GoalTree)
 
 @Composable
 internal fun GoalBoard(all: List<GoalDocument>, matches: List<GoalDocument>, graph: GoalGraph, filter: PlanFilter, goals: GoalsController?, writable: String?,
                        open: (String) -> Unit, modifier: Modifier) {
     val docs = if (filter == PlanFilter.READY) all else matches
-    var compact by remember(goals) { mutableStateOf(true) }
+    var compact by rememberSaveable(goals) { mutableStateOf(true) }
     var viewport by remember { mutableStateOf(IntSize.Zero) }
     val density = LocalDensity.current.density
     val undo = remember(goals) { mutableStateListOf<Move>() }
@@ -60,8 +75,8 @@ internal fun GoalBoard(all: List<GoalDocument>, matches: List<GoalDocument>, gra
     val scope = rememberCoroutineScope()
     var drag by remember { mutableStateOf<Pair<String, Offset>?>(null) }
     val levels = remember(graph) { runCatching { graph.levels() }.getOrNull() }
-    var collapsed by remember(goals, filter) { mutableStateOf(false) }
-    var focus by remember(goals) { mutableStateOf<String?>(null) }
+    var collapsed by rememberSaveable(goals, filter) { mutableStateOf(false) }
+    var focus by rememberSaveable(goals) { mutableStateOf<String?>(null) }
     val selected = docs.find { it.id == focus }
     val visible = docs.filter { !collapsed || it.id == selected?.id || graph.nodes[it.id]?.parents.isNullOrEmpty() }
     val original = remember(all, levels, viewport) {
@@ -71,11 +86,14 @@ internal fun GoalBoard(all: List<GoalDocument>, matches: List<GoalDocument>, gra
     val fullLayout = remember(original, spacing) { original.mapValues { it.value * spacing } }
     val layout = remember(visible, fullLayout) { visible.associate { it.id to fullLayout.getValue(it.id) } }
     val fitted = remember(layout, viewport, density) { fitBoard(layout.values, viewport, density) }
-    val cameraState = remember(goals, viewport, fullLayout.keys, compact) { mutableStateOf<BoardCamera?>(null) }
+    val cameraState = rememberSaveable(goals, fullLayout.keys, compact, saver = cameraSaver) { mutableStateOf<BoardCamera?>(null) }
     var camera by cameraState
     // Ready changes emphasis only. Fit a narrower subset, then keep the current
     // selection and camera when clearing it back to the full plan.
+    var lastFilter by rememberSaveable { mutableStateOf(filter) }
     LaunchedEffect(filter) {
+        if (lastFilter == filter) return@LaunchedEffect
+        lastFilter = filter
         if (filter != PlanFilter.ALL && filter != PlanFilter.READY) camera = null
     }
     val (zoom, pan) = camera ?: fitted
@@ -121,18 +139,7 @@ internal fun GoalBoard(all: List<GoalDocument>, matches: List<GoalDocument>, gra
             FilterChip(compact, { compact = !compact }, { Text("Compact") })
             Box {
                 TextButton({ choosing = true }) { Text("Choose goal") }
-                DropdownMenu(choosing, { choosing = false }) {
-                    val hints = remember(all, graph) { duplicateGoalHints(all, graph) }
-                    for (item in docs) DropdownMenuItem(text = {
-                        Column {
-                            Text(item.goal.name)
-                            hints[item.id]?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-                        }
-                    }, onClick = {
-                        select(item.id)
-                        choosing = false
-                    })
-                }
+                if (choosing) GoalSearch(docs, { choosing = false }) { select(it.id); choosing = false }
             }
             if (filter != PlanFilter.READY && graph.nodes.values.any { it.parents.isNotEmpty() }) {
                 TextButton({ collapsed = !collapsed; camera = null }) { Text(if (collapsed) "Expand" else "Collapse") }
@@ -165,22 +172,40 @@ internal fun GoalBoard(all: List<GoalDocument>, matches: List<GoalDocument>, gra
             else emptySet()
         }
         fun faded(id: String) = filter == PlanFilter.READY && id !in readyIds
+        var hits by remember(goals) { mutableStateOf(emptyList<GoalRelation>()) }
+        if (hits.isNotEmpty()) RelationEditor(hits, all, goals, writable) { hits = emptyList() }
+        val tap by rememberUpdatedState<(Offset, Float) -> Unit> { p, z ->
+            val byId = visible.associateBy { it.id }
+            hits = buildList {
+                for (target in visible) {
+                    val node = graph.nodes[target.id] ?: continue
+                    for (parent in listOf(true, false)) {
+                        val anchor = linkAnchor(parent)
+                        for (id in if (parent) node.parents else node.before) {
+                            val source = byId[id] ?: continue
+                            val distance = lineDistance(p, layout.getValue(id) + anchor, layout.getValue(target.id) + anchor)
+                            if (distance * z <= maxOf(12f, 6f * z)) add(GoalRelation(source, target, parent))
+                        }
+                    }
+                }
+            }
+        }
         Box(Modifier.fillMaxSize().testTag("goal.board").onSizeChanged { viewport = it }.clipToBounds().background(Color(0xffeef2f8))
             .boardGestures(cameraState, layout, editable, density, fitted, { camera ?: fitted }, { camera = it },
-                { drag = it }, { id, pos -> commit(id, pos) })) {
+                { drag = it }, { id, pos -> commit(id, pos) }, { p, z -> tap(p, z) })) {
             Canvas(Modifier.matchParentSize()) {
                 for ((id, node) in graph.nodes) {
                     if (id !in layout) continue
                     for (parent in node.parents) {
                         if (parent !in layout) continue
-                        val anchor = (cardCenter + Offset(16f, 16f)) * scale
+                        val anchor = linkAnchor(true) * scale
                         drawLine(if (faded(id)) Color.LightGray else Color(0xff5268ab), point(parent) + anchor, point(id) + anchor,
                             2 * scale, pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f * scale, 4f * scale)))
                     }
                     for (source in node.before) {
                         if (source !in layout) continue
-                        val start = point(source) + cardCenter * scale
-                        val end = point(id) + cardCenter * scale
+                        val start = point(source) + linkAnchor(false) * scale
+                        val end = point(id) + linkAnchor(false) * scale
                         val incident = selected?.id == id || selected?.id == source
                         val color = when {
                             incident -> Color(0xff087f80)
@@ -216,9 +241,12 @@ internal fun GoalBoard(all: List<GoalDocument>, matches: List<GoalDocument>, gra
                     .graphicsLayer { scaleX = zoom; scaleY = zoom; transformOrigin = TransformOrigin(0f, 0f) }
                     .background(if (muted) Color(0xffe3e6ea) else node.phase.fill(), shape)
                     .border(if (doc.id == selected?.id) 4.dp else 2.dp, outline, shape)
-                    .clickable { select(doc.id) }.padding(9.dp)) {
-                    Text(doc.goal.name, color = if (muted) Color.DarkGray else Color.Black, fontSize = 14.sp, lineHeight = 17.sp,
-                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    .clickable(onClickLabel = "Open goal") { focus = doc.id; open(doc.id) }.padding(9.dp)) {
+                    Row {
+                        Text(doc.goal.name, Modifier.weight(1f), color = if (muted) Color.DarkGray else Color.Black, fontSize = 14.sp, lineHeight = 17.sp,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        if (goals != null) GoalActions(doc, goals, writable == doc.file.channelId)
+                    }
                     Text(when {
                         doc.goal.status == GoalStatus.ARCHIVED -> "Archived"
                         doc.id !in graph.nodes -> "Plan unavailable"

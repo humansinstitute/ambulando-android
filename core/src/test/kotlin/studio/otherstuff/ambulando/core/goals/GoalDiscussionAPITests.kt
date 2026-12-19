@@ -193,6 +193,22 @@ class GoalDiscussionAPITests {
         assertTrue(runCatching { mismatch.threadGoalMetadata(w, h.app, id) }.isFailure)
     }
 
+    @Test fun retiredNativeGoalDoesNotPropagateOrChangeTheDiscussion() = runBlocking {
+        val h = SampleHarness()
+        val g = goal(h)
+        val created = h.api.createGoalDiscussion(w, h.app, g.id, channel, scope, null, requestId())
+        val api = wrapped(h) { _, path ->
+            check(!path.endsWith("/files/${g.id}"))
+            if (path.endsWith("/read")) HttpResponse(200, jsonObjectOf("version" to 1, "channel_id" to g.file.channelId,
+                "row" to jsonObjectOf("id" to g.id, "workspace_id" to w, "owner_npub" to TestKeys.NPUB,
+                    "channel_id" to g.file.channelId, "tombstoned_at" to "2026-12-19T00:00:00Z")).toString().toByteArray())
+            else null
+        }
+        api.goalsRelational = GoalsRelational(api, TestKeys.NPUB, w, h.app, TestKeys.NPUB)
+        assertTrue(api.threadGoalMetadata(w, h.app, created.id).isEmpty())
+        assertEquals(g.id, GoalAssociation.read(api.thread(w, h.app, created.id).raw.obj("metadata")!!))
+    }
+
     @Test fun deniedGoalRetainsReferenceButMissingGoalAndDeniedThreadRefuse() = runBlocking {
         val h = SampleHarness()
         val g = goal(h)

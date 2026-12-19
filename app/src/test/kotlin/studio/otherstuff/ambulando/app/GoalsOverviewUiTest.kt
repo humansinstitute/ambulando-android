@@ -168,7 +168,6 @@ class GoalsOverviewUiTest {
         all.forEach { compose.onNodeWithText(it.goal.name).assertIsDisplayed() }
         shot("full-tree")
         compose.onNodeWithText("Seventh goal").performClick()
-        compose.onNodeWithText("Edit & links").performClick()
         assertEquals(listOf("g7"), calls.opened)
         compose.onNodeWithText("Fit all").performClick()
         all.forEach { compose.onNodeWithText(it.goal.name).assertIsDisplayed() }
@@ -257,7 +256,6 @@ class GoalsOverviewUiTest {
         compose.onAllNodesWithText("Launch Videos").assertCountEquals(2)
         compose.onNodeWithText("Tree").performClick()
         compose.onNodeWithText("Launch Videos").performClick()
-        compose.onNodeWithText("Edit & links").performClick()
         assertEquals(listOf("launch"), calls.opened)
     }
     @Test fun childBlockerDraftSurvivesRemoteChangeAndCannotOverwriteIt() {

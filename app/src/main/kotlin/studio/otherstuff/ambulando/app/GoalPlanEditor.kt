@@ -79,12 +79,14 @@ internal fun GoalPlanEditor(goals: GoalsController, doc: GoalDocument, state: Go
             label = { Text("Find a goal to link") }, singleLine = true)
         if (linking) Text("Reuse a goal in several plans. Child groups it here. Predecessor makes completion required.")
         val hints = remember(docs, graph) { duplicateGoalHints(docs, graph) }
-        for (other in docs.filter { it.id != doc.id && it.id in graph.nodes && it.goal.status != GoalStatus.ARCHIVED }) key(other.id) {
+        val candidates = docs.filter { it.id != doc.id && it.id in graph.nodes && it.goal.status != GoalStatus.ARCHIVED }
+        val options = if (linking) goalMatches(candidates, hints, query) else candidates
+        if (linking && options.isEmpty()) Text("No matching goals")
+        for (other in options) key(other.id) {
             val target = graph.nodes.getValue(other.id)
             val linked = mapOf(Relation.PARENT to (other.id in node.parents), Relation.CHILD to (doc.id in target.parents),
                 Relation.BEFORE to (other.id in node.before), Relation.AFTER to (doc.id in target.before))
             val hint = hints[other.id]
-            if (linking && !other.goal.name.contains(query.trim(), true) && !hint.orEmpty().contains(query.trim(), true)) continue
             if (linking || true in linked.values) {
                 Text(other.goal.name, style = MaterialTheme.typography.titleSmall)
                 if (hint != null) Text(hint, style = MaterialTheme.typography.bodySmall)
@@ -93,13 +95,11 @@ internal fun GoalPlanEditor(goals: GoalsController, doc: GoalDocument, state: Go
                         if (!linking && !active) continue
                         FilterChip(active, {
                             val reverse = relation == Relation.CHILD || relation == Relation.AFTER
-                            val source = if (reverse) other else doc
-                            val value = if (reverse) target else node
-                            val id = if (reverse) doc.id else other.id
-                            fun toggle(set: Set<String>) = if (active) set - id else set + id
-                            val next = if (relation == Relation.CHILD || relation == Relation.PARENT)
-                                value.copy(parents = toggle(value.parents)) else value.copy(before = toggle(value.before))
-                            save { goals.changeTree(source, next) }
+                            val edge = GoalRelation(if (reverse) doc else other, if (reverse) other else doc,
+                                relation == Relation.CHILD || relation == Relation.PARENT)
+                            save {
+                                if (active) goals.replaceRelation(edge, null) else goals.addRelation(edge)
+                            }
                         }, { Text(if (active) "Remove " + relation.label.lowercase() else relation.label) }, enabled = !busy)
                         Spacer(Modifier.width(6.dp))
                     }

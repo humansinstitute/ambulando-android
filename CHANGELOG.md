@@ -1,3 +1,9 @@
+## 0.9.185 (213)
+
+- Open a goal from Tree or Split with one tap and return to the same view.
+- Tap a connection to move or remove it. Search by goal name and use nearby stages to distinguish matching names.
+- Use goal options to edit details or delete an unlinked native goal while keeping its history and linked work.
+
 ## 0.9.184 (212)
 
 - Cancel running Napplet internet requests when timed access expires or you shorten the grant.

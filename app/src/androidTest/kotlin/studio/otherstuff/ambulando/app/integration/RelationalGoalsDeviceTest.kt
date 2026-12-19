@@ -44,7 +44,7 @@ class RelationalGoalsDeviceTest {
                 val legacy=seed.create(Goal.create("Native legacy identity","Original retained File"));val channel=legacy.file.channelId
                 val scope=jsonObjectOf("workspace_id" to w.id,"channel_id" to channel,"owner_npub" to c.signerNpub)
                 val tables=listOf("goals_authority","goals","goal_checkpoints","goal_associations","goal_history","goal_checkpoint_history","goal_association_history").associateWith{mutableListOf<JsonObject>()}.toMutableMap()
-                tables.getValue("goals_authority")+=JsonObject(scope+jsonObjectOf("id" to channel,"revision" to "1","contract_version" to 1,"schema_version" to "ambulando-goals-relational-1"))
+                tables.getValue("goals_authority")+=JsonObject(scope+jsonObjectOf("id" to channel,"mode" to "relational","revision" to "1","contract_version" to 1,"schema_version" to "ambulando-goals-relational-1"))
                 tables.getValue("goals")+=JsonObject(scope+jsonObjectOf("id" to legacy.id,"revision" to "1","name" to legacy.goal.name,"description" to legacy.goal.description,"status" to "active","extensions" to "{}","present_fields" to JsonArray(emptyList()),"created_at" to "2026-11-27T00:00:00Z","updated_at" to "2026-11-27T00:00:00Z"))
                 var generation=1;var offline=false;var conflict=false;var drop=false;val receipts=hashMapOf<String,Pair<String,JsonObject>>()
                 val transport=object:HttpTransport {override suspend fun send(request:HttpRequest):HttpResponse {
@@ -113,6 +113,27 @@ class RelationalGoalsDeviceTest {
                 offline=true;val reopened=GoalsController(api,w.id,w.appNpub,c.signerNpub,local){true};reopened.refresh();assertEquals(2,reopened.state.value.goals.size);assertNotNull(reopened.state.value.error)
                 assertEquals(legacy.versionId,originalApi.readLegacyGoal(w.id,w.appNpub,legacy.id).versionId)
                 context.getExternalFilesDir(null)!!.resolve("relational-goals${BuildConfig.VERSION_CODE}.json").writeText(jsonObjectOf("versionCode" to BuildConfig.VERSION_CODE,"fixture" to "synthetic native-v1; real Android signer/controller/SQLite","goals" to 2,"retainedFileId" to legacy.id,"historyRows" to tables.getValue("goal_history").size,"offlineCache" to true,"receiptRecovery" to true,"coldReferenceNativeView" to true,"visibleSqlRefreshWithoutFileEvent" to true).toString())
+                offline = false
+                val options = compose.onNodeWithContentDescription("Goal options for Agent update while visible")
+                options.performClick()
+                compose.onNodeWithText("Edit goal").performClick()
+                compose.onNodeWithTag("goal.input.name").assertIsDisplayed()
+                compose.onNodeWithText("Cancel").performClick()
+                options.performClick()
+                compose.onNodeWithText("Delete goal").performClick()
+                compose.onNodeWithText("automatically associated work", substring = true).assertIsDisplayed()
+                compose.onNodeWithText("Cancel").performClick()
+                assertNotNull(referenceController.goal(sqlCreated.id))
+                options.performClick()
+                compose.onNodeWithText("Delete goal").performClick()
+                compose.onNodeWithText("Delete goal").performClick()
+                compose.waitUntil(15000) { referenceController.goal(sqlCreated.id) == null }
+                compose.onNodeWithTag("goal.missing").assertDoesNotExist()
+                assertNotNull(tables.getValue("goals").single { it.string("id") == sqlCreated.id }.string("tombstoned_at"))
+                assertNotNull(tables.getValue("goal_history").last().string("tombstoned_at"))
+                assertNotNull(referenceController.goal(legacy.id))
+                referenceController.hydrate()
+                assertNull(referenceController.goal(sqlCreated.id))
                 model.sampleTower!!.nativeRelationalFixture=null
             }
         }
