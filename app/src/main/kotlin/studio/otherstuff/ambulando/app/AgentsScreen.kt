@@ -34,6 +34,7 @@ import studio.otherstuff.ambulando.core.deck.refreshPersonalAgentLaunchers
 import studio.otherstuff.ambulando.core.profiles.PersonDisplay
 import studio.otherstuff.ambulando.core.store.*
 import studio.otherstuff.ambulando.core.surfaces.*
+import studio.otherstuff.ambulando.core.agentconfig.RemoteAgent
 
 /** Source badges shown under an agent's name. */
 internal fun AgentEntry.badges() = listOfNotNull("Mine".takeIf { mine }, "Workspace".takeIf { inWorkspace },
@@ -111,6 +112,10 @@ internal val agentFilters = AgentDirectory.filters(canHost = false)
     var selected by selection
     val now = rememberNow()
     val entry = entries.firstOrNull { it.id == selected }
+    val remote = rememberRemoteAgents(model)
+    val remoteSnapshot = rememberRemoteAgentSnapshot(model, remote)
+    var remoteForm by remember(boundary, w.id) { mutableStateOf<Pair<RemoteAgent?, RemoteAgentForm>?>(null) }
+    var remoteDelegates by remember(boundary, w.id) { mutableStateOf(false) }
     val shown = AgentDirectory.visible(entries, filter, query)
     GroupedSurface(Modifier.fillMaxSize()) {
         PreferencePanes(selected != null, { selected = null }, index = {
@@ -123,6 +128,10 @@ internal val agentFilters = AgentDirectory.filters(canHost = false)
                 item(key = "account-notice") { AccountAgentsNotice(account) }
                 item(key = "h:agents") { GroupedHeader(filter.label + " agents") }
                 if (!w.accessRemoved) item(key = "agent-connect") { AgentEnrollment(model) }
+                if (remote != null) remoteAgentsSection(remoteSnapshot, remote.localOwner,
+                    open = { a -> remoteForm = a to RemoteAgentForm.of(a) },
+                    create = { remoteForm = null to RemoteAgentForm() },
+                    delegates = { remoteDelegates = true })
                 if (shown.isEmpty()) item(key = "agents-empty") {
                     Text(when {
                         installations == null && account?.rows == null -> "Loading…"
@@ -178,6 +187,16 @@ internal val agentFilters = AgentDirectory.filters(canHost = false)
                 }
             }
         }
+    }
+    val people = rememberRemoteAgentPeople(model, w.id)
+    val snap = remoteSnapshot
+    val backupTargets = rememberRemoteAgentBackupTargets(model, remote)
+    if (remote != null && snap != null) {
+        remoteForm?.let { (agent, form) ->
+            RemoteAgentEditor(remote, snap, agent, form, people, backupTargets, close = { remoteForm = null },
+                copy = { a -> remoteForm = null to RemoteAgentForm.copyOf(a) })
+        }
+        if (remoteDelegates) RemoteAgentDelegates(remote, snap, people) { remoteDelegates = false }
     }
 }
 

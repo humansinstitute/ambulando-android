@@ -1,3 +1,7 @@
+## 0.9.196 (224)
+
+- Create and edit Mac agents from Android once the workspace has the agent settings update: choose a machine and a model it reports, set folders, internet and instructors, and let a Chief of Staff edit within the owner's limits. The machine owner approves setup on the machine.
+
 ## 0.9.195 (223)
 
 - Install a private `.nsite` File once and open it from its App card or its alias, offline when allowed. Options offer the source File, updates, details, permissions and uninstall. Updates keep your data and the previous version until the new one starts. Existing alias cards keep working on every device.

@@ -139,6 +139,9 @@ data class WorkspaceRoutineDevice(
     val revoked: Boolean,
     val lastSeenAt: String? = null,
     val status: String? = null,
+    /** Usable model IDs the machine reported with its own key; null when never reported, revoked or malformed. */
+    val modelIds: List<String>? = null,
+    val modelsReportedAt: String? = null,
 ) {
     companion object {
         fun parse(row: JsonObject): WorkspaceRoutineDevice {
@@ -160,7 +163,11 @@ data class WorkspaceRoutineDevice(
                 if (value != value.lowercase() || !isUUID(value)) throw RoutineClientException("invalid_device")
                 value
             }.toSet()
-            return WorkspaceRoutineDevice(id = id, name = name, fingerprint = fingerprint, npub = npub, groups = groups, revoked = revoked)
+            return WorkspaceRoutineDevice(
+                id = id, name = name, fingerprint = fingerprint, npub = npub, groups = groups, revoked = revoked,
+                modelIds = if (revoked) null else studio.otherstuff.ambulando.core.agentconfig.AgentModelIds.parse(row["model_ids"]),
+                modelsReportedAt = if (revoked) null else row.string("models_reported_at"),
+            )
         }
 
         private fun decodeHexStrict(hex: String): ByteArray? {

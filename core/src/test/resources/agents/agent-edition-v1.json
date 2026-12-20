@@ -1,0 +1,30 @@
+{
+  "note": "Android vector for ambulando.agent-edition.v1 (App Data storage 7, contract draft 5: no nulls; \"\" or 0 means none). Key order is the client encoding order; compare by value across clients.",
+  "id": "00000000-0000-4000-8000-000000000002",
+  "payload": {
+    "schema": "ambulando.agent-edition.v1",
+    "agent_id": "f942733d-a8b4-44d2-b18f-6a1ef8c1f4d9",
+    "revision_no": 2,
+    "kind": "edit",
+    "base_edition_id": "00000000-0000-4000-8000-000000000001",
+    "home_workspace_id": "2e5caefd-dd65-45d2-b747-ee874e8e5fc9",
+    "machine_binding_id": "d942733d-a8b4-44d2-b18f-6a1ef8c1f4d9",
+    "name": "Researcher",
+    "harness": "claude_code",
+    "model_id": "claude-opus-5-5",
+    "instructors": [
+      "npub10elfcs4fr0l0r8af98jlmgdh9c8tcxjvz9qkw038js35mp4dma8qzvjptg"
+    ],
+    "internet": "24h",
+    "folders": [
+      {
+        "path": "/srv/work/notes",
+        "mode": "read_only"
+      }
+    ],
+    "template": {
+      "ref": "ambulando-agent",
+      "version": "1"
+    }
+  }
+}

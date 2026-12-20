@@ -91,14 +91,18 @@ class RoutineClient(
             extraHeaders = mapOf(TypedInboxInstaller.PROFILE_HEADER to RoutinesSchema.VERSION.toString()),
         )
         val caps = parseJsonObjectOrNull(v6Resp.body) ?: return RoutineProfileStatus.Unavailable("http_${v6Resp.status}")
-        val ok = v6Resp.status in 200..299 &&
+        // The v6 read profile stays supported when storage is v6 itself or the reviewed, bundled additive successor.
+        val storages = listOf(RoutinesSchema.VERSION to RoutinesSchema.SHA256) +
+            listOfNotNull(studio.otherstuff.ambulando.core.agentconfig.AgentConfigProfile.bundled?.let { it.version to it.sha256 })
+        val ok = v6Resp.status in 200..299 && storages.any { (storage, sha) ->
             caps.matchesTypedProfile(
                 read = RoutinesSchema.VERSION,
                 digest = RoutinesSchema.SHA256,
-                storage = RoutinesSchema.VERSION,
-                sha = RoutinesSchema.SHA256,
+                storage = storage,
+                sha = sha,
                 required = RoutineLibrary.TABLE_NAMES,
             )
+        }
         return if (ok) RoutineProfileStatus.Ready else RoutineProfileStatus.Unavailable("routine_profile_unavailable")
     }
 
@@ -192,7 +196,8 @@ class RoutineClient(
         return fetchDevicesVerified()
     }
 
-    private suspend fun fetchDevicesVerified(): List<WorkspaceRoutineDevice> {
+    /** The directory list without the Routines v6 profile check; callers verify their own profile first. */
+    internal suspend fun fetchDevicesVerified(): List<WorkspaceRoutineDevice> {
         val body = RoutineCanonicalJson.encode(
             JsonObject(mapOf("intent" to JsonObject(mapOf("action" to JsonPrimitive("list"))))),
         ).encodeToByteArray()
@@ -364,7 +369,8 @@ class RoutineClient(
         return false
     }
 
-    suspend fun assignProposal(proposal: RoutineProposal, expectedPreviousHeadId: String? = null) {
+    /** Assigns [proposal] and returns the exact assignment the confirmed decision created. */
+    suspend fun assignProposal(proposal: RoutineProposal, expectedPreviousHeadId: String? = null): RoutineAssignment {
         val library = fetchLibrary(includeHistory = false)
         val current = library.assignable(proposal.routineId)
         if (current == null || current.versionId != proposal.versionId || current.channelId != proposal.channelId ||
@@ -404,6 +410,8 @@ class RoutineClient(
         if (verified == null || eventId != verified.eventId || verified.raw["intent"] != JsonObject(assignIntent)) {
             throw RoutineClientException("assignment_unconfirmed")
         }
+        return RoutineAssignment(current.channelId.lowercase(), current.routineId.lowercase(), current.versionId.lowercase(),
+            decisionId.lowercase(), deviceId.lowercase(), current.digest)
     }
 
     /**

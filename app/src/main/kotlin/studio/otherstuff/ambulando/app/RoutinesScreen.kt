@@ -67,7 +67,11 @@ import studio.otherstuff.ambulando.app.ui.theme.NoticeTone
 import studio.otherstuff.ambulando.app.ui.theme.OutlinedButton
 import studio.otherstuff.ambulando.app.ui.theme.TextButton
 import studio.otherstuff.ambulando.app.ui.theme.ambCard
+import studio.otherstuff.ambulando.core.agentconfig.AgentConfigProfile
+import studio.otherstuff.ambulando.core.appdata.TypedWrite
+import studio.otherstuff.ambulando.core.routines.RoutineAssignment
 import studio.otherstuff.ambulando.core.routines.RoutineClient
+import studio.otherstuff.ambulando.core.routines.RoutineTriggerConsent
 import studio.otherstuff.ambulando.core.routines.RoutineClientException
 import studio.otherstuff.ambulando.core.routines.RoutineCodecException
 import studio.otherstuff.ambulando.core.routines.RoutineDraft
@@ -102,6 +106,7 @@ import studio.otherstuff.ambulando.core.transport.TowerOrigin
 import studio.otherstuff.ambulando.core.transport.WorkspaceRecord
 import studio.otherstuff.ambulando.core.workspaces.WorkspaceBoundary
 import java.time.ZoneId
+import java.util.UUID
 
 /** The exact boundary a Routines action runs in, captured before any suspension so a workspace switch cannot redirect it. */
 private class RoutinesBoundary(
@@ -128,6 +133,24 @@ private sealed interface RoutinesMode {
 private fun RoutinesBoundary.client(model: AppModel): RoutineClient {
     val tower = TowerClient(TowerOrigin(boundary.origin), model.coreSetupTransport(), model.typedSigner(boundary)).guardedBy(model.typedSession(boundary))
     return RoutineClient(tower, boundary.workspaceId, boundary.appNpub, boundary.signerNpub)
+}
+
+/**
+ * The owner's explicit Android assignment, signed as consent for exactly that assignment (`routine_trigger_consents`).
+ * Written only as the workspace owner and only with the reviewed release-7 profile; false otherwise or when refused, in
+ * which case the Routine Mac keeps asking for its local enable. Edition review and machine checks are unchanged.
+ */
+private suspend fun RoutinesBoundary.consent(model: AppModel, assignment: RoutineAssignment, viewerActorId: String?): Boolean {
+    val profile = AgentConfigProfile.bundled ?: return false
+    // The viewer is the owner here, so their verified actor id is the consent's owner scope.
+    if (workspace.ownerNpub == null || boundary.signerNpub != workspace.ownerNpub || viewerActorId == null) return false
+    val signer = model.typedSigner(boundary)
+    val tower = TowerClient(TowerOrigin(boundary.origin), model.coreSetupTransport(), signer).guardedBy(model.typedSession(boundary))
+    // The assignment is already committed: a workspace still on storage 6, or any refusal, just keeps the local enable.
+    return try {
+        RoutineTriggerConsent.write(tower, profile, boundary.workspaceId, boundary.appNpub, boundary.signerNpub, workspace.ownerNpub,
+            viewerActorId, signer, assignment, UUID.randomUUID().toString(), UUID.randomUUID().toString()) is TypedWrite.Committed
+    } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { false }
 }
 
 private fun routineMessage(e: Exception): String = when (e) {
@@ -454,9 +477,14 @@ internal fun RoutinesScreen(model: AppModel, screen: ScreenScope, routineId: Str
                         onAssign = { p, replace ->
                             run { b, c ->
                                 val head = library.assignmentHeads[p.routineId]
-                                c.assignProposal(p, head?.takeIf { replace || it.isCancelled }?.eventId)
+                                val assignment = c.assignProposal(p, head?.takeIf { replace || it.isCancelled }?.eventId)
+                                val consented = b.consent(model, assignment, library.viewerActorId)
                                 reload(b, c)
-                                notice = NoticeTone.SUCCESS to if (p.draft.schedule != null) "Version ${p.versionNo} assigned. Next, on the Routine Mac open this Routine and choose Run on this Mac › Enable Agent Host schedule. Assignment alone does not enable the schedule." else "Version ${p.versionNo} assigned to its Routine device."
+                                notice = NoticeTone.SUCCESS to when {
+                                    p.draft.schedule != null && consented -> "Version ${p.versionNo} assigned. Your signed assignment lets the Routine Mac run its schedule without enabling it there; the Mac still checks each run."
+                                    p.draft.schedule != null -> "Version ${p.versionNo} assigned. Next, on the Routine Mac open this Routine and choose Run on this Mac › Enable Agent Host schedule. Assignment alone does not enable the schedule."
+                                    else -> "Version ${p.versionNo} assigned to its Routine device."
+                                }
                             }
                         },
                     )
