@@ -92,3 +92,20 @@ fun migrateApps(current: List<AppEntry>, explicit: List<AppEntry>): AppMigration
     }
     return AppMigration(entries.values.toList(),review)
 }
+
+/** Local decision for an exact version of a legacy listing. Its content never leaves the device. */
+fun AppEntry.legacyFingerprint(): String =
+    studio.otherstuff.ambulando.core.nostr.Sha256Hex.of(appsJson.encodeToString(this).toByteArray())
+
+fun reviewLegacyApps(
+    current: List<AppEntry>, explicit: List<AppEntry>, uncertain: List<AppEntry>, resolved: Set<String>,
+): AppMigration {
+    val known = current.associateBy { it.id }
+    val pending = (explicit + uncertain).filter {
+        known[it.id]?.state != "removed" && it.legacyFingerprint() !in resolved
+    }
+    val ambiguous = uncertain.mapTo(mutableSetOf()) { it.id }
+    val (review, automatic) = pending.partition { it.id in ambiguous }
+    val migration = migrateApps(current, automatic)
+    return AppMigration(migration.entries, (migration.review + review.filter { it != known[it.id] }).distinct())
+}

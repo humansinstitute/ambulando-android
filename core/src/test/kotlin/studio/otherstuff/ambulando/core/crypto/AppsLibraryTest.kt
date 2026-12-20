@@ -47,4 +47,20 @@ class AppsLibraryTest {
                 overrides=buildJsonObject { put("destination","https://example.org/") }).validate()
         }
     }
+
+    @Test fun privateInstallationAndDivergentCustomisationsRequireReview() {
+        val id="00000000-0000-4000-8000-000000000001"
+        val site=AppEntry(AppDefinition("file","$id/$id","Private site"))
+        val fresh=reviewLegacyApps(emptyList(),emptyList(),listOf(site),emptySet())
+        assertTrue(fresh.entries.isEmpty())
+        assertEquals(listOf(site),fresh.review)
+        val custom=site.copy(overrides=buildJsonObject { put("name","My app"); put("thumbnail_url",JsonNull) },order=9)
+        val review=reviewLegacyApps(listOf(custom),listOf(site),emptyList(),emptySet())
+        assertEquals(listOf(custom),review.entries)
+        assertEquals(listOf(site),review.review)
+        val decisions=setOf(site.legacyFingerprint())
+        assertTrue(reviewLegacyApps(listOf(custom),listOf(site),emptyList(),decisions).review.isEmpty())
+        assertEquals(1,reviewLegacyApps(listOf(custom),listOf(site.copy(order=1)),emptyList(),decisions).review.size)
+        assertTrue(reviewLegacyApps(listOf(site.copy(state="removed")),emptyList(),listOf(site),emptySet()).review.isEmpty())
+    }
 }

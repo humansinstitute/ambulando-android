@@ -10,6 +10,7 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
+import studio.otherstuff.ambulando.core.crypto.*
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -101,6 +102,39 @@ class AppsHubFlowTest {
             compose.removeListing("builtin:daily-metrics")
             compose.onNodeWithText("My metrics").assertDoesNotExist()
             model.sampleTower!!.offline = false
+        }
+    }
+
+    @Test fun divergentLegacyListingRequiresVisibleChoice() {
+        val context=InstrumentationRegistry.getInstrumentation().targetContext
+        ActivityScenario.launch<MainActivity>(Intent(context,MainActivity::class.java)
+            .putExtra(AppEnvironment.SAMPLE_EXTRA,true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)).use {
+            val app=context.applicationContext as AmbulandoApplication
+            compose.waitUntil(60000) { app.activeModel?.workspaces?.size == 2 }
+            val model=app.activeModel!!
+            compose.runOnIdle { model.selectWorkspace(model.workspaces.first { it.id==SampleIds.STUDIO }) }
+            compose.waitUntil(60000) { model.workspace?.id==SampleIds.STUDIO && model.active?.canSend==true }
+            val c=model.connection!!
+            val w=model.workspace!!
+            val id=model.sampleTower!!.surfaces.seedWapp("Previous title","https://example.org/",sortOrder=3,owner=c.signerNpub)
+            val sync=AppsSync(model.environment.baseDir,model.catalog,c.origin,c.signerNpub,model.identity,model.transport) { true }
+            val entry=AppEntry(AppDefinition("wapp","${w.id}/$id","Current title"))
+            runBlocking {
+                sync.refresh()
+                val snapshot=sync.local()
+                sync.edit(snapshot,snapshot.entries+entry)
+                sync.refresh()
+                model.sync.refreshToolbox(c,w,force=true)
+            }
+            compose.runOnIdle { model.section=AppSection.TOOLBOX }
+            compose.waitUntil(30000) { compose.onAllNodesWithTag("apps.review").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText("Current title").assertExists()
+            compose.onNodeWithText("Previous title").assertDoesNotExist()
+            compose.onNodeWithTag("apps.review").performScrollTo().performClick()
+            compose.onNodeWithTag("keep.${entry.id}").performScrollTo().performClick()
+            compose.waitUntil(20000) { compose.onAllNodesWithTag("apps.review").fetchSemanticsNodes().isEmpty() }
+            compose.onNodeWithText("Current title").assertExists()
+            assertTrue(runBlocking { sync.local().resolved.isNotEmpty() })
         }
     }
 }

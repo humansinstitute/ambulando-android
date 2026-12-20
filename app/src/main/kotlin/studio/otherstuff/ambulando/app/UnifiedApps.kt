@@ -21,7 +21,7 @@ import studio.otherstuff.ambulando.core.sync.SyncPriority
 
 internal data class LaunchApp(
     val definition: AppDefinition, val tag: String, val explicit: Boolean = false,
-    val available: Boolean = true, val state: String = "active", val order: Long = 0,
+    val available: Boolean = true, val state: String = "active", val order: Long = 0, val review: Boolean = false,
     val open: () -> Unit,
 )
 
@@ -55,7 +55,7 @@ internal data class LaunchApp(
             val icon = row.iconURL?.let { runCatching { appAddress(it) }.getOrNull() }
             val def = AppDefinition("wapp","${w.id}/${row.id}",row.title,row.description.orEmpty(),icon)
             LaunchApp(def,"toolbox.app",row.ownerNpub == c.signerNpub,row.safeLaunchURL != null,
-                if (row.status == "deleted") "removed" else row.status,row.sortOrder.coerceAtLeast(0).toLong()) {
+                if (row.status == "deleted") "removed" else row.status,row.sortOrder.coerceAtLeast(0).toLong(),review=row.ownerNpub==null) {
                 row.safeLaunchURL?.let { services.openUrl(it.toString()) }
             }
         }
@@ -106,35 +106,39 @@ internal data class LaunchApp(
     var resolving by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     val marketplace = rememberMarketplace(model)
-    fun save(next: List<AppEntry>, resolve: Boolean=false) {
+    var reviewing by remember { mutableStateOf(false) }
+    fun save(next: List<AppEntry>, resolve: Boolean=false, reviewed: List<AppEntry> = emptyList()) {
         if (!resolve && edit != null && edit !in entries) { message="The app changed. Reopen the editor to review the latest version."; return }
         if (busy || snapshot.conflict != null && !resolve) { message="Review pending changes first."; return }
         busy=true
         scope.launch {
             try {
-                withContext(Dispatchers.IO) { sync.edit(snapshot,next) }
-                message=""; edit=null; adding=false; removing=null; resolving=false
+                withContext(Dispatchers.IO) { sync.edit(snapshot,next,reviewed) }
+                message=""; edit=null; adding=false; removing=null; resolving=false; reviewing=false
                 refresh()
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { message="Could not save. Check the address, library size and latest changes." }
             finally { busy=false }
         }
     }
-    fun replace(entry: AppEntry) = save(entries.filterNot { it.id == entry.id } + entry)
     val explicit = sources.filter { it.explicit }.map { AppEntry(it.definition,state=it.state,order=it.order) }
-    LaunchedEffect(refreshed,snapshot,explicit) {
-        if (refreshed && !snapshot.pending && !busy) {
-            val migration = migrateApps(entries,explicit)
-            if (migration.entries != entries) {
-                scope.launch {
-                    try {
-                        withContext(Dispatchers.IO) { sync.edit(snapshot,migration.entries) }
-                        refresh()
-                    } catch (e: CancellationException) { throw e }
-                    catch (_: Exception) { message="Review previous apps in Add app." }
-                }
-            }
-        }
+    val uncertain = sources.filter { it.review }.map { AppEntry(it.definition,state=it.state,order=it.order) }
+    val migration by produceState<AppMigration?>(null, snapshot, explicit, uncertain) {
+        value = withContext(Dispatchers.Default) { reviewLegacyApps(entries,explicit,uncertain,snapshot.resolved) }
+    }
+    val review = migration?.review.orEmpty()
+    fun replace(entry: AppEntry) = save(entries.filterNot { it.id == entry.id } + entry,
+        reviewed=review.filter { it.id==entry.id })
+    LaunchedEffect(refreshed,snapshot,explicit,uncertain,busy) {
+        if (!refreshed || snapshot.pending || snapshot.conflict!=null || busy) return@LaunchedEffect
+        val plan = withContext(Dispatchers.Default) { reviewLegacyApps(entries,explicit,uncertain,snapshot.resolved) }
+        if (plan.entries == entries) return@LaunchedEffect
+        val imported = explicit.filter { candidate -> entries.none { it.id == candidate.id } && candidate in plan.entries }
+        try {
+            withContext(Dispatchers.IO) { sync.edit(snapshot,plan.entries,imported) }
+            refresh()
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { message="Could not import previous apps. Check the library size and try again." }
     }
     fun trustedSite(entry: AppEntry): InstalledSite? {
         val host=java.net.URI(entry.destination).host ?: return null
@@ -157,6 +161,11 @@ internal data class LaunchApp(
         Row {
             Button(onClick={adding=true},modifier=Modifier.testTag("apps.add")) { Text("Add app") }
             TextButton(onClick={managing=!managing; archived=false; query=""},modifier=Modifier.testTag("apps.manage")) { Text(if (managing) "Done" else "Manage apps") }
+        }
+        if (review.isNotEmpty() && snapshot.conflict==null) {
+            TextButton(onClick={reviewing=true},modifier=Modifier.testTag("apps.review")) {
+                Text("Review previous apps (${review.distinctBy { it.id }.size})")
+            }
         }
         if (snapshot.conflict != null) TextButton(onClick={resolving=true}) { Text("Review changes from another device") }
         else if (snapshot.pending || message.isNotEmpty()) TextButton(onClick={scope.launch { refresh() }}) { Text("Sync now") }
@@ -222,6 +231,29 @@ internal data class LaunchApp(
     removing?.let { e -> AlertDialog(onDismissRequest={removing=null},title={Text("Remove ${e.name}?")},
         text={Text("The app and its data will stay intact.")},confirmButton={TextButton(onClick={replace(e.copy(state="removed"))}) { Text("Remove") }},
         dismissButton={TextButton(onClick={removing=null}) { Text("Cancel") }}) }
+    if (reviewing && review.isNotEmpty()) AppSheet("Review previous apps",{reviewing=false}) {
+        Text("Choose which listing to keep. Your files and installations stay on this device.")
+        review.groupBy { it.id }.forEach { (id,candidates) ->
+            val existing=entries.find { it.id==id }
+            Text(id,style=MaterialTheme.typography.labelSmall)
+            if (existing!=null) {
+                Text("Personal library",style=MaterialTheme.typography.titleMedium)
+                ListingSummary(existing)
+            }
+            TextButton(onClick={save(entries,reviewed=candidates)},modifier=Modifier.testTag("keep.$id")) {
+                Text(if (existing==null) "Leave out of Apps" else "Keep my personal listing")
+            }
+            candidates.forEach { candidate ->
+                Text("Previous listing",style=MaterialTheme.typography.titleMedium)
+                ListingSummary(candidate)
+                val valid=runCatching { candidate.validate() }.isSuccess
+                TextButton(enabled=valid,onClick={replace(candidate)},modifier=Modifier.testTag("accept.$id")) {
+                    Text(when { !valid -> "Cannot verify listing"; existing!=null -> "Use previous listing"; else -> "Add to library" })
+                }
+            }
+            HorizontalDivider()
+        }
+    }
     if (resolving) snapshot.conflict?.let { remote -> ResolveApps(entries,remote,{resolving=false}) { save(it,true) } }
 }
 
@@ -235,6 +267,11 @@ internal data class LaunchApp(
             }
         }
     }
+}
+
+@Composable private fun ListingSummary(entry: AppEntry) {
+    Text(listOf(entry.name,entry.description,entry.destination,entry.thumbnail ?: "No thumbnail",
+        "${entry.state} · order ${entry.order}").filter { it.isNotEmpty() }.joinToString("\n"))
 }
 
 @Composable private fun ResolveApps(local: List<AppEntry>, remote: List<AppEntry>, close: () -> Unit, save: (List<AppEntry>) -> Unit) {
@@ -349,7 +386,11 @@ internal data class LaunchApp(
                     TextButton(onClick={counter++}) { Text("Refresh") }
                     if (current?.curate==true) {
                         Text("Offer a personal app to members")
-                        entries.filter { it.state=="active" && it.definition.kind in setOf("builtin","web") }.forEach { e ->
+                        entries.filter { e ->
+                            e.state=="active" && e.definition.canOffer(workspace.id,
+                                sources.any { it.definition.id==e.id && it.available && (it.tag=="apps.generic" || it.tag.startsWith("runtime.app.")) },
+                                marketplace.releases)
+                        }.forEach { e ->
                             val previous=current.available.find { it.definition.id==e.id }
                             TextButton(onClick={curate=previous to e.definition}) { Text((if (previous==null) "Offer " else "Update offer for ")+e.definition.name) }
                         }

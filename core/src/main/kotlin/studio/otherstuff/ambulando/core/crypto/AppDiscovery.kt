@@ -110,3 +110,13 @@ fun approvedApps(bytes: ByteArray, pin: String): List<AppRelease> {
     }
     return doc.releases.filter { "android" in it.platforms }
 }
+
+/** Share only source metadata. Personal WApp identifiers and private aliases/packages are owner-bound. */
+fun AppDefinition.canOffer(workspace: String, verifiedWorkspaceSource: Boolean, approved: List<AppRelease>): Boolean =
+    when (kind) {
+        "builtin" -> true
+        "web" -> !java.net.URI(ref).host.lowercase().trimEnd('.').endsWith(".ambulando")
+        "github" -> approved.any { it.definition == this } && permissions.isEmpty()
+        "file", "napplet" -> ref.startsWith("$workspace/") && verifiedWorkspaceSource
+        else -> false
+    }

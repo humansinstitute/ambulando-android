@@ -24,3 +24,9 @@ Workspace discovery uses the existing org-data catalogue, with member read and a
 The Marketplace catalogue is bundled with an independent SHA-256 pin. The initial catalogue is empty. Changing it requires review of the exact publisher, version, source commit, path, digest, capabilities and platform. Android accepts only unprivileged static HTML within 512 KiB and renders verified content as styled text. There is no browser or JavaScript bridge for these releases.
 
 Run `./gradlew :core:test --tests '*Apps*Test'` for account, discovery and approval fixtures. Use `AppsHubFlowTest` on a disposable Android device for the native flow. This test uses the sample service. A production member account and a real Marketplace release require independent acceptance.
+
+## Review and curation boundaries
+
+Private installation, link discovery and workspace runtime installation are insufficient evidence of a personal choice. Offer these sources for review. An existing tombstone prevents any automatic return. For conflicting listings, show the personal and previous versions together, with an explicit action to retain either. A local digest records each exact reviewed version in the account cache. A changed candidate requires a fresh decision. Choosing to leave a listing out does not write a personal reference.
+
+Curators may share built-ins, shareable HTTPS links, approved Marketplace definitions and verified File or runtime definitions in their own workspace. Offers contain only the source definition. The editor's personal overrides stay private. Private packages, private aliases and owner-specific WApp identifiers have no verified transferable launch authority. Do not offer them to other workspace members. A user can separately add an ordinary shareable HTTPS link. A workspace offer never grants access or installs code.

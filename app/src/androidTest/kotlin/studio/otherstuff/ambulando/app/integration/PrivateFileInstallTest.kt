@@ -24,13 +24,25 @@ import studio.otherstuff.ambulando.core.browser.PrivateSite
 class PrivateFileInstallTest {
     @get:Rule val compose = createEmptyComposeRule()
 
+    private fun samplePackage() = java.io.ByteArrayOutputStream().apply {
+            java.util.zip.ZipOutputStream(this).use { zip ->
+                fun member(name: String, text: String) {
+                    zip.putNextEntry(java.util.zip.ZipEntry(name))
+                    zip.write(text.toByteArray())
+                    zip.closeEntry()
+                }
+                member("index.html","<html>Sample tracker</html>")
+                member("nsite.json","""{"version":1,"name":"Test Tracker","alias":"testtrack.ambulando","origins":[]}""")
+            }
+        }.toByteArray()
+
     @Test fun channelFileTrustAppsAndAlias() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         check(BuildConfig.DEBUG)
         val input = context.cacheDir.resolve("deployment.zip")
-        org.junit.Assume.assumeTrue(input.exists())
-        val bytes = input.readBytes()
-        val site = PrivateSite.verify(bytes,input.length(),InstrumentationRegistry.getArguments().getString("digest"))
+        val bytes = if (input.exists()) input.readBytes() else samplePackage()
+        val digest = if (input.exists()) InstrumentationRegistry.getArguments().getString("digest") else siteHash(bytes)
+        val site = PrivateSite.verify(bytes,bytes.size.toLong(),digest)
         val intent = Intent(context,MainActivity::class.java).putExtra(AppEnvironment.SAMPLE_EXTRA,true)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         ActivityScenario.launch<MainActivity>(intent).use {
@@ -66,6 +78,11 @@ class PrivateFileInstallTest {
             tap("Trust and install")
             compose.waitUntil(10000) { model.browser.installations.any { it.file == file.id } }
             compose.runOnIdle { model.section = AppSection.TOOLBOX }
+            compose.waitUntil(20000) { compose.onAllNodesWithTag("apps.review").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithTag("apps.private").assertDoesNotExist()
+            compose.onNodeWithTag("apps.review").performScrollTo().performClick()
+            compose.onNodeWithTag("accept.file:${w.id}/${file.id}").performScrollTo().performClick()
+            compose.waitUntil(15000) { compose.onAllNodesWithTag("apps.private").fetchSemanticsNodes().isNotEmpty() }
             tap(site.manifest.alias)
             compose.waitUntil(10000) { model.browser.selected?.site?.file == file.id }
             compose.runOnIdle {
@@ -88,17 +105,7 @@ class PrivateFileInstallTest {
 
     @Test fun privateLinkDiscoversWithoutDownloadingAndRequiresLocalTrust() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val bytes = java.io.ByteArrayOutputStream().apply {
-            java.util.zip.ZipOutputStream(this).use { zip ->
-                fun member(name: String, text: String) {
-                    zip.putNextEntry(java.util.zip.ZipEntry(name))
-                    zip.write(text.toByteArray())
-                    zip.closeEntry()
-                }
-                member("index.html","<html>Sample tracker</html>")
-                member("nsite.json","""{"version":1,"name":"Test Tracker","alias":"testtrack.ambulando","origins":[]}""")
-            }
-        }.toByteArray()
+        val bytes = samplePackage()
         val intent = Intent(context,MainActivity::class.java).putExtra(AppEnvironment.SAMPLE_EXTRA,true)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         ActivityScenario.launch<MainActivity>(intent).use {

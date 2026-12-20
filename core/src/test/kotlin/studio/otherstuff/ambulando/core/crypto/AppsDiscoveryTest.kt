@@ -75,4 +75,19 @@ class AppsDiscoveryTest {
         } finally { root.deleteRecursively() }
         Unit
     }
+
+    @Test fun curationRespectsVerifiedSourceAndWorkspace() {
+        val w="00000000-0000-4000-8000-000000000001"
+        fun can(kind: String, ref: String, verified: Boolean=true) = AppDefinition(kind,ref,"App").canOffer(w,verified,emptyList())
+        assertTrue(can("builtin","goals"))
+        assertTrue(can("web","https://example.org/"))
+        assertTrue(can("file","$w/$w"))
+        assertTrue(can("napplet","$w/inventory"))
+        assertFalse(can("file","$w/$w",false))
+        assertFalse(can("napplet","other/inventory"))
+        assertFalse(can("nsite","https://private.ambulando/"))
+        assertFalse(can("web","https://private.ambulando/"))
+        assertFalse(can("wapp","$w/mine"))
+        assertFalse(can("github","other/apps/unreviewed"))
+    }
 }

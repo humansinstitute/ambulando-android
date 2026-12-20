@@ -25,9 +25,9 @@ private data class Library(
 }
 
 @Serializable
-private data class AppsCache(val base: AgentItem? = null, val pending: AgentItem? = null, val conflict: AgentItem? = null)
+private data class AppsCache(val base: AgentItem? = null, val pending: AgentItem? = null, val conflict: AgentItem? = null, val resolved: Set<String> = emptySet())
 
-data class AppsSnapshot(val entries: List<AppEntry>, val pending: Boolean, val conflict: List<AppEntry>?, val token: String)
+data class AppsSnapshot(val entries: List<AppEntry>, val pending: Boolean, val conflict: List<AppEntry>?, val token: String, val resolved: Set<String> = emptySet())
 
 /** The account catalogue owns a single atomic cache + outbox row. No workspace token can sign these requests. */
 class AppsSync(
@@ -65,13 +65,18 @@ class AppsSync(
         val doc = open(cache.pending ?: cache.base)
         val remote = open(cache.conflict)
         channel.guard()
-        AppsSnapshot(doc?.entries.orEmpty(),cache.pending != null,remote?.entries,doc?.op_id.orEmpty()).also { lastRead = cache to it }
+        AppsSnapshot(doc?.entries.orEmpty(),cache.pending != null,remote?.entries,doc?.op_id.orEmpty(),cache.resolved).also { lastRead = cache to it }
     }
 
-    suspend fun edit(snapshot: AppsSnapshot, entries: List<AppEntry>) = channel.lock.withLock {
+    suspend fun edit(snapshot: AppsSnapshot, entries: List<AppEntry>, reviewed: List<AppEntry> = emptyList()) = channel.lock.withLock {
         val cache = read()
         val old = open(cache.pending ?: cache.base)
         require(snapshot.token == old?.op_id.orEmpty() && snapshot.conflict == open(cache.conflict)?.entries)
+        val resolved = cache.resolved + reviewed.map { it.legacyFingerprint() }
+        if (reviewed.isNotEmpty() && cache.conflict == null && entries.associateBy { it.id } == old?.entries.orEmpty().associateBy { it.id }) {
+            write(cache.copy(resolved=resolved))
+            return@withLock
+        }
         val base = cache.conflict ?: cache.base
         val ids = entries.map { it.id }.toSet()
         require((old?.entries.orEmpty() + open(base)?.entries.orEmpty()).all { it.id in ids })
@@ -81,7 +86,7 @@ class AppsSync(
         val text = appsJson.encodeToString(doc)
         require(text.toByteArray().size <= 65535)
         val draft = AgentItem("library",rev,identity.nip44(hex,hex,text,false),"")
-        write(AppsCache(base,draft))
+        write(AppsCache(base,draft,resolved=resolved))
     }
 
     suspend fun refresh() = channel.network.withLock {
@@ -94,7 +99,7 @@ class AppsSync(
             val pending = cache.pending
             when {
                 pending == null || received != null && received == open(pending) -> {
-                    if (cache != AppsCache(remote)) write(AppsCache(remote))
+                    if (cache != AppsCache(remote,resolved=cache.resolved)) write(AppsCache(remote,resolved=cache.resolved))
                     null
                 }
                 remote != cache.base -> {
@@ -110,7 +115,7 @@ class AppsSync(
         val acknowledged = open(latest) == open(draft)
         channel.lock.withLock {
             val cache = read()
-            if (cache.pending == draft && acknowledged) write(AppsCache(latest))
+            if (cache.pending == draft && acknowledged) write(AppsCache(latest,resolved=cache.resolved))
             else write(cache.copy(conflict=latest))
         }
     }
