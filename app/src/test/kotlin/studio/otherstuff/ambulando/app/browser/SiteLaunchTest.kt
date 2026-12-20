@@ -27,4 +27,13 @@ class SiteLaunchTest {
         assertEquals(2, evictionCandidate(tabs, 12, emptyList()) { it == 1 })
         assertNull(evictionCandidate(tabs.dropLast(1), 12, emptyList()) { it == 1 })
     }
+
+    @Test fun stageNeverNeedsToEvictALiveTab() {
+        // Replacing an open viewer adds beside it without eviction, so a failed stage leaves every tab.
+        assertTrue(stageFits(12, 12, 1))
+        assertNull(evictionCandidate((1..12).toList(), 12, listOf(12)) { it == 1 })
+        assertTrue(stageFits(11, 12, 0))
+        // With every slot in use and no viewer to replace, the stage is declined instead of evicting a tab.
+        assertFalse(stageFits(12, 12, 0))
+    }
 }

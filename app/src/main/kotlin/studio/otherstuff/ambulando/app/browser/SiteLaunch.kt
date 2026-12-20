@@ -14,3 +14,6 @@ internal fun siteLaunchUrl(alias: String, destination: String?): String? {
 // Existing viewers keep their slots until the verified replacement starts loading.
 internal fun <T> evictionCandidate(tabs: List<T>, limit: Int, replacing: List<T>, selected: (T) -> Boolean): T? =
     if (tabs.size >= limit && replacing.isEmpty()) tabs.firstOrNull { !selected(it) } else null
+
+// A staged viewer opens beside the viewers it replaces, so it needs a free slot only when it replaces none.
+internal fun stageFits(open: Int, limit: Int, replacing: Int) = replacing > 0 || open < limit

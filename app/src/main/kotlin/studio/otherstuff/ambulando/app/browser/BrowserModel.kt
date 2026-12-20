@@ -486,6 +486,8 @@ class BrowserModel(private val context: Context) {
     internal fun admitted(site: InstalledSite) =
         !locked && site.boundary == siteBoundary && (site in installations || site in staged)
 
+    internal fun observes(boundary: String) = siteBoundary == boundary
+
     /**
      * Replaces the observed installations of [boundary]. Leaving a boundary (switch, lock or identity change, where
      * [boundary] is null or different) also abandons its staged updates, so no viewer of another workspace survives.
@@ -508,10 +510,13 @@ class BrowserModel(private val context: Context) {
         check(!locked) { "Locked" }
         check(site.boundary == siteBoundary) { "The workspace changed." }
         restoreTabs()
+        val current = tabs.filter { it.site?.boundary == site.boundary && it.site.file == site.file }
+        // A stage that may still fail never evicts a live tab: with every tab in use, the user closes one first.
+        if (!stageFits(tabs.size, MAX_TABS, current.size))
+            throw studio.otherstuff.ambulando.app.SiteFailure("All $MAX_TABS browser tabs are open. Close a browser tab, then update again. The previous version is kept.")
         staged += site
         var tab: BrowserTab? = null
         try {
-            val current = tabs.filter { it.site?.boundary == site.boundary && it.site.file == site.file }
             cancelPageUI()
             cancelFileRequests()
             tab = addTab(site = site, replacing = current) ?: error(unavailable ?: "Browser unavailable")

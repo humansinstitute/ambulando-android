@@ -94,6 +94,13 @@ class PrivateSitePolicyTest {
         assertEquals(SiteChange.UPDATE, siteChange(seven, eight, high))
     }
 
+    @Test fun olderSourceRevisionNamesBothRevisions() {
+        refuseOlderRevision(2, 2)
+        refuseOlderRevision(3, 2)
+        val refused = assertThrows(SiteChangeRefused::class.java) { refuseOlderRevision(1, 2) }
+        assertEquals("Revision 1 is older than trusted revision 2.", refused.message)
+    }
+
     @Test fun freshnessUsesTheLocalFileRow() {
         val six = installed(pkg("<html>six</html>"), 6)
         assertEquals(SiteFreshness.Unknown, six.freshness(null))

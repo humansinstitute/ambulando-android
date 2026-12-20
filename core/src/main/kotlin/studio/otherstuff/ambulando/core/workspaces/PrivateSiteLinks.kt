@@ -170,7 +170,7 @@ suspend fun WorkspaceRuntime.freshSiteBytes(file: FileRecord): ByteArray =
 
 suspend fun WorkspaceRuntime.siteSource(link: SiteLink): FileRecord = engine.perform("site-source:${link.file}") {
     require(workspace.id == link.workspace)
-    readSiteSource(link.file,link.channel).also { require(it.rowVersion >= link.revision) }
+    readSiteSource(link.file,link.channel).also { refuseOlderRevision(it.rowVersion,link.revision) }
 }
 
 /** Current metadata for a known package File, e.g. a saved App card on a device without the installation. */

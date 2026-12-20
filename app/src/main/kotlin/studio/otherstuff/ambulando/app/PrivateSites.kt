@@ -153,7 +153,9 @@ internal suspend fun uninstallSite(model: AppModel, runtime: WorkspaceRuntime, s
         withContext(NonCancellable + Dispatchers.Main.immediate) {
             val highWater = store.siteHighWater(site.boundary,site.file)
             store.writer.saveSiteSelection(key,installed - site,site.file,true,highWater.advance(site))
-            browser.updateSites(browser.installations - site,root,site.boundary)
+            // A delayed uninstall must never replace the observed installations of another boundary.
+            if (model.active === runtime && model.activeBoundaryId == site.boundary && browser.observes(site.boundary))
+                browser.updateSites(browser.installations - site,root,site.boundary)
             browser.revokeInstallation(site.approvalScope)
             studio.otherstuff.ambulando.app.web.WebProfiles.clear(site.profile)
             withContext(Dispatchers.IO) { site.archive(root).delete() }
@@ -164,11 +166,13 @@ internal suspend fun uninstallSite(model: AppModel, runtime: WorkspaceRuntime, s
 @Composable private fun LinkedCard(model: AppModel, runtime: WorkspaceRuntime, link: SiteLink, destination: String?, update: Boolean, close: () -> Unit) {
     var checking by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
+    var refused by remember { mutableStateOf<String?>(null) }
     var source by remember { mutableStateOf<FileRecord?>(null) }
     var changed by remember { mutableStateOf(false) }
     LaunchedEffect(link) {
             checking = true
             failed = false
+            refused = null
             run {
                 try {
                     val current = runtime.siteSource(link)
@@ -176,11 +180,17 @@ internal suspend fun uninstallSite(model: AppModel, runtime: WorkspaceRuntime, s
                     changed = !update && !link.matches(current)
                     source = current
                 } catch (e: CancellationException) { throw e }
+                catch (e: SiteChangeRefused) { refused = e.message }
                 catch (_: Exception) { failed = true }
                 finally { checking = false }
             }
     }
     if (failed) TextButton(onClick=close) { Text("Cannot verify File access. Dismiss") }
+    // Access was verified; the File itself may not replace the trusted version (e.g. rolled back).
+    refused?.let { text ->
+        Text(text)
+        TextButton(onClick=close) { Text("Dismiss") }
+    }
     if (checking) Text("Checking access…")
     val current = source ?: return
     if (changed) {
@@ -381,6 +391,7 @@ private suspend fun installSite(model: AppModel, runtime: WorkspaceRuntime, site
             }, stage = {
                 tab = try { browser.stageSite(site,html,destination) }
                     catch (e: CancellationException) { throw e }
+                    catch (e: SiteFailure) { throw e }
                     catch (e: Exception) { throw SiteFailure("The new version could not start (${e.message}). The previous version is kept.") }
             })
             committed = true

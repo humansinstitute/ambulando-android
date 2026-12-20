@@ -13,6 +13,7 @@ import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 import studio.otherstuff.ambulando.app.*
+import studio.otherstuff.ambulando.app.browser.BrowserModel
 import studio.otherstuff.ambulando.app.browser.BrowserTab
 import studio.otherstuff.ambulando.app.ui.shell.AppSection
 import studio.otherstuff.ambulando.core.browser.siteHash
@@ -235,17 +236,40 @@ class PrivateSiteLifecycleTest {
         tap("Dismiss and retry from Apps")
         assertEquals(v2site,model.browser.installations.single { it.file == file.id })
 
-        // A rollback to an older revision is refused.
+        // A rollback to an older revision is refused with the revisions named, not as an access problem.
         assertTrue(tower.work.externalFileRevision(file.id,v1,rowVersion = 1))
         apps(model)
         options(cardId,"Update to latest")
-        compose.waitUntil(20000) { compose.onAllNodesWithText("Cannot verify File access. Dismiss").fetchSemanticsNodes().isNotEmpty() }
-        tap("Cannot verify File access. Dismiss")
+        compose.waitUntil(20000) { compose.onAllNodesWithText("Revision 1 is older than trusted revision 2.").fetchSemanticsNodes().isNotEmpty() }
+        compose.onAllNodesWithText("Cannot verify File access. Dismiss").assertCountEquals(0)
+        tap("Dismiss")
         assertEquals(v2site,model.browser.installations.single { it.file == file.id })
 
         // A viewer that fails while loading keeps revision 2, its tab and its archive.
         assertTrue(tower.work.externalFileRevision(file.id,pkg("<html><body><script>const t=Date.now();while(Date.now()-t<4000){}</script><p id=\"v\">Slow three</p></body></html>"),rowVersion = 3))
         model.refresh(file.id)
+
+        // With every tab in use and no viewer of this app to replace, the update is declined: no live tab is evicted.
+        val filler = compose.runOnIdle {
+            model.browser.tabs.filter { it.site?.file == file.id }.forEach(model.browser::close)
+            val before = model.browser.tabs.toList()
+            repeat(BrowserModel.MAX_TABS - model.browser.tabs.size) { model.browser.open(null) }
+            model.browser.hide()
+            model.browser.tabs - before.toSet()
+        }
+        val full = compose.runOnIdle { model.browser.tabs.toList() }
+        apps(model)
+        options(cardId,"Update to revision 3")
+        tap("Trust and update")
+        compose.waitUntil(20000) { compose.onAllNodesWithText("Close a browser tab, then update again",substring = true).fetchSemanticsNodes().isNotEmpty() }
+        compose.runOnIdle {
+            assertEquals(full,model.browser.tabs.toList())
+            assertEquals(v2site,model.browser.installations.single { it.file == file.id })
+            model.clearNotice()
+            filler.forEach(model.browser::close)
+        }
+        assertTrue(v2site.archive(model.environment.baseDir).exists())
+
         compose.runOnIdle { model.browser.launchSite(v2site) }
         compose.waitUntil(10000) { model.browser.selected?.site == v2site }
         val kept = model.browser.selected!!
@@ -286,8 +310,11 @@ class PrivateSiteLifecycleTest {
             if (req.url.endsWith("/files/${file.id}")) HttpResponse(403,"{}".toByteArray()) else prior?.invoke(req)
         }
         try {
-            runBlocking { model.active!!.checkInstalledSites(listOf(v2site)) }
-            compose.waitUntil(20000) { model.browser.installations.none { it.file == file.id } && model.browser.tabs.none { it.site?.file == file.id } }
+            // The check is a coalesced background job; one already in flight from Apps may predate the 403, so ask again.
+            compose.waitUntil(20000) {
+                if (model.browser.installations.any { it.file == file.id }) runBlocking { model.active!!.checkInstalledSites(listOf(v2site)) }
+                model.browser.installations.none { it.file == file.id } && model.browser.tabs.none { it.site?.file == file.id }
+            }
             compose.runOnIdle { model.browser.launchSite(v2site) }
             compose.waitForIdle()
             assertTrue(model.browser.tabs.none { it.site?.file == file.id })
@@ -379,8 +406,18 @@ class PrivateSiteLifecycleTest {
         assertNotEquals(site.profile,reinstalled.profile)
 
         // The File card belongs to its workspace and never opens another workspace's installation.
+        val studio = model.active!!
         compose.runOnIdle { model.browser.hide(); model.selectWorkspace(model.workspaces.first { it.id != SampleIds.STUDIO }) }
         compose.waitUntil(30000) { model.active?.workspace?.id != SampleIds.STUDIO }
+        val other = compose.runOnIdle { model.activeBoundaryId!! }
+        compose.waitUntil(10000) { model.browser.observes(other) }
+        // An uninstall delayed until after the switch removes its own installation but leaves this boundary observed.
+        runBlocking { uninstallSite(model,studio,reinstalled) }
+        compose.runOnIdle {
+            assertTrue(model.browser.observes(other))
+            assertTrue(model.browser.installations.all { it.boundary == other })
+        }
+        assertFalse(reinstalled.archive(model.environment.baseDir).exists())
         apps(model)
         // Here the alias card is not shadowed: no File card of this workspace claims the alias.
         compose.waitUntil(20000) { compose.onAllNodesWithTag("options.nsite:https://$legacyAlias/").fetchSemanticsNodes().isNotEmpty() }

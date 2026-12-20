@@ -34,6 +34,11 @@ enum class SiteChange { INSTALL, UPDATE, REPAIR }
 
 class SiteChangeRefused(message: String) : IllegalArgumentException(message)
 
+/** Refuses a File revision older than the [trusted] one, e.g. a server row rolled back below an installation. */
+fun refuseOlderRevision(revision: Long, trusted: Long) {
+    if (revision < trusted) throw SiteChangeRefused("Revision $revision is older than trusted revision $trusted.")
+}
+
 /**
  * Decide whether [next] may replace [previous]. An update keeps the File, channel, scope, alias and installation
  * (so its storage profile), and must be a newer revision. The same revision is accepted only with identical
@@ -41,7 +46,7 @@ class SiteChangeRefused(message: String) : IllegalArgumentException(message)
  */
 fun siteChange(previous: InstalledSite?, next: InstalledSite, highWater: SiteHighWater?): SiteChange {
     if (highWater != null) {
-        if (next.revision < highWater.revision) throw SiteChangeRefused("Revision ${next.revision} is older than trusted revision ${highWater.revision}.")
+        refuseOlderRevision(next.revision, highWater.revision)
         if (next.revision == highWater.revision && next.digest != highWater.digest)
             throw SiteChangeRefused("Revision ${next.revision} changed without a new revision.")
     }
