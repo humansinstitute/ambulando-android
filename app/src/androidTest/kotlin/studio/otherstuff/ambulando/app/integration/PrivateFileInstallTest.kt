@@ -215,6 +215,25 @@ class PrivateFileInstallTest {
                 assertEquals(old,model.browser.installations.single { it.file == id })
                 assertEquals(1,count.get())
                 runBlocking { runtime.syncSiteLinks(true) }
+                val originalTab = model.browser.selected
+                fun update() {
+                    compose.onNodeWithTag("options.file:${b.workspaceId}/$id").performScrollTo().performClick()
+                    tap("Update to latest")
+                }
+                denied.set(true)
+                update()
+                tap("Cannot verify File access. Dismiss")
+                assertEquals(1,count.get())
+                assertSame(originalTab,model.browser.selected)
+                denied.set(false)
+                update()
+                tap("Trust and update")
+                compose.waitUntil(15000) {
+                    model.browser.presented && model.browser.selected !== originalTab && model.browser.selected?.site == old
+                }
+                assertEquals(2,count.get())
+                assertEquals(old.profile,model.browser.selected?.site?.profile)
+                compose.runOnIdle { model.browser.hide() }
                 compose.removeListing("file:${b.workspaceId}/$id")
                 assertTrue(old in model.browser.installations)
                 runBlocking { runtime.syncSiteLinks(true) }

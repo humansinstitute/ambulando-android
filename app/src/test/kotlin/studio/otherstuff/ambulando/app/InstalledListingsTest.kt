@@ -15,6 +15,16 @@ class InstalledListingsTest {
         LaunchApp(AppDefinition("file","$workspace/00000000-0000-0000-0000-000000000000","Link"),"apps.private.link",review=true) {},
     )
 
+    @Test fun privateViewerWinsOnlyForMatchingWorkspaceAndFile() {
+        val ordinary = LaunchApp(site.copy(name="tracker.zip"),"apps.generic") {}
+        val other = LaunchApp(AppDefinition("file","00000000-0000-0000-0000-000000000000/$workspace","Other"),"apps.generic") {}
+        val files = listOf(ordinary,other)
+        assertEquals(files,preferredFiles(files,emptyList()))
+        for (viewer in listOf(sources.first(), LaunchApp(site,"apps.private.link") {})) {
+            assertEquals(listOf(viewer,other),preferredFiles(files,listOf(viewer)))
+        }
+    }
+
     @Test fun relaunchAfterMigrationPreservesPersonalDecisions() {
         val previous = listOf(AppEntry(AppDefinition("builtin","goals","Goals")))
         val candidates = (sources + sources).map { AppEntry(it.definition) }

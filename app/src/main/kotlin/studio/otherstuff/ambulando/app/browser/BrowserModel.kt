@@ -477,14 +477,14 @@ class BrowserModel(private val context: Context) {
         tabs.filter { it.site != null && it.site !in sites }.forEach(::close)
     }
 
-    internal fun launchSite(site: InstalledSite, destination: String? = null) {
+    internal fun launchSite(site: InstalledSite, destination: String? = null, replaceViewer: Boolean = false) {
         val url = destination ?: "https://${site.manifest.alias}/"
         val address = java.net.URI(url)
         if (address.scheme != "https" || address.host != site.manifest.alias ||
             address.rawUserInfo != null || address.port !in listOf(-1,443)) return
         if (locked || site !in installations) return
         restoreTabs()
-        tabs.firstOrNull { it.site == site && (destination == null || it.url == url) }?.let { select(it); presented = true; return }
+        if (!replaceViewer) tabs.firstOrNull { it.site == site && (destination == null || it.url == url) }?.let { select(it); presented = true; return }
         if (!opening.add(site)) return
         scope.launch {
             try {
@@ -499,9 +499,11 @@ class BrowserModel(private val context: Context) {
                 presented = true
                 cancelPageUI()
                 cancelFileRequests()
+                val previous = if (replaceViewer) tabs.filter { it.site == site } else emptyList()
                 val tab = addTab(site = site) ?: return@launch
                 tab.url = url
                 tab.webView.loadDataWithBaseURL(url,page,"text/html","utf-8",null)
+                previous.forEach(::close)
             } catch (_: Exception) {
                 if (site in installations) { show(); selected?.refusal = "Cannot verify this installation. Remove it and reinstall from Files." }
             } finally { opening.remove(site) }

@@ -28,6 +28,23 @@ class PrivateArchiveTest {
         assertNotEquals(site.profile,site.copy(installation = "second").profile)
     }
 
+    @Test fun sameDigestRepairsArchiveAndKeepsItThroughMetadataFailure() = runBlocking {
+        val root = Files.createTempDirectory("repair").toFile()
+        try {
+            val target = site.archive(root)
+            target.writeText("corrupt")
+            val verified = byteArrayOf(1)
+            commitSiteArchive(root,site,site,verified,{},{})
+            assertArrayEquals(verified,target.readBytes())
+            try {
+                commitSiteArchive(root,site.copy(revision=2),site,verified,{},{ error("write failed") })
+                fail()
+            } catch (_: IllegalStateException) {}
+            assertEquals(target,root.listFiles()!!.single())
+            assertArrayEquals(verified,target.readBytes())
+        } finally { root.deleteRecursively() }
+    }
+
     @Test fun interruptedReplacementRetainsOnlyPriorArchive() = runBlocking {
         val root = Files.createTempDirectory("archive").toFile()
         val next = site.copy(digest = "new",revision = 2)

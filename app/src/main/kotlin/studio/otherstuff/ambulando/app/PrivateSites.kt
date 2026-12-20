@@ -66,7 +66,9 @@ private suspend fun LocalStore.allowed(site: InstalledSite, workspace: String) =
     val workspace = runtime.workspace.id
     val installed = browser.installations.filter { it.boundary == runtime.boundary.id }.map { site ->
         LaunchApp(studio.otherstuff.ambulando.core.crypto.AppDefinition("file","$workspace/${site.file}",site.manifest.name,site.manifest.alias),
-            "apps.private", review=true, installed=true) { browser.launchSite(site) }
+            "apps.private", review=true, installed=true, updateSite = {
+                selected = SiteLink(1,workspace,site.file,site.channel,site.manifest.name,site.manifest.alias,site.revision,site.digest)
+            }) { browser.launchSite(site) }
     }
     val available = links.map { link ->
         LaunchApp(studio.otherstuff.ambulando.core.crypto.AppDefinition("file","$workspace/${link.file}",link.title,link.alias),
@@ -132,17 +134,25 @@ private suspend fun LocalStore.allowed(site: InstalledSite, workspace: String) =
         }
     }
     val old = model.browser.installations.find { it.file == file.id && it.boundary == boundary }
-    if (old != null && old.digest == file.sha256) {
+    if (link == null && old != null && old.digest == file.sha256) {
         Button(onClick = { model.browser.launchSite(old) }) { Text("Open ${old.manifest.name}") }
         return
     }
     fun review() {
         attempt {
             require(file.sha256?.matches(Regex("[0-9a-f]{64}")) == true && file.rowVersion > 0 && (file.sizeBytes ?: 0L) in 1L..8388608L)
-            val local = runtime.sync.downloadForExport(c,w,file,cache,version)
+            val bytes = if (link != null && old != null) {
+                require(old.accessible(file) && old.revision == link.revision && old.digest == link.sha256)
+                require(file.rowVersion > old.revision || link.matches(file))
+                runtime.freshSiteBytes(file)
+            } else {
+                val local = runtime.sync.downloadForExport(c,w,file,cache,version)
+                withContext(Dispatchers.IO) {
+                    require(local.length() == file.sizeBytes)
+                    local.readBytes()
+                }
+            }
             candidate = withContext(Dispatchers.IO) {
-                require(local.length() == file.sizeBytes)
-                val bytes = local.readBytes()
                 val site = PrivateSite.verify(bytes,file.sizeBytes,file.sha256)
                 if (link != null && link.matches(file)) require(site.manifest.alias == link.alias)
                 InstalledSite(boundary,file.id,file.channelId,file.scopeId,file.rowVersion,
@@ -178,7 +188,8 @@ private suspend fun LocalStore.allowed(site: InstalledSite, workspace: String) =
                     val all = store.installs(key)
                     val previous = all.singleOrNull { it.file == site.file }
                     require(previous == old && (previous == null || previous.manifest.alias == manifest.alias &&
-                        previous.revision < site.revision && previous.channel == site.channel && previous.sourceScope == site.sourceScope))
+                        (previous.revision < site.revision || previous == site) &&
+                        previous.channel == site.channel && previous.sourceScope == site.sourceScope))
                     val others = all.filterNot { it.file == site.file }
                     require(others.none { it.manifest.alias == manifest.alias })
                     require(store.allowed(site,w.id))
@@ -196,7 +207,7 @@ private suspend fun LocalStore.allowed(site: InstalledSite, workspace: String) =
                                 snapshotFlow { site in browser.installations || model.active !== runtime || browser.locked }
                                     .first { it }
                                 if (model.active === runtime && !model.viewLocked && !browser.locked &&
-                                    store.allowed(site,w.id)) browser.launchSite(site)
+                                    store.allowed(site,w.id)) browser.launchSite(site, replaceViewer = previous != null)
                             }
                         }
                     }
@@ -215,7 +226,9 @@ internal suspend fun commitSiteArchive(
 ) {
     val target = site.archive(root)
     val prior = previous?.archive(root)
-    require(prior != target)
+    // Identical verified bytes may repair a damaged archive at the same path.
+    // Atomic replacement leaves a valid archive for either SQLite revision.
+    val shared = prior == target
     var temp: File? = null
     var promoted = false
     var committed = false
@@ -237,8 +250,8 @@ internal suspend fun commitSiteArchive(
     } finally {
         withContext(NonCancellable + Dispatchers.IO) {
             temp?.delete()
-            if (promoted && !committed) target.delete()
-            if (committed) prior?.delete()
+            if (!shared && promoted && !committed) target.delete()
+            if (!shared && committed) prior?.delete()
         }
     }
 }

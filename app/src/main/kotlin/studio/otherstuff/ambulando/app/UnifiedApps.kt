@@ -18,13 +18,22 @@ import studio.otherstuff.ambulando.core.crypto.*
 import studio.otherstuff.ambulando.core.store.*
 import studio.otherstuff.ambulando.core.surfaces.*
 import studio.otherstuff.ambulando.core.sync.SyncPriority
+import studio.otherstuff.ambulando.core.workspaces.syncSiteLinks
 
 internal data class LaunchApp(
     val definition: AppDefinition, val tag: String, val explicit: Boolean = false,
     val available: Boolean = true, val state: String = "active", val order: Long = 0, val review: Boolean = false,
     val installed: Boolean = false,
+    val updateSite: (() -> Unit)? = null,
     val open: () -> Unit,
 )
+
+// A File shortcut can survive a change of viewer. Never fall through to File
+// details when this workspace has a private installation or a trust review.
+internal fun preferredFiles(files: List<LaunchApp>, sites: List<LaunchApp>): List<LaunchApp> {
+    val privateIds = sites.mapTo(hashSetOf()) { it.definition.id }
+    return sites + files.filterNot { it.definition.id in privateIds }
+}
 
 // Keep the saved identity and any path, overrides or removal attached to it.
 // Matching a name or alias here never grants launch authority.
@@ -82,11 +91,14 @@ internal fun installedListings(entries: List<AppEntry>, review: List<AppEntry>, 
             }
         }
         val active = studio.otherstuff.ambulando.app.ui.shell.LocalEditorActive.current
-        AppDiscoveryEffect(active,runtime) { runtime.sync.refreshToolbox(c,w) }
+        AppDiscoveryEffect(active,runtime) {
+            runtime.syncSiteLinks()
+            runtime.sync.refreshToolbox(c,w)
+        }
         GenericApps(model) { files, chooseFile ->
             NappletRuntimeApps(model) { installed, installer ->
                 PrivateApps(model) { sites ->
-                    LibraryScreen(model,sync,builtins + web + files + installed + sites) { add ->
+                    LibraryScreen(model,sync,builtins + web + preferredFiles(files, sites) + installed) { add ->
                         chooseFile(installer,add)
                     }
                 }
@@ -208,15 +220,25 @@ internal fun installedListings(entries: List<AppEntry>, review: List<AppEntry>, 
                 }
             }
         }
+        val synced = if (!managing || archived) emptyList() else sources.filter { source ->
+            source.tag == "apps.private.link" && review.any { it.definition == source.definition } &&
+                entries.none { it.id == source.definition.id } &&
+                (source.definition.name + " " + source.definition.description).contains(query,true)
+        }
+        synced.forEach { source ->
+            TextButton(onClick=source.open,modifier=Modifier.testTag("review."+source.definition.id)) {
+                Text("Review synced NSite · " + source.definition.name)
+            }
+        }
         val visible=displayed.filter { it.state == (if (archived) "archived" else "active") && (it.name+" "+it.description).contains(query,true) }
-        if (visible.isEmpty()) Text(if (managing) "No matching apps" else "Add an app to get started.")
+        if (visible.isEmpty() && synced.isEmpty()) Text(if (managing) "No matching apps" else "Add an app to get started.")
         AppsGrid {
             visible.forEachIndexed { index,entry -> key(entry.id) {
                 val source = sources.firstOrNull { it.definition.id == entry.id }
                 var menu by remember { mutableStateOf(false) }
                 val installedOnly = entry in installations
                 val category = when {
-                    source?.tag == "apps.private" || entry.definition.kind == "nsite" -> "NSite"
+                    source?.tag in listOf("apps.private","apps.private.link") || entry.definition.kind == "nsite" -> "NSite"
                     entry.definition.kind == "napplet" || source?.tag == "apps.generic" -> "Naplet"
                     else -> ""
                 }
@@ -229,6 +251,12 @@ internal fun installedListings(entries: List<AppEntry>, review: List<AppEntry>, 
                                 DropdownMenuItem(text={Text(title)},onClick={menu=false; run()})
                             }
                             action("Open") { open(entry) }
+                            val updater = if (entry.definition.kind == "nsite") {
+                                trustedSite(entry)?.let { site ->
+                                    sources.singleOrNull { it.definition.id == "file:${runtime.workspace.id}/${site.file}" }
+                                }
+                            } else source
+                            updater?.updateSite?.let { action("Update to latest", it) }
                             if (installedOnly) action("Add to library") { replace(entry) }
                             action(if (installedOnly) "Edit and add" else "Edit") { edit=entry }
                             if (!installedOnly) action("Change thumbnail") { edit=entry }

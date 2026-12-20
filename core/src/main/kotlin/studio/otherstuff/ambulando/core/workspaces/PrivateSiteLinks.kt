@@ -150,6 +150,17 @@ suspend fun WorkspaceRuntime.syncSiteLinks(force: Boolean = false) {
     }
 }
 
+// Explicit refresh must bypass both the export cache and the installed archive.
+suspend fun WorkspaceRuntime.freshSiteBytes(file: FileRecord): ByteArray =
+    engine.perform("site-download:${file.id}") {
+        boundary.requireOwns(connection,workspace)
+        require(canSend && siteLinksEnabled() && file.workspaceId == workspace.id)
+        sync.identity.requireSigner(connection.signerNpub)
+        require(!store.reader.isChannelAccessRemoved(workspace.id,file.channelId))
+        require(store.reader.channel(workspace.id,file.channelId)?.accessRemoved == false)
+        sync.api(connection).fileObject(workspace.id,workspace.appNpub,file.id).bytes
+    }
+
 suspend fun WorkspaceRuntime.siteSource(link: SiteLink): FileRecord = engine.perform("site-source:${link.file}") {
     require(workspace.id == link.workspace && siteLinksEnabled() && canSend)
     sync.identity.requireSigner(connection.signerNpub)

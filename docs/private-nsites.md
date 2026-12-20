@@ -4,7 +4,11 @@ Open a channel ZIP in Files or follow its File mention. Choose **Install private
 
 Choose **Trust and install**, then open the app from Apps or enter its full alias in Browser. HTTPS links to that alias select the same tab. Opening another workspace, losing access, locking or removing the installation closes the tab. Back up important data before choosing **Manage apps → Remove from Apps**. Removal deletes the installed archive and asks WebView to delete its profile. WebView can defer or refuse deletion. Reinstalling creates a new profile even for the same File and alias. Updating in place preserves saved data.
 
-Open a newer revision of the same File and choose **Review NSite update**. Check the destinations again. An update must keep the alias and source channel. Cancellation or a corrupt package leaves the previous installation in place. Access to a different File with the same alias does not grant access to the old profile.
+Under **Apps → Manage apps**, choose **Review synced NSite** to inspect a private link from another device. The link grants no local trust. You can also find it under **Add app → Explore**. A saved File shortcut opens its matching local installation in the current workspace.
+
+Choose **Options → Update to latest** on an installed NSite to download the current File again, even at the same revision. After verification, choose **Trust and update** to reopen it with the same storage profile. The current revision must still match its original digest. A new digest needs a newer revision.
+
+From Files, open a newer revision of the same File and choose **Review NSite update**. Check the destinations again. An update must keep the alias and source channel. Cancellation or a corrupt package leaves the previous installation in place. Access to a different File with the same alias does not grant access to the old profile.
 
 For imports, check the alias and destinations before choosing **Choose files once**. Android then lets you select documents for that request. Cancel to share nothing. Camera, microphone capture and folder selection are unavailable in private tabs. Generated backups still use Android’s save picker. Close and reopen the app to load the verified archive again.
 
