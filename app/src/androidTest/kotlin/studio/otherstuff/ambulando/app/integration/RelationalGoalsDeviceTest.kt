@@ -88,6 +88,20 @@ class RelationalGoalsDeviceTest {
                 val task=model.store.reader.tasks(w.id).first()
                 val linked=controller.edit(legacy.id,GoalEdit.Link(GoalLink(GoalLinkType.TASK,task.id)))
                 assertEquals(task.id,linked.goal.links.single().recordId)
+                fun details(base: GoalDocument) = GoalEdit.Details(base.goal, base.goal.name,
+                    base.goal.displayDescription, base.goal.startDate, base.goal.targetDate)
+                controller.saveDetails(linked, details(linked).copy(name = "Finished goal"), GoalStatus.COMPLETED)
+                val done = controller.reload(legacy.id)
+                assertEquals("Finished goal", done.goal.name)
+                assertEquals(GoalStatus.COMPLETED, done.goal.status)
+                assertEquals(GoalPhase.DONE, done.goal.tree?.phase)
+                assertEquals(linked.goal.links, done.goal.links)
+                assertEquals(linked.goal.checkpoints, done.goal.checkpoints)
+                assertThrows(GoalError.Conflict::class.java) {
+                    runBlocking { controller.saveDetails(linked, details(linked), GoalStatus.COMPLETED) }
+                }
+                controller.saveDetails(done, details(done), GoalStatus.ACTIVE)
+                assertEquals(GoalStatus.ACTIVE, controller.reload(legacy.id).goal.status)
                 val doc=originalApi.channelDocs(w.id,w.appNpub,SampleIds.GENERAL).items.first()
                 assertEquals(doc.id,controller.edit(legacy.id,GoalEdit.Pin(GoalLink(GoalLinkType.DOC,doc.id))).goal.pinnedRefs.single().recordId)
                 assertThrows(GoalError.Conflict::class.java){runBlocking{controller.edit(legacy.id,GoalEdit.SetName("stale name","Must not overwrite"))}}
@@ -114,6 +128,10 @@ class RelationalGoalsDeviceTest {
                 assertEquals(legacy.versionId,originalApi.readLegacyGoal(w.id,w.appNpub,legacy.id).versionId)
                 context.getExternalFilesDir(null)!!.resolve("relational-goals${BuildConfig.VERSION_CODE}.json").writeText(jsonObjectOf("versionCode" to BuildConfig.VERSION_CODE,"fixture" to "synthetic native-v1; real Android signer/controller/SQLite","goals" to 2,"retainedFileId" to legacy.id,"historyRows" to tables.getValue("goal_history").size,"offlineCache" to true,"receiptRecovery" to true,"coldReferenceNativeView" to true,"visibleSqlRefreshWithoutFileEvent" to true).toString())
                 offline = false
+                compose.onNodeWithTag("goal.edit.details").assertTextEquals("Edit").performClick()
+                compose.onNodeWithText("Done").performScrollTo().performClick().assertIsSelected()
+                compose.onNodeWithText("Active").performClick().assertIsSelected()
+                compose.onNodeWithText("Cancel").performClick()
                 val options = compose.onNodeWithContentDescription("Goal options for Agent update while visible")
                 options.performClick()
                 compose.onNodeWithText("Edit goal").performClick()

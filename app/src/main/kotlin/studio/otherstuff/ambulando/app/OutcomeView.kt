@@ -56,7 +56,7 @@ internal fun GoalDocument.canAddStep() = file.raw.string("goals_authority") == "
 
 @Composable
 internal fun StepDialog(doc: GoalDocument, goals: GoalsController, dismiss: () -> Unit) {
-    GoalEditorDialog(null, dismiss, prerequisiteFor = doc.goal.name) { name, description, start, target ->
+    GoalEditorDialog(null, dismiss, prerequisiteFor = doc.goal.name) { name, description, start, target, _ ->
         goals.changeTree(doc, requireNotNull(doc.goal.tree), GoalTree().write(plannedGoal(name, description, start, target)), predecessor = true)
         dismiss()
     }

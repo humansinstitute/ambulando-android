@@ -266,6 +266,8 @@ class GoalsRelational(private val api: TowerAPI, private val owner: String, priv
             }
             graph.checkChange(doc.id, next)
             applyTransition(graph, next)
+            if (mutation is PlanMutation.Details)
+                changes[doc.id] = mutation.edit.apply(changes.getValue(doc.id))
         }
         val originals = snapshot.tables.getValue("goals").associateBy { it.string("id") }
         for ((id, goal) in changes) {

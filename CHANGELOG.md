@@ -1,3 +1,7 @@
+## 0.9.194 (222)
+
+- Tap Edit on a goal to mark it Done or reopen it as Active alongside changes to its name, description and dates.
+
 ## 0.9.193 (221)
 
 - Filter Routine runs by status, device and edition. Inspect and export answers, open linked chat posts and dismiss confirmed outcomes on this device.

@@ -64,7 +64,8 @@ private fun readable(e: Exception): String = when (e) {
 }
 
 /** Name, description and optional date-only start/target. [existing] null creates a goal. */
-@Composable internal fun GoalEditorDialog(existing: Goal?, onDismiss: () -> Unit, prerequisiteFor: String? = null, onSave: suspend (String, String, String?, String?) -> Unit) {
+@Composable internal fun GoalEditorDialog(existing: Goal?, onDismiss: () -> Unit, prerequisiteFor: String? = null, onSave: suspend (String, String, String?, String?, GoalStatus) -> Unit) {
+    var status by rememberSaveable { mutableStateOf(existing?.status ?: GoalStatus.ACTIVE) }
     var name by rememberSaveable { mutableStateOf(existing?.name ?: "") }
     var description by rememberSaveable { mutableStateOf(existing?.displayDescription ?: "") }
     var start by rememberSaveable { mutableStateOf(existing?.startDate) }
@@ -73,7 +74,7 @@ private fun readable(e: Exception): String = when (e) {
     GoalFormSheet(
         title = if (prerequisiteFor != null) "Add step" else if (existing == null) "New goal" else "Edit goal",
         confirmLabel = if (existing == null) "Create" else "Save", tag = "goal.input",
-        issue = issue, onDismiss = onDismiss, save = { onSave(name.trim(), description.trim(), start, target) },
+        issue = issue, onDismiss = onDismiss, save = { onSave(name.trim(), description.trim(), start, target, status) },
     ) { first, error ->
         if (prerequisiteFor != null) Text("This step must finish before $prerequisiteFor.")
         FormField("Name", "goal.input.name.label", counter = name.length to Goal.MAX_NAME) { focused ->
@@ -81,6 +82,16 @@ private fun readable(e: Exception): String = when (e) {
         }
         FormField("Description", "goal.input.description.label", counter = description.length to Goal.MAX_DESCRIPTION) { focused ->
             FieldText(description, { description = it; error() }, "What will be different when it’s done?", focused, Modifier.testTag("goal.input.description"), minLines = 4, maxLines = 12)
+        }
+        if (existing != null && existing.status != GoalStatus.ARCHIVED) {
+            Text("Status")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (choice in listOf(GoalStatus.ACTIVE, GoalStatus.COMPLETED)) {
+                    FilterChip(selected = status == choice, onClick = { status = choice; error() },
+                        label = { Text(if (choice == GoalStatus.ACTIVE) "Active" else "Done") },
+                        modifier = Modifier.testTag("goal.input.status.${choice.wire}"))
+                }
+            }
         }
         DateRow {
             DateField("Start date", start, "goal.input.start", Modifier.weight(1f)) { start = it; error() }

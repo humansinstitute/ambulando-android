@@ -187,6 +187,23 @@ class GoalsController(
         refresh()
     }
 
+    /** Save completion and details together, including revision guards for dependent goals. */
+    suspend fun saveDetails(base: GoalDocument, details: GoalEdit.Details, status: GoalStatus) {
+        require(details.base == base.goal && status != GoalStatus.ARCHIVED && base.goal.status != GoalStatus.ARCHIVED)
+        if (status == base.goal.status) {
+            edit(base.id, details)
+        } else if (base.file.raw.string("goals_authority") == "relational") {
+            val node = base.goal.tree ?: throw GoalError.Unsupported
+            val phase = if (status == GoalStatus.COMPLETED) GoalPhase.DONE else GoalPhase.WAIT
+            gate.withLock {
+                updateTree(base, node.copy(phase = phase, blocker = ""), null, false, status,
+                    mutation = PlanMutation.Details(details))
+            }
+        } else {
+            edit(base.id, details, GoalEdit.SetStatus(base.goal.status, status))
+        }
+    }
+
     suspend fun changeTree(doc: GoalDocument, next: GoalTree, newGoal: Goal? = null, predecessor: Boolean = false) = gate.withLock {
         updateTree(doc, next, newGoal, predecessor, null)
     }

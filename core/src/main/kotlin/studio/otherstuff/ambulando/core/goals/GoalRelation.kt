@@ -46,5 +46,6 @@ data class GoalRelation(val source: GoalDocument, val target: GoalDocument, val 
 internal sealed interface PlanMutation {
     data class Add(val source: GoalDocument) : PlanMutation
     data class Replace(val link: GoalRelation, val next: GoalRelation?) : PlanMutation
+    data class Details(val edit: GoalEdit.Details) : PlanMutation
     data object Delete : PlanMutation
 }

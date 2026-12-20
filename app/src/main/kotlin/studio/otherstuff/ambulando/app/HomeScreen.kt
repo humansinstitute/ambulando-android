@@ -222,7 +222,7 @@ internal const val HomeLatestCount = 10
         }
     }
     }
-    if (creating) GoalEditorDialog(null, onDismiss = { creating = false }) { name, description, start, target ->
+    if (creating) GoalEditorDialog(null, onDismiss = { creating = false }) { name, description, start, target, _ ->
         val created = goals.create(Goal.create(name, description, start, target))
         creating = false
         services.open(WorkRoute.Goal(w.id, created.id))

@@ -4,6 +4,8 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import org.junit.Assert.*
+import studio.otherstuff.ambulando.core.goals.Goal
+import studio.otherstuff.ambulando.core.goals.GoalStatus
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -19,8 +21,22 @@ class GoalFormUiTest {
     private var dismissed = 0
 
     private fun open() {
-        compose.setContent { AmbulandoTheme { GoalEditorDialog(null, onDismiss = { dismissed++ }) { n, d, s, t -> saved = listOf(n, d, s, t) } } }
+        compose.setContent { AmbulandoTheme { GoalEditorDialog(null, onDismiss = { dismissed++ }) { n, d, s, t, _ -> saved = listOf(n, d, s, t) } } }
         compose.waitUntil(3_000) { runCatching { compose.onNodeWithTag("goal.input.name").assertIsFocused() }.isSuccess }
+    }
+
+    @Test fun completedGoalOpensWithDoneSelectedAndCanBeReopened() {
+        var result: GoalStatus? = null
+        val goal = Goal.create("Ship", "Use it").copy(status = GoalStatus.COMPLETED)
+        compose.setContent {
+            AmbulandoTheme {
+                GoalEditorDialog(goal, onDismiss = {}) { _, _, _, _, status -> result = status }
+            }
+        }
+        compose.onNodeWithText("Done").assertIsSelected()
+        compose.onNodeWithText("Active").performScrollTo().performClick()
+        compose.onNodeWithTag("goal.input.save").performClick()
+        compose.waitUntil(3000) { result == GoalStatus.ACTIVE }
     }
 
     @Test fun labelsAboveAndSaveDisabledWithReasonUntilValid() {
@@ -76,10 +92,10 @@ class GoalFormUiTest {
     }
 
     @Test fun targetBeforeStartIsShownBeforeSaving() {
-        compose.setContent { AmbulandoTheme { GoalEditorDialog(studio.otherstuff.ambulando.core.goals.Goal("Ship", "Use it", "2026-12-18", "2026-11-26"), onDismiss = {}) { _, _, _, _ -> } } }
+        compose.setContent { AmbulandoTheme { GoalEditorDialog(studio.otherstuff.ambulando.core.goals.Goal("Ship", "Use it", "2026-12-18", "2026-11-26"), onDismiss = {}) { _, _, _, _, _ -> } } }
         compose.onNodeWithTag("goal.input.issue").assertTextEquals("The target date is before the start date.")
         compose.onNodeWithTag("goal.input.save").assertIsNotEnabled()
-        compose.onNodeWithTag("goal.input.start.clear").performClick()
+        compose.onNodeWithTag("goal.input.start.clear").performScrollTo().performClick()
         compose.onAllNodesWithTag("goal.input.issue").assertCountEquals(0)
     }
 }

@@ -271,7 +271,7 @@ import studio.otherstuff.ambulando.core.workspaces.featureEnabled
         goals = goalsModel,
     )
     if (creatingGoal && goalsController != null) {
-        GoalEditorDialog(null, onDismiss = { creatingGoal = false }) { name, description, start, target ->
+        GoalEditorDialog(null, onDismiss = { creatingGoal = false }) { name, description, start, target, _ ->
             val created = goalsController.create(Goal.create(name, description, start, target))
             creatingGoal = false
             services.open(WorkRoute.Goal(w.id, created.id))

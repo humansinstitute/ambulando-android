@@ -66,7 +66,7 @@ import java.util.UUID
     GoalsOverview(state, controller = goals, focusKey = "${model.activeBoundaryId}|${w.appNpub}|${w.id}", canAdd = ready != null && services.unlocked && !w.accessRemoved, onAdd = { creating = true }, onSettings = { access = true },
         onRetry = { scope.launch { goals.refresh() } }, onOpen = { services.open(WorkRoute.Goal(w.id, it)) }, setup = { GoalsSetupCard(goals, it) })
     ready?.let { if (access) AgentAccessDialog(goals, it) { access = false } }
-    if (creating) GoalEditorDialog(null, onDismiss = { creating = false }) { name, description, start, target ->
+    if (creating) GoalEditorDialog(null, onDismiss = { creating = false }) { name, description, start, target, _ ->
         val created = goals.create(plannedGoal(name, description, start, target))
         creating = false
         services.open(WorkRoute.Goal(w.id, created.id))
@@ -382,7 +382,7 @@ internal val GoalGridCells = GridCells.Adaptive(minSize = 340.dp)
                     Text(goal.name, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold, color = Amb.colors.foreground, modifier = Modifier.padding(top = 4.dp).testTag("goal.name"))
                 }
                 val exit = studio.otherstuff.ambulando.app.ui.shell.LocalRouteExit.current
-                GoalActions(doc, goals, !readOnly && (state.space as? GoalsSpaceState.Ready)?.channel?.id == doc.file.channelId) {
+                GoalActions(doc, goals, !readOnly && (state.space as? GoalsSpaceState.Ready)?.channel?.id == doc.file.channelId, showEdit = true) {
                     exit?.invoke() ?: services.open(WorkRoute.Goals(w.id))
                 }
             }

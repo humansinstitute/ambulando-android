@@ -52,23 +52,25 @@ internal fun GoalSearch(docs: List<GoalDocument>, dismiss: () -> Unit, create: (
 }
 
 @Composable
-internal fun GoalActions(doc: GoalDocument, goals: GoalsController, enabled: Boolean, deleted: () -> Unit = {}) {
+internal fun GoalActions(doc: GoalDocument, goals: GoalsController, enabled: Boolean, showEdit: Boolean = false, deleted: () -> Unit = {}) {
     var menu by remember(doc.id) { mutableStateOf(false) }
-    var editing by remember(doc.id) { mutableStateOf<Goal?>(null) }
+    var editing by remember(doc.id) { mutableStateOf<GoalDocument?>(null) }
     var deleting by remember(doc.id) { mutableStateOf<GoalDocument?>(null) }
+    val editable = enabled && doc.goal.status != GoalStatus.ARCHIVED
+    if (showEdit) TextButton({ editing = doc }, enabled = editable, modifier = Modifier.testTag("goal.edit.details")) { Text("Edit") }
     Box {
-        IconButton({ menu = true }, modifier = Modifier.testTag("goal.edit"), enabled = enabled && doc.goal.status != GoalStatus.ARCHIVED) {
+        IconButton({ menu = true }, modifier = Modifier.testTag("goal.edit"), enabled = editable) {
             Icon(Icons.Outlined.MoreVert, "Goal options for ${doc.goal.name}")
         }
         DropdownMenu(menu, { menu = false }) {
-            DropdownMenuItem({ Text("Edit goal") }, { menu = false; editing = doc.goal })
+            DropdownMenuItem({ Text("Edit goal") }, { menu = false; editing = doc })
             DropdownMenuItem({ Text("Delete goal") }, { menu = false; deleting = doc },
                 enabled = doc.file.raw.string("goals_authority") == "relational")
         }
     }
-    editing?.let { base ->
-        GoalEditorDialog(base, { editing = null }) { name, description, start, target ->
-            goals.edit(doc.id, GoalEdit.Details(base, name, description, start, target))
+    if (editable) editing?.let { base ->
+        GoalEditorDialog(base.goal, { editing = null }) { name, description, start, target, status ->
+            goals.saveDetails(base, GoalEdit.Details(base.goal, name, description, start, target), status)
             editing = null
         }
     }
