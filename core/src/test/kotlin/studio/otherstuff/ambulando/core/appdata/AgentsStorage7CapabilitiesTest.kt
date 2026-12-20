@@ -62,6 +62,8 @@ class AgentsStorage7CapabilitiesTest {
             val pair = InboxProfiles.Pair(InboxProfiles.profile2, InboxProfiles.Identity("$storage", sha))
             assertEquals(pair, (InboxProfiles.discover(captured(storage, "none").second) as InboxProfiles.Discovery.Verify).pair)
             assertEquals(pair, InboxProfiles.verify(captured(storage, "2").second))
+            // Header 1 is served exactly like no header: discovery proposes the same pair.
+            assertEquals(pair, (InboxProfiles.discover(captured(storage, "1").second) as InboxProfiles.Discovery.Verify).pair)
         }
         for (bad in listOf(void, "0".repeat(64))) {
             try { InboxProfiles.discover(captured(7, "none", bad).second); fail("discovered $bad") } catch (_: AppDataFormatError) {}

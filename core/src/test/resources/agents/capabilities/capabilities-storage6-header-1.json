@@ -1,0 +1,84 @@
+{
+  "status": 200,
+  "body": {
+    "contract": "app-data-v5",
+    "app_slug": "ambulando",
+    "manifest_version": "1",
+    "manifest_sha256": "2aa33c758776e0cbf3c77a102ea17495b07646085f37901ce30e0a67aec9fe91",
+    "storage_manifest_version": "6",
+    "storage_manifest_sha256": "687eda7ca74f4dc323fb5510400b199b7c4d39afc58ce043bd33050fa91e724c",
+    "read_profile": {
+      "version": "1",
+      "verified": true,
+      "selection": "x-nstack-app-data-manifest-version"
+    },
+    "ready": true,
+    "tables": [
+      {
+        "name": "resource_view_states",
+        "profile": "MR",
+        "key_scope": "actor",
+        "policy_mode": "owner_only",
+        "columns": {
+          "id": {
+            "type": "uuid",
+            "nullable": false
+          },
+          "scope_id": {
+            "type": "uuid",
+            "nullable": false
+          },
+          "channel_id": {
+            "type": "uuid",
+            "nullable": false
+          },
+          "resource_id": {
+            "type": "uuid",
+            "nullable": false
+          },
+          "resource_type": {
+            "type": "text",
+            "nullable": false
+          },
+          "viewed_activity_version": {
+            "type": "bigint",
+            "nullable": false
+          }
+        },
+        "foreign_keys": [],
+        "binding": {
+          "state": "active",
+          "verified": true
+        }
+      }
+    ],
+    "limits": {
+      "snapshot": {
+        "max_rows": 2000,
+        "max_bytes": 8000000,
+        "hard_max_rows": 10000,
+        "per_actor_quota": 16,
+        "expiry_seconds": 3600
+      },
+      "page": {
+        "max_limit": 200,
+        "max_bytes": 1000000
+      },
+      "query": {
+        "max_limit": 200
+      },
+      "batch": {
+        "max_ops": 100
+      },
+      "row": {
+        "max_bytes": 262144
+      }
+    },
+    "features": [
+      "manifest_read_profiles_v1",
+      "atomic_batch",
+      "actor_scoped_references",
+      "snapshot_limit_413_details"
+    ]
+  }
+}
