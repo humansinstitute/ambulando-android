@@ -117,6 +117,7 @@ data class DeckInboxSnapshot(
     val memberNames: Map<String, String> = emptyMap(),
     /** Count of open non-terminal tasks in the current location. */
     val openTasksCount: Int = 0,
+    val excludedReadChannels: Set<String> = emptySet(),
 ) {
     /** Re-project cached leases without network or store events, including when reopening an offline card. */
     fun itemsAt(now: Long): List<DeckActivity.Item> {
@@ -237,6 +238,7 @@ object DeckInbox {
             docRows.filter { it.accessRemoved }.forEach { removed.add("document:${it.id}") }
             fileRows.filter { it.accessRemoved }.forEach { removed.add("file:${it.id}") }
             val flaggedThreads = removedThreads.await()
+            flaggedThreads.forEach { removed.add("thread:$it") }
             val items = DeckActivity.inbox(sources, context, now, windowed)
             for (item in items) {
                 if (item.kind == DeckActivity.Kind.CHAT && (item.recordId in flaggedThreads || item.channelId in removedChannels)) removed.add(item.id)
@@ -247,6 +249,7 @@ object DeckInbox {
                 items = items,
                 activities = sources.activities,
                 viewStates = stateRows.associateBy { it.id },
+                excludedReadChannels = removedChannels + inboxChannelIds,
                 channelLabels = names.let { resolved -> channelRows.associate { row ->
                     row.id to SidebarNavigation.label(NavChannel(row.id, row.scopeId, row.name, row.kind, row.position, row.raw), viewerNpub, resolved)
                 } },

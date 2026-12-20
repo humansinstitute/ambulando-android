@@ -35,6 +35,9 @@ interface DeckIntents : PinIntents {
      */
     fun markRead(resources: List<ViewStateRecord>)
 
+    /** Freeze the full synced baseline at the tap, independently of content pagination and filters. */
+    fun markAllRead(snapshot: DeckInboxSnapshot) {}
+
     /**
      * The viewer's personal Done / Mark unread / Undo on a Home or Deck card (Tower capability `pg_resource_inbox_state`).
      * Applied on this device at once, then sent as a compare-and-set write; it never changes the record, anyone else's

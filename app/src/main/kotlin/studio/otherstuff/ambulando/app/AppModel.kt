@@ -961,6 +961,10 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
         act { rt.sync.loadArchivedNotifications(rt.connection, w) }
     }
 
+    internal fun showDeckReadNotice(count: Int) {
+        notice = if (count == 0) "No synced unread activity here."
+            else "Marking activity as read. Unconfirmed items stay unread. Check Sync for failed changes."
+    }
     fun clearNotice() { notice = null }
 
     // MARK: sync encryption (nstack-sync-v1) setup and key custody. Every action needs the unlocked identity and sends only wraps and structure.

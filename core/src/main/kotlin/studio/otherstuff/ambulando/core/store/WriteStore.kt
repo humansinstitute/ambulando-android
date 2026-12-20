@@ -109,6 +109,10 @@ data class WriteIntent(val kind: WriteKind, val targetId: String?, val payload: 
     val groupKey: String get() {
         if (kind == WriteKind.VIEW_MARK) {
             val resources = payload.objects("resources") ?: emptyList()
+            // A refused position must not hold up unrelated reads in a Deck sweep.
+            if (payload["deck_bulk"] == JsonPrimitive(true) && resources.size == 1 && targetId != null) {
+                return "view.mark:${resources.single().string("resource_type")}:$targetId"
+            }
             return if (resources.isNotEmpty() && resources.all { it.string("resource_type") == "file" }) "view.mark:file" else "view.mark:resource"
         }
         return targetId?.let { "${kind.wire.substringBefore('.')}:$it" } ?: kind.wire

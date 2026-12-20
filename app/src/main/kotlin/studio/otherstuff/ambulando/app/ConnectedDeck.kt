@@ -95,7 +95,6 @@ import studio.otherstuff.ambulando.core.workspaces.featureEnabled
         override suspend fun openConversation(messageId: String) { model.openChannelConversation(messageId, services) }
         override suspend fun deleteConversation(messageId: String, observedRowVersion: Long?) { model.deleteChannelConversation(messageId, observedRowVersion) }
         override fun refreshInbox(context: WorkContext) {
-            if (context.isHome) return
             val runtime = model.active?.takeIf {
                 it.connection.id == c.id && it.connection.signerNpub == c.signerNpub &&
                     it.workspace.id == w.id && it.workspace.appNpub == w.appNpub
@@ -103,7 +102,9 @@ import studio.otherstuff.ambulando.core.workspaces.featureEnabled
             val channel = context.channelId
             model.act {
                 if (model.active !== runtime || model.context != context || model.viewLocked) return@act
-                if (channel != null) {
+                if (context.isHome) {
+                    runtime.sync.refreshInbox(c, w)
+                } else if (channel != null) {
                     // Refresh the personal inbox baseline, but hydrate content only for the selected channel.
                     runtime.sync.refreshInbox(c, w, hydrationChannelId = channel)
                     runtime.sync.catchUpChannel(c, w, channel)
@@ -194,6 +195,32 @@ import studio.otherstuff.ambulando.core.workspaces.featureEnabled
                 failed.removeAll(confirmed)
             }
             return failed
+        }
+        override fun markAllRead(snapshot: DeckInboxSnapshot) {
+            val runtime = model.active ?: return
+            if (runtime.connection.id != c.id || runtime.connection.origin != c.origin ||
+                runtime.connection.signerNpub != c.signerNpub || runtime.workspace.id != w.id ||
+                runtime.workspace.appNpub != w.appNpub || runtime.workspace.accessRemoved ||
+                model.viewLocked || model.identityState !is studio.otherstuff.ambulando.core.crypto.IdentityState.Unlocked) return
+            model.act {
+                val targets = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                    snapshot.unreadFor(w.id, screen.scopeId, screen.channelId)
+                }
+                if (model.active === runtime) model.showDeckReadNotice(targets.size)
+                val existing = runtime.store.reader.workspaceWrites(c.id, w.id).filter {
+                    it.kind == WriteKind.VIEW_MARK && it.signerNpub == c.signerNpub &&
+                        it.origin == c.origin && it.appNpub == w.appNpub
+                }.associateBy { it.payloadObject["resources"] }
+                // Typed multi-resource POST discards versions. Single PUT and generic view commands
+                // both honour the observed position. Only confirmed writes change dots and badges.
+                for (row in targets) {
+                    val intent = DeckAction.READ.personalWrite(row, bulk = true)
+                    val prior = existing[intent.payload["resources"]]
+                    if (prior == null) runtime.writes.submit(intent, c, w)
+                    else if (prior.state == WriteState.FAILED || prior.state == WriteState.RETRYING)
+                        runtime.writes.retry(prior.id, c)
+                }
+            }
         }
         override fun markRead(resources: List<ViewStateRecord>) = model.markViewed(resources)
         override fun changeInbox(state: ViewStateRecord, change: InboxChange) = model.changeInbox(state, change)

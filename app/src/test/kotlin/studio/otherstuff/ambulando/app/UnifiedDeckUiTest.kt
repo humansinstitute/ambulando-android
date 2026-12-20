@@ -60,11 +60,13 @@ class UnifiedDeckUiTest {
     private val inboxChanges = mutableListOf<InboxChange>()
     private val completedTasks = mutableListOf<String>()
 
+    private var bulkSnapshot: DeckInboxSnapshot? = null
     private val intents = object : DeckIntents {
         override fun setPinned(pinned: Boolean, type: PinRecord.ResourceType, id: String) {}
         override fun retryPinWrite(writeId: String) {}
         override fun discardPinWrite(writeId: String) {}
         override fun refreshInbox(context: WorkContext) {}
+        override fun markAllRead(snapshot: DeckInboxSnapshot) { bulkSnapshot = snapshot }
         override fun markRead(resources: List<ViewStateRecord>) {}
         override fun markDone(taskId: String) { completedTasks += taskId }
         override fun changeInbox(state: ViewStateRecord, change: InboxChange) {
@@ -207,6 +209,9 @@ class UnifiedDeckUiTest {
         compose.onNodeWithTag("home.briefing.preview").assertIsDisplayed()
         compose.onAllNodesWithTag("home.briefing.paragraph").assertCountEquals(0)
         waitForText("Inbox improvements")
+        compose.onNodeWithTag("deck.inbox.readMenu").performClick()
+        compose.onNodeWithText("Mark all as read").performClick()
+        assertEquals(listOf("task-1"), bulkSnapshot!!.unreadFor(w, null, null).map { it.resourceId })
 
         compose.onNodeWithTag("deck.pill.goals").assertContentDescriptionEquals("Goals, 1").performClick()
         compose.onNodeWithTag("home.goals.all").performClick()
@@ -227,6 +232,10 @@ class UnifiedDeckUiTest {
 
     @Test fun channelDeckHidesBriefingAndGoalsFiltersPinsLocallyAndOffersQuietState() {
         seedWorkspace(includeOldOnlyInDesign = true)
+        runBlocking {
+            store.writer.upsertViewStates(w, listOf(ViewStateRecord(w, ViewStateRecord.ResourceType.TASK,
+                "task-7", s, chDesign, 2, 0, updatedAt = "2024-01-01T00:00:00Z")))
+        }
         val services = AppServices(null, {}, { openedRoutes += it }, {}, { _, _ -> }, unlocked = true, sample = false)
         val screen = ScreenScope("conn", w, "npub1app", me, s, chDesign)
         compose.setContent {
@@ -246,6 +255,9 @@ class UnifiedDeckUiTest {
             }
         }
         waitForText("Quiet in #design")
+        compose.onNodeWithTag("deck.inbox.readMenu").performClick()
+        compose.onNodeWithText("Mark all as read").performClick()
+        assertEquals(listOf("task-7"), bulkSnapshot!!.unreadFor(w, s, chDesign).map { it.resourceId })
         compose.onNodeWithTag("deck.channel").assertIsDisplayed()
         compose.onNodeWithTag("deck.greeting").assertDoesNotExist()
         compose.onNodeWithTag("home.briefing").assertDoesNotExist()

@@ -71,19 +71,27 @@ internal fun DeckAction.write(row: DeckActivity.Item, state: ViewStateRecord?): 
         return WriteIntent(WriteKind.TASK_STATE, row.recordId, buildJsonObject { put("state", "done") })
     }
     if (state == null || (!state.supportsInbox && (this != DeckAction.READ || state.inboxVersion != null))) return null
+    return personalWrite(state)
+}
+
+internal fun DeckAction.personalWrite(state: ViewStateRecord, bulk: Boolean = false): WriteIntent {
     val resource = buildJsonObject {
         put("resource_type", state.resourceType.wire)
         put("resource_id", state.resourceId)
         put("expected_inbox_version", state.inboxVersion ?: 0L)
-        if (this@write == DeckAction.READ) {
+        if (this@personalWrite == DeckAction.READ) {
             put("viewed_activity_version", state.activityVersion.toString())
         } else {
             put("activity_version", state.activityVersion.toString())
-            if (this@write == DeckAction.UNREAD) put("unread", true)
+            if (this@personalWrite == DeckAction.UNREAD) put("unread", true)
             else dismissThrough(state.activityVersion, state.resourceType == ViewStateRecord.ResourceType.THREAD)
         }
     }
-    return if (this == DeckAction.READ) WriteIntent(WriteKind.VIEW_MARK, null, buildJsonObject {
+    return if (this == DeckAction.READ) WriteIntent(WriteKind.VIEW_MARK, if (bulk) state.resourceId else null, buildJsonObject {
+        if (bulk) {
+            put("deck_bulk", true)
+            state.channelId?.let { put("channel_id", it) }
+        }
         put("resources", JsonArray(listOf(resource)))
     }) else WriteIntent(WriteKind.INBOX_STATE, state.resourceId, resource)
 }
@@ -104,4 +112,13 @@ internal fun DeckAction.confirmed(observed: ViewStateRecord, current: ViewStateR
                 (current.viewedActivityVersion >= observed.activityVersion &&
                     (current.inboxUnreadActivityVersion?.let { it > observed.activityVersion } ?: true)))
     }
+}
+
+// The personal index includes older activity even when the corresponding content page is absent.
+internal fun DeckInboxSnapshot.unreadFor(
+    workspace: String, scope: String?, channel: String?,
+): List<ViewStateRecord> = viewStates.values.filter { row ->
+    row.workspaceId == workspace && row.channelId !in excludedReadChannels && row.id !in removed &&
+        (if (channel != null) row.channelId == channel else scope == null || row.scopeId == scope) &&
+        (row.unread || row.inboxUnread) && (row.inboxVersion == null || row.supportsInbox)
 }

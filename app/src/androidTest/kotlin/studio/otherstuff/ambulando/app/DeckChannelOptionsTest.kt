@@ -21,7 +21,7 @@ class DeckChannelOptionsTest {
     @get:Rule val compose = createEmptyComposeRule()
     private fun waitTag(tag: String) = compose.waitUntil(30_000) { compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() }
     private fun click(tag: String) { val node = compose.onNodeWithTag(tag); runCatching { node.performScrollTo() }; node.performClick() }
-    private val readActions = listOf("Mark all tasks as read", "Mark all docs as read", "Mark all chats as read", "Mark everything as read")
+    private val readActions = listOf("Mark all tasks as read", "Mark all docs as read", "Mark all chats as read", "Mark all as read")
 
     @Test fun channelMenuKeepsExactTargetReadActionsPermissionsAndDismissal() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext

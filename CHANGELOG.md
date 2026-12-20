@@ -1,3 +1,7 @@
+## 0.9.188 (216)
+
+- Choose Mark all as read in All Activity for the workspace or in a channel Deck for that channel. This includes older updates and uploads outside the current filters. New activity stays unread.
+
 ## 0.9.187 (215)
 
 - Choose which apps appear in your personal library and manage them together across workspaces.

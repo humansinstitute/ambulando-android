@@ -119,7 +119,8 @@ internal const val GoalsOnDeckAndHome = false
     val snapshot = remember(query.value, activityTick, visible) {
         query.value.copy(items = query.value.itemsAt(System.currentTimeMillis()))
     }
-    fun markAll(label: String, of: Set<DeckActivity.Kind>) {
+    fun markAll(of: Set<DeckActivity.Kind>) {
+        if (of.size == DeckActivity.Kind.entries.size) return intents.markAllRead(snapshot)
         val states = snapshot.items.filter { it.isUnread && it.kind in of && it.kind in kinds && attention.includes(it.kind.name.lowercase()) && (search.isBlank() || it.searchText.contains(search.trim().lowercase())) }.mapNotNull { snapshot.viewState(it) }
         if (states.isNotEmpty()) intents.markRead(states)
     }
@@ -144,8 +145,8 @@ internal const val GoalsOnDeckAndHome = false
                     }, modifier = Modifier.testTag(deckTag("channelOptions")))
                 }
                 listOf("Mark all tasks as read" to setOf(DeckActivity.Kind.TASK), "Mark all docs as read" to setOf(DeckActivity.Kind.DOCUMENT), "Mark all chats as read" to setOf(DeckActivity.Kind.CHAT),
-                    "Mark everything as read" to setOf(DeckActivity.Kind.CHAT, DeckActivity.Kind.TASK, DeckActivity.Kind.DOCUMENT)).forEach { (label, of) ->
-                    androidx.compose.material3.DropdownMenuItem({ Text(label) }, onClick = { readMenu = false; markAll(label, of) })
+                    "Mark all as read" to DeckActivity.Kind.entries.toSet()).forEach { (label, of) ->
+                    androidx.compose.material3.DropdownMenuItem({ Text(label) }, onClick = { readMenu = false; markAll(of) })
                 }
             }
         }

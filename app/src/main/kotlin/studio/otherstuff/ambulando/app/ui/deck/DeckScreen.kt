@@ -267,6 +267,7 @@ fun DeckScreen(
     val undoCard = undo?.takeIf { u -> snapshot.items.any { it.id == u.id && it.isDismissed } }
 
     fun markAll(of: Set<DeckActivity.Kind>) {
+        if (of.size == DeckActivity.Kind.entries.size) return intents.markAllRead(snapshot)
         val states = matching.filter { it.isUnread && it.kind in of }.mapNotNull { snapshot.viewState(it) }
         if (states.isNotEmpty()) intents.markRead(states)
     }
@@ -777,7 +778,7 @@ private fun DeckOptionsOverflow(
                 "Mark all tasks as read" to setOf(DeckActivity.Kind.TASK),
                 "Mark all docs as read" to setOf(DeckActivity.Kind.DOCUMENT),
                 "Mark all chats as read" to setOf(DeckActivity.Kind.CHAT),
-                "Mark everything as read" to setOf(DeckActivity.Kind.CHAT, DeckActivity.Kind.TASK, DeckActivity.Kind.DOCUMENT),
+                "Mark all as read" to DeckActivity.Kind.entries.toSet(),
             ).forEach { (label, of) ->
                 DropdownMenuItem(text = { Text(label) }, onClick = { onDismiss(); onMarkAll(of) })
             }
