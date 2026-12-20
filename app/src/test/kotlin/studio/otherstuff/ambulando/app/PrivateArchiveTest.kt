@@ -65,6 +65,33 @@ class PrivateArchiveTest {
         } finally { root.deleteRecursively() }
     }
 
+    @Test fun failedOrCancelledViewerLaunchKeepsThePreviousVersion() = runBlocking {
+        val root = Files.createTempDirectory("stage").toFile()
+        val next = site.copy(digest = "new",revision = 2)
+        try {
+            site.archive(root).writeText("previous")
+            var committed = false
+            for (failure in listOf<Throwable>(IllegalStateException("did not load"),CancellationException())) {
+                try {
+                    commitSiteArchive(root,next,site,byteArrayOf(1),{},{ committed = true }) {
+                        // The new archive is in place while its viewer loads; the old one is untouched.
+                        assertArrayEquals(byteArrayOf(1),next.archive(root).readBytes())
+                        assertEquals("previous",site.archive(root).readText())
+                        throw failure
+                    }
+                    fail()
+                } catch (e: Throwable) { assertSame(failure,e) }
+                assertFalse(committed)
+                assertEquals(site.archive(root),root.listFiles()!!.single())
+                assertEquals("previous",site.archive(root).readText())
+            }
+            val order = mutableListOf<String>()
+            commitSiteArchive(root,next,site,byteArrayOf(1),{ order += "validate" },{ order += "commit" }) { order += "stage" }
+            assertEquals(listOf("validate","stage","validate","commit"),order)
+            assertEquals(next.archive(root),root.listFiles()!!.single())
+        } finally { root.deleteRecursively() }
+    }
+
     @Test fun completeConsentTextHasBoundedUnicodeRows() {
         val text = ("a".repeat(1023) + "🌱").repeat(256)
         val rows = reviewChunks(text)

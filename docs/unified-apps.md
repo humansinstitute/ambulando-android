@@ -7,7 +7,7 @@
 | personal_wapps | Read all states, including archived rows excluded by the old active query. Check owner, retain source identity, order and metadata. Review ambiguous provenance. |
 | GenericApps File pins | Preserve the local bookmark and verified File host. Removing a listing never edits a File. |
 | NappletRuntimeApps | Installation proves availability only. Require personal opt-in and current workspace authority to open. |
-| PrivateSites installations and linked packages | Keep package, revision, browser profile and data. Do not call the old uninstall action on library removal. |
+| PrivateSites installations and linked packages | Keep package, revision, browser profile and data. Do not call the old uninstall action on library removal. Installing adds a File card and leaves root alias cards in the shared library for other clients; Android hides an alias card while this workspace shows a File card for that alias. See [private-nsites.md](private-nsites.md). |
 
 ## Regression cases
 
@@ -27,7 +27,7 @@ Run `./gradlew :core:test --tests '*Apps*Test'` for account, discovery and appro
 
 ## Review and curation boundaries
 
-Private installation, link discovery and workspace runtime installation are insufficient evidence of a personal choice. Offer these sources for review. An existing tombstone prevents any automatic return. For conflicting listings, show the personal and previous versions together, with an explicit action to retain either. A local digest records each exact reviewed version in the account cache. A changed candidate requires a fresh decision. Choosing to leave a listing out does not write a personal reference.
+Explicitly trusting a private NSite package is a personal choice: it adds or restores that File's card and records the listing as reviewed. Earlier private installations, link discovery and workspace runtime installation are insufficient evidence of a personal choice. Offer these sources for review. An existing tombstone prevents any automatic return. For conflicting listings, show the personal and previous versions together, with an explicit action to retain either. A local digest records each exact reviewed version in the account cache. A changed candidate requires a fresh decision. Choosing to leave a listing out does not write a personal reference.
 
 Curators may share built-ins, shareable HTTPS links, approved Marketplace definitions and verified File or runtime definitions in their own workspace. Offers contain only the source definition. The editor's personal overrides stay private. Private packages, private aliases and owner-specific WApp identifiers have no verified transferable launch authority. Do not offer them to other workspace members. A user can separately add an ordinary shareable HTTPS link. A workspace offer never grants access or installs code.
 

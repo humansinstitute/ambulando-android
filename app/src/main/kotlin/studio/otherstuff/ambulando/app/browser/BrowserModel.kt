@@ -84,6 +84,8 @@ class BrowserTab internal constructor(val webView: WebView, val openerId: UUID? 
     internal var pendingNavigationURL: String? = null
     @Volatile internal var restorable = false
     internal var directoryRequested = false
+    /** Completed when a staged private viewer's first document finishes loading (true) or fails (false). */
+    internal var stageSignal: kotlinx.coroutines.CompletableDeferred<Boolean>? = null
 
     val isBlank: Boolean get() = openerId == null && (url == null || url?.startsWith("about:") == true)
     val displayTitle: String get() = title.ifEmpty { url?.let { BrowserURLPolicy.navigationAddress(it)?.host } ?: if (openerId != null) "New window" else "New tab" }
@@ -125,6 +127,8 @@ class BrowserModel(private val context: Context) {
     companion object {
         const val BRIDGE = "ambulandoNostr"
         const val MAX_TABS = 12
+        /** Bound on waiting for a new private version to load before the previous version is kept. */
+        const val STAGE_TIMEOUT_MS = 15_000L
         private val cleanedStaleFiles = java.util.concurrent.atomic.AtomicBoolean()
         // HTTPS top-frame only. Page-created bytes never receive native credentials or local filesystem paths.
         val FILE_SCRIPT = """
@@ -470,11 +474,81 @@ class BrowserModel(private val context: Context) {
         private set
     private lateinit var siteRoot: java.io.File
     private val opening = mutableSetOf<InstalledSite>()
+    // Verified versions whose viewer is loading or whose installation is committing. They are not launchable.
+    private val staged = mutableSetOf<InstalledSite>()
+    // The workspace boundary whose installations are observed. Null while no workspace may run private sites.
+    private var siteBoundary: String? = null
 
-    internal fun updateSites(sites: List<InstalledSite>, root: java.io.File) {
+    /**
+     * A tab may use its private bridges while its installation is current, or while its update is being committed,
+     * and only inside the workspace boundary currently observed.
+     */
+    internal fun admitted(site: InstalledSite) =
+        !locked && site.boundary == siteBoundary && (site in installations || site in staged)
+
+    /**
+     * Replaces the observed installations of [boundary]. Leaving a boundary (switch, lock or identity change, where
+     * [boundary] is null or different) also abandons its staged updates, so no viewer of another workspace survives.
+     */
+    internal fun updateSites(sites: List<InstalledSite>, root: java.io.File, boundary: String? = sites.firstOrNull()?.boundary) {
         siteRoot = root
-        installations = sites
-        tabs.filter { it.site != null && it.site !in sites }.forEach(::close)
+        siteBoundary = boundary
+        installations = sites.filter { it.boundary == boundary }
+        staged.retainAll { it.boundary == boundary && it !in installations }
+        tabs.filter { it.site != null && it.site !in installations && it.site !in staged }.forEach(::close)
+    }
+
+    /**
+     * Opens a verified version that is not yet installed beside any existing viewers and waits for its document
+     * to finish loading. Existing tabs and installation state stay untouched; the caller commits the installation
+     * and then calls [finishStage]. On failure or cancellation the new tab is closed and the caller keeps the old version.
+     */
+    internal suspend fun stageSite(site: InstalledSite, html: String, destination: String?): BrowserTab {
+        val url = requireNotNull(siteLaunchUrl(site.manifest.alias, destination))
+        check(!locked) { "Locked" }
+        check(site.boundary == siteBoundary) { "The workspace changed." }
+        restoreTabs()
+        staged += site
+        var tab: BrowserTab? = null
+        try {
+            val current = tabs.filter { it.site?.boundary == site.boundary && it.site.file == site.file }
+            cancelPageUI()
+            cancelFileRequests()
+            tab = addTab(site = site, replacing = current) ?: error(unavailable ?: "Browser unavailable")
+            val signal = kotlinx.coroutines.CompletableDeferred<Boolean>()
+            tab.stageSignal = signal
+            tab.url = url
+            presented = true
+            tab.webView.loadDataWithBaseURL(url, SITE_POLICY + html, "text/html", "utf-8", null)
+            val loaded = kotlinx.coroutines.withTimeoutOrNull(STAGE_TIMEOUT_MS) { signal.await() }
+            check(loaded == true) { if (loaded == null) "The new version did not finish loading." else "The new version failed to load." }
+            check(!locked && site in staged && tabs.any { it.id == tab.id }) { "The new viewer closed." }
+            tab.stageSignal = null
+            return tab
+        } catch (failure: Throwable) {
+            staged.remove(site)
+            tab?.let(::close)
+            throw failure
+        }
+    }
+
+    /**
+     * After a successful commit, close viewers of older versions (including a same-revision repair) so no
+     * stale tab keeps running. After a failed commit, close the staged viewer and keep the old ones.
+     */
+    internal fun finishStage(site: InstalledSite, tab: BrowserTab, committed: Boolean) {
+        if (!committed) {
+            staged.remove(site)
+            close(tab)
+            return
+        }
+        tabs.filter { it !== tab && it.site?.boundary == site.boundary && it.site.file == site.file }.forEach(::close)
+        if (tabs.any { it.id == tab.id }) select(tab)
+        // The observed installation list normally includes the site already; never admit it indefinitely.
+        scope.launch {
+            kotlinx.coroutines.delay(STAGE_TIMEOUT_MS)
+            if (staged.remove(site) && site !in installations) tabs.filter { it.site == site }.forEach(::close)
+        }
     }
 
     internal fun launchSite(site: InstalledSite, destination: String? = null, replaceViewer: Boolean = false) {
@@ -507,7 +581,7 @@ class BrowserModel(private val context: Context) {
                 }
                 previous.forEach(::close)
             } catch (_: Exception) {
-                if (site in installations) { show(); selected?.refusal = "Cannot verify this installation. Remove it and reinstall from Files." }
+                if (site in installations) { show(); selected?.refusal = "Cannot verify this installation. Use Update to latest in Apps to repair it." }
             } finally { opening.remove(site) }
         }
     }
@@ -578,6 +652,8 @@ class BrowserModel(private val context: Context) {
         if (selectedId == tab.id) selectedId = tabs.firstOrNull { it.id == tab.openerId }?.id ?: tabs.getOrNull(index)?.id ?: tabs.lastOrNull()?.id
         if (tabs.isEmpty()) { presented = false; showingTabs = false }
         persistTabs()
+        // Last: a waiting stage may resume immediately on this thread and must see the tab already closed.
+        tab.stageSignal?.complete(false)
     }
 
     fun closeAll() { tabs.toList().forEach { close(it) } }
@@ -852,7 +928,7 @@ class BrowserModel(private val context: Context) {
         }
         scope.launch {
             val result = broker.handle(method, request["params"], requestContext) {
-                presented && (tab.site == null || (selected === tab && tab.site in installations && origin == "https://${tab.site.manifest.alias}")) && tab.documentId == documentId && tab.origin == origin && tabs.any { it.id == tab.id }
+                presented && (tab.site == null || (selected === tab && admitted(tab.site) && origin == "https://${tab.site.manifest.alias}")) && tab.documentId == documentId && tab.origin == origin && tabs.any { it.id == tab.id }
             }
             if (tab.documentId != documentId || tabs.none { it.id == tab.id }) return@launch
             val text = when (result) {
@@ -878,6 +954,7 @@ class BrowserModel(private val context: Context) {
             return null
         }
         override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
+            tab.stageSignal?.complete(false)
             (view.parent as? android.view.ViewGroup)?.removeView(view)
             close(tab)
             unavailable = "The browser tab stopped. Open the address again to retry."
@@ -885,6 +962,7 @@ class BrowserModel(private val context: Context) {
         }
         override fun onReceivedError(view: WebView, request: WebResourceRequest, error: android.webkit.WebResourceError) {
             if (!request.isForMainFrame) return
+            tab.stageSignal?.complete(false)
             tab.loading = false
             tab.origin = null
             cancelPageUI(tab)
@@ -944,6 +1022,7 @@ class BrowserModel(private val context: Context) {
 
         override fun onPageFinished(view: WebView, url: String?) {
             tab.loading = false
+            tab.stageSignal?.complete(url != null && tab.site != null && BrowserURLPolicy.navigationAddress(url)?.host == tab.site.manifest.alias)
             tab.url = url
             update(view)
             persistTabs()
@@ -980,7 +1059,7 @@ class BrowserModel(private val context: Context) {
         }
 
         override fun onShowFileChooser(view: WebView, callback: android.webkit.ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
-            if (tab.site != null && (locked || tab.site !in installations || params.isCaptureEnabled ||
+            if (tab.site != null && (locked || !admitted(tab.site) || params.isCaptureEnabled ||
                     params.mode !in 0..1 || tab.directoryRequested)) {
                 tab.directoryRequested = false
                 callback.onReceiveValue(null)

@@ -23,6 +23,7 @@ object FileListing {
         val type = file.contentType?.lowercase()?.substringBefore(';')?.trim().orEmpty()
         val ext = file.displayName.substringAfterLast('.', "").lowercase()
         return when {
+            studio.otherstuff.ambulando.core.workspaces.NSitePackage.declared(file.displayName, file.contentType) -> "NSite package"
             type.startsWith("image/") -> "Image"
             type.startsWith("video/") -> "Video"
             type.startsWith("audio/") -> "Audio"

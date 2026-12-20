@@ -966,6 +966,8 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
             else if (count == 0) "No synced unread activity here."
             else "Marking activity as read. Unconfirmed items stay unread. Check Sync for failed changes."
     }
+    /** Reports a failed background action that outlived the screen which started it. */
+    fun showNotice(text: String) { notice = text }
     fun clearNotice() { notice = null }
 
     // MARK: sync encryption (nstack-sync-v1) setup and key custody. Every action needs the unlocked identity and sends only wraps and structure.

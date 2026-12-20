@@ -81,7 +81,7 @@ internal fun BrowserModel.attachFetch(tab: BrowserTab, scope: CoroutineScope) {
     WebViewCompat.addWebMessageListener(tab.webView,"privateHTTPS",rules) { _, message, source, main, reply ->
         val document = tab.documentId
         fun current() = !locked && presented && selected === tab && tab.origin == origin &&
-            tab.documentId == document && site in installations
+            tab.documentId == document && admitted(site)
         if (!main || source.toString().trimEnd('/') != origin) return@addWebMessageListener
         val raw = runCatching { message.data }.getOrNull().orEmpty()
         // The bridge always writes the numeric ID first, even on oversized messages.

@@ -68,25 +68,23 @@ class PrivateFileInstallTest {
             fun tap(label: String) {
                 compose.waitUntil(15000) { compose.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty() }
                 val node = compose.onNodeWithText(label)
-                if (label == name || label == "Install private NSite" || label == site.manifest.alias) node.performScrollTo()
+                if (label == name || label == "Install as private NSite" || label == site.manifest.alias) node.performScrollTo()
                 node.performClick()
             }
+            // A legacy ZIP package keeps working through the quieter ZIP action.
             tap(name)
-            tap("Install private NSite")
+            tap("Install as private NSite")
             tap("Cancel")
             assertTrue(model.browser.installations.none { it.file == file.id })
-            tap("Install private NSite")
+            tap("Install as private NSite")
             tap("Trust and install")
             compose.waitUntil(10000) { model.browser.installations.any { it.file == file.id } }
-            compose.runOnIdle { model.section = AppSection.TOOLBOX }
-            compose.waitUntil(20000) { compose.onAllNodesWithTag("apps.review").fetchSemanticsNodes().isNotEmpty() }
-            compose.onNodeWithTag("apps.private").assertDoesNotExist()
-            compose.onNodeWithTag("apps.manage").performScrollTo().performClick()
-            compose.onNodeWithText("NSite · Installed").assertExists()
-            compose.onNodeWithTag("options.file:${w.id}/${file.id}").performScrollTo().performClick()
-            compose.onNodeWithText("Add to library").performClick()
-            compose.onNodeWithTag("apps.manage").performScrollTo().performClick()
-            compose.waitUntil(15000) { compose.onAllNodesWithTag("apps.private").fetchSemanticsNodes().isNotEmpty() }
+            // Trust opens the app and adds its File card, shown with the alias.
+            compose.waitUntil(15000) { model.browser.selected?.site?.file == file.id }
+            compose.runOnIdle { model.browser.hide(); model.section = AppSection.TOOLBOX }
+            compose.waitUntil(20000) { compose.onAllNodesWithTag("apps.private").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithTag("apps.review").assertDoesNotExist()
+            compose.onNodeWithTag("options.file:${w.id}/${file.id}").assertExists()
             tap(site.manifest.alias)
             compose.waitUntil(10000) { model.browser.selected?.site?.file == file.id }
             compose.runOnIdle {
@@ -136,6 +134,8 @@ class PrivateFileInstallTest {
             val stale = java.util.concurrent.atomic.AtomicBoolean(false)
             val oldRow = JsonObject(row + previous.create(b.signerNpub))
             val denied = java.util.concurrent.atomic.AtomicBoolean(true)
+            // A transient outage, unlike a confirmed 403, never records loss of access.
+            val unavailable = java.util.concurrent.atomic.AtomicBoolean(false)
             val present = java.util.concurrent.atomic.AtomicBoolean(true)
             val created = java.util.concurrent.atomic.AtomicReference<JsonObject>()
             val prior = tower.nativeRelationalFixture
@@ -146,6 +146,7 @@ class PrivateFileInstallTest {
                 else if (req.url.endsWith("/workspaces/${b.workspaceId}/sync-encryption"))
                     HttpResponse(200,"""{"enabled":false}""".toByteArray())
                 else if (req.url.endsWith("/files/$id") && denied.get()) HttpResponse(403,"{}".toByteArray())
+                else if (req.url.endsWith("/files/$id") && unavailable.get()) HttpResponse(503,"{}".toByteArray())
                 else if (req.url.endsWith("/db/$collection/rows") && req.method == "POST") {
                     val body = parseJsonObject(req.body!!,"create")
                     if (body.string("row_id") == link.rowId(b.signerNpub)) {
@@ -220,12 +221,13 @@ class PrivateFileInstallTest {
                     compose.onNodeWithTag("options.file:${b.workspaceId}/$id").performScrollTo().performClick()
                     tap("Update to latest")
                 }
-                denied.set(true)
+                unavailable.set(true)
                 update()
                 tap("Cannot verify File access. Dismiss")
                 assertEquals(1,count.get())
                 assertSame(originalTab,model.browser.selected)
-                denied.set(false)
+                assertTrue(old in model.browser.installations)
+                unavailable.set(false)
                 update()
                 tap("Trust and update")
                 compose.waitUntil(15000) {

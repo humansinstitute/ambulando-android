@@ -25,8 +25,54 @@ internal data class LaunchApp(
     val available: Boolean = true, val state: String = "active", val order: Long = 0, val review: Boolean = false,
     val installed: Boolean = false,
     val updateSite: ((String?) -> Unit)? = null,
+    val site: SiteCard? = null,
     val open: () -> Unit,
 )
+
+/** A legacy alias card naming exactly an installation's root, with nothing a File card cannot keep. */
+internal fun convertibleAlias(entry: AppEntry, alias: String): Boolean {
+    val root = "https://$alias/"
+    return entry.definition.kind == "nsite" && entry.definition.ref == root && entry.destination == root &&
+        entry.definition.publisher == null && entry.definition.permissions.isEmpty()
+}
+
+/** The File card standing in for a legacy alias card keeps its visible name, description, thumbnail, state and order. */
+internal fun migratedSiteCard(entry: AppEntry, definition: AppDefinition, state: String = entry.state): AppEntry {
+    val overrides = buildJsonObject {
+        entry.overrides.forEach { (k,v) -> if (k != "destination") put(k,v) }
+        if ("name" !in entry.overrides && entry.definition.name != definition.name) put("name",entry.definition.name)
+        if ("description" !in entry.overrides && entry.definition.description.isNotBlank() &&
+            entry.definition.description != definition.description) put("description",entry.definition.description)
+        if ("thumbnail_url" !in entry.overrides) entry.definition.thumbnail_url?.let { put("thumbnail_url",it) }
+    }
+    return AppEntry(definition,overrides,state,entry.order)
+}
+
+/**
+ * First consent to an installation adds its File card or restores a removed or archived one. A single matching
+ * legacy alias card lends its name, thumbnail and position, and stays in the shared library untouched so clients
+ * that only route alias cards keep working. Returns null when the library already shows the card.
+ */
+internal fun withSiteCard(entries: List<AppEntry>, definition: AppDefinition): List<AppEntry>? {
+    entries.find { it.id == definition.id }?.let { existing ->
+        if (existing.state == "active") return null
+        return entries.map { if (it.id == definition.id) it.copy(state="active") else it }
+    }
+    val legacy = entries.filter { it.state != "removed" && convertibleAlias(it,definition.description) }
+    if (legacy.size == 1) return entries + migratedSiteCard(legacy.single(),definition,"active")
+    return entries + AppEntry(definition,order=(entries.maxOfOrNull { it.order } ?: -1)+1)
+}
+
+/**
+ * Legacy alias cards this device hides because this workspace's File card for the same alias is shown. Alias
+ * cards in other workspaces, deep links and publisher claims stay visible; nothing is removed from the library.
+ */
+internal fun shadowedAliases(entries: List<AppEntry>, workspace: String): Set<String> {
+    val aliases = entries.filter { it.definition.kind == "file" && it.state != "removed" &&
+        it.definition.ref.substringBefore('/') == workspace && it.definition.description.endsWith(".ambulando") }
+        .map { it.definition.description }
+    return entries.filter { entry -> aliases.any { convertibleAlias(entry,it) } }.map { it.id }.toSet()
+}
 
 // A File shortcut can survive a change of viewer. Never fall through to File
 // details when this workspace has a private installation or a trust review.
@@ -97,8 +143,8 @@ internal fun installedListings(entries: List<AppEntry>, review: List<AppEntry>, 
         }
         GenericApps(model) { files, chooseFile ->
             NappletRuntimeApps(model) { installed, installer ->
-                PrivateApps(model) { sites ->
-                    LibraryScreen(model,sync,builtins + web + preferredFiles(files, sites) + installed) { add ->
+                PrivateApps(model) { sites, reviewFile ->
+                    LibraryScreen(model,sync,builtins + web + preferredFiles(files, sites) + installed,reviewFile) { add ->
                         chooseFile(installer,add)
                     }
                 }
@@ -107,7 +153,8 @@ internal fun installedListings(entries: List<AppEntry>, review: List<AppEntry>, 
     }
 }
 
-@Composable private fun LibraryScreen(model: AppModel, sync: AppsSync, sources: List<LaunchApp>, fileActions: @Composable ((AppDefinition) -> Unit) -> Unit) {
+@Composable private fun LibraryScreen(model: AppModel, sync: AppsSync, sources: List<LaunchApp>, reviewFile: (String, () -> Unit) -> Unit,
+    fileActions: @Composable ((AppDefinition) -> Unit) -> Unit) {
     val runtime = model.active ?: return
     val services = LocalAppServices.current
     val scope = rememberCoroutineScope()
@@ -136,6 +183,7 @@ internal fun installedListings(entries: List<AppEntry>, review: List<AppEntry>, 
     var adding by remember { mutableStateOf(false) }
     var edit by remember { mutableStateOf<AppEntry?>(null) }
     var details by remember { mutableStateOf<AppEntry?>(null) }
+    var permissions by remember { mutableStateOf<InstalledSite?>(null) }
     var removing by remember { mutableStateOf<AppEntry?>(null) }
     var resolving by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
@@ -187,13 +235,23 @@ internal fun installedListings(entries: List<AppEntry>, review: List<AppEntry>, 
         if (entry.definition.publisher != null || entry.definition.permissions.isNotEmpty()) return null
         return model.browser.installations.singleOrNull { it.boundary==runtime.boundary.id && it.manifest.alias==host }
     }
+    // The installation behind a File card or a legacy alias card in this workspace.
+    fun siteCard(entry: AppEntry): SiteCard? {
+        if (entry.definition.kind == "nsite") return trustedSite(entry)?.let { site -> sources.firstOrNull { it.site?.site == site }?.site }
+        return sources.firstOrNull { it.definition.id == entry.id }?.site
+    }
     fun open(entry: AppEntry) {
         val source = sources.firstOrNull { it.definition.id == entry.id && it.available }
+        val fileWorkspace = entry.definition.ref.substringBefore('/')
         when {
             entry.definition.kind=="nsite" -> trustedSite(entry)?.let { model.browser.launchSite(it,entry.destination) } ?: run { details=entry }
             entry.definition.kind=="web" -> services.openUrl(entry.destination)
             entry.definition.kind == "github" -> marketplace.open(entry.definition)
             source != null -> source.open()
+            // A File card belongs to its workspace. Never launch another workspace's installation or data here.
+            entry.definition.kind == "file" && fileWorkspace != runtime.workspace.id ->
+                message = "${entry.name} belongs to another workspace. Switch to that workspace to open it."
+            entry.definition.kind == "file" -> reviewFile(entry.definition.ref.substringAfter('/')) { details=entry }
             else -> details=entry
         }
     }
@@ -230,7 +288,8 @@ internal fun installedListings(entries: List<AppEntry>, review: List<AppEntry>, 
                 Text("Review synced NSite · " + source.definition.name)
             }
         }
-        val visible=displayed.filter { it.state == (if (archived) "archived" else "active") && (it.name+" "+it.description).contains(query,true) }
+        val shadowed = shadowedAliases(entries,runtime.workspace.id)
+        val visible=displayed.filter { it.id !in shadowed && it.state == (if (archived) "archived" else "active") && (it.name+" "+it.description).contains(query,true) }
         if (visible.isEmpty() && synced.isEmpty()) Text(if (managing) "No matching apps" else "Add an app to get started.")
         AppsGrid {
             visible.forEachIndexed { index,entry -> key(entry.id) {
@@ -242,7 +301,9 @@ internal fun installedListings(entries: List<AppEntry>, review: List<AppEntry>, 
                     entry.definition.kind == "napplet" || source?.tag == "apps.generic" -> "Naplet"
                     else -> ""
                 }
-                AppsCard(entry.name,entry.description,if (installedOnly) "$category · Installed" else category,source?.tag ?: "apps.item",
+                val site = siteCard(entry)
+                val caption = listOfNotNull(category.ifEmpty { null }, site?.status, if (installedOnly) "Installed" else null).joinToString(" · ")
+                AppsCard(entry.name,entry.description,caption,source?.tag ?: "apps.item",
                     logos=listOfNotNull(entry.thumbnail?.let(LauncherLogoSource::parse)),onOpen={open(entry)}) {
                     Box {
                         TextButton(onClick={menu=true},modifier=Modifier.testTag("options."+entry.id)) { Text("•••  Options") }
@@ -257,9 +318,14 @@ internal fun installedListings(entries: List<AppEntry>, review: List<AppEntry>, 
                                 }
                             } else source
                             updater?.updateSite?.let { update ->
-                                action("Update to latest") {
+                                val newer = (site?.freshness as? studio.otherstuff.ambulando.core.workspaces.SiteFreshness.UpdateAvailable)?.latest
+                                action(if (newer != null) "Update to revision $newer" else "Update to latest") {
                                     update(if (entry.definition.kind == "nsite") entry.destination else null)
                                 }
+                            }
+                            site?.let { card ->
+                                action("Open source File") { card.openSource() }
+                                action("Permissions") { permissions = card.site }
                             }
                             if (installedOnly) action("Add to library") { replace(entry) }
                             action(if (installedOnly) "Edit and add" else "Edit") { edit=entry }
@@ -276,6 +342,7 @@ internal fun installedListings(entries: List<AppEntry>, review: List<AppEntry>, 
                             if (!installedOnly && index<visible.lastIndex && visible[index+1] in entries) action("Move later") { move(index+1) }
                             if (installedOnly) action("Hide on this device") { save(entries, reviewed=listOf(entry)) }
                             else action("Remove from library") { removing=entry }
+                            site?.let { card -> action("Uninstall from this device") { card.uninstall() } }
                         }
                     }
                 }
@@ -290,13 +357,21 @@ internal fun installedListings(entries: List<AppEntry>, review: List<AppEntry>, 
     details?.let { e ->
         val d=e.definition
         val available = sources.any { it.definition.id==e.id && it.available } || d.kind=="web" || (d.kind=="nsite" && trustedSite(e)!=null) || marketplace.installed(d)
+        val site = siteCard(e)
+        val installation = site?.site?.let { s -> listOf(
+            "Private NSite · https://${s.manifest.alias}/",
+            "Account · ${runtime.connection.signerNpub}\nServer · ${runtime.connection.origin}\nWorkspace · ${runtime.workspace.label}",
+            "File · ${s.file}\nInstalled revision · ${s.revision}\n${site.status}\nSHA-256 · ${s.digest}",
+            "Network · " + s.manifest.origins.joinToString().ifEmpty { "None" }).joinToString("\n\n") }
         AlertDialog(onDismissRequest={details=null},title={Text(e.name)},text={Text(listOfNotNull(
             e.description,"Source · "+d.ref,d.publisher?.let { "Publisher · $it" },d.version?.let { "Version · $it" },
-            "Permissions · "+d.permissions.joinToString().ifEmpty { "None declared" },
+            installation ?: ("Permissions · "+d.permissions.joinToString().ifEmpty { "None declared" }),
             if (available) "Available here" else "Unavailable here. Check workspace access or installation.",
-            if (snapshot.pending) "Waiting to sync" else "Personal library").joinToString("\n\n"))},
+            if (snapshot.pending) "Waiting to sync" else "Personal library").joinToString("\n\n"),
+            Modifier.verticalScroll(rememberScrollState()))},
             confirmButton={TextButton(onClick={details=null}) { Text("Done") }})
     }
+    permissions?.let { s -> SitePermissions(model.browser,s) { permissions=null } }
     removing?.let { e -> AlertDialog(onDismissRequest={removing=null},title={Text("Remove ${e.name}?")},
         text={Text("The app and its data will stay intact.")},confirmButton={TextButton(onClick={replace(e.copy(state="removed"))}) { Text("Remove") }},
         dismissButton={TextButton(onClick={removing=null}) { Text("Cancel") }}) }
@@ -324,6 +399,23 @@ internal fun installedListings(entries: List<AppEntry>, review: List<AppEntry>, 
         }
     }
     if (resolving) snapshot.conflict?.let { remote -> ResolveApps(entries,remote,{resolving=false}) { save(it,true) } }
+}
+
+/** Network destinations and key approvals of one installed version, with revocation. */
+@Composable private fun SitePermissions(browser: studio.otherstuff.ambulando.app.browser.BrowserModel, site: InstalledSite, close: () -> Unit) {
+    val scope = site.approvalScope
+    val saved = browser.operationGrants.filter { it.scope == scope }
+    val timed = remember(scope, browser.approvalEpoch) { browser.remaining(scope) }
+    AlertDialog(onDismissRequest=close,title={Text("${site.manifest.name} permissions")},text={Text(listOf(
+        "Network destinations\n" + site.manifest.origins.joinToString("\n").ifEmpty { "None. This app works offline only." },
+        "Key approvals for revision ${site.revision}\n" + listOfNotNull(
+            if (timed > 0) "All key requests · ${(timed + 59_999) / 60_000} min left" else null,
+            saved.takeIf { it.isNotEmpty() }?.joinToString("\n") { "Remembered · " + it.operation }).joinToString("\n").ifEmpty { "None" },
+        "Updating to a new revision ends these approvals.").joinToString("\n\n"),Modifier.verticalScroll(rememberScrollState()))},
+        dismissButton={TextButton(onClick=close) { Text("Done") }},
+        confirmButton={TextButton(enabled=saved.isNotEmpty() || timed > 0,modifier=Modifier.testTag("site.permissions.revoke"),onClick={
+            browser.revokeInstallation(scope); close()
+        }) { Text("Revoke all") }})
 }
 
 @Composable private fun AppSheet(title: String, close: () -> Unit, content: @Composable ColumnScope.() -> Unit) {

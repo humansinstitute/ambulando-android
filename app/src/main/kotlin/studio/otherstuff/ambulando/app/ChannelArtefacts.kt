@@ -210,7 +210,7 @@ private data class QueuedHtml(val file: Deferred<FileRecord>, val channel: Strin
             }
             kotlinx.coroutines.currentCoroutineContext().ensureActive()
             check(currentBoundary())
-            if (received.isPrivatePackageCandidate()) {
+            if (studio.otherstuff.ambulando.core.workspaces.NSitePackage.candidate(received.displayName, received.contentType)) {
                 store.writer.cacheVerifiedArtefact(received,::currentBoundary)
             }
             file = received

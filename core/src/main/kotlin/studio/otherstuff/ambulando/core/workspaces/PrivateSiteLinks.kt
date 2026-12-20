@@ -75,6 +75,13 @@ internal fun WorkspaceBoundary.standardSiteWorkspace(e1: JsonObject, sync: JsonO
         sync["enabled"] == JsonPrimitive(false) && sync.isNullOrAbsent("epoch") &&
         sync.isNullOrAbsent("protocol") && sync.isNullOrAbsent("encryption_epoch")
 
+/**
+ * Private packages, their discovery rows and their updates are limited to standard workspaces. Encrypted
+ * workspaces fail closed: no install, no update and no plaintext discovery row. A verified installation
+ * still launches from local bytes while its File, channel and workspace remain accessible.
+ */
+fun WorkspaceRuntime.siteInstallsEnabled() = siteLinksEnabled()
+
 private fun WorkspaceRuntime.siteLinksEnabled() =
     !workspace.accessRemoved && !EncryptedWorkspaceGuard.isEncrypted(boundary.origin,workspace.id) &&
         listOf("encryption","e1").all { workspace.raw.isNullOrAbsent(it) || workspace.raw.obj(it)?.string("mode") == "standard" }
@@ -162,22 +169,69 @@ suspend fun WorkspaceRuntime.freshSiteBytes(file: FileRecord): ByteArray =
     }
 
 suspend fun WorkspaceRuntime.siteSource(link: SiteLink): FileRecord = engine.perform("site-source:${link.file}") {
-    require(workspace.id == link.workspace && siteLinksEnabled() && canSend)
-    sync.identity.requireSigner(connection.signerNpub)
-    require(!store.reader.isChannelAccessRemoved(workspace.id,link.channel))
-    require(store.reader.channel(workspace.id,link.channel)?.accessRemoved == false)
-    val file = sync.api(connection).artefactFile(workspace.id,workspace.appNpub,link.file)
-    require(file.channelId == link.channel && !file.archived && !file.accessRemoved && file.storageObjectId != null &&
-        file.raw.string("record_state") != "deleted" && file.raw.string("deleted_at") == null &&
-        file.rowVersion >= link.revision && file.sha256 != null && (file.sizeBytes ?: 0) in 1..8388608L)
-    store.writer.cacheVerifiedArtefact(file) { canSend && !workspace.accessRemoved }
-    file
+    require(workspace.id == link.workspace)
+    readSiteSource(link.file,link.channel).also { require(it.rowVersion >= link.revision) }
 }
 
+/** Current metadata for a known package File, e.g. a saved App card on a device without the installation. */
+suspend fun WorkspaceRuntime.siteFile(fileId: String): FileRecord = engine.perform("site-source:$fileId") {
+    val channel = requireNotNull(store.reader.file(workspace.id,fileId)?.channelId)
+    readSiteSource(fileId,channel)
+}
+
+private suspend fun WorkspaceRuntime.readSiteSource(fileId: String, channel: String): FileRecord {
+    require(siteLinksEnabled() && canSend)
+    sync.identity.requireSigner(connection.signerNpub)
+    require(!store.reader.isChannelAccessRemoved(workspace.id,channel))
+    require(store.reader.channel(workspace.id,channel)?.accessRemoved == false)
+    val file = sync.api(connection).artefactFile(workspace.id,workspace.appNpub,fileId)
+    require(file.channelId == channel && !file.archived && !file.accessRemoved && file.storageObjectId != null &&
+        file.raw.string("record_state") != "deleted" && file.raw.string("deleted_at") == null &&
+        file.sha256 != null && (file.sizeBytes ?: 0) in 1..8388608L)
+    store.writer.cacheVerifiedArtefact(file) { canSend && !workspace.accessRemoved }
+    return file
+}
+
+/**
+ * Targeted, coalesced background check of installed packages' current File metadata. Launch never waits for it.
+ * A newer revision only marks an update as available. Confirmed loss of access is recorded locally so the
+ * installation stops launching. Offline or transient failures keep the cached state.
+ */
+suspend fun WorkspaceRuntime.checkInstalledSites(sites: List<InstalledSite>) {
+    if (!canSend || !siteLinksEnabled()) return
+    for (site in sites.filter { it.boundary == boundary.id }.distinctBy { it.file }) {
+        engine.enqueue("site-check:${site.file}", SyncPriority.BACKGROUND) {
+            try {
+                boundary.requireOwns(connection,workspace)
+                require(canSend && siteLinksEnabled())
+                sync.identity.requireSigner(connection.signerNpub)
+                val file = try { sync.api(connection).artefactFile(workspace.id,workspace.appNpub,site.file) }
+                    catch (e: TowerError.Http) {
+                        if (e.status in setOf(403,404)) store.writer.markAccessRemoved(workspace.id,AccessTarget.File(site.file))
+                        return@enqueue
+                    }
+                // A moved, archived or deleted record is kept as received, so local checks refuse the launch.
+                store.writer.cacheVerifiedArtefact(file) { canSend && !workspace.accessRemoved }
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) {
+                // Offline or unsupported: the installation keeps launching from verified local bytes.
+            }
+        }
+    }
+}
+
+fun siteHighWaterKey(boundary: String, file: String) = "private-sites:$boundary:high:$file"
+
+suspend fun LocalStore.siteHighWater(boundary: String, file: String): SiteHighWater? =
+    reader.state(siteHighWaterKey(boundary,file))?.let { runCatching { Json.decodeFromString<SiteHighWater>(it) }.getOrNull() }
+
 // A removal must survive both process death and a racing discovery response.
-suspend fun StoreWriter.saveSiteSelection(key: String, sites: List<InstalledSite>, file: String, hide: Boolean) = write {
+suspend fun StoreWriter.saveSiteSelection(key: String, sites: List<InstalledSite>, file: String, hide: Boolean,
+    highWater: SiteHighWater? = null) = write {
     val marker = "$key:hidden:$file"
     db.run("INSERT OR REPLACE INTO app_state(key,value) VALUES(?,?)",key,Json.encodeToString(sites))
+    // The trusted revision mark commits with the installation it describes.
+    highWater?.let { db.run("INSERT OR REPLACE INTO app_state(key,value) VALUES(?,?)","$key:high:$file",Json.encodeToString(it)) }
     if (hide) db.run("INSERT OR REPLACE INTO app_state(key,value) VALUES(?,?)",marker,"1")
     else db.run("DELETE FROM app_state WHERE key = ?",marker)
     emit(StoreTable.APP_STATE)

@@ -1,3 +1,7 @@
+## 0.9.195 (223)
+
+- Install a private `.nsite` File once and open it from its App card or its alias, offline when allowed. Options offer the source File, updates, details, permissions and uninstall. Updates keep your data and the previous version until the new one starts. Existing alias cards keep working on every device.
+
 ## 0.9.194 (222)
 
 - Tap Edit on a goal to mark it Done or reopen it as Active alongside changes to its name, description and dates.

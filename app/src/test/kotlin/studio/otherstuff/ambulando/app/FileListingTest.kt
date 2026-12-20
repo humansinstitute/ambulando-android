@@ -21,6 +21,8 @@ class FileListingTest {
         assertEquals("Spreadsheet", FileListing.kind(file(1, "a.csv", "text/csv", 1)))
         assertEquals("Text", FileListing.kind(file(1, "a.md", "text/markdown; charset=utf-8", 1)))
         assertEquals("Archive", FileListing.kind(file(1, "a.zip", "application/zip", 1)))
+        assertEquals("NSite package", FileListing.kind(file(1, "tracker.nsite", "application/octet-stream", 1)))
+        assertEquals("NSite package", FileListing.kind(file(1, "tracker", "application/vnd.ambulando.nsite+zip", 1)))
         assertEquals("File", FileListing.kind(file(1, "blob", null, null)))
     }
 

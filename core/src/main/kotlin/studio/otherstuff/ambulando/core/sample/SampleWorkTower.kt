@@ -277,6 +277,27 @@ class SampleWorkTower(
         true
     }
 
+    /**
+     * Someone publishes new bytes for a File (package update testing); never a member API. The row version advances
+     * by one unless [rowVersion] forces a value, which simulates a rollback or a same-revision substitution.
+     */
+    fun externalFileRevision(fileId: String, bytes: ByteArray, rowVersion: Long? = null): Boolean = mutate {
+        val file = state.row("files", fileId) ?: return@mutate false
+        val name = file["display_name"] as String
+        val objectId = storeObject(bytes, file["content_type"].asString() ?: "application/octet-stream", name)
+        val versions = fileVersionRows(fileId)
+        val version = versionRow(fileId, versions.size + 1, objectId, versions.lastOrNull()?.get("id") as String?)
+        state.put("file_versions", version["id"] as String, version)
+        val next = fileRow(fileId, file["channel_id"] as String, file["scope_id"] as String?, objectId, name, file["folder_id"] as String?, file["created_at"] as String)
+        next["current_version_id"] = version["id"]
+        next["current_version"] = version
+        next["row_version"] = rowVersion ?: ((file["row_version"].asInt() ?: 1) + 1).toLong()
+        next["updated_at"] = now()
+        state.put("files", fileId, next)
+        emit(SampleChange("file", fileId, "updated", next["channel_id"].asString(), null, next["row_version"].asInt()?.toLong()))
+        true
+    }
+
     /** Synthetic server-side policy change for authorization/consent tests; never a member API. */
     fun externalFilePolicy(fileId: String, metadata: JsonObject? = null, canWrite: Boolean? = null, notify: Boolean = true): Boolean = mutate {
         val file = state.row("files", fileId) ?: return@mutate false
