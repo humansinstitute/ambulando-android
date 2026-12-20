@@ -21,11 +21,19 @@ class AppsSyncTest {
             val transport=StubTransport { 404 to null }
             val directory=File(root,"account")
             fun sync(store: LocalStore)=AppsSync(root,store,service,owner,identity,transport) { true }
+            val hidden=AppEntry(AppDefinition("napplet","12345678-1234-1234-1234-123456789012/notes","Private notes"))
+            LocalStore(directory).use { store ->
+                val client=sync(store)
+                client.edit(client.local(),emptyList(),reviewed=listOf(hidden))
+                assertFalse(client.local().pending)
+                assertTrue(transport.recorded.isEmpty())
+            }
             val entry=AppEntry(AppDefinition("builtin","goals","My goals"))
             LocalStore(directory).use { store ->
                 val client=sync(store)
                 assertTrue(runCatching { client.refresh() }.isFailure)
                 assertTrue(client.local().entries.isEmpty())
+                assertTrue(hidden.legacyFingerprint() in client.local().resolved)
                 client.edit(client.local(),listOf(entry))
                 assertTrue(runCatching { client.refresh() }.isFailure)
                 assertTrue(client.local().pending)

@@ -66,7 +66,7 @@ private suspend fun LocalStore.allowed(site: InstalledSite, workspace: String) =
     val workspace = runtime.workspace.id
     val installed = browser.installations.filter { it.boundary == runtime.boundary.id }.map { site ->
         LaunchApp(studio.otherstuff.ambulando.core.crypto.AppDefinition("file","$workspace/${site.file}",site.manifest.name,site.manifest.alias),
-            "apps.private", review=true) { browser.launchSite(site) }
+            "apps.private", review=true, installed=true) { browser.launchSite(site) }
     }
     val available = links.map { link ->
         LaunchApp(studio.otherstuff.ambulando.core.crypto.AppDefinition("file","$workspace/${link.file}",link.title,link.alias),

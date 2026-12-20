@@ -35,7 +35,7 @@ import studio.otherstuff.ambulando.core.surfaces.*
     }
     content(state.installations.distinctBy { it.id }.map { i ->
         LaunchApp(studio.otherstuff.ambulando.core.crypto.AppDefinition("napplet","${w.id}/${i.id}",NappletRuntimeProtocol.text(i.manifest,"title")),
-            "runtime.app.${i.id}", review=true, available = state.available && services.unlocked && model.identityState is studio.otherstuff.ambulando.core.crypto.IdentityState.Unlocked && model.identityState?.npub==c.signerNpub) {
+            "runtime.app.${i.id}", review=true, installed=true, available = state.available && services.unlocked && model.identityState is studio.otherstuff.ambulando.core.crypto.IdentityState.Unlocked && model.identityState?.npub==c.signerNpub) {
             selected=i.id
         }
     },sync)

@@ -22,8 +22,30 @@ import studio.otherstuff.ambulando.core.sync.SyncPriority
 internal data class LaunchApp(
     val definition: AppDefinition, val tag: String, val explicit: Boolean = false,
     val available: Boolean = true, val state: String = "active", val order: Long = 0, val review: Boolean = false,
+    val installed: Boolean = false,
     val open: () -> Unit,
 )
+
+// Keep the saved identity and any path, overrides or removal attached to it.
+// Matching a name or alias here never grants launch authority.
+internal fun savedSite(entries: List<AppEntry>, definition: AppDefinition): AppEntry? {
+    val direct = entries.find { it.id == definition.id }
+    if (direct != null || definition.kind != "file") return direct
+    return entries.firstOrNull {
+        it.definition.kind == "nsite" && listOf(it.definition.ref,it.destination).any { address ->
+            java.net.URI(address).host.equals(definition.description,true)
+        }
+    }
+}
+
+// Installation grants a launch path, never consent to sync a personal listing.
+internal fun installedListings(entries: List<AppEntry>, review: List<AppEntry>, sources: List<LaunchApp>): List<AppEntry> {
+    val installed = sources.filter { it.installed }
+        .mapTo(hashSetOf()) { it.definition }
+
+    return review.filter { it.definition in installed && savedSite(entries,it.definition) == null && runCatching { it.validate() }.isSuccess }
+        .distinctBy { it.id }
+}
 
 @Composable internal fun ConnectedToolbox(model: AppModel) {
     val runtime = model.active ?: return
@@ -107,8 +129,21 @@ internal data class LaunchApp(
     var busy by remember { mutableStateOf(false) }
     val marketplace = rememberMarketplace(model)
     var reviewing by remember { mutableStateOf(false) }
+    val explicit = sources.filter { it.explicit }.map { AppEntry(it.definition,state=it.state,order=it.order) }
+    val uncertain = sources.filter { source ->
+        source.review && !(source.installed && savedSite(entries,source.definition)?.id?.let { it != source.definition.id } == true)
+    }.map { AppEntry(it.definition,state=it.state,order=it.order) }
+    val review = key(snapshot, explicit, uncertain) {
+        produceState(emptyList<AppEntry>()) {
+            value = withContext(Dispatchers.Default) { reviewLegacyApps(entries,explicit,uncertain,snapshot.resolved).review }
+        }.value
+    }
+    val installations = remember(entries,review,sources.filter { it.installed }.map { it.definition }) {
+        installedListings(entries,review,sources)
+    }
+    val displayed = if (managing) entries + installations else entries
     fun save(next: List<AppEntry>, resolve: Boolean=false, reviewed: List<AppEntry> = emptyList()) {
-        if (!resolve && edit != null && edit !in entries) { message="The app changed. Reopen the editor to review the latest version."; return }
+        if (!resolve && edit != null && edit !in entries && edit !in installations) { message="The app changed. Reopen the editor to review the latest version."; return }
         if (busy || snapshot.conflict != null && !resolve) { message="Review pending changes first."; return }
         busy=true
         scope.launch {
@@ -121,12 +156,6 @@ internal data class LaunchApp(
             finally { busy=false }
         }
     }
-    val explicit = sources.filter { it.explicit }.map { AppEntry(it.definition,state=it.state,order=it.order) }
-    val uncertain = sources.filter { it.review }.map { AppEntry(it.definition,state=it.state,order=it.order) }
-    val migration by produceState<AppMigration?>(null, snapshot, explicit, uncertain) {
-        value = withContext(Dispatchers.Default) { reviewLegacyApps(entries,explicit,uncertain,snapshot.resolved) }
-    }
-    val review = migration?.review.orEmpty()
     fun replace(entry: AppEntry) = save(entries.filterNot { it.id == entry.id } + entry,
         reviewed=review.filter { it.id==entry.id })
     LaunchedEffect(refreshed,snapshot,explicit,uncertain,busy) {
@@ -149,7 +178,7 @@ internal data class LaunchApp(
     fun open(entry: AppEntry) {
         val source = sources.firstOrNull { it.definition.id == entry.id && it.available }
         when {
-            entry.definition.kind=="nsite" -> trustedSite(entry)?.let { model.browser.launchSite(it) } ?: run { details=entry }
+            entry.definition.kind=="nsite" -> trustedSite(entry)?.let { model.browser.launchSite(it,entry.destination) } ?: run { details=entry }
             entry.definition.kind=="web" -> services.openUrl(entry.destination)
             entry.definition.kind == "github" -> marketplace.open(entry.definition)
             source != null -> source.open()
@@ -175,17 +204,23 @@ internal data class LaunchApp(
             Row {
                 listOf("active","archived").forEach { tab ->
                     FilterChip(selected=archived==(tab=="archived"),onClick={archived=tab=="archived"},
-                        label={Text(tab.replaceFirstChar { it.uppercase() }+" ("+entries.count { it.state==tab }+")")})
+                        label={Text(tab.replaceFirstChar { it.uppercase() }+" ("+displayed.count { it.state==tab }+")")})
                 }
             }
         }
-        val visible=entries.filter { it.state == (if (archived) "archived" else "active") && (it.name+" "+it.description).contains(query,true) }
+        val visible=displayed.filter { it.state == (if (archived) "archived" else "active") && (it.name+" "+it.description).contains(query,true) }
         if (visible.isEmpty()) Text(if (managing) "No matching apps" else "Add an app to get started.")
         AppsGrid {
             visible.forEachIndexed { index,entry -> key(entry.id) {
                 val source = sources.firstOrNull { it.definition.id == entry.id }
                 var menu by remember { mutableStateOf(false) }
-                AppsCard(entry.name,entry.description,"",source?.tag ?: "apps.item",
+                val installedOnly = entry in installations
+                val category = when {
+                    source?.tag == "apps.private" || entry.definition.kind == "nsite" -> "NSite"
+                    entry.definition.kind == "napplet" || source?.tag == "apps.generic" -> "Naplet"
+                    else -> ""
+                }
+                AppsCard(entry.name,entry.description,if (installedOnly) "$category · Installed" else category,source?.tag ?: "apps.item",
                     logos=listOfNotNull(entry.thumbnail?.let(LauncherLogoSource::parse)),onOpen={open(entry)}) {
                     Box {
                         TextButton(onClick={menu=true},modifier=Modifier.testTag("options."+entry.id)) { Text("•••  Options") }
@@ -194,8 +229,9 @@ internal data class LaunchApp(
                                 DropdownMenuItem(text={Text(title)},onClick={menu=false; run()})
                             }
                             action("Open") { open(entry) }
-                            action("Edit") { edit=entry }
-                            action("Change thumbnail") { edit=entry }
+                            if (installedOnly) action("Add to library") { replace(entry) }
+                            action(if (installedOnly) "Edit and add" else "Edit") { edit=entry }
+                            if (!installedOnly) action("Change thumbnail") { edit=entry }
                             action("App details") { details=entry }
                             action(if (archived) "Restore" else "Archive") { replace(entry.copy(state=if (archived) "active" else "archived")) }
                             fun move(to: Int) {
@@ -204,9 +240,10 @@ internal data class LaunchApp(
                                 reordered.remove(entry); reordered.add(target,entry)
                                 save(reordered.mapIndexed { i,e -> e.copy(order=i.toLong()) })
                             }
-                            if (index>0) action("Move earlier") { move(index-1) }
-                            if (index<visible.lastIndex) action("Move later") { move(index+1) }
-                            action("Remove from library") { removing=entry }
+                            if (!installedOnly && index>0) action("Move earlier") { move(index-1) }
+                            if (!installedOnly && index<visible.lastIndex && visible[index+1] in entries) action("Move later") { move(index+1) }
+                            if (installedOnly) action("Hide on this device") { save(entries, reviewed=listOf(entry)) }
+                            else action("Remove from library") { removing=entry }
                         }
                     }
                 }
@@ -362,17 +399,23 @@ internal data class LaunchApp(
         Row {
             listOf("From link","From file").forEach { name -> FilterChip(tab==name,{tab=name;error=""},{Text(name)}) }
         }
+        if (tab == "Explore") Text("Add installed NSites and Naplets below. Use From link for an NSite address or From file for a Naplet.")
         if (notice.isNotEmpty()) Text(notice)
         if (error.isNotEmpty()) Text(error)
         when (tab) {
             "From link" -> {
-                OutlinedTextField(link,{link=it},label={Text("HTTPS link")})
+                OutlinedTextField(link,{link=it},label={Text("HTTPS link or NSite address")})
                 Button(onClick={
                     try {
                         val url=appAddress(link)
                         val host=java.net.URI(url).host
                         val kind=if (host.endsWith(".ambulando")) "nsite" else "web"
-                        selected=AppDefinition(kind,url,host)
+                        // Reuse the verified package identity for its root alias.
+                        val packageSite = sources.singleOrNull {
+                            it.installed && it.definition.kind == "file" && it.definition.description == host &&
+                                url == "https://$host/"
+                        }?.definition
+                        selected = packageSite?.let { savedSite(entries,it)?.definition ?: it } ?: AppDefinition(kind,url,host)
                     } catch (_: Exception) { error="Enter an HTTPS link without credentials." }
                 }) { Text("Continue") }
             }
@@ -381,7 +424,9 @@ internal data class LaunchApp(
                 OutlinedTextField(query,{query=it},label={Text("Search available apps")})
                 val current = offers
                 val defs=if (tab=="Workspace") current?.available.orEmpty().map { it.definition }
-                    else sources.filter { it.state!="removed" }.map { it.definition } + marketplace.releases.map { it.definition }
+                    else sources.filter { it.state!="removed" }.map {
+                        if (it.installed) savedSite(entries,it.definition)?.definition ?: it.definition else it.definition
+                    } + marketplace.releases.map { it.definition }
                 if (tab=="Workspace") {
                     TextButton(onClick={counter++}) { Text("Refresh") }
                     if (current?.curate==true) {
@@ -396,7 +441,7 @@ internal data class LaunchApp(
                         }
                     }
                 }
-                defs.filter { (it.name+" "+it.description).contains(query,true) }.forEach { def ->
+                defs.distinctBy { it.id }.filter { (it.name+" "+it.description).contains(query,true) }.forEach { def ->
                     val old=entries.find { it.id==def.id }
                     val update=def.kind=="github" && old!=null && old.definition!=def
                     Text(def.name,style=MaterialTheme.typography.titleMedium)

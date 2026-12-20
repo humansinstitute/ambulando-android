@@ -1,3 +1,7 @@
+## 0.9.191 (219)
+
+- Manage apps now shows installed private NSites and runtime Naplets. Open them directly or add them to your personal library.
+
 ## 0.9.190 (218)
 
 - Mark all as read continues after an individual queue failure. Rejected reads are checked against synced activity, and sidebar dots now follow manual unread changes and file moves.

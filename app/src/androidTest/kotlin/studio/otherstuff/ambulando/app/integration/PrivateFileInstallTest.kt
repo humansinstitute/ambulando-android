@@ -3,6 +3,7 @@ package studio.otherstuff.ambulando.app.integration
 import kotlinx.serialization.json.*
 import studio.otherstuff.ambulando.core.workspaces.SiteLink
 import studio.otherstuff.ambulando.core.workspaces.syncSiteLinks
+import studio.otherstuff.ambulando.core.workspaces.discoveredSites
 import studio.otherstuff.ambulando.core.browser.siteHash
 import android.content.Intent
 import androidx.compose.ui.test.*
@@ -24,7 +25,7 @@ import studio.otherstuff.ambulando.core.browser.PrivateSite
 class PrivateFileInstallTest {
     @get:Rule val compose = createEmptyComposeRule()
 
-    private fun samplePackage() = java.io.ByteArrayOutputStream().apply {
+    private fun samplePackage(alias: String = "testtrack.ambulando") = java.io.ByteArrayOutputStream().apply {
             java.util.zip.ZipOutputStream(this).use { zip ->
                 fun member(name: String, text: String) {
                     zip.putNextEntry(java.util.zip.ZipEntry(name))
@@ -32,7 +33,7 @@ class PrivateFileInstallTest {
                     zip.closeEntry()
                 }
                 member("index.html","<html>Sample tracker</html>")
-                member("nsite.json","""{"version":1,"name":"Test Tracker","alias":"testtrack.ambulando","origins":[]}""")
+                member("nsite.json","""{"version":1,"name":"Test Tracker","alias":"$alias","origins":[]}""")
             }
         }.toByteArray()
 
@@ -80,8 +81,11 @@ class PrivateFileInstallTest {
             compose.runOnIdle { model.section = AppSection.TOOLBOX }
             compose.waitUntil(20000) { compose.onAllNodesWithTag("apps.review").fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithTag("apps.private").assertDoesNotExist()
-            compose.onNodeWithTag("apps.review").performScrollTo().performClick()
-            compose.onNodeWithTag("accept.file:${w.id}/${file.id}").performScrollTo().performClick()
+            compose.onNodeWithTag("apps.manage").performScrollTo().performClick()
+            compose.onNodeWithText("NSite · Installed").assertExists()
+            compose.onNodeWithTag("options.file:${w.id}/${file.id}").performScrollTo().performClick()
+            compose.onNodeWithText("Add to library").performClick()
+            compose.onNodeWithTag("apps.manage").performScrollTo().performClick()
             compose.waitUntil(15000) { compose.onAllNodesWithTag("apps.private").fetchSemanticsNodes().isNotEmpty() }
             tap(site.manifest.alias)
             compose.waitUntil(10000) { model.browser.selected?.site?.file == file.id }
@@ -92,6 +96,10 @@ class PrivateFileInstallTest {
                 model.browser.hide()
             }
             val original = model.browser.installations.single { it.file == file.id }
+            val deepLink = "https://${site.manifest.alias}/notes?view=day#today"
+            compose.runOnIdle { model.browser.launchSite(original,deepLink) }
+            compose.waitUntil(15000) { model.browser.selected?.url == deepLink }
+            compose.runOnIdle { model.browser.hide() }
             assertNotNull(original.installation)
             compose.removeListing("file:${file.workspaceId}/${file.id}")
             assertTrue(original in model.browser.installations)
@@ -105,7 +113,7 @@ class PrivateFileInstallTest {
 
     @Test fun privateLinkDiscoversWithoutDownloadingAndRequiresLocalTrust() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val bytes = samplePackage()
+        val bytes = samplePackage("linkedtrack.ambulando")
         val intent = Intent(context,MainActivity::class.java).putExtra(AppEnvironment.SAMPLE_EXTRA,true)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         ActivityScenario.launch<MainActivity>(intent).use {
@@ -120,7 +128,7 @@ class PrivateFileInstallTest {
             val channel = model.channels.first { it.id == SampleIds.GENERAL }
             val id = tower.work.seedFile(channel.id,channel.scopeId,"tracker.zip",bytes,"application/zip")
             val b = runtime.boundary
-            val link = SiteLink(1,b.workspaceId,id,channel.id,"Test Tracker","testtrack.ambulando",1,siteHash(bytes))
+            val link = SiteLink(1,b.workspaceId,id,channel.id,"Test Tracker","linkedtrack.ambulando",1,siteHash(bytes))
             val collection = "ambulando_nsite_installs_v1"
             val row = JsonObject(link.create(b.signerNpub) + mapOf("app_npub" to JsonPrimitive(b.appNpub),"collection" to JsonPrimitive(collection)))
             val count = java.util.concurrent.atomic.AtomicInteger()
@@ -140,10 +148,14 @@ class PrivateFileInstallTest {
                 else if (req.url.endsWith("/files/$id") && denied.get()) HttpResponse(403,"{}".toByteArray())
                 else if (req.url.endsWith("/db/$collection/rows") && req.method == "POST") {
                     val body = parseJsonObject(req.body!!,"create")
-                    if (body.string("row_id") == link.rowId(b.signerNpub)) created.set(body)
-                    present.set(true)
+                    if (body.string("row_id") == link.rowId(b.signerNpub)) {
+                        created.set(body)
+                        present.set(true)
+                    }
+                    // Other installed sites may also be backfilled in this batch.
+                    val accepted = JsonObject(body + mapOf("app_npub" to JsonPrimitive(b.appNpub),"collection" to JsonPrimitive(collection)))
                     HttpResponse(201,jsonObjectOf("workspace_id" to b.workspaceId,"app_npub" to b.appNpub,
-                        "collection" to collection,"row" to row).toString().toByteArray())
+                        "collection" to collection,"row" to accepted).toString().toByteArray())
                 } else if (req.url.contains("/db/$collection/rows?")) {
                     check(req.method == "GET" && req.url.contains("owner_npub=${b.signerNpub}"))
                     HttpResponse(200,jsonObjectOf("workspace_id" to b.workspaceId,"app_npub" to b.appNpub,
@@ -174,12 +186,15 @@ class PrivateFileInstallTest {
                 }
                 compose.waitUntil(10000) { compose.onAllNodesWithTag("apps.private.link").fetchSemanticsNodes().isEmpty() }
                 runBlocking { runtime.store.writer.upsertFiles(b.workspaceId,listOf(file)) }
+                compose.waitUntil(15000) { compose.onAllNodesWithTag("apps.private.link").fetchSemanticsNodes().size == 1 }
                 tap(link.alias,true)
                 tap("Cancel")
                 assertEquals(1,count.get())
                 assertTrue(model.browser.installations.none { it.file == id })
                 stale.set(true)
                 runBlocking { runtime.syncSiteLinks(true) }
+                compose.waitUntil(15000) { runBlocking { runtime.discoveredSites().any { it.alias == previous.alias } } }
+                compose.waitForIdle()
                 tap(link.alias,true)
                 tap("Review latest")
                 tap("Trust and install")

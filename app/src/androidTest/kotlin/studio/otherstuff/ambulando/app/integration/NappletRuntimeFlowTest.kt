@@ -50,6 +50,13 @@ class NappletRuntimeFlowTest {
                 compose.waitUntil(20000) {model.workspace?.id==SampleIds.STUDIO && model.channels.any {it.id==SampleIds.GENERAL} && model.activeEntry?.runtime?.writeActivity?.isOpen==true}
                 val c=model.connection!!;val w=model.workspace!!;val api=model.fileNappletAPI(c)
                 check(model.environment.isSample)
+                val prior = model.sampleTower!!.nativeRelationalFixture
+                model.sampleTower!!.nativeRelationalFixture = { request ->
+                    if (request.url.endsWith("/workspaces/${w.id}/sync-encryption"))
+                        HttpResponse(200,"""{"enabled":false}""".toByteArray())
+                    else prior?.invoke(request)
+                }
+                runBlocking { studio.otherstuff.ambulando.core.wsenc.WorkspaceEncryption.ensureKnown(api.client,w.id,w.appNpub,c.signerNpub) }
                 val fixture=NappletRuntimeFixture(w.id,w.appNpub);model.sampleTower!!.nappletRuntimeFixture=fixture
                 val channel=runBlocking {api.createDailyTracker(w.id,w.appNpub,c.signerNpub,"<h1>Fixture bootstrap</h1>").channel}
                 data class Cartridge(val id: String,val html: String,val file: FileRecord)
@@ -92,7 +99,21 @@ class NappletRuntimeFlowTest {
                     }
                 }
                 fun save(text: String) {val view=web()!!;page(view,"document.querySelector('textarea').value=${JsonPrimitive(text)};document.querySelector('textarea').dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('#save').click()");loaded(text)}
-                install(a);loaded("");save("First saved note")
+                // Already installed before opening the unified library. The second app
+                // below still exercises a new installation from a File.
+                fixture.publish(a.html,c.signerNpub)
+                compose.runOnIdle { model.section=AppSection.TOOLBOX }
+                compose.waitUntil(30000) { compose.onAllNodesWithTag("apps.manage").fetchSemanticsNodes().isNotEmpty() }
+                compose.onNodeWithTag("runtime.app.${a.id}").assertDoesNotExist()
+                compose.onNodeWithTag("apps.manage").performScrollTo().performClick()
+                compose.waitUntil(30000) { compose.onAllNodesWithText("Naplet · Installed").fetchSemanticsNodes().isNotEmpty() }
+                compose.onNodeWithTag("options.napplet:${w.id}/${a.id}").performScrollTo().performClick()
+                compose.onNodeWithText("Add to library").performClick()
+                compose.onNodeWithTag("apps.manage").performScrollTo().performClick()
+                reopen(a)
+                compose.waitUntil(20000) { compose.onAllNodesWithTag("runtime.trust").fetchSemanticsNodes().isNotEmpty() }
+                compose.onNodeWithTag("runtime.trust").performClick()
+                loaded("");save("First saved note")
                 val runtimeAPI=NappletRuntimeAPI(api.client,w.id,w.appNpub)
                 fun collection(id: String)=runBlocking {runtimeAPI.collections(id).getValue("collections").jsonArray.single().jsonObject}
                 val ac=collection(a.id);val aid=NappletRuntimeProtocol.text(ac,"id")
