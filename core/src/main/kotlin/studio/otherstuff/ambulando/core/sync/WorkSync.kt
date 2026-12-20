@@ -28,7 +28,6 @@ import studio.otherstuff.ambulando.core.surfaces.artefactFile
 import studio.otherstuff.ambulando.core.surfaces.ArtefactType
 import studio.otherstuff.ambulando.core.store.upsertThreads
 import studio.otherstuff.ambulando.core.store.upsertViewStates
-import studio.otherstuff.ambulando.core.store.viewStates
 import studio.otherstuff.ambulando.core.store.state
 import studio.otherstuff.ambulando.core.chat.thread
 import studio.otherstuff.ambulando.core.transport.CommentRecord
@@ -227,6 +226,12 @@ suspend fun WorkspaceSync.refreshFiles(
 
 // MARK: Inbox
 
+internal suspend fun WorkspaceSync.replaceInboxSnapshot(workspace: WorkspaceRecord, states: List<ViewStateRecord>) {
+    val generic = appData?.route(studio.otherstuff.ambulando.core.appdata.AppDataFamily.RESOURCE_VIEW_STATE,
+        workspace.id, workspace.appNpub) == studio.otherstuff.ambulando.core.appdata.AppDataRoute.GENERIC
+    store.writer.upsertViewStates(workspace.id, states, complete = true, retainFiles = generic)
+}
+
 /** View states (unread and attention), then the few records they point at that are not stored yet. */
 suspend fun WorkspaceSync.refreshInbox(
     connection: ConnectionRecord, workspace: WorkspaceRecord, priority: SyncPriority = SyncPriority.VISIBLE, force: Boolean = false,
@@ -245,11 +250,7 @@ suspend fun WorkspaceSync.refreshInbox(
         }
         clearDeferredAppData(studio.otherstuff.ambulando.core.appdata.AppDataFamily.RESOURCE_VIEW_STATE)
         checkCancelled()
-        val retainedFiles = if (appData?.decision(studio.otherstuff.ambulando.core.appdata.AppDataFamily.RESOURCE_VIEW_STATE)?.route == studio.otherstuff.ambulando.core.appdata.AppDataRoute.GENERIC) {
-            val present = states.mapTo(HashSet()) { it.id }
-            store.reader.viewStates(w).filter { it.resourceType == ViewStateRecord.ResourceType.FILE && it.id !in present }
-        } else emptyList()
-        store.writer.upsertViewStates(w, states + retainedFiles, complete = true)
+        replaceInboxSnapshot(workspace, states)
         var fetched = 0
         for (state in states) {
             // Channel Deck keeps the complete personal baseline but hydrates only its own missing records.

@@ -307,10 +307,12 @@ suspend fun StoreWriter.upsertFolders(workspaceId: String, channelId: String, re
  */
 suspend fun StoreWriter.upsertViewStates(
     workspaceId: String, records: List<ViewStateRecord>, complete: Boolean = false, authoritative: Boolean = false,
-): Int = write { upsertViewStatesInTransaction(workspaceId, records, complete, authoritative) }
+    retainFiles: Boolean = false,
+): Int = write { upsertViewStatesInTransaction(workspaceId, records, complete, authoritative, retainFiles) }
 
 internal fun WriteTx.upsertViewStatesInTransaction(
     workspaceId: String, records: List<ViewStateRecord>, complete: Boolean = false, authoritative: Boolean = false,
+    retainFiles: Boolean = false,
 ): Int {
     val rows = records.filter { it.workspaceId == workspaceId }
     var changed = 0
@@ -340,9 +342,19 @@ internal fun WriteTx.upsertViewStatesInTransaction(
             r.inboxUnreadActivityVersion, if (r.inboxDismissed) 1 else 0)
     }
     if (complete) {
+        // Generic inbox snapshots omit files without private positions. Rebuild seeds lost by
+        // older clients, retaining concurrent views, overrides and outstanding local changes.
+        if (retainFiles) {
+            changed += db.run(
+                """INSERT OR IGNORE INTO view_states(workspace_id, resource_type, resource_id, scope_id, channel_id,
+                       activity_version, viewed_activity_version, attention_activity_version, row_version, updated_at,
+                       inbox_version, inbox_dismissed, inbox_local)
+                   SELECT workspace_id, 'file', id, scope_id, channel_id, row_version, 0, row_version, 0, updated_at, 0, 0, 0
+                   FROM files WHERE workspace_id = ? AND archived = 0 AND access_removed = 0""", workspaceId)
+        }
         val keep = rows.mapTo(HashSet()) { it.id }
         val gone = db.query("SELECT resource_type, resource_id FROM view_states WHERE workspace_id = ?", workspaceId) { it.text(0)!! to it.text(1)!! }
-            .filter { (t, r) -> "$t:$r" !in keep }
+            .filter { (t, r) -> !(retainFiles && t == "file") && "$t:$r" !in keep }
         db.prepare("DELETE FROM view_states WHERE workspace_id = ? AND resource_type = ? AND resource_id = ?").use { d ->
             for ((t, r) in gone) changed += d.run(workspaceId, t, r)
         }
@@ -632,10 +644,15 @@ suspend fun StoreReader.viewStates(workspaceId: String): List<ViewStateRecord> =
 private const val FILE_TOKEN_SQL = "(SELECT f.row_version FROM files f WHERE f.workspace_id = view_states.workspace_id AND f.id = view_states.resource_id)"
 
 private fun SqlConnection.viewStateRows(workspaceId: String, type: ViewStateRecord.ResourceType? = null, id: String? = null): List<ViewStateRecord> = query(
-    """SELECT resource_type, resource_id, scope_id, channel_id, activity_version, viewed_activity_version, attention_activity_version, row_version, updated_at,
-              inbox_version, inbox_dismissed_activity_version, inbox_unread_activity_version, inbox_dismissed, inbox_local,
-              CASE WHEN resource_type = 'file' THEN $FILE_TOKEN_SQL END
-       FROM view_states WHERE workspace_id = ? ${if (type != null) "AND resource_type = ? AND resource_id = ?" else ""} ORDER BY updated_at DESC""",
+    // A file can move without a private inbox write. Resolve its location and token from
+    // the same accepted file revision, including after stale private acknowledgements.
+    """SELECT v.resource_type, v.resource_id, CASE WHEN f.id IS NULL THEN v.scope_id ELSE f.scope_id END,
+              CASE WHEN f.id IS NULL THEN v.channel_id ELSE f.channel_id END,
+              v.activity_version, v.viewed_activity_version, v.attention_activity_version, v.row_version, v.updated_at,
+              v.inbox_version, v.inbox_dismissed_activity_version, v.inbox_unread_activity_version, v.inbox_dismissed, v.inbox_local,
+              f.row_version
+       FROM view_states v LEFT JOIN files f ON v.resource_type = 'file' AND f.workspace_id = v.workspace_id AND f.id = v.resource_id
+       WHERE v.workspace_id = ? ${if (type != null) "AND v.resource_type = ? AND v.resource_id = ?" else ""} ORDER BY v.updated_at DESC""",
     *if (type == null) arrayOf(workspaceId) else arrayOf(workspaceId, type.wire, requireNotNull(id)),
 ) {
     val type = ViewStateRecord.ResourceType.from(it.text(0)) ?: return@query null

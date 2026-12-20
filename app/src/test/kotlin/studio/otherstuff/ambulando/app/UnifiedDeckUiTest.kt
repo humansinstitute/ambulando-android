@@ -230,6 +230,24 @@ class UnifiedDeckUiTest {
         assertEquals(1, kanbanOpens)
     }
 
+    @Test fun movedUploadBelongsOnlyToTheDestinationEvenOutsideTheDeckWindow() = runBlocking {
+        seedWorkspace()
+        val old = "2023-01-01T00:00:00Z"
+        val file = FileRecord(w, "upload", s, chGeneral, null, null, "notes.txt", contentType = "text/plain",
+            sizeBytes = 1, sha256 = null, createdAt = old, updatedAt = old)
+        store.writer.upsertFiles(w, listOf(file))
+        suspend fun targets(channel: String): Set<String> {
+            val snapshot = DeckInbox.load(store, w, me, WorkContext(s, channel), listOf(channel))
+            assertTrue(snapshot.items.none { it.recordId == file.id })
+            return snapshot.unreadFor(w, s, channel).map { it.resourceId }.toSet()
+        }
+        assertTrue(file.id in targets(chGeneral))
+        store.writer.upsertFiles(w, listOf(file.copy(channelId = chDesign, rowVersion = 2,
+            raw = JsonObject(mapOf("channel_id" to kotlinx.serialization.json.JsonPrimitive(chDesign))))))
+        assertTrue(file.id !in targets(chGeneral))
+        assertTrue(file.id in targets(chDesign))
+    }
+
     @Test fun channelDeckHidesBriefingAndGoalsFiltersPinsLocallyAndOffersQuietState() {
         seedWorkspace(includeOldOnlyInDesign = true)
         runBlocking {

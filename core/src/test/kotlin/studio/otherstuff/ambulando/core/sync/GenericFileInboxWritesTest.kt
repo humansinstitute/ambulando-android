@@ -109,4 +109,69 @@ class GenericFileInboxWritesTest {
         r.store.writer.upsertFiles(w, listOf(r.file.copy(rowVersion = 5, updatedAt = "2026-12-02T01:00:00Z", raw = buildJsonObject { put("row_version", 5) })))
         assertTrue(r.store.reader.viewState(w, ViewStateRecord.ResourceType.FILE, r.file.id)!!.inboxUnread)
     } }
+
+    @Test fun liveAndOrdinaryGenericSnapshotsKeepFilePositionsAndRepairMissingSeeds() = runBlocking { Rig().use { r ->
+        val boundary = studio.otherstuff.ambulando.core.workspaces.WorkspaceBoundary(r.tower.origin, TestKeys.NPUB, app, w)
+        val caps = AppDataCapabilities(boundary)
+        caps.resolve(TowerAPI(r.client), force = true)
+        assertEquals(AppDataRoute.GENERIC, caps.route(AppDataFamily.RESOURCE_VIEW_STATE, w, app))
+        val source = StubTransport { 200 to mapOf("states" to emptyList<Any>()) }
+        val transport = object : HttpTransport {
+            override suspend fun send(request: HttpRequest): HttpResponse =
+                if (pathOf(request.url).endsWith("/resource-view-states")) source.send(request) else r.tower.send(request)
+        }
+        val workspace = WorkspaceRecord(w, app, "Synthetic", null, null, null, null, JsonObject(emptyMap()))
+        val engine = SyncEngine()
+        try {
+            val sync = WorkspaceSync(r.store, engine, makeIdentity(), transport, appData = caps)
+            val files = (1..75).map { r.file.copy(id = u(it)) }
+            r.store.writer.upsertFiles(w, files)
+            r.store.writer.markViewedLocally(w, listOf(ViewedResource(ViewStateRecord.ResourceType.FILE, r.file.id, 4)))
+            r.store.writer.upsertViewStates(w, listOf(ViewStateRecord(w, ViewStateRecord.ResourceType.TASK,
+                u(100), u(2), u(3), 1, 0, updatedAt = r.file.updatedAt)))
+            sync.applyEvents(listOf(TowerEvent(1, "1", w, "resource_view_state", null, "updated")), r.connection, workspace)
+            assertEquals(1, source.recorded.size)
+            val positions = r.store.reader.viewStates(w)
+            assertEquals(files.map { it.id }.toSet(), positions.map { it.resourceId }.toSet())
+            assertEquals(74, positions.count { it.inboxUnread })
+            assertFalse(positions.single { it.resourceId == r.file.id }.inboxUnread)
+            sync.refreshInbox(r.connection, workspace, force = true)
+            engine.waitUntilIdle()
+            assertEquals(2, source.recorded.size)
+            assertEquals(positions.toSet(), r.store.reader.viewStates(w).toSet())
+            // Reproduce a pre-upgrade complete replacement, then repair without listing files again.
+            r.store.writer.upsertViewStates(w, emptyList(), complete = true)
+            assertTrue(r.store.reader.viewStates(w).isEmpty())
+            sync.applyEvents(listOf(TowerEvent(2, "2", w, "resource_view_state", null, "updated")), r.connection, workspace)
+            assertEquals(75, r.store.reader.viewStates(w).count { it.inboxUnread })
+        } finally { engine.close() }
+    } }
+
+    @Test fun movedFileUsesCurrentChannelAndRejectsOldDeckQueueEntry() = runBlocking { Rig().use { r ->
+        r.store.writer.upsertFiles(w, listOf(r.file))
+        val original = r.store.reader.viewStates(w).single()
+        val item = r.store.writer.enqueueWrite(r.connection, w, app, WriteIntent(WriteKind.VIEW_MARK, r.file.id, buildJsonObject {
+            put("deck_bulk", true); put("channel_id", r.file.channelId)
+            put("resources", buildJsonArray { add(buildJsonObject {
+                put("resource_type", "file"); put("resource_id", r.file.id); put("viewed_activity_version", "4"); put("expected_inbox_version", 0)
+            }) })
+        }))
+        val moved = r.file.copy(scopeId = u(20), channelId = u(30), rowVersion = 5, raw = buildJsonObject { put("channel_id", u(30)); put("row_version", 5) })
+        r.store.writer.upsertFiles(w, listOf(moved))
+        r.store.writer.upsertFiles(w, listOf(r.file))
+        r.store.writer.upsertViewStates(w, listOf(original.copy(rowVersion = 8, viewedActivityVersion = 4, inboxVersion = 3)))
+        val current = r.store.reader.viewStates(w).single()
+        assertEquals(moved.scopeId, current.scopeId)
+        assertEquals(moved.channelId, current.channelId)
+        assertEquals(5L, current.activityVersion)
+        assertEquals(3L, current.inboxVersion)
+        assertTrue(current.inboxUnread)
+        val engine = SyncEngine()
+        try {
+            val sender = WriteSender(r.store, engine, makeIdentity(), r.tower, tempDir())
+            sender.drain(r.connection)
+            assertEquals(WriteState.CONFLICT, r.store.reader.writeItem(item.id)?.state)
+            assertTrue(r.mutations().isEmpty())
+        } finally { engine.close() }
+    } }
 }

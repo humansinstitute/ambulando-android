@@ -61,7 +61,6 @@ import studio.otherstuff.ambulando.core.store.taskRelationship
 import studio.otherstuff.ambulando.core.store.upsertTasks
 import studio.otherstuff.ambulando.core.surfaces.TaskHierarchy
 import studio.otherstuff.ambulando.core.store.upsertThreads
-import studio.otherstuff.ambulando.core.store.upsertViewStates
 import studio.otherstuff.ambulando.core.surfaces.CanvasScene
 import studio.otherstuff.ambulando.core.surfaces.agentActivities
 import studio.otherstuff.ambulando.core.surfaces.canvasSnapshot
@@ -551,7 +550,7 @@ private suspend fun WorkspaceSync.materialize(
         }
         EventPlan.Refresh.Inbox -> {
             try {
-                store.writer.upsertViewStates(w, api.viewStates(w, app), complete = true)
+                replaceInboxSnapshot(workspace, api.viewStates(w, app))
                 clearDeferredAppData(studio.otherstuff.ambulando.core.appdata.AppDataFamily.RESOURCE_VIEW_STATE)
                 engine.recovered(WorkspaceSync.inboxKey(w))
             } catch (_: studio.otherstuff.ambulando.core.appdata.AppDataError.Unresolved) {

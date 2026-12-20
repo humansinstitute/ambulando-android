@@ -36,6 +36,7 @@ import studio.otherstuff.ambulando.core.store.ConnectionRecord
 import studio.otherstuff.ambulando.core.store.discardWrite
 import studio.otherstuff.ambulando.core.store.LocalStore
 import studio.otherstuff.ambulando.core.store.workspaces
+import studio.otherstuff.ambulando.core.store.file
 import studio.otherstuff.ambulando.core.store.isChannelAccessRemoved
 import studio.otherstuff.ambulando.core.store.isAccessRemoved
 import studio.otherstuff.ambulando.core.store.FlaggedTable
@@ -724,6 +725,15 @@ class WriteSender(
 
             WriteKind.VIEW_MARK -> {
                 val resources = p.objects("resources") ?: emptyList()
+                // A queued Deck read belongs to the location captured at the tap. Never retarget
+                // it to the file's new channel during offline replay or an uncertain retry.
+                val fileRead = resources.singleOrNull()?.takeIf { p.bool("deck_bulk") == true && it.string("resource_type") == "file" }
+                if (fileRead != null) {
+                    val file = fileRead.string("resource_id")?.let { store.reader.file(w, it) }
+                    if (file == null || file.archived || file.accessRemoved || file.channelId != p.string("channel_id")) {
+                        return WriteOutcome.Conflict("The file moved or is unavailable. Refresh the Deck before marking it read.")
+                    }
+                }
                 // A file's read position is written through the unified route in every mode (Tower picks the store); a legacy
                 // App Data watermark has no file type. Callers queue file reads apart from the others.
                 if (api.isGeneric(AppDataFamily.RESOURCE_VIEW_STATE, w, app)) {

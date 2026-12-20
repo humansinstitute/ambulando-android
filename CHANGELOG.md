@@ -1,3 +1,7 @@
+## 0.9.189 (217)
+
+- Keep older file activity available after live refreshes and follow file moves when marking a channel as read.
+
 ## 0.9.188 (216)
 
 - Choose Mark all as read in All Activity for the workspace or in a channel Deck for that channel. This includes older updates and uploads outside the current filters. New activity stays unread.
