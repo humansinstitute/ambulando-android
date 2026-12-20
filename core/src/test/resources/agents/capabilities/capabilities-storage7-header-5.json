@@ -1,0 +1,1126 @@
+{
+  "status": 200,
+  "body": {
+    "contract": "app-data-v5",
+    "app_slug": "ambulando",
+    "manifest_version": "5",
+    "manifest_sha256": "088ba18c34087c594741212f2fc410a7da47decceb75d54f10b76b9ed7837abd",
+    "storage_manifest_version": "7",
+    "storage_manifest_sha256": "2ab2003e2a4ec6eca74598be63bf9f889925e124aa3c52f420fb3e6860a163f9",
+    "read_profile": {
+      "version": "5",
+      "verified": true,
+      "selection": "x-nstack-app-data-manifest-version"
+    },
+    "ready": true,
+    "tables": [
+      {
+        "name": "cos_topics",
+        "profile": "MR",
+        "key_scope": "global",
+        "policy_mode": "container",
+        "columns": {
+          "id": {
+            "type": "text",
+            "nullable": false
+          },
+          "kind": {
+            "type": "text",
+            "nullable": false
+          },
+          "name": {
+            "type": "text",
+            "nullable": false
+          },
+          "epoch": {
+            "type": "int",
+            "nullable": false
+          },
+          "visible": {
+            "type": "bool",
+            "nullable": false
+          },
+          "archived": {
+            "type": "bool",
+            "nullable": false
+          },
+          "raw_json": {
+            "type": "text",
+            "nullable": true
+          },
+          "body_json": {
+            "type": "text",
+            "nullable": false
+          },
+          "cohort_id": {
+            "type": "text",
+            "nullable": false
+          },
+          "topic_key": {
+            "type": "text",
+            "nullable": false
+          },
+          "changed_at": {
+            "type": "timestamptz",
+            "nullable": false
+          },
+          "description": {
+            "type": "text",
+            "nullable": false
+          },
+          "merged_into": {
+            "type": "text",
+            "nullable": true
+          },
+          "aliases_json": {
+            "type": "text",
+            "nullable": false
+          },
+          "keywords_json": {
+            "type": "text",
+            "nullable": false
+          },
+          "source_origin": {
+            "type": "text",
+            "nullable": false
+          },
+          "content_sha256": {
+            "type": "text",
+            "nullable": false
+          },
+          "topic_updated_at": {
+            "type": "timestamptz",
+            "nullable": true
+          },
+          "broader_topic_key": {
+            "type": "text",
+            "nullable": true
+          },
+          "last_human_activity_at": {
+            "type": "timestamptz",
+            "nullable": true
+          }
+        },
+        "foreign_keys": [],
+        "binding": {
+          "state": "active",
+          "verified": true
+        }
+      },
+      {
+        "name": "cos_coverage",
+        "profile": "MR",
+        "key_scope": "global",
+        "policy_mode": "container",
+        "columns": {
+          "id": {
+            "type": "text",
+            "nullable": false
+          },
+          "seq": {
+            "type": "int",
+            "nullable": false
+          },
+          "epoch": {
+            "type": "int",
+            "nullable": false
+          },
+          "section": {
+            "type": "text",
+            "nullable": false
+          },
+          "cohort_id": {
+            "type": "text",
+            "nullable": false
+          },
+          "changed_at": {
+            "type": "timestamptz",
+            "nullable": false
+          },
+          "payload_json": {
+            "type": "text",
+            "nullable": false
+          },
+          "content_sha256": {
+            "type": "text",
+            "nullable": false
+          }
+        },
+        "foreign_keys": [],
+        "binding": {
+          "state": "active",
+          "verified": true
+        }
+      },
+      {
+        "name": "cos_evidence",
+        "profile": "MR",
+        "key_scope": "global",
+        "policy_mode": "container",
+        "columns": {
+          "id": {
+            "type": "text",
+            "nullable": false
+          },
+          "epoch": {
+            "type": "int",
+            "nullable": false
+          },
+          "pinned": {
+            "type": "bool",
+            "nullable": false
+          },
+          "status": {
+            "type": "text",
+            "nullable": false
+          },
+          "visible": {
+            "type": "bool",
+            "nullable": false
+          },
+          "raw_json": {
+            "type": "text",
+            "nullable": true
+          },
+          "score_bp": {
+            "type": "int",
+            "nullable": false
+          },
+          "body_json": {
+            "type": "text",
+            "nullable": false
+          },
+          "cohort_id": {
+            "type": "text",
+            "nullable": false
+          },
+          "record_id": {
+            "type": "text",
+            "nullable": false
+          },
+          "thread_id": {
+            "type": "text",
+            "nullable": true
+          },
+          "topic_key": {
+            "type": "text",
+            "nullable": false
+          },
+          "changed_at": {
+            "type": "timestamptz",
+            "nullable": false
+          },
+          "channel_id": {
+            "type": "text",
+            "nullable": true
+          },
+          "explanation": {
+            "type": "text",
+            "nullable": false
+          },
+          "source_type": {
+            "type": "text",
+            "nullable": false
+          },
+          "channel_name": {
+            "type": "text",
+            "nullable": true
+          },
+          "evidence_key": {
+            "type": "text",
+            "nullable": false
+          },
+          "source_title": {
+            "type": "text",
+            "nullable": false
+          },
+          "content_sha256": {
+            "type": "text",
+            "nullable": false
+          },
+          "source_author_kind": {
+            "type": "text",
+            "nullable": false
+          },
+          "evidence_updated_at": {
+            "type": "timestamptz",
+            "nullable": true
+          }
+        },
+        "foreign_keys": [],
+        "binding": {
+          "state": "active",
+          "verified": true
+        }
+      },
+      {
+        "name": "capture_items",
+        "profile": "MR",
+        "key_scope": "global",
+        "policy_mode": "container",
+        "columns": {
+          "id": {
+            "type": "uuid",
+            "nullable": false
+          },
+          "captured_at": {
+            "type": "timestamptz",
+            "nullable": false
+          },
+          "disposition": {
+            "type": "text",
+            "nullable": false
+          },
+          "processed_at": {
+            "type": "timestamptz",
+            "nullable": true
+          },
+          "metadata_json": {
+            "type": "text",
+            "nullable": false
+          },
+          "source_thread_id": {
+            "type": "uuid",
+            "nullable": false
+          },
+          "active_handoff_id": {
+            "type": "uuid",
+            "nullable": true
+          },
+          "source_message_id": {
+            "type": "uuid",
+            "nullable": false
+          },
+          "active_proposal_id": {
+            "type": "uuid",
+            "nullable": true
+          },
+          "source_row_version": {
+            "type": "bigint",
+            "nullable": false
+          },
+          "active_selection_id": {
+            "type": "uuid",
+            "nullable": true
+          },
+          "processing_generation": {
+            "type": "bigint",
+            "nullable": false
+          }
+        },
+        "foreign_keys": [],
+        "binding": {
+          "state": "active",
+          "verified": true
+        }
+      },
+      {
+        "name": "cos_job_status",
+        "profile": "MR",
+        "key_scope": "global",
+        "policy_mode": "container",
+        "columns": {
+          "id": {
+            "type": "text",
+            "nullable": false
+          },
+          "epoch": {
+            "type": "int",
+            "nullable": false
+          },
+          "timezone": {
+            "type": "text",
+            "nullable": true
+          },
+          "body_json": {
+            "type": "text",
+            "nullable": false
+          },
+          "cohort_id": {
+            "type": "text",
+            "nullable": false
+          },
+          "changed_at": {
+            "type": "timestamptz",
+            "nullable": false
+          },
+          "last_error": {
+            "type": "text",
+            "nullable": true
+          },
+          "last_run_at": {
+            "type": "timestamptz",
+            "nullable": true
+          },
+          "topic_count": {
+            "type": "int",
+            "nullable": false
+          },
+          "storage_phase": {
+            "type": "text",
+            "nullable": false
+          },
+          "cursor_summary": {
+            "type": "text",
+            "nullable": true
+          },
+          "evidence_count": {
+            "type": "int",
+            "nullable": false
+          },
+          "schedule_state": {
+            "type": "text",
+            "nullable": false
+          },
+          "cron_expression": {
+            "type": "text",
+            "nullable": true
+          },
+          "last_success_at": {
+            "type": "timestamptz",
+            "nullable": true
+          },
+          "autopilot_job_id": {
+            "type": "text",
+            "nullable": true
+          },
+          "bound_agent_npub": {
+            "type": "text",
+            "nullable": false
+          },
+          "snapshot_revision": {
+            "type": "bigint",
+            "nullable": false
+          },
+          "import_summary_json": {
+            "type": "text",
+            "nullable": false
+          },
+          "pipeline_definition_id": {
+            "type": "text",
+            "nullable": true
+          },
+          "assignment_revision_seen": {
+            "type": "int",
+            "nullable": false
+          }
+        },
+        "foreign_keys": [],
+        "binding": {
+          "state": "active",
+          "verified": true
+        }
+      },
+      {
+        "name": "inbox_bindings",
+        "profile": "MR",
+        "key_scope": "global",
+        "policy_mode": "container",
+        "columns": {
+          "id": {
+            "type": "uuid",
+            "nullable": false
+          },
+          "owner_npub": {
+            "type": "text",
+            "nullable": false
+          },
+          "runtime_kind": {
+            "type": "text",
+            "nullable": true
+          },
+          "metadata_json": {
+            "type": "text",
+            "nullable": false
+          },
+          "skill_version": {
+            "type": "text",
+            "nullable": false
+          },
+          "inbox_scope_id": {
+            "type": "uuid",
+            "nullable": true
+          },
+          "owner_actor_id": {
+            "type": "uuid",
+            "nullable": false
+          },
+          "contract_version": {
+            "type": "int",
+            "nullable": false
+          },
+          "assigned_cos_npub": {
+            "type": "text",
+            "nullable": true
+          },
+          "provisioning_state": {
+            "type": "text",
+            "nullable": false
+          },
+          "assignment_revision": {
+            "type": "bigint",
+            "nullable": false
+          },
+          "runtime_endpoint_url": {
+            "type": "text",
+            "nullable": true
+          },
+          "assigned_cos_actor_id": {
+            "type": "uuid",
+            "nullable": true
+          },
+          "runtime_installation_id": {
+            "type": "text",
+            "nullable": true
+          },
+          "assigned_cos_display_name": {
+            "type": "text",
+            "nullable": true
+          }
+        },
+        "foreign_keys": [],
+        "binding": {
+          "state": "active",
+          "verified": true
+        }
+      },
+      {
+        "name": "cos_corrections",
+        "profile": "IH",
+        "key_scope": "global",
+        "policy_mode": "container",
+        "columns": {
+          "id": {
+            "type": "text",
+            "nullable": false
+          },
+          "kind": {
+            "type": "text",
+            "nullable": false
+          },
+          "epoch": {
+            "type": "int",
+            "nullable": false
+          },
+          "cohort_id": {
+            "type": "text",
+            "nullable": false
+          },
+          "topic_key": {
+            "type": "text",
+            "nullable": true
+          },
+          "author_npub": {
+            "type": "text",
+            "nullable": false
+          },
+          "authored_at": {
+            "type": "timestamptz",
+            "nullable": false
+          },
+          "payload_json": {
+            "type": "text",
+            "nullable": false
+          },
+          "correction_key": {
+            "type": "text",
+            "nullable": false
+          }
+        },
+        "foreign_keys": [],
+        "binding": {
+          "state": "active",
+          "verified": true
+        }
+      },
+      {
+        "name": "capture_handoffs",
+        "profile": "MR",
+        "key_scope": "global",
+        "policy_mode": "container",
+        "columns": {
+          "id": {
+            "type": "uuid",
+            "nullable": false
+          },
+          "status": {
+            "type": "text",
+            "nullable": false
+          },
+          "error_code": {
+            "type": "text",
+            "nullable": true
+          },
+          "action_kind": {
+            "type": "text",
+            "nullable": false
+          },
+          "completed_at": {
+            "type": "timestamptz",
+            "nullable": true
+          },
+          "operation_id": {
+            "type": "text",
+            "nullable": false
+          },
+          "selection_id": {
+            "type": "uuid",
+            "nullable": false
+          },
+          "error_message": {
+            "type": "text",
+            "nullable": true
+          },
+          "metadata_json": {
+            "type": "text",
+            "nullable": false
+          },
+          "capture_item_id": {
+            "type": "uuid",
+            "nullable": false
+          },
+          "signed_event_id": {
+            "type": "text",
+            "nullable": true
+          },
+          "destination_label": {
+            "type": "text",
+            "nullable": false
+          },
+          "destination_scope_id": {
+            "type": "uuid",
+            "nullable": true
+          },
+          "destination_record_id": {
+            "type": "uuid",
+            "nullable": true
+          },
+          "destination_thread_id": {
+            "type": "uuid",
+            "nullable": true
+          },
+          "destination_channel_id": {
+            "type": "uuid",
+            "nullable": true
+          },
+          "destination_message_id": {
+            "type": "uuid",
+            "nullable": true
+          },
+          "destination_record_type": {
+            "type": "text",
+            "nullable": true
+          }
+        },
+        "foreign_keys": [
+          {
+            "column": "capture_item_id",
+            "table": "capture_items",
+            "on_delete": "restrict"
+          },
+          {
+            "column": "selection_id",
+            "table": "capture_selections",
+            "on_delete": "restrict"
+          }
+        ],
+        "binding": {
+          "state": "active",
+          "verified": true
+        }
+      },
+      {
+        "name": "proposal_options",
+        "profile": "IH",
+        "key_scope": "global",
+        "policy_mode": "container",
+        "columns": {
+          "id": {
+            "type": "uuid",
+            "nullable": false
+          },
+          "label": {
+            "type": "text",
+            "nullable": false
+          },
+          "rationale": {
+            "type": "text",
+            "nullable": true
+          },
+          "option_key": {
+            "type": "text",
+            "nullable": false
+          },
+          "action_kind": {
+            "type": "text",
+            "nullable": false
+          },
+          "proposal_id": {
+            "type": "uuid",
+            "nullable": false
+          },
+          "metadata_json": {
+            "type": "text",
+            "nullable": false
+          },
+          "prepared_body": {
+            "type": "text",
+            "nullable": false
+          },
+          "is_chat_handoff": {
+            "type": "bool",
+            "nullable": false
+          },
+          "payload_version": {
+            "type": "int",
+            "nullable": false
+          },
+          "destination_label": {
+            "type": "text",
+            "nullable": false
+          },
+          "is_recommendation": {
+            "type": "bool",
+            "nullable": false
+          },
+          "preconditions_json": {
+            "type": "text",
+            "nullable": false
+          },
+          "presentation_order": {
+            "type": "int",
+            "nullable": false
+          },
+          "action_payload_json": {
+            "type": "text",
+            "nullable": false
+          },
+          "destination_scope_id": {
+            "type": "uuid",
+            "nullable": true
+          },
+          "destination_thread_id": {
+            "type": "uuid",
+            "nullable": true
+          },
+          "destination_channel_id": {
+            "type": "uuid",
+            "nullable": true
+          },
+          "prepared_mentions_json": {
+            "type": "text",
+            "nullable": false
+          },
+          "referenced_sources_json": {
+            "type": "text",
+            "nullable": false
+          }
+        },
+        "foreign_keys": [
+          {
+            "column": "proposal_id",
+            "table": "capture_proposals",
+            "on_delete": "restrict"
+          }
+        ],
+        "binding": {
+          "state": "active",
+          "verified": true
+        }
+      },
+      {
+        "name": "capture_proposals",
+        "profile": "IH",
+        "key_scope": "global",
+        "policy_mode": "container",
+        "columns": {
+          "id": {
+            "type": "uuid",
+            "nullable": false
+          },
+          "metadata_json": {
+            "type": "text",
+            "nullable": false
+          },
+          "skill_version": {
+            "type": "text",
+            "nullable": false
+          },
+          "content_sha256": {
+            "type": "text",
+            "nullable": false
+          },
+          "interpretation": {
+            "type": "text",
+            "nullable": false
+          },
+          "capture_item_id": {
+            "type": "uuid",
+            "nullable": false
+          },
+          "contract_version": {
+            "type": "int",
+            "nullable": false
+          },
+          "source_message_id": {
+            "type": "uuid",
+            "nullable": false
+          },
+          "coverage_gaps_json": {
+            "type": "text",
+            "nullable": false
+          },
+          "source_row_version": {
+            "type": "bigint",
+            "nullable": false
+          },
+          "assignment_revision": {
+            "type": "bigint",
+            "nullable": false
+          },
+          "preparing_actor_npub": {
+            "type": "text",
+            "nullable": false
+          },
+          "topics_evidence_json": {
+            "type": "text",
+            "nullable": false
+          },
+          "commentary_message_id": {
+            "type": "uuid",
+            "nullable": true
+          },
+          "processing_generation": {
+            "type": "bigint",
+            "nullable": false
+          }
+        },
+        "foreign_keys": [
+          {
+            "column": "capture_item_id",
+            "table": "capture_items",
+            "on_delete": "restrict"
+          }
+        ],
+        "binding": {
+          "state": "active",
+          "verified": true
+        }
+      },
+      {
+        "name": "capture_selections",
+        "profile": "IH",
+        "key_scope": "global",
+        "policy_mode": "container",
+        "columns": {
+          "id": {
+            "type": "uuid",
+            "nullable": false
+          },
+          "option_id": {
+            "type": "uuid",
+            "nullable": true
+          },
+          "option_key": {
+            "type": "text",
+            "nullable": false
+          },
+          "proposal_id": {
+            "type": "uuid",
+            "nullable": true
+          },
+          "selected_at": {
+            "type": "timestamptz",
+            "nullable": false
+          },
+          "operation_id": {
+            "type": "text",
+            "nullable": false
+          },
+          "metadata_json": {
+            "type": "text",
+            "nullable": false
+          },
+          "selection_kind": {
+            "type": "text",
+            "nullable": false
+          },
+          "capture_item_id": {
+            "type": "uuid",
+            "nullable": false
+          },
+          "signed_event_id": {
+            "type": "text",
+            "nullable": true
+          },
+          "outgoing_body_sha256": {
+            "type": "text",
+            "nullable": true
+          },
+          "destination_thread_id": {
+            "type": "uuid",
+            "nullable": true
+          },
+          "processing_generation": {
+            "type": "bigint",
+            "nullable": false
+          },
+          "destination_channel_id": {
+            "type": "uuid",
+            "nullable": true
+          },
+          "destination_message_id": {
+            "type": "uuid",
+            "nullable": true
+          },
+          "selected_mentions_json": {
+            "type": "text",
+            "nullable": false
+          },
+          "selected_outgoing_body": {
+            "type": "text",
+            "nullable": true
+          },
+          "proposal_content_sha256": {
+            "type": "text",
+            "nullable": true
+          },
+          "signed_instruction_event_json": {
+            "type": "text",
+            "nullable": true
+          }
+        },
+        "foreign_keys": [
+          {
+            "column": "capture_item_id",
+            "table": "capture_items",
+            "on_delete": "restrict"
+          },
+          {
+            "column": "proposal_id",
+            "table": "capture_proposals",
+            "on_delete": "restrict"
+          },
+          {
+            "column": "option_id",
+            "table": "proposal_options",
+            "on_delete": "restrict"
+          }
+        ],
+        "binding": {
+          "state": "active",
+          "verified": true
+        }
+      },
+      {
+        "name": "capture_preparations",
+        "profile": "MR",
+        "key_scope": "global",
+        "policy_mode": "container",
+        "columns": {
+          "id": {
+            "type": "uuid",
+            "nullable": false
+          },
+          "status": {
+            "type": "text",
+            "nullable": false
+          },
+          "error_code": {
+            "type": "text",
+            "nullable": true
+          },
+          "proposal_id": {
+            "type": "uuid",
+            "nullable": true
+          },
+          "runtime_kind": {
+            "type": "text",
+            "nullable": false
+          },
+          "coverage_json": {
+            "type": "text",
+            "nullable": false
+          },
+          "error_message": {
+            "type": "text",
+            "nullable": true
+          },
+          "metadata_json": {
+            "type": "text",
+            "nullable": false
+          },
+          "capture_item_id": {
+            "type": "uuid",
+            "nullable": false
+          },
+          "lease_expires_at": {
+            "type": "timestamptz",
+            "nullable": false
+          },
+          "source_row_version": {
+            "type": "bigint",
+            "nullable": false
+          },
+          "assignment_revision": {
+            "type": "bigint",
+            "nullable": false
+          },
+          "attempt_operation_id": {
+            "type": "text",
+            "nullable": false
+          },
+          "processing_generation": {
+            "type": "bigint",
+            "nullable": false
+          },
+          "assigned_producer_npub": {
+            "type": "text",
+            "nullable": false
+          },
+          "assigned_producer_actor_id": {
+            "type": "uuid",
+            "nullable": false
+          }
+        },
+        "foreign_keys": [
+          {
+            "column": "capture_item_id",
+            "table": "capture_items",
+            "on_delete": "restrict"
+          }
+        ],
+        "binding": {
+          "state": "active",
+          "verified": true
+        }
+      },
+      {
+        "name": "resource_view_states",
+        "profile": "MR",
+        "key_scope": "actor",
+        "policy_mode": "owner_only",
+        "columns": {
+          "id": {
+            "type": "uuid",
+            "nullable": false
+          },
+          "scope_id": {
+            "type": "uuid",
+            "nullable": false
+          },
+          "channel_id": {
+            "type": "uuid",
+            "nullable": false
+          },
+          "resource_id": {
+            "type": "uuid",
+            "nullable": false
+          },
+          "inbox_version": {
+            "type": "int",
+            "nullable": false
+          },
+          "resource_type": {
+            "type": "text",
+            "nullable": false
+          },
+          "viewed_activity_version": {
+            "type": "bigint",
+            "nullable": false
+          },
+          "inbox_unread_activity_version": {
+            "type": "bigint",
+            "nullable": true
+          },
+          "inbox_dismissed_activity_version": {
+            "type": "bigint",
+            "nullable": true
+          }
+        },
+        "foreign_keys": [],
+        "binding": {
+          "state": "active",
+          "verified": true
+        }
+      },
+      {
+        "name": "file_resource_view_states",
+        "profile": "MR",
+        "key_scope": "actor",
+        "policy_mode": "owner_only",
+        "columns": {
+          "id": {
+            "type": "uuid",
+            "nullable": false
+          },
+          "scope_id": {
+            "type": "uuid",
+            "nullable": false
+          },
+          "channel_id": {
+            "type": "uuid",
+            "nullable": false
+          },
+          "resource_id": {
+            "type": "uuid",
+            "nullable": false
+          },
+          "inbox_version": {
+            "type": "int",
+            "nullable": false
+          },
+          "resource_type": {
+            "type": "text",
+            "nullable": false
+          },
+          "viewed_activity_version": {
+            "type": "bigint",
+            "nullable": false
+          },
+          "inbox_unread_activity_version": {
+            "type": "bigint",
+            "nullable": true
+          },
+          "inbox_dismissed_activity_version": {
+            "type": "bigint",
+            "nullable": true
+          }
+        },
+        "foreign_keys": [],
+        "binding": {
+          "state": "active",
+          "verified": true
+        }
+      }
+    ],
+    "limits": {
+      "snapshot": {
+        "max_rows": 2000,
+        "max_bytes": 8000000,
+        "hard_max_rows": 10000,
+        "per_actor_quota": 16,
+        "expiry_seconds": 3600
+      },
+      "page": {
+        "max_limit": 200,
+        "max_bytes": 1000000
+      },
+      "query": {
+        "max_limit": 200
+      },
+      "batch": {
+        "max_ops": 100
+      },
+      "row": {
+        "max_bytes": 262144
+      }
+    },
+    "features": [
+      "manifest_read_profiles_v1",
+      "atomic_batch",
+      "actor_scoped_references",
+      "snapshot_limit_413_details"
+    ]
+  }
+}

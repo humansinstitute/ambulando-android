@@ -63,6 +63,11 @@ class InboxProfilesTest {
             InboxProfiles.verify(caps(two, chiefOfStaffFive)),
         )
         val routinesSix = InboxProfiles.Identity("6", RoutinesSchema.SHA256)
+        // Agents storage 7 (frozen release-7 digest) keeps the Inbox read profile working.
+        val agentsSeven = InboxProfiles.Identity("7", "2ab2003e2a4ec6eca74598be63bf9f889925e124aa3c52f420fb3e6860a163f9")
+        assertEquals(InboxProfiles.Pair(two, agentsSeven), InboxProfiles.verify(caps(two, agentsSeven)))
+        assertEquals(InboxProfiles.Pair(two, agentsSeven), (InboxProfiles.discover(caps(two, agentsSeven)) as InboxProfiles.Discovery.Verify).pair)
+        try { InboxProfiles.verify(caps(two, InboxProfiles.Identity("7", "30bd03121ca0f9884c1e34057ee5f2d8f43568cc41e27df25eb3ba054b30cc06"))); org.junit.Assert.fail("void digest admitted") } catch (_: AppDataFormatError) {}
         assertEquals(
             InboxProfiles.Pair(two, routinesSix),
             InboxProfiles.verify(caps(two, routinesSix)),
@@ -74,6 +79,7 @@ class InboxProfilesTest {
                 InboxProfiles.Pair(two, chiefOfStaffFour),
                 InboxProfiles.Pair(two, chiefOfStaffFive),
                 InboxProfiles.Pair(two, routinesSix),
+                InboxProfiles.Pair(two, agentsSeven),
                 InboxProfiles.Pair(two, two),
             ),
             InboxProfiles.supported,

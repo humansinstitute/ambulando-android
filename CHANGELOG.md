@@ -1,6 +1,7 @@
 ## 0.9.196 (224)
 
 - Create and edit Mac agents from Android once the workspace has the agent settings update: choose a machine and a model it reports, set folders, internet and instructors, and let a Chief of Staff edit within the owner's limits. The machine owner approves setup on the machine.
+- Assigning a scheduled Routine can be signed as consent by the owner or their Chief of Staff for agent settings, and the notice shows whether consent was applied. Inbox, Chief of Staff and Routines keep working once a workspace moves to the agent settings storage.
 
 ## 0.9.195 (223)
 

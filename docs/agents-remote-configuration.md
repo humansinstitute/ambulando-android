@@ -113,10 +113,32 @@ revision based on the latest backup, and the machine previews and approves it.
 
 ## Routine trigger consent
 
-When the owner assigns a Routine edition from Android, `RoutineTriggerConsent` signs a kind 33358 event. It is bound to
-that exact assignment: workspace, app, record, owner, channel, routine, version, decision, binding and digest. Before
-writing, and before anything is signed, it reuses an equal consent by the same author. Readers keep one consent per owner, author and pins: the
-earliest by `created_at`, then `id` (shared `consent_dedup` vectors).
+After a scheduled Routine edition is assigned on Android, `RoutineTriggerConsent` signs a kind 33358 event for exactly
+that assignment: workspace, app, record, owner, channel, routine, version, decision, binding and digest. The requester
+signs it. That is the workspace owner, or a current member with the owner's live read-and-write delegation for agent
+settings, who did not write that edition (`self_authorisation` otherwise). Requester, owner and membership come from
+verified local state, the last agent settings sync. The row is in the owner's scope, and NStack records the requester as
+its author. Before anything is signed, Android reuses an equal consent by the same requester. Readers keep one consent per
+owner, author and pins: the earliest by `created_at`, then `id` (shared `consent_dedup` vectors).
 
-The assigned Mac may then run that assignment's approved triggers without a local enable. Consent is never an approval,
-an assignment or a proxy. Edition review and every execution check stay as they are. Routines v6 keeps working.
+The assignment stands whatever happens to the consent, and the notice says what actually happened:
+- consent signed or already present;
+- the workspace is still on storage 6, so the Mac needs its local enable;
+- consent was refused or failed, so the reason is shown and the Mac still needs its local enable.
+
+The assigned Mac may then run that assignment's approved triggers without a local enable, after checking every rule again
+with the full grant list. Consent is never an approval, an assignment or a proxy. Edition review and every execution check
+stay as they are. Routines v6 keeps working.
+
+## Storage 7 and the existing data
+
+Agents storage 7 (`2ab2003e…`) extends Routines v6 and keeps every earlier table unchanged. Each existing gate admits it
+at that exact digest, taken from the bundled release that is verified on load:
+- the legacy Inbox (read profile 2, `InboxProfiles`);
+- the Typed Inbox (read profile 3, through the Chief of Staff successors);
+- the Chief of Staff (read profile 5, `TypedChiefOfStaffPackage.bundled`);
+- Routines (read profile 6).
+
+Any other version 7 digest is unsupported everywhere. NStack Schema shows storage 7 once it is applied but never offers to
+stage it, because the owner activates it from the Mac app once every machine reports its models.
+`AgentsStorage7CapabilitiesTest` drives every gate with capabilities captured from a real Tower on storage 6 and 7.

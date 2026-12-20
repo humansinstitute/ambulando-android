@@ -191,7 +191,7 @@ internal class RemoteAgentBackupTarget(val label: String, val sync: AgentConfigS
 internal fun availabilityNote(code: String?): String? = when (code) {
     null, "ready" -> null
     "not_bundled" -> "This build can't set up agents remotely."
-    "needs_schema_update" -> "This workspace needs the agent settings schema update. Review it in NStack Schema."
+    "needs_schema_update" -> "This workspace needs the agent settings schema update. The owner approves it from the Mac app once every machine reports its models."
     "encrypted_workspace" -> "Remote agent setup is available in standard (unencrypted) workspaces."
     else -> "Agent settings are unavailable right now ($code)."
 }

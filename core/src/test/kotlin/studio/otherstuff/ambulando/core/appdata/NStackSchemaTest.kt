@@ -253,6 +253,34 @@ class NStackSchemaTest {
         assertEquals(NStackSchemaStatus.APPLIED_CURRENT, atV6.entries.last().status)
     }
 
+    @Test fun agentsStorage7KeepsInboxChiefOfStaffAndRoutinesReadableAtTheExactDigestOnly() {
+        val seven = 7L
+        val digest = "2ab2003e2a4ec6eca74598be63bf9f889925e124aa3c52f420fb3e6860a163f9"
+        val bundled = TypedChiefOfStaffPackage.bundled()
+        val inboxPkg = TypedInboxPackage.bundled()
+        // The v5 Chief of Staff profile and the Inbox profile keep reading storage 7, exactly as they read v6.
+        val cosCurrent = bundled.resolve(seven, digest) as TypedChiefOfStaffPackage.Resolution.Current
+        assertEquals(5L, cosCurrent.profile.version)
+        assertTrue(inboxPkg.resolve(seven, digest, bundled.inboxSuccessors) is TypedInboxPackage.Resolution.Current)
+        assertTrue(bundled.resolve(RoutinesSchema.VERSION, RoutinesSchema.SHA256) is TypedChiefOfStaffPackage.Resolution.Current)
+        // Void or unreviewed version 7 digests stay unsupported everywhere.
+        for (void in listOf("30bd03121ca0f9884c1e34057ee5f2d8f43568cc41e27df25eb3ba054b30cc06", "387af586c9e9b8edbb3ff2208618cc7291920cefdec8f71a2f030c92713bff92")) {
+            assertEquals(TypedChiefOfStaffPackage.Resolution.Unsupported, bundled.resolve(seven, void))
+            assertEquals(TypedInboxPackage.Resolution.Unsupported, inboxPkg.resolve(seven, void, bundled.inboxSuccessors))
+            assertFalse(InboxProfiles.supported.any { it.storage == InboxProfiles.Identity("7", void) })
+        }
+        // NStack Schema recognises storage 7 once applied but never offers to stage it (the owner activates it on the Mac).
+        val reader = NStackSchemaReader(TowerClient(origin, ChannelHost(), signer), ws, app, inboxPkg, bundled)
+        val atV6 = reader.relate(RoutinesSchema.VERSION, RoutinesSchema.SHA256) as NStackSchemaState.Known
+        assertNull(atV6.pending)
+        assertTrue(atV6.entries.none { it.kind == NStackSchemaKind.AGENTS })
+        val atV7 = reader.relate(seven, digest) as NStackSchemaState.Known
+        assertNull(atV7.pending)
+        assertEquals(NStackSchemaKind.AGENTS to NStackSchemaStatus.APPLIED_CURRENT, atV7.entries.last().kind to atV7.entries.last().status)
+        assertEquals(NStackSchemaStatus.APPLIED_EARLIER, atV7.entries.single { it.kind == NStackSchemaKind.ROUTINES }.status)
+        assertTrue(reader.relate(seven, "30bd03121ca0f9884c1e34057ee5f2d8f43568cc41e27df25eb3ba054b30cc06") is NStackSchemaState.Unsupported)
+    }
+
     @Test fun freshConfirmationUsesTowerInventoryAndExistingStageSkipsPut() = runBlocking {
         for (existing in listOf(false, true)) {
             val h = ChannelHost().apply { staged = existing }

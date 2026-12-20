@@ -717,20 +717,67 @@ class AgentConfigTest {
         val tower = TowerClient(TowerOrigin("https://sb4.example"), transport, auth)
         var signed = 0
         val signer = studio.otherstuff.ambulando.core.nostr.EventSigner { signed++; NostrKeys.sign(it, NostrKeys.secretKey(TestKeys.NSEC)!!) }
-        val r = RoutineTriggerConsent.write(tower, AgentConfigProfile(7, "0".repeat(64)), ws, boundary.appNpub, ownerNpub, ownerNpub, owner, signer, a, id(9), id(10))
-        assertEquals(TypedWrite.Committed(listOf(existing), true), r)
+        val r = RoutineTriggerConsent.write(tower, AgentConfigProfile(7, "0".repeat(64)), ws, boundary.appNpub, ownerRequester, rick, signer, a, id(9), id(10))
+        assertEquals(RoutineTriggerConsent.Outcome.AlreadySigned, r)
         assertEquals(0, signed)
         assertEquals(listOf("POST"), transport.recorded.map { it.method })   // the query only; no insert
     }
 
-    @Test fun onlyTheOwnerSignsConsentAndOnlyWithTheReviewedProfile() = runBlocking {
+    private val ownerRequester get() = RoutineTriggerConsent.Requester(ownerNpub, owner, ownerNpub, owner, false, setOf(owner, rick, stranger))
+    private val rickRequester get() = RoutineTriggerConsent.Requester(rickNpub, rick, ownerNpub, owner, true, setOf(owner, rick, stranger))
+
+    @Test fun consentNeedsTheOwnerOrACurrentMemberDelegateWhoDidNotWriteTheEdition() {
+        val r = RoutineTriggerConsent
+        assertNull(r.refusal(ownerRequester, rick))
+        assertNull(r.refusal(ownerRequester, owner))                                      // the owner may enable their own edition
+        assertNull(r.refusal(rickRequester, owner))                                       // delegated, someone else's edition
+        assertEquals("self_authorisation", r.refusal(rickRequester, rick))                // never their own edition
+        assertEquals("not_authorised", r.refusal(rickRequester.copy(selfIsDelegate = false), owner))   // no live grant
+        assertEquals("not_authorised", r.refusal(rickRequester.copy(memberActorIds = setOf(owner)), owner))   // no longer a member
+        assertEquals("not_authorised", r.refusal(rickRequester.copy(memberActorIds = null), owner))   // members unknown: fail closed
+        assertEquals("not_member", r.refusal(rickRequester.copy(selfActorId = null), owner))
+        assertEquals("not_member", r.refusal(rickRequester.copy(ownerActorId = null), owner))
+        // Signing with the owner's npub is not enough without being the owner's actor.
+        assertEquals("not_authorised", r.refusal(ownerRequester.copy(selfActorId = stranger), rick))
+    }
+
+    @Test fun aDelegatedConsentIsSignedByTheRequesterInTheOwnersScope() = runBlocking {
+        val a = RoutineAssignment(id(1), id(2), id(3), id(4), machine, "a".repeat(64))
+        var inserted: JsonObject? = null
+        val transport = StubTransport { q ->
+            when {
+                q.url.endsWith("/tables/${RoutineTriggerConsent.TABLE}/query") -> 200 to mapOf("rows" to emptyList<Any>())
+                q.method == "POST" && q.url.contains("/tables/${RoutineTriggerConsent.TABLE}/rows/") -> {
+                    inserted = TowerJson.parseToJsonElement(String(q.body!!)).jsonObject
+                    200 to mapOf("row" to mapOf("id" to id(9), "row_version" to "1"))
+                }
+                else -> 500 to null
+            }
+        }
+        val auth = studio.otherstuff.ambulando.core.nostr.EventSigner { NostrKeys.sign(it, NostrKeys.secretKey(TestKeys.NSEC)!!) }
+        val tower = TowerClient(TowerOrigin("https://sb4.example"), transport, auth)
+        var signed = 0
+        val signer = studio.otherstuff.ambulando.core.nostr.EventSigner { signed++; NostrKeys.sign(it, NostrKeys.secretKey(TestKeys.NSEC)!!) }
+        val out = RoutineTriggerConsent.write(tower, AgentConfigProfile(7, "0".repeat(64)), ws, boundary.appNpub, rickRequester, owner, signer, a, id(9), id(10))
+        assertEquals(RoutineTriggerConsent.Outcome.Signed, out)
+        assertEquals(1, signed)
+        val data = inserted!!["data"]!!.jsonObject
+        assertEquals(owner, data["owner_id"]!!.jsonPrimitive.content)                     // the owner's scope, by column
+        assertEquals(id(4), data["decision_id"]!!.jsonPrimitive.content)                  // the exact decision and target
+        assertEquals(machine, data["binding_id"]!!.jsonPrimitive.content)
+    }
+
+    @Test fun refusedConsentSignsNothingAndSaysWhy() = runBlocking {
         val transport = StubTransport { 500 to null }
         val tower = TowerClient(TowerOrigin("https://sb4.example"), transport, null)
         val a = RoutineAssignment(id(1), id(2), id(3), id(4), machine, "a".repeat(64))
         var signed = 0
         val signer = studio.otherstuff.ambulando.core.nostr.EventSigner { signed++; NostrKeys.sign(it, NostrKeys.secretKey(TestKeys.NSEC)!!) }
-        assertEquals("not_bundled", (RoutineTriggerConsent.write(tower, null, ws, boundary.appNpub, ownerNpub, ownerNpub, owner, signer, a, id(9), id(10)) as TypedWrite.Failed).code)
-        assertEquals("owner_only", (RoutineTriggerConsent.write(tower, AgentConfigProfile(7, "0".repeat(64)), ws, boundary.appNpub, rickNpub, ownerNpub, owner, signer, a, id(9), id(10)) as TypedWrite.Failed).code)
+        val profile = AgentConfigProfile(7, "0".repeat(64))
+        assertEquals(RoutineTriggerConsent.Outcome.NotApplied("not_bundled"), RoutineTriggerConsent.write(tower, null, ws, boundary.appNpub, ownerRequester, rick, signer, a, id(9), id(10)))
+        assertEquals(RoutineTriggerConsent.Outcome.NotApplied("self_authorisation"), RoutineTriggerConsent.write(tower, profile, ws, boundary.appNpub, rickRequester, rick, signer, a, id(9), id(10)))
+        assertEquals(RoutineTriggerConsent.Outcome.NotApplied("not_authorised"),
+            RoutineTriggerConsent.write(tower, profile, ws, boundary.appNpub, rickRequester.copy(selfIsDelegate = false), owner, signer, a, id(9), id(10)))
         assertEquals(0, signed)
         assertTrue(transport.recorded.isEmpty())
     }

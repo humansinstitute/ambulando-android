@@ -4,6 +4,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import studio.otherstuff.ambulando.app.ui.theme.NoticeTone
+import studio.otherstuff.ambulando.core.routines.RoutineTriggerConsent
 import studio.otherstuff.ambulando.core.agentconfig.AgentAuthority
 import studio.otherstuff.ambulando.core.agentconfig.AgentConfigProjection
 import studio.otherstuff.ambulando.core.agentconfig.AgentEdition
@@ -108,5 +110,24 @@ class RemoteAgentFormTest {
         assertNull(availabilityNote("ready"))
         assertTrue(availabilityNote("needs_schema_update")!!.contains("schema update"))
         assertTrue(availabilityNote("encrypted_workspace")!!.contains("standard"))
+    }
+
+    @Test fun assignmentStandsAndTheNoticeShowsWhetherConsentWasApplied() {
+        val ok = RoutineTriggerConsent.Outcome.Signed
+        assertEquals(NoticeTone.SUCCESS, assignmentNotice(3, true, ok).first)
+        assertTrue(assignmentNotice(3, true, ok).second.contains("without enabling it there"))
+        assertEquals(NoticeTone.SUCCESS, assignmentNotice(3, true, RoutineTriggerConsent.Outcome.AlreadySigned).first)
+        // Storage 6: the local enable is the normal path, not a failure.
+        val v6 = assignmentNotice(3, true, RoutineTriggerConsent.Outcome.NotApplied("needs_schema_update"))
+        assertEquals(NoticeTone.SUCCESS, v6.first)
+        assertTrue(v6.second.startsWith("Version 3 assigned.") && v6.second.contains("Enable Agent Host schedule"))
+        // A real failure is never suppressed: the assignment stands, consent isn't claimed and the reason is shown.
+        for (code in listOf("self_authorisation", "not_authorised", "http_503")) {
+            val (tone, text) = assignmentNotice(3, true, RoutineTriggerConsent.Outcome.NotApplied(code))
+            assertEquals(code, NoticeTone.WARNING, tone)
+            assertTrue(text, text.startsWith("Version 3 assigned.") && text.contains("Enable Agent Host schedule") && !text.contains("without enabling it there"))
+        }
+        assertTrue(assignmentNotice(3, true, RoutineTriggerConsent.Outcome.NotApplied("http_503")).second.contains("http_503"))
+        assertEquals(NoticeTone.SUCCESS to "Version 3 assigned to its Routine device.", assignmentNotice(3, false, null))
     }
 }

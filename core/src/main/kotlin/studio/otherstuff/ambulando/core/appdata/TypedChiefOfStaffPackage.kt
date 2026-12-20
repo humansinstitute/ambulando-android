@@ -29,7 +29,7 @@ class TypedChiefOfStaffPackage private constructor(
         data object Unsupported : Resolution
     }
 
-    // One exact storage lineage per immutable read profile. No production successors yet.
+    // One exact storage lineage per immutable read profile, plus the reviewed additive successors (Routines v6, Agents v7).
     internal val readPairs = profiles.map {
         TypedChiefOfStaffState.Ready(it.version, it.sha256, it.version, it.sha256)
     } + successors
@@ -71,7 +71,11 @@ class TypedChiefOfStaffPackage private constructor(
             val base = javaClass.classLoader!!.getResourceAsStream("app-schema/ambulando-typed-chief-of-staff-v1.json")
                 ?.bufferedReader()?.use { parse(it.readText()) } ?: error("Typed Chief of Staff schema is missing from this app")
             val v5 = base.profiles.single { it.version == 5L }
-            return base.withSuccessor(TypedChiefOfStaffState.Ready(v5.version, v5.sha256, RoutinesSchema.VERSION, RoutinesSchema.SHA256))
+            val routines = base.withSuccessor(TypedChiefOfStaffState.Ready(v5.version, v5.sha256, RoutinesSchema.VERSION, RoutinesSchema.SHA256))
+            // Agents storage 7 extends Routines v6 with every Chief of Staff table unchanged: the v5 profile keeps reading it, at the
+            // exact verified bundled digest only.
+            val agents = studio.otherstuff.ambulando.core.agentconfig.AgentConfigProfile.bundled ?: return routines
+            return routines.withSuccessor(TypedChiefOfStaffState.Ready(v5.version, v5.sha256, agents.version, agents.sha256))
         }
 
         fun parse(source: String): TypedChiefOfStaffPackage {

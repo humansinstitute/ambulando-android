@@ -23,8 +23,13 @@ object InboxProfiles {
     /** Reviewed Routines channel storage manifest 6 (extends Chief of Staff v5; keeps both release-2 tables byte for byte). */
     private val routinesStorage6 = Identity("6", RoutinesSchema.SHA256)
     /**
+     * Reviewed Agents storage manifest 7 (extends Routines v6; every earlier table unchanged), admitted only at the exact digest of
+     * the bundled release, which is verified on load. Without that bundle nothing at version 7 is admitted.
+     */
+    private val agentsStorage7 = studio.otherstuff.ambulando.core.agentconfig.AgentConfigProfile.bundled?.let { Identity(it.version.toString(), it.sha256) }
+    /**
      * Exact release compatibility: profile 2 reads against storage 2, or against the reviewed additive storage 3/4/5/6 manifests
-     * (Deck v3, Typed Personal Inbox v3, Chief of Staff v4/v5, and Routines v6). Profile 2 stays immutable and is always the proposed read,
+     * (Deck v3, Typed Personal Inbox v3, Chief of Staff v4/v5, Routines v6 and Agents v7). Profile 2 stays immutable and is always the proposed read,
      * so a frozen attempt keeps its header. No 3/3 or 4/4 read profile is admitted; future pairs are injected only in fixtures.
      */
     val supported: List<Pair> = listOf(
@@ -33,6 +38,7 @@ object InboxProfiles {
         Pair(profile2, chiefOfStaffStorage4),
         Pair(profile2, chiefOfStaffStorage5),
         Pair(profile2, routinesStorage6),
+    ) + listOfNotNull(agentsStorage7?.let { Pair(profile2, it) }) + listOf(
         Pair(profile2, profile2),
     )
     private fun fail(): Nothing = throw AppDataFormatError("inbox_profile_mismatch")

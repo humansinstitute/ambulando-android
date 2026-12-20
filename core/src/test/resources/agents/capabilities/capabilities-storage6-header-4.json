@@ -1,0 +1,6 @@
+{
+  "status": 409,
+  "body": {
+    "code": "unsafe_read_profile"
+  }
+}

@@ -11,7 +11,7 @@ import studio.otherstuff.ambulando.core.transport.parseJsonObjectOrNull
 import studio.otherstuff.ambulando.core.transport.string
 
 /** The reviewed schema updates this build can apply to a typed workspace's NStack App Data. */
-enum class NStackSchemaKind(val title: String) { INBOX("Personal Inbox tables"), CHIEF_OF_STAFF("Chief of Staff topic index tables"), ROUTINES("Routines channel tables") }
+enum class NStackSchemaKind(val title: String) { INBOX("Personal Inbox tables"), CHIEF_OF_STAFF("Chief of Staff topic index tables"), ROUTINES("Routines channel tables"), AGENTS("Agent settings tables") }
 
 enum class NStackSchemaStatus {
     /** The workspace's installed manifest is exactly this one (version and checksum read from NStack). */
@@ -72,10 +72,15 @@ object NStackSchemaPrompt {
  * Reads where a typed workspace's NStack schema stands (read-only `capabilities`) and relates it to the bundled chain
  * (Deck base → Inbox → Chief of Staff). NStack has no manifest history read, so applied earlier versions are implied by the chain.
  */
-class NStackSchemaReader(private val client: TowerClient, workspaceId: String, appNpub: String, private val inbox: TypedInboxPackage, private val cos: TypedChiefOfStaffPackage, private val routines: RoutinesSchema? = RoutinesSchema.bundled) {
+class NStackSchemaReader(
+    private val client: TowerClient, workspaceId: String, appNpub: String, private val inbox: TypedInboxPackage, private val cos: TypedChiefOfStaffPackage,
+    private val routines: RoutinesSchema? = RoutinesSchema.bundled,
+    private val agents: studio.otherstuff.ambulando.core.agentconfig.AgentConfigProfile? = studio.otherstuff.ambulando.core.agentconfig.AgentConfigProfile.bundled,
+) {
     private val base = "/api/v5/workspaces/${workspaceId.lowercase()}/apps/$appNpub"
 
-    private class Link(val version: Long, val sha: String, val baseVersion: Long, val baseSha: String, val kind: NStackSchemaKind, val tables: List<String>, val columns: List<String>, val review: NStackSchemaReview)
+    /** [offered]: false for an update this app recognises once applied but never stages (Agents v7 is activated by its owner on the Mac). */
+    private class Link(val version: Long, val sha: String, val baseVersion: Long, val baseSha: String, val kind: NStackSchemaKind, val tables: List<String>, val columns: List<String>, val review: NStackSchemaReview, val offered: Boolean = true)
 
     private fun links(): List<Link> =
         inbox.profiles.map { p ->
@@ -88,6 +93,11 @@ class NStackSchemaReader(private val client: TowerClient, workspaceId: String, a
                 NStackSchemaReview(NStackSchemaKind.CHIEF_OF_STAFF, p.version, p.sha256, p.base.version, p.base.sha256 ?: "", s.addedTables, s.preservedTables, s.ownerPermissions, s.chiefOfStaffPermissions, s.addedColumns))
         } + listOfNotNull(routines?.review?.let {
             Link(it.version, it.sha256, it.baseVersion, it.baseSha256, it.kind, it.adds, it.addedColumns, it)
+        }) + listOfNotNull(agents?.let { a ->
+            val adds = studio.otherstuff.ambulando.core.agentconfig.AgentConfigProfile.TABLES
+            Link(a.version, a.sha256, RoutinesSchema.VERSION, RoutinesSchema.SHA256, NStackSchemaKind.AGENTS, adds, emptyList(),
+                NStackSchemaReview(NStackSchemaKind.AGENTS, a.version, a.sha256, RoutinesSchema.VERSION, RoutinesSchema.SHA256, adds, emptyList(), emptySet(), emptySet()),
+                offered = false)
         })
 
     suspend fun read(): NStackSchemaState {
@@ -102,7 +112,8 @@ class NStackSchemaReader(private val client: TowerClient, workspaceId: String, a
     }
 
     fun relate(version: Long, sha: String): NStackSchemaState {
-        val chain = links().sortedBy { it.version }
+        // A link this app never stages appears only once it (or a later one) is applied.
+        val chain = links().filter { it.offered || it.version <= version }.sortedBy { it.version }
         val onChain = chain.any { (it.version == version && it.sha == sha) || (it.baseVersion == version && it.baseSha == sha) }
         if (!onChain) return NStackSchemaState.Unsupported(version, sha, outdated = version >= (chain.maxOfOrNull { it.version } ?: 0))
         val entries = mutableListOf<NStackSchemaEntry>()
@@ -158,6 +169,8 @@ class NStackSchemaApproval(
         try {
             when (review.kind) {
                 NStackSchemaKind.ROUTINES -> throw NStackSchemaException("base_mismatch")
+                // Never staged from Android: the owner activates Agents storage 7 on the Mac once every machine reports models.
+                NStackSchemaKind.AGENTS -> throw NStackSchemaException("base_mismatch")
                 NStackSchemaKind.INBOX -> {
                     val profile = inbox.profiles.single { it.version == review.version && it.sha256 == review.sha256 }
                     TypedInboxApproval(origin, transport, signer, workspaceId, appNpub, inbox).let { it.approve(it.stage(profile)) }
