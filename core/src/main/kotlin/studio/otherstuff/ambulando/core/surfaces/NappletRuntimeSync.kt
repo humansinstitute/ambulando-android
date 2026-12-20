@@ -235,7 +235,7 @@ class NappletRuntimeSync(private val sync: WorkspaceSync,private val connection:
         val existing=try { api.installation(id) } catch(e: TowerError.Http) { if(e.status==404) null else throw e }
         api.install(manifest,bundle,connection.signerNpub,publisher,existing)
     }
-    suspend fun installFile(fileId: String,publisher: String): NappletRuntimeInstallation = command { api ->
+    suspend fun installFile(fileId: String,publisher: String, reviewed: JsonObject? = null): NappletRuntimeInstallation = command { api ->
         val ordinary=files()
         val file=ordinary.artefactFile(workspace.id,workspace.appNpub,fileId)
         require(!file.accessRemoved && !file.archived && file.raw["deleted_at"] in listOf(null,JsonNull))
@@ -244,6 +244,7 @@ class NappletRuntimeSync(private val sync: WorkspaceSync,private val connection:
         val bytes=ordinary.fileVersionBytes(workspace.id,workspace.appNpub,fileId,version)
         require(bytes.size.toLong()==version.sizeBytes && Sha256Hex.of(bytes)==version.sha256)
         val manifest=NappletRuntimeProtocol.parse(GenericJson.text(bytes)); val id=NappletRuntimeProtocol.text(manifest,"napplet_id")
+        require(reviewed == null || reviewed == manifest)
         val existing=try {api.installation(id)} catch(e: TowerError.Http){if(e.status==404) null else throw e}
         api.install(manifest,buildJsonObject {put("file_id",fileId);put("file_version_id",version.id);put("sha256_hex",requireNotNull(version.sha256))},connection.signerNpub,publisher,existing)
     }

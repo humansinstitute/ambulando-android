@@ -389,6 +389,14 @@ suspend fun StoreReader.personalWapps(connectionId: String, workspaceId: String)
     ) { runCatching { PersonalWappRecord.parse(parseRaw(it.text(0))) }.getOrNull() }.filterNotNull()
 }
 
+suspend fun StoreReader.legacyApps(connectionId: String, workspaceId: String): List<PersonalWappRecord> = read {
+    query(
+        """SELECT raw FROM personal_wapps WHERE connection_id = ? AND workspace_id = ? AND status IN ('active','archived','removed','deleted')
+           ORDER BY sort_order, title COLLATE NOCASE, id""",
+        connectionId, workspaceId,
+    ) { runCatching { PersonalWappRecord.parse(parseRaw(it.text(0))) }.getOrNull() }.filterNotNull()
+}
+
 suspend fun StoreReader.personalWapp(connectionId: String, workspaceId: String, id: String): PersonalWappRecord? = read {
     first("SELECT raw FROM personal_wapps WHERE connection_id = ? AND workspace_id = ? AND id = ?", connectionId, workspaceId, id) {
         runCatching { PersonalWappRecord.parse(parseRaw(it.text(0))) }.getOrNull()

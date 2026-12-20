@@ -18,7 +18,7 @@ import studio.otherstuff.ambulando.app.ui.deck.*
 import studio.otherstuff.ambulando.app.ui.nav.*
 
 /** Personal File pins are bookmarks, never permission grants or a replacement app catalogue. */
-@Composable internal fun GenericApps(model: AppModel, content: @Composable (@Composable () -> Unit, @Composable () -> Unit) -> Unit) {
+@Composable internal fun GenericApps(model: AppModel, content: @Composable (List<LaunchApp>, @Composable (NappletRuntimeSync?, (studio.otherstuff.ambulando.core.crypto.AppDefinition) -> Unit) -> Unit) -> Unit) {
     val runtime=model.active ?: return
     val c=runtime.connection; val w=runtime.workspace
     val services=LocalAppServices.current
@@ -37,18 +37,22 @@ import studio.otherstuff.ambulando.app.ui.nav.*
             put("mutation_id",java.util.UUID.randomUUID().toString())
         }),c,w)
     }
-    var adding by remember(boundary) { mutableStateOf(false) }; var link by remember(boundary) { mutableStateOf("") }
+    var link by remember(boundary) { mutableStateOf("") }
     var error by remember(boundary) { mutableStateOf<String?>(null) }; var busy by remember(boundary) { mutableStateOf(false) }
     var installed by remember(boundary) { mutableStateOf<List<Pair<FileRecord,GenericNapplet.Binding>>>(emptyList()) }
     val files = rememberShownQuery(runtime.store, emptyList<FileRecord>(), boundary, matches = ScreenInvalidation.files(w.id)) { runtime.store.reader.files(w.id) }
-    suspend fun verify(id: String): Pair<FileRecord,GenericNapplet.Binding> = runtime.sync.genericNappletRead(id) {
+    suspend fun inspect(id: String): Pair<FileRecord,String> = runtime.sync.genericNappletRead(id) {
         val api=model.fileNappletAPI(c,runtime.directTransport).fencedArtefactAPI(runtime.store.reader,runtime.workspace,id) { model.active === runtime && services.unlocked }; val file=api.artefactFile(w.id,w.appNpub,id)
         require(!file.accessRemoved && !file.archived && file.raw.string("record_state")!="deleted")
         val list=api.genericNappletHead(w.id,w.appNpub,id); val version=list.versions.single { it.id==list.currentVersionId }
         require(version.contentType?.substringBefore(';')=="text/html")
         val bytes=api.fileVersionBytes(w.id,w.appNpub,id,version); val html=GenericJson.text(bytes)
         FileNapplet.verifiedHTML(bytes,html,requireNotNull(version.sizeBytes),requireNotNull(version.sha256))
-        file to requireNotNull(GenericNapplet.parse(html,file.raw.obj("metadata") ?: JsonObject(emptyMap())))
+        file to html
+    }
+    suspend fun verify(id: String): Pair<FileRecord,GenericNapplet.Binding> {
+        val (file,html)=inspect(id)
+        return file to requireNotNull(GenericNapplet.parse(html,file.raw.obj("metadata") ?: JsonObject(emptyMap())))
     }
     val local=remember(runtime) { LocalNappletContent(runtime.store,w,localContentOwner(c,w), { model.active === runtime && services.unlocked }) }
     // Launcher descriptors only; opening always verifies code and current authority in the host.
@@ -80,31 +84,60 @@ import studio.otherstuff.ambulando.app.ui.nav.*
         }
         if(model.activeBoundaryId==boundary) installed=result
     }
-    content({
-        PrivateCards(model)
-        installed.distinctBy { it.first.id }.forEach { (file,b) -> key("file:${file.id}") {
-            AppsCard(b.title, null, "File Napplet", "apps.generic", services.unlocked && !w.accessRemoved && !file.accessRemoved,
-                icon=b.icon, onOpen={services.open(WorkRoute.File(w.id,file.id))}, actions={
-                    if (LocalAppsManaging.current) TextButton(onClick={scope.launch { try { setPinned(false,file.id) } catch(e: CancellationException) { throw e } catch(_: Exception) { error="The bookmark could not be removed. Saved Files are unchanged." } }},modifier=Modifier.testTag("apps.uninstall")) { Text("Uninstall") }
-                })
-        } }
-    }, {
-            if (LocalAppsManaging.current) TextButton(enabled=services.unlocked && !w.accessRemoved,onClick={adding=true},modifier=Modifier.testTag("apps.addNapplet")) { Text("Add napplet") }
-            error?.let { Text(it) }
-    })
-    if(adding) AlertDialog(onDismissRequest={if(!busy) adding=false},title={Text("Add napplet")},text={Column(Modifier.heightIn(max=400.dp).verticalScroll(rememberScrollState())) {
-        Text("Choose an existing HTML File, or paste its File link. The File and its data stay in NStack. This list contains locally available Files and may be incomplete.")
-        files.filter { ArtefactType.of(it)==ArtefactType.HTML }.take(30).forEach { f -> TextButton(onClick={link=f.id}) { Text(f.displayName) } }
-        OutlinedTextField(value=link,onValueChange={link=it},label={Text("File link or UUID")},modifier=Modifier.testTag("apps.nappletLink"))
+    content(installed.distinctBy { it.first.id }.map { (file,b) ->
+        LaunchApp(studio.otherstuff.ambulando.core.crypto.AppDefinition("file","${w.id}/${file.id}",b.title),
+            "apps.generic", explicit = true, available = services.unlocked && !w.accessRemoved && !file.accessRemoved) {
+            services.open(WorkRoute.File(w.id,file.id))
+        }
+    }) { sync, add ->
+        var review by remember { mutableStateOf<Pair<String,JsonObject>?>(null) }
+        var publisher by remember { mutableStateOf(c.signerNpub) }
+        val selected=review
+        if (selected==null) {
+            Text("Choose an existing file or paste a file link.")
+            files.filter { !it.accessRemoved && !it.archived && ArtefactType.of(it)==ArtefactType.HTML }.take(30).forEach { f ->
+                TextButton(onClick={link=f.id}) { Text(f.displayName) }
+            }
+            OutlinedTextField(link,{link=it},label={Text("File link or UUID")},modifier=Modifier.testTag("apps.nappletLink"))
+        } else {
+            Text("Install ${NappletRuntimeProtocol.text(selected.second,"title")}? This changes the workspace installation and requires publication authority.")
+            OutlinedTextField(publisher,{publisher=it},label={Text("Authorized publisher npub")})
+        }
         error?.let { Text(it) }
-    }},confirmButton={TextButton(enabled=!busy,onClick={busy=true; scope.launch {
-        try {
-            val id=genericFileId(link,c.origin,w.id)
-            val (file,_)=verify(id); check(model.activeBoundaryId==boundary && services.unlocked)
-            runtime.store.writer.upsertFiles(w.id,listOf(file)); setPinned(true,file.id)
-            error=null; adding=false; services.open(WorkRoute.File(w.id,file.id))
-        } catch(e: CancellationException) { throw e } catch(e: Exception) { android.util.Log.w("GenericApps","Existing File installation unavailable",e); error="This File could not be verified as a supported napplet. No File or data was created." } finally { busy=false }
-    }}) {Text("Add and open")}},dismissButton={TextButton(enabled=!busy,onClick={adding=false}) {Text("Cancel")}})
+        TextButton(enabled=!busy && link.isNotBlank(),modifier=Modifier.testTag("apps.addNapplet"),onClick={
+            busy=true
+            scope.launch {
+                try {
+                    error=null
+                    val id=genericFileId(link,c.origin,w.id)
+                    if (selected!=null) {
+                        require(selected.first==id)
+                        val installedApp=requireNotNull(sync).installFile(id,publisher.trim(),selected.second)
+                        check(model.active===runtime && services.unlocked)
+                        add(studio.otherstuff.ambulando.core.crypto.AppDefinition("napplet","${w.id}/${installedApp.id}",
+                            NappletRuntimeProtocol.text(installedApp.manifest,"title")))
+                        sync.refresh()
+                    } else {
+                        val (file,html)=inspect(id)
+                        require(file.id==id && file.workspaceId==w.id)
+                        check(model.active===runtime && services.unlocked)
+                        val manifest=runCatching { NappletRuntimeProtocol.parse(html) }.getOrNull()
+                        if (manifest!=null) {
+                            requireNotNull(sync)
+                            review=id to manifest
+                        } else {
+                            val binding=requireNotNull(GenericNapplet.parse(html,file.raw.obj("metadata") ?: JsonObject(emptyMap())))
+                            runtime.store.writer.upsertFiles(w.id,listOf(file))
+                            setPinned(true,file.id)
+                            add(studio.otherstuff.ambulando.core.crypto.AppDefinition("file","${w.id}/$id",binding.title))
+                        }
+                    }
+                } catch(e: CancellationException) { throw e }
+                catch(_: Exception) { error="Cannot verify this file or its permissions. Check access and try again." }
+                finally { busy=false }
+            }
+        }) { Text(if (selected==null) "Continue" else "Install and add") }
+    }
 }
 
 internal fun genericFileId(input: String,origin: String,workspace: String): String {

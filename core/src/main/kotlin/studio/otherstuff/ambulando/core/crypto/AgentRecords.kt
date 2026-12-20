@@ -70,7 +70,7 @@ internal class AgentChannel(
     val id = Sha256Hex.of("$origin|$owner|$namespace".toByteArray())
     val directory = File(root, "$namespace/$id")
     private val cache = File(directory, "records")
-    private val slot = Regex(if (namespace == AgentSlots.V1) "[se]_[0-9a-f]{60}" else "[sp]_[0-9a-f]{60}")
+    private val slot = Regex(if (namespace == APPS) "[a-z0-9][a-z0-9_-]{0,63}" else if (namespace == AgentSlots.V1) "[se]_[0-9a-f]{60}" else "[sp]_[0-9a-f]{60}")
     val lock: Mutex = locks.getOrPut(id) { Mutex() }
     val network: Mutex = locks.getOrPut("network:$id") { Mutex() }
     private companion object {
@@ -79,7 +79,7 @@ internal class AgentChannel(
     }
 
     init {
-        require(namespace == AgentSlots.V1 || namespace == AgentSlots.V2)
+        require(namespace in setOf(AgentSlots.V1, AgentSlots.V2, APPS))
         require(TowerOrigin(origin).url == origin && NostrKeys.npub(owner) != null)
     }
 

@@ -215,6 +215,16 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
      * the event stream looks healthy, so a missed hint (a grant change, an archived channel) cannot leave the sidebar stale
      * until restart. Other enabled workspaces rely on their own streams; nothing else polls.
      */
+    private suspend fun refreshPersonalApps(rt: studio.otherstuff.ambulando.core.workspaces.WorkspaceRuntime) {
+        val connection = rt.connection
+        if (!foreground || !connection.origin.startsWith("https://") || rt.workspace.accessRemoved || identityState?.npub != connection.signerNpub) return
+        val library = studio.otherstuff.ambulando.core.crypto.AppsSync(environment.baseDir,catalog,connection.origin,
+            connection.signerNpub,identity,transport) {
+            active === rt && !viewLocked && identityState?.npub == connection.signerNpub
+        }
+        catalogSync.engine.enqueue(library.cacheKey,SyncPriority.BACKGROUND) { library.refresh() }
+    }
+
     private fun runStructureTicker(active: Boolean) {
         structureTicker?.cancel(); structureTicker = null
         if (!active) return
@@ -223,7 +233,7 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
                 kotlinx.coroutines.delay(STRUCTURE_RECONCILE_MILLIS)
                 val rt = this@AppModel.active; val w = workspace
                 if (foreground && rt != null && w != null && !w.accessRemoved && identityState is IdentityState.Unlocked) {
-                    try { rt.sync.refreshWorkspace(rt.connection, w, SyncPriority.BACKGROUND) } catch (e: CancellationException) { throw e } catch (_: Exception) { /* the next tick tries again */ }
+                    try { refreshPersonalApps(rt); rt.sync.refreshWorkspace(rt.connection, w, SyncPriority.BACKGROUND) } catch (e: CancellationException) { throw e } catch (_: Exception) { /* the next tick tries again */ }
                 }
             }
         }
@@ -1577,6 +1587,7 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
         if (identityState !is IdentityState.Unlocked || w.accessRemoved) return
         val boundary = rt.boundary
         act {
+            refreshPersonalApps(rt)
             if (force && !rt.validated) {
                 rt.start(foreground, force = true)
             } else {

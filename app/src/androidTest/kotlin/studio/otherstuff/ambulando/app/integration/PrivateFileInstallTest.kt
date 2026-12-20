@@ -76,24 +76,13 @@ class PrivateFileInstallTest {
             }
             val original = model.browser.installations.single { it.file == file.id }
             assertNotNull(original.installation)
-            compose.onNodeWithTag("apps.manage").performScrollTo().performClick()
-            compose.onNodeWithText("Remove from Apps").performScrollTo().performClick()
-            compose.waitUntil(10000) {
-                original !in model.browser.installations && model.browser.tabs.none { it.site == original } &&
-                    !original.archive(model.environment.baseDir).exists()
-            }
-            compose.runOnIdle { model.section = AppSection.FILES }
-            compose.waitUntil(15000) {
-                compose.onAllNodesWithText("Install private NSite").fetchSemanticsNodes().isNotEmpty() ||
-                    compose.onAllNodesWithText(name).fetchSemanticsNodes().isNotEmpty()
-            }
-            if (compose.onAllNodesWithText("Install private NSite").fetchSemanticsNodes().isEmpty()) tap(name)
-            tap("Install private NSite")
-            tap("Trust and install")
-            compose.waitUntil(10000) { model.browser.installations.any { it.file == file.id } }
-            val fresh = model.browser.installations.single { it.file == file.id }
-            assertNotEquals(original.profile,fresh.profile)
-            assertEquals(original.digest,fresh.digest)
+            compose.removeListing("file:${file.workspaceId}/${file.id}")
+            assertTrue(original in model.browser.installations)
+            assertTrue(original.archive(model.environment.baseDir).exists())
+            compose.chooseApp("file:${file.workspaceId}/${file.id}","apps.private")
+            val restored = model.browser.installations.single { it.file == file.id }
+            assertEquals(original.profile,restored.profile)
+            assertEquals(original.digest,restored.digest)
         }
     }
 
@@ -163,18 +152,20 @@ class PrivateFileInstallTest {
                     if (scroll) node.performScrollTo()
                     node.performClick()
                 }
+                compose.chooseApp("file:${b.workspaceId}/$id","apps.private.link")
                 compose.waitUntil(20000) { compose.onAllNodesWithText(link.alias).fetchSemanticsNodes().size == 1 }
                 assertEquals(0,count.get())
                 tap(link.alias,true)
-                compose.waitUntil(10000) { compose.onAllNodesWithText("Cannot verify File access. Tap the app to retry.").fetchSemanticsNodes().isNotEmpty() }
+                compose.waitUntil(10000) { compose.onAllNodesWithText("Cannot verify File access. Dismiss").fetchSemanticsNodes().isNotEmpty() }
                 assertEquals(0,count.get())
+                tap("Cannot verify File access. Dismiss")
                 denied.set(false)
                 val file = FileRecord.parse(tower.work.files().single { it.string("id") == id })
                 runBlocking {
                     runtime.store.writer.upsertFiles(b.workspaceId,listOf(file))
                     runtime.store.writer.markAccessRemoved(b.workspaceId,AccessTarget.File(id))
                 }
-                compose.waitUntil(10000) { compose.onAllNodesWithText(link.alias).fetchSemanticsNodes().isEmpty() }
+                compose.waitUntil(10000) { compose.onAllNodesWithTag("apps.private.link").fetchSemanticsNodes().isEmpty() }
                 runBlocking { runtime.store.writer.upsertFiles(b.workspaceId,listOf(file)) }
                 tap(link.alias,true)
                 tap("Cancel")
@@ -182,7 +173,7 @@ class PrivateFileInstallTest {
                 assertTrue(model.browser.installations.none { it.file == id })
                 stale.set(true)
                 runBlocking { runtime.syncSiteLinks(true) }
-                tap(previous.alias,true)
+                tap(link.alias,true)
                 tap("Review latest")
                 tap("Trust and install")
                 compose.waitUntil(10000) { model.browser.installations.any { it.file == id } }
@@ -202,9 +193,8 @@ class PrivateFileInstallTest {
                 assertEquals(old,model.browser.installations.single { it.file == id })
                 assertEquals(1,count.get())
                 runBlocking { runtime.syncSiteLinks(true) }
-                compose.onNodeWithTag("apps.manage").performScrollTo().performClick()
-                compose.onNodeWithText("Remove from Apps").performScrollTo().performClick()
-                compose.waitUntil(10000) { old !in model.browser.installations }
+                compose.removeListing("file:${b.workspaceId}/$id")
+                assertTrue(old in model.browser.installations)
                 runBlocking { runtime.syncSiteLinks(true) }
                 compose.waitForIdle()
                 compose.onNodeWithText(link.alias).assertDoesNotExist()

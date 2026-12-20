@@ -35,7 +35,7 @@ class AppsHubFlowTest {
             compose.waitUntil(30_000) { model.workspace?.id == SampleIds.STUDIO && model.active?.canSend == true }
             val c = model.connection!!; val w = model.workspace!!
             runBlocking { model.sync.refreshToolbox(c, w, force = true) }
-            fun apps() { compose.runOnIdle { model.section = AppSection.TOOLBOX }; compose.onNodeWithTag("apps.manage").performScrollTo() }
+            fun apps() { compose.runOnIdle { model.section = AppSection.TOOLBOX }; compose.waitUntil(30000) { compose.onAllNodesWithTag("apps.manage").fetchSemanticsNodes().isNotEmpty() }; compose.onNodeWithTag("apps.manage").performScrollTo() }
             fun screenshot(name: String) {
                 compose.waitForIdle(); i.waitForIdleSync(); Thread.sleep(400)
                 val dir = context.getExternalFilesDir(null)!!
@@ -49,28 +49,17 @@ class AppsHubFlowTest {
                 return@use
             }
             apps()
-            compose.onNodeWithText("Timesheets").assertExists()
-            compose.onNodeWithText("Legacy tool").assertExists()
-            compose.onAllNodesWithTag("toolbox.app").filter(hasText("Legacy tool")).onFirst().assertIsNotEnabled()
-            compose.onNodeWithTag("section.toolbox").assertDoesNotExist()
-            screenshot("cards")
-            if (compose.onAllNodesWithTag("sidebar.open").fetchSemanticsNodes().isNotEmpty()) {
-                if (!compose.onNodeWithTag("sidebar.apps").isDisplayed()) compose.onNodeWithTag("sidebar.open").performClick()
-                compose.onNodeWithTag("sidebar.apps").assertIsDisplayed()
-                screenshot("sidebar")
-                compose.onNodeWithTag("sidebar.apps").performClick()
-            }
-            compose.onNodeWithTag("apps.manage").performClick()
+            compose.onNodeWithTag("apps.dailyMetrics").assertDoesNotExist()
+            compose.onNodeWithTag("apps.goals").assertDoesNotExist()
+            compose.onNodeWithTag("apps.agent").assertDoesNotExist()
+            compose.onNodeWithTag("apps.add").performScrollTo().performClick()
+            compose.onNodeWithText("From file").performClick()
             compose.onNodeWithTag("apps.addNapplet").performScrollTo().assertIsDisplayed()
-            compose.onNodeWithTag("runtime.add").performScrollTo().assertIsDisplayed()
-            screenshot("manage")
-            compose.onNodeWithText("Timesheets").performScrollTo()
-            screenshot("web-cards")
-            compose.onNodeWithText("Timesheets").performClick()
-            compose.runOnIdle {
-                assertTrue(model.browser.tabs.any { it.launchURL?.contains("timesheets.sample.invalid") == true || it.url?.contains("timesheets.sample.invalid") == true })
-                model.browser.hide()
-            }
+            compose.onNodeWithText("Explore").performClick()
+            compose.onNodeWithTag("add.builtin:daily-metrics").performScrollTo().performClick()
+            compose.onNodeWithText("Add to library").performClick()
+            compose.waitUntil(30_000) { compose.onAllNodesWithTag("apps.dailyMetrics").fetchSemanticsNodes().isNotEmpty() }
+            screenshot("cards")
             compose.onNodeWithTag("apps.dailyMetrics").performScrollTo().performClick()
             compose.waitUntil(30_000) { compose.onAllNodesWithTag("apps.manage").fetchSemanticsNodes().isEmpty() }
             androidx.test.espresso.Espresso.pressBack(); apps()
@@ -81,16 +70,36 @@ class AppsHubFlowTest {
             assertTrue(cached.isNotEmpty())
             model.sampleTower!!.offline = true
             val start = SystemClock.elapsedRealtime(); apps()
-            compose.onNodeWithText("Timesheets").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithTag("apps.dailyMetrics").performScrollTo().assertIsDisplayed()
             val elapsed = SystemClock.elapsedRealtime() - start
             context.getExternalFilesDir(null)!!.resolve("apps-hub-cache.txt").writeText("Synthetic cached Apps navigation usable in ${elapsed}ms; network offline.\n")
+            fun options(action: String) {
+                compose.onNodeWithTag("options.builtin:daily-metrics").performScrollTo().performClick()
+                compose.onNodeWithText(action).performScrollTo().performClick()
+            }
+            options("Edit")
+            compose.onNodeWithText("Name").performTextReplacement("My metrics")
+            compose.onNodeWithText("Clear thumbnail").performScrollTo().performClick()
+            compose.onNodeWithText("Save").performScrollTo().performClick()
+            compose.waitUntil(15000) { compose.onAllNodesWithText("My metrics").fetchSemanticsNodes().isNotEmpty() }
+            options("Archive")
+            compose.waitUntil(15000) { compose.onAllNodesWithTag("apps.dailyMetrics").fetchSemanticsNodes().isEmpty() }
+            compose.onNodeWithTag("apps.manage").performScrollTo().performClick()
+            compose.onNodeWithText("Archived (1)").performScrollTo().performClick()
+            options("Restore")
+            compose.waitUntil(15000) { compose.onAllNodesWithTag("apps.dailyMetrics").fetchSemanticsNodes().isEmpty() }
+            compose.onNodeWithTag("apps.manage").performScrollTo().performClick()
+            compose.onNodeWithText("My metrics").assertExists()
             scenario.recreate(); apps()
-            compose.onNodeWithText("Timesheets").assertExists()
+            compose.onNodeWithTag("apps.dailyMetrics").assertExists()
             val other = model.workspaces.first { it.id != w.id }
             compose.runOnIdle { model.selectWorkspace(other) }
             compose.waitUntil(30_000) { model.workspace?.id == other.id }
-            apps(); compose.onNodeWithText("Timesheets").assertDoesNotExist()
+            apps(); compose.onNodeWithTag("apps.dailyMetrics").assertExists()
+            compose.onNodeWithText("My metrics").assertExists()
             screenshot("other-workspace")
+            compose.removeListing("builtin:daily-metrics")
+            compose.onNodeWithText("My metrics").assertDoesNotExist()
             model.sampleTower!!.offline = false
         }
     }

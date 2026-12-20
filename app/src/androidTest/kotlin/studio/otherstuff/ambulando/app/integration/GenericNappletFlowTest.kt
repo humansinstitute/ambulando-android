@@ -66,12 +66,14 @@ class GenericNappletFlowTest {
             val a=newBundle(); val b=newBundle()
             fun open(bundle: Bundle) {
                 compose.runOnIdle { model.section=AppSection.TOOLBOX }
-                if (compose.onAllNodesWithText("Manage apps").fetchSemanticsNodes().isNotEmpty()) compose.onNodeWithTag("apps.manage").performScrollTo().performClick()
-                compose.onNodeWithTag("apps.addNapplet").performScrollTo().performClick()
+                compose.onNodeWithTag("apps.add").performScrollTo().performClick()
+                compose.onNodeWithText("From file").performClick()
                 compose.onNodeWithTag("apps.nappletLink").performTextReplacement(bundle.file.id)
                 i.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
-                compose.onNodeWithText("Add and open").assertIsDisplayed().performClick()
+                compose.onNodeWithTag("apps.addNapplet").performScrollTo().performClick()
                 compose.waitUntil(10000) { compose.onAllNodes(hasTestTag("apps.nappletLink")).fetchSemanticsNodes().isEmpty() }
+                compose.waitUntil(15000) { compose.onAllNodes(hasTestTag("apps.generic") and hasText(bundle.id)).fetchSemanticsNodes().isNotEmpty() }
+                compose.onNode(hasTestTag("apps.generic") and hasText(bundle.id)).performScrollTo().performClick()
             }
             fun reopen(bundle: Bundle) {
                 compose.runOnIdle { model.section=AppSection.TOOLBOX }
@@ -128,8 +130,8 @@ class GenericNappletFlowTest {
             // A File host returns to Files; uninstall belongs to the Apps destination.
             compose.runOnIdle { model.section=AppSection.TOOLBOX }
             compose.waitUntil(15_000) { compose.onAllNodes(hasTestTag("apps.generic") and hasText(b.id)).fetchSemanticsNodes().isNotEmpty() }
-            compose.onNode(hasTestTag("apps.uninstall") and hasAnyAncestor(hasTestTag("apps.generic") and hasText(b.id))).performScrollTo().performClick()
-            compose.waitUntil(20_000) { runBlocking { model.store.reader.pin(c.id,w.id,PinRecord.ResourceType.FILE,b.file.id)?.pinned == false } }
+            compose.removeListing("file:${w.id}/${b.file.id}")
+            assertTrue(runBlocking { model.store.reader.pin(c.id,w.id,PinRecord.ResourceType.FILE,b.file.id)?.pinned == true })
             assertEquals(b.file.id,runBlocking { api.artefactFile(w.id,w.appNpub,b.file.id) }.id)
 
             }

@@ -174,68 +174,6 @@ import studio.otherstuff.ambulando.core.transport.obj
     }
 }
 
-/** One workspace-scoped launcher surface; all navigation uses the existing browser or native host. */
-@Composable internal fun ConnectedToolbox(model: AppModel) {
-    val w = model.workspace ?: return; val c = model.connection ?: return
-    val services = LocalAppServices.current
-    val rows = rememberShownQuery(model.store, emptyList<PersonalWappRecord>(), c.id, w.id,
-        matches = { it.table == StoreTable.ACCESS || it.table == StoreTable.APP_STATE || (it.workspaceId == w.id && it.table == StoreTable.TOOLBOX) }) {
-        model.store.reader.personalWapps(c.id, w.id).distinctBy { it.id }
-    }
-    val active = studio.otherstuff.ambulando.app.ui.shell.LocalEditorActive.current
-    AppDiscoveryEffect(active && services.unlocked && !w.accessRemoved, c.id, w.id) { model.sync.refreshToolbox(c, w) }
-    val agents = rememberShownQuery(model.store, emptyList<studio.otherstuff.ambulando.core.deck.PersonalAgentLauncher>(), c.id, w.id,
-        matches = { it.table == StoreTable.ACCESS || it.table == StoreTable.APP_STATE }) {
-        studio.otherstuff.ambulando.core.deck.PersonalAgentLauncher.decodeList(model.store.reader.state(studio.otherstuff.ambulando.core.deck.PersonalAgentLauncher.stateKey(c.id, w.id)))
-    }
-    val people = rememberShownQuery(model.store, studio.otherstuff.ambulando.core.profiles.PeopleDirectory(), c.id, w.id, matches = ScreenInvalidation.people(w.id)) { model.store.reader.people(c.id, w.id) }
-    AppDiscoveryEffect(active && services.unlocked && !w.accessRemoved, c.id, w.id, "agent-launchers") { model.sync.refreshPersonalAgentLaunchers(c, w) }
-    var managing by remember(c.id, w.id) { mutableStateOf(false) }
-    val enabled = services.unlocked && !w.accessRemoved
-    val context = androidx.compose.ui.platform.LocalContext.current
-    var legacyScreening by remember { mutableStateOf(LegacyScreeningRoom.enabled(context)) }
-    GroupedSurface(Modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            Text("Apps", style = androidx.compose.material3.MaterialTheme.typography.headlineMedium, color = Amb.colors.foreground)
-            Text("Your web apps and native Napplets", color = Amb.colors.mutedForeground)
-            studio.otherstuff.ambulando.app.ui.theme.TextButton(onClick = { managing = !managing }, modifier = Modifier.testTag("apps.manage")) { Text(if (managing) "Done managing apps" else "Manage apps") }
-            CompositionLocalProvider(LocalAppsManaging provides managing) {
-                GenericApps(model) { fileCards, fileManagement ->
-                    NappletRuntimeApps(model) { runtimeCards, runtimeManagement ->
-                        AppsGrid {
-                            AppsCard("Goals", "Your aims, checkpoints and linked work", "Personal", "apps.goals", enabled, icon = "⚑", onOpen = { services.open(WorkRoute.Goals(w.id)) })
-                            AppsCard("Workspace Report", "Your accessible workspace activity", "Napplet", "apps.workspaceReport", enabled, icon = "▤", onOpen = { services.open(WorkRoute.WorkspaceReport(w.id)) })
-                            AppsCard("Daily Metrics", "Your private daily tracker", "Napplet", "apps.dailyMetrics", enabled, icon = "◷", onOpen = { services.open(WorkRoute.DailyMetrics(w.id)) })
-                            // Pilot users get one entry: the installed napplet. The built-in route stays for validation only.
-                            if (legacyScreening) AppsCard("Screening Room (legacy)", "Built-in test route for comparison", "Test", "apps.screeningRoom", enabled, icon = "🎬", onOpen = { services.open(WorkRoute.ScreeningRoom(w.id)) })
-                            rows.forEach { app -> key("wapp:${app.id}") {
-                                val url = app.safeLaunchURL
-                                AppsCard(app.title, app.description, if (url == null) "Unavailable: address must be HTTPS" else "Web app", "toolbox.app", enabled && url != null,
-                                    logos = app.logoCandidates, onOpen = { url?.let { services.openUrl(it.toString()) } })
-                            } }
-                            agents.distinctBy { it.npub }.forEach { agent -> key("agent:${agent.npub}") {
-                                val name = people.name(agent.npub)
-                                AppsCard(name, "Open your personal agent in the browser", if (agent.safeURL == null) "Unavailable: address must be HTTPS" else "Personal agent", "apps.agent", enabled && agent.safeURL != null,
-                                    onOpen = { agent.safeURL?.let { services.openUrl(it.toString()) } })
-                            } }
-                            runtimeCards()
-                            fileCards()
-                        }
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            fileManagement(); runtimeManagement()
-                            if (managing) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                androidx.compose.material3.Switch(legacyScreening, { legacyScreening = it; LegacyScreeningRoom.set(context, it) }, Modifier.testTag("apps.legacyScreening"))
-                                Text("Show the legacy built-in Screening Room (test)", color = Amb.colors.foreground)
-                            }
-                        }
-                    }
-                }
-            }
-            Text("Web apps open in the browser; Napplets open here. Manage apps to add or remove Napplets. Add or edit web apps in the web app.", color = Amb.colors.mutedForeground, style = androidx.compose.material3.MaterialTheme.typography.bodySmall)
-        }
-    }
-}
-
 /** Context: a scope picker, then the scope's components as an outline with its linked records (iOS `ContextTreeView`). */
 @Composable internal fun ConnectedContext(model: AppModel) {
     val w = model.workspace ?: return

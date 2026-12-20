@@ -45,7 +45,10 @@ workspace switch clear it and start a new epoch, so a read in flight cannot repo
 
 ## Apps launchers
 
-Apps reads personal WApps and personal agent settings from the active SQLite partition through `rememberShownQuery`.
+Apps observes one encrypted personal snapshot and its queued edit in the account catalogue. The row key includes
+the canonical origin, signer and library namespace. SQLite invalidations reuse the last decoded snapshot when the
+sealed value is unchanged. The active workspace contributes verified launch targets through local queries.
+Agent settings do not populate the grid. See [Unified Apps](unified-apps.md) for the migration cases.
 Connection/workspace keys and the store instance bound retained rows; access changes invalidate them. Opening Apps
 refreshes through existing sync methods without waiting for a network response before displaying cached cards.
 File bookmarks and workspace installations keep their existing discovery, native-host caching and authority checks.

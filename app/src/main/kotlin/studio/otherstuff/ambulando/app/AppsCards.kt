@@ -40,7 +40,7 @@ private val LocalAppCardWidth = staticCompositionLocalOf { 280.dp }
             if (icon.isNullOrBlank()) LauncherLogo(logos, title, 40.dp) else Text(icon, style = MaterialTheme.typography.headlineMedium)
             Text(title, color = Amb.colors.foreground, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             description?.takeIf { it.isNotBlank() }?.let { Text(it, color = Amb.colors.mutedForeground, style = MaterialTheme.typography.bodySmall, maxLines = 3, overflow = TextOverflow.Ellipsis) }
-            Text(kind, color = Amb.colors.mutedForeground, style = MaterialTheme.typography.labelSmall)
+            if (kind.isNotEmpty()) Text(kind, color = Amb.colors.mutedForeground, style = MaterialTheme.typography.labelSmall)
             actions?.invoke()
         }
     }

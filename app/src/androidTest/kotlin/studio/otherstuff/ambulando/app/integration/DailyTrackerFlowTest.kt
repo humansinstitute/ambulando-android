@@ -45,6 +45,7 @@ class DailyTrackerFlowTest {
             compose.runOnIdle { model.selectWorkspace(model.workspaces.first { it.id == SampleIds.STUDIO }) }
             compose.waitUntil(20_000) { model.channels.any { it.id == SampleIds.GENERAL } }
             compose.runOnIdle { model.section = AppSection.TOOLBOX }
+            compose.chooseApp("builtin:daily-metrics","apps.dailyMetrics")
             compose.waitUntil(20_000) { compose.onAllNodes(hasTestTag("apps.dailyMetrics")).fetchSemanticsNodes().isNotEmpty() }
             instrumentation.uiAutomation.takeScreenshot().let { bitmap ->
                 java.io.File(context.getExternalFilesDir(null), "daily-metrics-apps.png").outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
@@ -134,6 +135,7 @@ class DailyTrackerFlowTest {
             scenario.recreate()
             scenario.onActivity { window = it.window }
             compose.runOnIdle { model.section = AppSection.TOOLBOX }
+            compose.chooseApp("builtin:daily-metrics","apps.dailyMetrics")
             compose.waitUntil(20_000) { compose.onAllNodes(hasTestTag("apps.dailyMetrics")).fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithTag("apps.dailyMetrics").performClick()
             compose.waitUntil(20_000) { instrumentation.runOnMainSync { web = find(window.decorView) }; web != null && page(web!!, "document.getElementById('controls')?.hidden") == "false" }
@@ -272,6 +274,7 @@ class DailyTrackerFlowTest {
             val c = model.connection!!; val w = model.workspace!!; val api = model.fileNappletAPI(c)
             val created = kotlinx.coroutines.runBlocking { api.createDailyTracker(w.id, w.appNpub, c.signerNpub, original) }
             compose.runOnIdle { model.section = AppSection.TOOLBOX }
+            compose.chooseApp("builtin:daily-metrics","apps.dailyMetrics")
             compose.waitUntil(20_000) { compose.onAllNodes(hasTestTag("apps.dailyMetrics")).fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithTag("apps.dailyMetrics").performClick()
             compose.waitUntil(20_000) { compose.onAllNodes(hasTestTag("apps.chooseTracker") or hasTestTag("napplet.trust") or hasTestTag("napplet.host")).fetchSemanticsNodes().isNotEmpty() }

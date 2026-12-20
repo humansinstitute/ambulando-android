@@ -50,6 +50,7 @@ class WorkspaceReportAuthorityRaceTest {
             val queries = AtomicInteger(); val writes = AtomicInteger()
             tower.requestGate = { if (URI(it.url).path.endsWith("/workspace-report")) queries.incrementAndGet(); if (it.method != "GET") writes.incrementAndGet() }
             compose.runOnIdle { model.section = AppSection.TOOLBOX }
+            compose.chooseApp("builtin:workspace-report","apps.workspaceReport")
             compose.onNodeWithTag("apps.workspaceReport").performClick()
             compose.waitUntil(20_000) { compose.onAllNodesWithTag("report.trust").fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithTag("report.trust").performClick()

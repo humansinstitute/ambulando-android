@@ -1,3 +1,9 @@
+## 0.9.187 (215)
+
+- Choose which apps appear in your personal library and manage them together across workspaces.
+- Rename apps, change thumbnails, reorder cards and archive or remove listings while keeping app data.
+- Explore workspace offers and add approved apps, links or files from one place.
+
 ## 0.9.186 (214)
 
 - Focus on an outcome, expand its branches and see which steps are ready, waiting or blocked.

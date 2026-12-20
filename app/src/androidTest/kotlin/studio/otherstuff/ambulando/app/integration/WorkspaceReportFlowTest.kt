@@ -51,7 +51,8 @@ class WorkspaceReportFlowTest {
                 if(request.method!="GET") writes++
             }
             compose.runOnIdle { model.section=AppSection.TOOLBOX }
-            compose.onNodeWithTag("apps.dailyMetrics").assertIsDisplayed()
+            compose.onNodeWithTag("apps.dailyMetrics").assertDoesNotExist()
+            compose.chooseApp("builtin:workspace-report","apps.workspaceReport")
             compose.onNodeWithTag("apps.workspaceReport").performClick()
             compose.waitUntil(20000) { compose.onAllNodes(hasTestTag("apps.setupReport")).fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithTag("apps.setupReport").performClick()

@@ -1,0 +1,26 @@
+# Android Apps migration and acceptance cases
+
+| Legacy source | Expected outcome |
+| --- | --- |
+| StyledLists built-ins and optional Screening Room test route | Discovery only. Fresh accounts see an empty grid. |
+| PersonalAgentLauncher | Ignore automatic cards. A manually entered HTTPS address remains editable. |
+| personal_wapps | Read all states, including archived rows excluded by the old active query. Check owner, retain source identity, order and metadata. Review ambiguous provenance. |
+| GenericApps File pins | Preserve the local bookmark and verified File host. Removing a listing never edits a File. |
+| NappletRuntimeApps | Installation proves availability only. Require personal opt-in and current workspace authority to open. |
+| PrivateSites installations and linked packages | Keep package, revision, browser profile and data. Do not call the old uninstall action on library removal. |
+
+## Regression cases
+
+Repeat import after restart and after a second device removes an entry. A removed reference stays removed. Review divergent customisations together. Exercise explicit thumbnail clear and inherited thumbnail separately. Change service and signer independently while a request is pending. Reject a mismatched response before rendering. Reopen the same account in another workspace and verify personal order survives while workspace actions require the original workspace.
+
+Test a lost PUT response, a concurrent edit, offline restart, overflow and reconnect. Confirm the server receives ciphertext only. Exercise member, curator and revoked access against the same offer. Reject a changed catalogue, asset, commit or permission list before launch. Recheck installed data and signing certificate during an in-place production upgrade.
+
+## Ownership and verification
+
+The account catalogue stores the sealed base, pending edit and conflicting remote value in one SQLite row. Background work signs the exact private-record request with the unlocked account and checks the response binding before applying it. An uncertain write is reconciled by a full read and comparison of the authenticated operation and contents. A competing revision requires a user choice. Workspace credentials cannot replace the account signer.
+
+Workspace discovery uses the existing org-data catalogue, with member read and admin write on the exact offer schema. The server enforces effective access. Publication of an offer is separate from adding a personal reference. Encrypted or unresolved workspaces cannot mutate offers.
+
+The Marketplace catalogue is bundled with an independent SHA-256 pin. The initial catalogue is empty. Changing it requires review of the exact publisher, version, source commit, path, digest, capabilities and platform. Android accepts only unprivileged static HTML within 512 KiB and renders verified content as styled text. There is no browser or JavaScript bridge for these releases.
+
+Run `./gradlew :core:test --tests '*Apps*Test'` for account, discovery and approval fixtures. Use `AppsHubFlowTest` on a disposable Android device for the native flow. This test uses the sample service. A production member account and a real Marketplace release require independent acceptance.

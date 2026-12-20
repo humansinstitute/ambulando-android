@@ -279,6 +279,8 @@ class SampleTower(
         }
     }
 
+    private val appLibraries = mutableMapOf<String,Map<String,String>>()
+
     private fun route(request: HttpRequest): Reply {
         val url = SampleURL.of(request) ?: throw UnknownHostException(request.url)
         if (offline) throw SampleOfflineException()
@@ -298,6 +300,18 @@ class SampleTower(
             is SampleAuth.Result.Valid -> result.npub
         }
         if (actorNpub != signer) actorNpub = signer
+        if (url.path == "/api/v4/user/private/ambulando_apps_v1" && request.method == "GET") return synchronized(lock) {
+            200 to mapOf("items" to listOfNotNull(appLibraries[signer]), "next_after" to null)
+        }
+        if (url.path == "/api/v4/user/private/ambulando_apps_v1/library" && request.method == "PUT") return synchronized(lock) {
+            val body = Json.parseToJsonElement(requireNotNull(request.body).decodeToString()).jsonObject
+            val revision = appLibraries[signer]?.get("revision") ?: "0"
+            if (body["expected_revision"] != JsonPrimitive(revision)) return@synchronized errorReply(409,"revision_conflict")
+            val item = mapOf("key" to "library", "revision" to (revision.toLong()+1).toString(),
+                "ciphertext" to (body.getValue("ciphertext") as JsonPrimitive).content,"updated_at" to java.time.Instant.now().toString())
+            appLibraries[signer] = item
+            200 to item
+        }
         run {
             val prefix = "/api/v4/flightdeck-pg/workspaces/"
             if (url.path.startsWith(prefix) && url.path.removePrefix(prefix).substringBefore('/') in revokedWorkspaces) {

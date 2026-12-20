@@ -63,14 +63,19 @@ class NappletRuntimeFlowTest {
                 val a=cartridge();val b=cartridge()
                 fun install(app: Cartridge) {
                     compose.runOnIdle {model.section=AppSection.TOOLBOX}
-                    if (compose.onAllNodesWithText("Manage apps").fetchSemanticsNodes().isNotEmpty()) compose.onNodeWithTag("apps.manage").performScrollTo().performClick()
-                    compose.onNodeWithTag("runtime.add").performScrollTo().performClick();compose.onNodeWithTag("runtime.file").performTextReplacement(app.file.id)
+                    compose.onNodeWithTag("apps.add").performScrollTo().performClick()
+                    compose.onNodeWithText("From file").performClick()
+                    compose.onNodeWithTag("apps.nappletLink").performScrollTo().performTextReplacement(app.file.id)
                     instrumentation.runOnMainSync {
                         android.view.inspector.WindowInspector.getGlobalWindowViews().forEach { view ->
                             androidx.core.view.ViewCompat.getWindowInsetsController(view)?.hide(androidx.core.view.WindowInsetsCompat.Type.ime())
                         }
                     }
-                    compose.onNodeWithText("Install and review").performClick()
+                    compose.onNodeWithTag("apps.addNapplet").performScrollTo().performClick()
+                    compose.waitUntil(20000) { compose.onAllNodesWithText("Install and add").fetchSemanticsNodes().isNotEmpty() }
+                    compose.onNodeWithText("Install and add").performScrollTo().performClick()
+                    compose.waitUntil(20000) { compose.onAllNodesWithTag("runtime.app.${app.id}").fetchSemanticsNodes().isNotEmpty() }
+                    compose.onNodeWithTag("runtime.app.${app.id}").performScrollTo().performClick()
                     compose.waitUntil(20000) {compose.onAllNodesWithTag("runtime.trust").fetchSemanticsNodes().isNotEmpty()}
                     compose.onNodeWithTag("runtime.trust").performClick()
                 }

@@ -50,56 +50,41 @@ private suspend fun LocalStore.allowed(site: InstalledSite, workspace: String) =
     }
 }
 
-@Composable internal fun PrivateCards(model: AppModel) {
-    val scope = rememberCoroutineScope()
-    val store = model.active?.store ?: return
-    val root = model.environment.baseDir
-    val browser = model.browser
+@Composable internal fun PrivateApps(model: AppModel, content: @Composable (List<LaunchApp>) -> Unit) {
     val runtime = model.active ?: return
+    val browser = model.browser
     if (browser.locked || model.viewLocked || runtime.workspace.accessRemoved ||
-        model.identityState?.npub != runtime.connection.signerNpub) return
-    key(runtime) {
-        val links by remember(runtime) {
-            store.liveQuery({ it.table in setOf(StoreTable.APP_STATE,StoreTable.FILES,StoreTable.CHANNELS,
-                StoreTable.SCOPES,StoreTable.WORKSPACES) }) { runtime.discoveredSites() }
-        }.collectAsState(emptyList())
-        links.forEach { link -> key(link.file) { LinkedCard(model,runtime,link) } }
+        model.identityState?.npub != runtime.connection.signerNpub) {
+        content(emptyList())
+        return
     }
-    browser.installations.forEach { site ->
-        AppsCard(site.manifest.name,site.manifest.alias,"Private NSite","apps.private",onOpen = {
-            browser.launchSite(site)
-        }, actions = {
-            if (LocalAppsManaging.current) TextButton(onClick = {
-                scope.launch {
-                    changes.withLock {
-                        val key = "private-sites:${site.boundary}"
-                        val installed = store.installs(key)
-                        if (site in installed) {
-                            withContext(NonCancellable + Dispatchers.Main.immediate) {
-                                store.writer.saveSiteSelection(key,installed - site,site.file,true)
-                                browser.updateSites(browser.installations - site,root)
-                                studio.otherstuff.ambulando.app.web.WebProfiles.clear(site.profile)
-                                withContext(Dispatchers.IO) { site.archive(root).delete() }
-                            }
-                        }
-                    }
-                }
-            }) { Text("Remove from Apps") }
-        })
+    val links by remember(runtime) {
+        runtime.store.liveQuery({ it.table in setOf(StoreTable.APP_STATE,StoreTable.FILES,StoreTable.CHANNELS,
+            StoreTable.SCOPES,StoreTable.WORKSPACES) }) { runtime.discoveredSites() }
+    }.collectAsState(emptyList())
+    var selected by remember(runtime) { mutableStateOf<SiteLink?>(null) }
+    val workspace = runtime.workspace.id
+    val installed = browser.installations.filter { it.boundary == runtime.boundary.id }.map { site ->
+        LaunchApp(studio.otherstuff.ambulando.core.crypto.AppDefinition("file","$workspace/${site.file}",site.manifest.name,site.manifest.alias),
+            "apps.private", explicit=true) { browser.launchSite(site) }
     }
+    val available = links.map { link ->
+        LaunchApp(studio.otherstuff.ambulando.core.crypto.AppDefinition("file","$workspace/${link.file}",link.title,link.alias),
+            "apps.private.link") { selected=link }
+    }
+    content((installed+available).distinctBy { it.definition.id })
+    selected?.let { link -> key(link) { LinkedCard(model,runtime,link) { selected=null } } }
 }
 
-@Composable private fun LinkedCard(model: AppModel, runtime: WorkspaceRuntime, link: SiteLink) {
-    val scope = rememberCoroutineScope()
+@Composable private fun LinkedCard(model: AppModel, runtime: WorkspaceRuntime, link: SiteLink, close: () -> Unit) {
     var checking by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
     var source by remember { mutableStateOf<FileRecord?>(null) }
     var changed by remember { mutableStateOf(false) }
-    AppsCard(link.title,link.alias,if (checking) "Checking access…" else "Private NSite · Download on open",
-        "apps.private.link",!checking && source == null,onOpen = {
+    LaunchedEffect(link) {
             checking = true
             failed = false
-            scope.launch {
+            run {
                 try {
                     val current = runtime.siteSource(link)
                     require(current.isPrivatePackageCandidate())
@@ -109,26 +94,17 @@ private suspend fun LocalStore.allowed(site: InstalledSite, workspace: String) =
                 catch (_: Exception) { failed = true }
                 finally { checking = false }
             }
-        }, actions = {
-            if (LocalAppsManaging.current) TextButton(onClick = {
-                scope.launch {
-                    changes.withLock {
-                        val key = "private-sites:${runtime.boundary.id}"
-                        if (runtime.store.installs(key).none { it.file == link.file })
-                            runtime.store.writer.setState("$key:hidden:${link.file}","1")
-                    }
-                }
-            }) { Text("Remove from Apps") }
-        })
-    if (failed) Text("Cannot verify File access. Tap the app to retry.")
+    }
+    if (failed) TextButton(onClick=close) { Text("Cannot verify File access. Dismiss") }
+    if (checking) Text("Checking access…")
     val current = source ?: return
     if (changed) {
-        AlertDialog(onDismissRequest = { source = null }, title = { Text("File changed") },
+        AlertDialog(onDismissRequest = { close() }, title = { Text("File changed") },
             text = { Text("The saved revision of ${link.title} no longer matches. Review revision ${current.rowVersion} before installing.") },
             confirmButton = { TextButton(onClick = { changed = false }) { Text("Review latest") } },
-            dismissButton = { TextButton(onClick = { source = null }) { Text("Cancel") } })
+            dismissButton = { TextButton(onClick = { close() }) { Text("Cancel") } })
     } else {
-        InstallSite(model,current,requireNotNull(runtime.fileCache),null,link) { source = null }
+        InstallSite(model,current,requireNotNull(runtime.fileCache),null,link) { close() }
     }
 }
 
