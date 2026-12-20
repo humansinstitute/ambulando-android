@@ -12,6 +12,38 @@ import studio.otherstuff.ambulando.core.support.*
 import studio.otherstuff.ambulando.core.transport.*
 
 class AppsSyncTest {
+    @Test fun unsupportedServiceNeverFallsBackOrLosesPendingWork() = runBlocking {
+        val root=tempDir()
+        try {
+            val identity=makeIdentity(directory=root)
+            val owner=requireNotNull(NostrKeys.npub(identity.publicKeyHex()))
+            val service="https://unsupported.example"
+            val transport=StubTransport { 404 to null }
+            val directory=File(root,"account")
+            fun sync(store: LocalStore)=AppsSync(root,store,service,owner,identity,transport) { true }
+            val entry=AppEntry(AppDefinition("builtin","goals","My goals"))
+            LocalStore(directory).use { store ->
+                val client=sync(store)
+                assertTrue(runCatching { client.refresh() }.isFailure)
+                assertTrue(client.local().entries.isEmpty())
+                client.edit(client.local(),listOf(entry))
+                assertTrue(runCatching { client.refresh() }.isFailure)
+                assertTrue(client.local().pending)
+            }
+            LocalStore(directory).use { store ->
+                val client=sync(store)
+                assertTrue(runCatching { client.refresh() }.isFailure)
+                assertEquals(listOf(entry),client.local().entries)
+                assertTrue(client.local().pending)
+            }
+            assertEquals(3,transport.recorded.size)
+            assertTrue(transport.recorded.all {
+                it.method=="GET" && it.url=="$service/api/v4/user/private/ambulando_apps_v1" && it.body==null
+            })
+        } finally { root.deleteRecursively() }
+        Unit
+    }
+
     @Test fun accountIsolationOfflineRestartConflictAndLostReply() = runBlocking {
         val root=tempDir()
         try {
