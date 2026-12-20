@@ -2,8 +2,6 @@ package studio.otherstuff.ambulando.core.workspaces
 
 import studio.otherstuff.ambulando.core.sync.attentionPreference
 import studio.otherstuff.ambulando.core.store.channelConversationActivity
-import studio.otherstuff.ambulando.core.store.viewStates
-import studio.otherstuff.ambulando.core.preferences.AttentionTypes
 import studio.otherstuff.ambulando.core.context.NavChannel
 import studio.otherstuff.ambulando.core.context.NavScope
 import studio.otherstuff.ambulando.core.context.ScopeOrdering
@@ -19,7 +17,6 @@ import studio.otherstuff.ambulando.core.store.scopes
 import studio.otherstuff.ambulando.core.store.setState
 import studio.otherstuff.ambulando.core.store.state
 import studio.otherstuff.ambulando.core.store.unreadChannelIds
-import studio.otherstuff.ambulando.core.transport.ViewStateRecord
 import studio.otherstuff.ambulando.core.store.workspaces
 import studio.otherstuff.ambulando.core.store.workspacesWithLocalWork
 import studio.otherstuff.ambulando.core.transport.WorkspaceRecord
@@ -108,7 +105,7 @@ data class NavSnapshot(
             val groups = SidebarNavigation.groups(scopes.map { NavScope(it.id, it.name, it.kind) }, navChannels, order)
             val labels = navChannels.associate { it.id to SidebarNavigation.label(it, connection.signerNpub, people.names) }
             val types = store.reader.attentionPreference(connection.id, workspace.id).types
-            val unread = store.reader.viewStates(workspace.id).filter { it.resourceType != ViewStateRecord.ResourceType.FILE && (it.unread || it.needsAttention) && types.includes(AttentionTypes.notificationType(it.resourceType.wire)) }.mapNotNull { it.channelId }.toSet()
+            val unread = store.reader.unreadChannelIds(workspace.id, types)
             return NavSnapshot(groups, SidebarNavigation.collapsedScopes(groups, openScope), unread, labels, loaded = true,
                 conversationActivity = store.reader.channelConversationActivity(workspace.id))
         }

@@ -961,8 +961,9 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
         act { rt.sync.loadArchivedNotifications(rt.connection, w) }
     }
 
-    internal fun showDeckReadNotice(count: Int) {
-        notice = if (count == 0) "No synced unread activity here."
+    internal fun showDeckReadNotice(count: Int, failed: Int = 0) {
+        notice = if (failed > 0) "Couldn’t queue $failed of $count read updates. Try Mark all as read again."
+            else if (count == 0) "No synced unread activity here."
             else "Marking activity as read. Unconfirmed items stay unread. Check Sync for failed changes."
     }
     fun clearNotice() { notice = null }

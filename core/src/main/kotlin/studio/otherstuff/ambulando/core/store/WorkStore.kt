@@ -2,6 +2,7 @@ package studio.otherstuff.ambulando.core.store
 
 import studio.otherstuff.ambulando.core.briefing.reconcileBriefingFiles
 
+import studio.otherstuff.ambulando.core.preferences.AttentionTypes
 import studio.otherstuff.ambulando.core.chat.MentionCodec
 import studio.otherstuff.ambulando.core.context.ContextQueries
 import studio.otherstuff.ambulando.core.context.WorkContext
@@ -669,12 +670,17 @@ suspend fun StoreReader.viewState(workspaceId: String, type: ViewStateRecord.Res
     read { viewStateRows(workspaceId, type, id).singleOrNull() }
 
 /** Channels with unread or attention-needing activity (any resource in them), for the sidebar. */
-suspend fun StoreReader.unreadChannelIds(workspaceId: String): Set<String> = read {
+suspend fun StoreReader.unreadChannelIds(workspaceId: String, types: AttentionTypes = AttentionTypes()): Set<String> = read {
+    // File positions are private metadata. Only a visible source file can light its current channel.
     query(
-        """SELECT DISTINCT channel_id FROM view_states WHERE workspace_id = ? AND channel_id IS NOT NULL AND resource_type <> 'file'
-             AND (activity_version > viewed_activity_version OR (attention_activity_version IS NOT NULL AND attention_activity_version > viewed_activity_version))""",
+        """SELECT DISTINCT v.resource_type, CASE WHEN v.resource_type = 'file' THEN f.channel_id ELSE v.channel_id END
+           FROM view_states v LEFT JOIN files f ON v.resource_type = 'file' AND f.workspace_id = v.workspace_id AND f.id = v.resource_id
+           WHERE v.workspace_id = ? AND (v.resource_type <> 'file' OR (f.archived = 0 AND f.access_removed = 0))
+             AND (v.inbox_unread_activity_version IS NOT NULL OR
+                  CASE WHEN v.resource_type = 'file' THEN f.row_version > v.viewed_activity_version
+                       ELSE v.activity_version > v.viewed_activity_version OR v.attention_activity_version > v.viewed_activity_version END)""",
         workspaceId,
-    ) { it.text(0)!! }.toSet()
+    ) { row -> row.text(1)?.takeIf { types.includes(AttentionTypes.notificationType(row.text(0))) } }.filterNotNull().toSet()
 }
 
 suspend fun StoreReader.reactions(workspaceId: String, targetIds: List<String>): List<ReactionRecord> = read {

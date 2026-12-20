@@ -85,6 +85,8 @@ import studio.otherstuff.ambulando.core.transport.doc
 import studio.otherstuff.ambulando.core.transport.channelFiles
 import studio.otherstuff.ambulando.core.transport.docComments
 import studio.otherstuff.ambulando.core.transport.flexibleLong
+import studio.otherstuff.ambulando.core.transport.viewStates
+import studio.otherstuff.ambulando.core.store.upsertViewStates
 import studio.otherstuff.ambulando.core.transport.jsonBody
 import studio.otherstuff.ambulando.core.transport.message
 import studio.otherstuff.ambulando.core.transport.newRequestId
@@ -241,6 +243,8 @@ class WriteSender(
         val client = TowerClient(TowerOrigin(connection.origin), transport, identity)
         val api = TowerAPI(client, transfers).also { it.appData = appData }
         val blocked = HashSet<String>()
+        // One paginated readback per workspace and app in this signer-bound drain.
+        val readbacks = mutableMapOf<Pair<String, String>, Map<String, ViewStateRecord>>()
         var nextRetry: Int? = null
         for (item in store.reader.writes(connection.id, npub)) {
             currentCoroutineContext().ensureActive()
@@ -282,9 +286,9 @@ class WriteSender(
                             java.util.UUID.nameUUIDFromBytes((full.id+"|upload-head|"+item.id).toByteArray()).toString(), item.id)
                         withContext(context) {
                             allocate(context,item)
-                            LocalStages.trace(Stage.WRITE_ATTEMPT) { perform(item, api, client) }
+                            LocalStages.trace(Stage.WRITE_ATTEMPT) { perform(item, api, client, readbacks) }
                         }
-                    } else LocalStages.trace(Stage.WRITE_ATTEMPT) { perform(item, api, client) }
+                    } else LocalStages.trace(Stage.WRITE_ATTEMPT) { perform(item, api, client, readbacks) }
                 }
             } catch (e: Throwable) {
                 if (e is CancellationException || !currentCoroutineContext().isActive) {
@@ -382,7 +386,10 @@ class WriteSender(
 
     private fun permanent(message: String) = WriteOutcome.Permanent(null, null, message)
 
-    internal suspend fun perform(item: WriteItem, api: TowerAPI, client: TowerClient): WriteOutcome {
+    internal suspend fun perform(
+        item: WriteItem, api: TowerAPI, client: TowerClient,
+        readbacks: MutableMap<Pair<String, String>, Map<String, ViewStateRecord>> = mutableMapOf(),
+    ): WriteOutcome {
         val p = item.payloadObject
         val w = item.workspaceId
         val app = item.appNpub
@@ -749,9 +756,25 @@ class WriteSender(
                 val r: Exchange
                 if (type != null && id != null && version != null) {
                     r = send("PUT", base + "/resource-view-states/" + type + "/" + TowerAPI.uuid(id), body("viewed_activity_version" to JsonPrimitive(version)))
-                    if (ok(r)) record(r.body, "state", ViewStateRecord::parse)?.let { return WriteOutcome.Done(WriteAcknowledgement(viewStates = listOf(it))) }
-                    // Gone, or already read past this version: nothing left to tell Tower.
-                    if (r.status == 404 || r.status == 409) return WriteOutcome.Done(WriteAcknowledgement())
+                    val returned = record(r.body, "state", ViewStateRecord::parse)?.takeIf {
+                        it.workspaceId == w && it.resourceType.wire == type && it.resourceId == id
+                    }
+                    if (ok(r) && returned != null) return WriteOutcome.Done(WriteAcknowledgement(viewStates = listOf(returned)))
+                    if (r.status == 404 || r.status == 409) {
+                        // Do not infer a read from a missing resource or a conflict. A newer
+                        // position supersedes this tap without advancing the cursor ourselves.
+                        val current = returned ?: readbacks.getOrPut(w to app) {
+                            api.viewStates(w, app).associateBy { it.id }
+                        }["$type:$id"]
+                        if (current == null) return WriteOutcome.Permanent(r.status, "view_unconfirmed",
+                            "The read position is unavailable. Refresh and retry when the item is available.")
+                        val confirmed = current.viewedActivityVersion >= version && current.inboxUnreadActivityVersion == null
+                        val superseded = current.activityVersion > version ||
+                            (current.inboxVersion ?: 0) > (single.int("expected_inbox_version") ?: 0)
+                        if (confirmed || superseded) return WriteOutcome.Done(WriteAcknowledgement(viewStates = listOf(current)))
+                        store.writer.upsertViewStates(w, listOf(current))
+                        return WriteOutcome.Conflict("This item is still unread. Refresh and try marking it read again.")
+                    }
                 } else {
                     val list = resources.take(500).mapNotNull { o ->
                         val t = o.string("resource_type") ?: return@mapNotNull null

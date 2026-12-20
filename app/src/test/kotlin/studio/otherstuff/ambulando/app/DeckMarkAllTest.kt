@@ -12,6 +12,27 @@ class DeckMarkAllTest {
     private val old = ViewStateRecord("w", ResourceType.TASK, "old", "s", "a", 7, 3,
         updatedAt = "2024-01-01T00:00:00Z", inboxVersion = 4)
 
+    @Test fun enqueueFailureLeavesLaterTargetsEligibleButCancellationStopsImmediately() = kotlinx.coroutines.runBlocking {
+        val rows = listOf(old, old.copy(resourceId = "middle"), old.copy(resourceId = "last"))
+        val queued = mutableListOf<String>()
+        val failures = enqueueDeckReads(rows) {
+            if (it.resourceId == "middle") throw java.io.IOException("synthetic write failure")
+            queued += it.resourceId
+        }
+        assertEquals(1, failures)
+        assertEquals(listOf("old", "last"), queued)
+        queued.clear()
+        try {
+            enqueueDeckReads(rows) {
+                if (it.resourceId == "middle") throw kotlinx.coroutines.CancellationException("cancelled")
+                queued += it.resourceId
+            }
+            fail("Cancellation must propagate")
+        } catch (_: kotlinx.coroutines.CancellationException) {
+            assertEquals(listOf("old"), queued)
+        }
+    }
+
     @Test fun workspaceAndChannelUsePersonalPositionsWithoutRenderedContent() {
         val rows = (1..501).map { old.copy(resourceId = it.toString()) } + listOf(
             old.copy(resourceType = ResourceType.FILE),

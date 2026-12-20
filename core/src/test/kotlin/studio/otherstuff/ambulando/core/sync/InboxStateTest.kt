@@ -143,7 +143,7 @@ class InboxStateTest {
         assertFalse(old.supportsInbox); assertFalse(old.inboxDismissed)
     }
 
-    @Test fun mergingAGenericWatermarkKeepsTheTypedInboxFieldsAndFileStatesDoNotCountForBadges() = withStore { store ->
+    @Test fun mergingAGenericWatermarkKeepsTypedInboxFieldsAndFileBadgesNeedASource() = withStore { store ->
         val typed = state(version = 3, dismissedThrough = 4, dismissed = true).copy(viewedActivityVersion = 1)
         val generic = state(version = null).copy(viewedActivityVersion = 4, activityVersion = 0)
         val merged = studio.otherstuff.ambulando.core.appdata.AppDataReads.mergeViewed(listOf(typed), listOf(generic)).single()
@@ -151,7 +151,7 @@ class InboxStateTest {
         assertEquals(3L, merged.inboxVersion); assertEquals(4L, merged.inboxDismissedActivityVersion); assertTrue(merged.inboxDismissed)
         val file = ViewStateRecord(w, ViewStateRecord.ResourceType.FILE, Fixtures.newId(), null, Fixtures.newId(), 5, 0, 5, 1, "2026-12-01T00:00:00Z", 0)
         store.writer.upsertViewStates(w, listOf(file))
-        assertTrue("an unread file never lights a channel badge until files can be marked read", store.reader.unreadChannelIds(w).isEmpty())
+        assertTrue("a private position alone cannot grant file visibility", store.reader.unreadChannelIds(w).isEmpty())
         assertTrue(store.reader.viewState(w, ViewStateRecord.ResourceType.FILE, file.resourceId)!!.supportsInbox)
     }
 
@@ -171,6 +171,61 @@ class InboxStateTest {
         assertEquals(setOf("task:$task", "file:$file"), api.viewStates(w, TestKeys.NPUB).map { it.id }.toSet())
         assertEquals(1, transport.recorded.size)
         assertTrue(transport.recorded.none { it.header("x-nstack-app-data-manifest-version") != null })
+    }
+
+    @Test fun sidebarIncludesManualUnreadAndFollowsAttentionPreferencesAndFileMoves() = withStore { store ->
+        val channel = Fixtures.CHANNEL_1
+        val other = Fixtures.CHANNEL_2
+        store.writer.upsertViewStates(w, listOf(state().copy(channelId = channel)))
+        store.writer.applyInboxLocally(w, type, task, InboxChange.MarkUnread)
+        assertEquals(setOf(channel), store.reader.unreadChannelIds(w))
+        val muted = studio.otherstuff.ambulando.core.preferences.AttentionTypes().withEnabled("task", false)
+        assertTrue(store.reader.unreadChannelIds(w, muted).isEmpty())
+        store.writer.upsertViewStates(w, listOf(state(version = 2).copy(channelId = channel)), authoritative = true)
+        assertTrue(store.reader.unreadChannelIds(w).isEmpty())
+        val file = FileRecord(w, Fixtures.newId(), Fixtures.SCOPE_A, channel, null, null, "Upload",
+            contentType = "text/plain", sizeBytes = 1, sha256 = null, createdAt = "", updatedAt = "")
+        store.writer.upsertFiles(w, listOf(file))
+        assertEquals(setOf(channel), store.reader.unreadChannelIds(w))
+        store.writer.upsertFiles(w, listOf(file.copy(channelId = other, rowVersion = 2,
+            raw = buildJsonObject { put("channel_id", other) })))
+        assertEquals(setOf(other), store.reader.unreadChannelIds(w))
+        store.writer.markViewedLocally(w, listOf(ViewedResource(ViewStateRecord.ResourceType.FILE, file.id, 2)))
+        assertTrue(store.reader.unreadChannelIds(w).isEmpty())
+    }
+
+    @Test fun typedDeckRejectionsRecoverOnlyConfirmedOrSupersededPositions() = withStore { store ->
+        val c = store.writer.saveConnection(ConnectionRecord.create(TowerOrigin(Fixtures.ORIGIN), TestKeys.NPUB, null))
+        val ids = List(4) { Fixtures.newId() }
+        val writes = ids.map { id ->
+            store.writer.upsertViewStates(w, listOf(state(viewed = 1).copy(resourceId = id, channelId = Fixtures.CHANNEL_1)))
+            store.writer.enqueueWrite(c, w, TestKeys.NPUB, WriteIntent(WriteKind.VIEW_MARK, id, buildJsonObject {
+                put("deck_bulk", true)
+                put("resources", buildJsonArray { add(buildJsonObject {
+                    put("resource_type", "task"); put("resource_id", id); put("viewed_activity_version", "4"); put("expected_inbox_version", 0)
+                }) })
+            }))
+        }
+        fun row(index: Int, activity: Int, viewed: Int) = mapOf("workspace_id" to w, "resource_type" to "task",
+            "resource_id" to ids[index], "channel_id" to Fixtures.CHANNEL_1, "activity_version" to activity,
+            "viewed_activity_version" to viewed, "inbox_version" to 0, "row_version" to 2)
+        val transport = StubTransport { r ->
+            when {
+                r.method == "GET" -> 200 to listing(row(0, 4, 4), row(2, 4, 1))
+                pathOf(r.url).endsWith(ids[1]) -> 409 to mapOf("state" to row(1, 5, 4))
+                pathOf(r.url).endsWith(ids[3]) -> 404 to emptyMap<String, Any>()
+                else -> 409 to emptyMap<String, Any>()
+            }
+        }
+        drain(transport, store, c)
+        assertEquals(1, transport.recorded.count { it.method == "GET" && pathOf(it.url).endsWith("/resource-view-states") })
+        assertNull(store.reader.writeItem(writes[0].id))
+        assertNull(store.reader.writeItem(writes[1].id))
+        assertFalse(store.reader.viewState(w, type, ids[0])!!.inboxUnread)
+        assertTrue(store.reader.viewState(w, type, ids[1])!!.inboxUnread)
+        assertEquals(WriteState.CONFLICT, store.reader.writeItem(writes[2].id)?.state)
+        assertEquals(WriteState.FAILED, store.reader.writeItem(writes[3].id)?.state)
+        assertTrue(store.reader.viewState(w, type, ids[3])!!.inboxUnread)
     }
 
     @Test fun aFileReadIsSentToTheUnifiedViewedRoute() = withStore { store ->

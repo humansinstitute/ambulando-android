@@ -1,3 +1,7 @@
+## 0.9.190 (218)
+
+- Mark all as read continues after an individual queue failure. Rejected reads are checked against synced activity, and sidebar dots now follow manual unread changes and file moves.
+
 ## 0.9.189 (217)
 
 - Keep older file activity available after live refreshes and follow file moves when marking a channel as read.

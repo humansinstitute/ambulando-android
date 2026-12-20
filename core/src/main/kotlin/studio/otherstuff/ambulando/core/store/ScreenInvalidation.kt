@@ -29,12 +29,12 @@ object ScreenInvalidation {
 
     /** The sidebar snapshot (`NavSnapshot.load`): navigation lists, collapsed scopes, people names and unread markers. */
     fun navSnapshot(w: String): (ChangeKey) -> Boolean {
-        val lists = tables(w, setOf(StoreTable.SCOPES, StoreTable.CHANNELS, StoreTable.APP_STATE, StoreTable.WORKSPACES, StoreTable.VIEW_STATES, StoreTable.MESSAGES, StoreTable.THREADS) + PEOPLE)
+        val lists = tables(w, setOf(StoreTable.SCOPES, StoreTable.CHANNELS, StoreTable.APP_STATE, StoreTable.WORKSPACES, StoreTable.VIEW_STATES, StoreTable.FILES, StoreTable.MESSAGES, StoreTable.THREADS) + PEOPLE)
         return { key -> key.table == StoreTable.PROFILES || lists(key) }
     }
 
     /** Unread channel markers: view states filtered by the attention preference stored in `app_state`. */
-    fun unread(w: String): (ChangeKey) -> Boolean = tables(w, setOf(StoreTable.VIEW_STATES, StoreTable.APP_STATE, StoreTable.CHANNELS))
+    fun unread(w: String): (ChangeKey) -> Boolean = tables(w, setOf(StoreTable.VIEW_STATES, StoreTable.FILES, StoreTable.APP_STATE, StoreTable.CHANNELS))
 
     /** A thread record or its access flag (header, title, channel of a thread). */
     fun thread(w: String): (ChangeKey) -> Boolean = tables(w, setOf(StoreTable.THREADS, StoreTable.CHANNELS))

@@ -213,13 +213,14 @@ import studio.otherstuff.ambulando.core.workspaces.featureEnabled
                 }.associateBy { it.payloadObject["resources"] }
                 // Typed multi-resource POST discards versions. Single PUT and generic view commands
                 // both honour the observed position. Only confirmed writes change dots and badges.
-                for (row in targets) {
+                val failed = enqueueDeckReads(targets) { row ->
                     val intent = DeckAction.READ.personalWrite(row, bulk = true)
                     val prior = existing[intent.payload["resources"]]
                     if (prior == null) runtime.writes.submit(intent, c, w)
-                    else if (prior.state == WriteState.FAILED || prior.state == WriteState.RETRYING)
+                    else if (prior.state in setOf(WriteState.FAILED, WriteState.RETRYING, WriteState.CONFLICT))
                         runtime.writes.retry(prior.id, c)
                 }
+                if (failed > 0 && model.active === runtime) model.showDeckReadNotice(targets.size, failed)
             }
         }
         override fun markRead(resources: List<ViewStateRecord>) = model.markViewed(resources)
@@ -394,4 +395,21 @@ private fun DeckGoalsRefresh(model: AppModel, goals: GoalsController) {
             }
         }
     }
+}
+
+// One local enqueue failure must not strand the rest of the user's selection.
+internal suspend fun enqueueDeckReads(
+    targets: List<ViewStateRecord>, enqueue: suspend (ViewStateRecord) -> Unit,
+): Int {
+    var failed = 0
+    for (row in targets) {
+        try {
+            enqueue(row)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            failed++
+        }
+    }
+    return failed
 }
