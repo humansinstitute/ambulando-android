@@ -24,7 +24,7 @@ internal data class LaunchApp(
     val definition: AppDefinition, val tag: String, val explicit: Boolean = false,
     val available: Boolean = true, val state: String = "active", val order: Long = 0, val review: Boolean = false,
     val installed: Boolean = false,
-    val updateSite: (() -> Unit)? = null,
+    val updateSite: ((String?) -> Unit)? = null,
     val open: () -> Unit,
 )
 
@@ -182,7 +182,7 @@ internal fun installedListings(entries: List<AppEntry>, review: List<AppEntry>, 
         catch (_: Exception) { message="Could not import previous apps. Check the library size and try again." }
     }
     fun trustedSite(entry: AppEntry): InstalledSite? {
-        val host=java.net.URI(entry.destination).host ?: return null
+        val host=runCatching { java.net.URI(entry.destination).host }.getOrNull() ?: return null
         // A browser alias alone cannot establish a publisher or grant cross-workspace access.
         if (entry.definition.publisher != null || entry.definition.permissions.isNotEmpty()) return null
         return model.browser.installations.singleOrNull { it.boundary==runtime.boundary.id && it.manifest.alias==host }
@@ -256,7 +256,11 @@ internal fun installedListings(entries: List<AppEntry>, review: List<AppEntry>, 
                                     sources.singleOrNull { it.definition.id == "file:${runtime.workspace.id}/${site.file}" }
                                 }
                             } else source
-                            updater?.updateSite?.let { action("Update to latest", it) }
+                            updater?.updateSite?.let { update ->
+                                action("Update to latest") {
+                                    update(if (entry.definition.kind == "nsite") entry.destination else null)
+                                }
+                            }
                             if (installedOnly) action("Add to library") { replace(entry) }
                             action(if (installedOnly) "Edit and add" else "Edit") { edit=entry }
                             if (!installedOnly) action("Change thumbnail") { edit=entry }

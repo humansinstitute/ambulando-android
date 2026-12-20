@@ -6,6 +6,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import java.io.File
+import studio.otherstuff.ambulando.app.browser.siteLaunchUrl
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
@@ -50,6 +51,8 @@ private suspend fun LocalStore.allowed(site: InstalledSite, workspace: String) =
     }
 }
 
+private data class SiteReview(val link: SiteLink, val destination: String? = null)
+
 @Composable internal fun PrivateApps(model: AppModel, content: @Composable (List<LaunchApp>) -> Unit) {
     val runtime = model.active ?: return
     val browser = model.browser
@@ -62,23 +65,24 @@ private suspend fun LocalStore.allowed(site: InstalledSite, workspace: String) =
         runtime.store.liveQuery({ it.table in setOf(StoreTable.APP_STATE,StoreTable.FILES,StoreTable.CHANNELS,
             StoreTable.SCOPES,StoreTable.WORKSPACES) }) { runtime.discoveredSites() }
     }.collectAsState(emptyList())
-    var selected by remember(runtime) { mutableStateOf<SiteLink?>(null) }
+    var selected by remember(runtime) { mutableStateOf<SiteReview?>(null) }
     val workspace = runtime.workspace.id
     val installed = browser.installations.filter { it.boundary == runtime.boundary.id }.map { site ->
         LaunchApp(studio.otherstuff.ambulando.core.crypto.AppDefinition("file","$workspace/${site.file}",site.manifest.name,site.manifest.alias),
-            "apps.private", review=true, installed=true, updateSite = {
-                selected = SiteLink(1,workspace,site.file,site.channel,site.manifest.name,site.manifest.alias,site.revision,site.digest)
+            "apps.private", review=true, installed=true, updateSite = { destination ->
+                val link = SiteLink(1,workspace,site.file,site.channel,site.manifest.name,site.manifest.alias,site.revision,site.digest)
+                selected = SiteReview(link, destination)
             }) { browser.launchSite(site) }
     }
     val available = links.map { link ->
         LaunchApp(studio.otherstuff.ambulando.core.crypto.AppDefinition("file","$workspace/${link.file}",link.title,link.alias),
-            "apps.private.link",review=true) { selected=link }
+            "apps.private.link",review=true) { selected=SiteReview(link) }
     }
     content((installed+available).distinctBy { it.definition.id })
-    selected?.let { link -> key(link) { LinkedCard(model,runtime,link) { selected=null } } }
+    selected?.let { review -> key(review) { LinkedCard(model,runtime,review.link,review.destination) { selected=null } } }
 }
 
-@Composable private fun LinkedCard(model: AppModel, runtime: WorkspaceRuntime, link: SiteLink, close: () -> Unit) {
+@Composable private fun LinkedCard(model: AppModel, runtime: WorkspaceRuntime, link: SiteLink, destination: String?, close: () -> Unit) {
     var checking by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
     var source by remember { mutableStateOf<FileRecord?>(null) }
@@ -106,12 +110,12 @@ private suspend fun LocalStore.allowed(site: InstalledSite, workspace: String) =
             confirmButton = { TextButton(onClick = { changed = false }) { Text("Review latest") } },
             dismissButton = { TextButton(onClick = { close() }) { Text("Cancel") } })
     } else {
-        InstallSite(model,current,requireNotNull(runtime.fileCache),null,link) { close() }
+        InstallSite(model,current,requireNotNull(runtime.fileCache),null,link,destination) { close() }
     }
 }
 
 @Composable internal fun InstallSite(model: AppModel, file: FileRecord, cache: FileCache, version: FileVersionRecord?,
-    link: SiteLink? = null, close: () -> Unit = {}) {
+    link: SiteLink? = null, destination: String? = null, close: () -> Unit = {}) {
     val runtime = model.active ?: return
     val boundary = model.activeBoundaryId ?: return
     val c = runtime.connection
@@ -154,6 +158,7 @@ private suspend fun LocalStore.allowed(site: InstalledSite, workspace: String) =
             }
             candidate = withContext(Dispatchers.IO) {
                 val site = PrivateSite.verify(bytes,file.sizeBytes,file.sha256)
+                require(siteLaunchUrl(site.manifest.alias, destination) != null)
                 if (link != null && link.matches(file)) require(site.manifest.alias == link.alias)
                 InstalledSite(boundary,file.id,file.channelId,file.scopeId,file.rowVersion,
                     requireNotNull(file.sha256),requireNotNull(file.sizeBytes),site.manifest,
@@ -207,7 +212,7 @@ private suspend fun LocalStore.allowed(site: InstalledSite, workspace: String) =
                                 snapshotFlow { site in browser.installations || model.active !== runtime || browser.locked }
                                     .first { it }
                                 if (model.active === runtime && !model.viewLocked && !browser.locked &&
-                                    store.allowed(site,w.id)) browser.launchSite(site, replaceViewer = previous != null)
+                                    store.allowed(site,w.id)) browser.launchSite(site, destination, replaceViewer = previous != null)
                             }
                         }
                     }

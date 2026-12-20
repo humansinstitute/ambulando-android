@@ -478,10 +478,7 @@ class BrowserModel(private val context: Context) {
     }
 
     internal fun launchSite(site: InstalledSite, destination: String? = null, replaceViewer: Boolean = false) {
-        val url = destination ?: "https://${site.manifest.alias}/"
-        val address = java.net.URI(url)
-        if (address.scheme != "https" || address.host != site.manifest.alias ||
-            address.rawUserInfo != null || address.port !in listOf(-1,443)) return
+        val url = siteLaunchUrl(site.manifest.alias, destination) ?: return
         if (locked || site !in installations) return
         restoreTabs()
         if (!replaceViewer) tabs.firstOrNull { it.site == site && (destination == null || it.url == url) }?.let { select(it); presented = true; return }
@@ -500,9 +497,14 @@ class BrowserModel(private val context: Context) {
                 cancelPageUI()
                 cancelFileRequests()
                 val previous = if (replaceViewer) tabs.filter { it.site == site } else emptyList()
-                val tab = addTab(site = site) ?: return@launch
+                val tab = addTab(site = site, replacing = previous) ?: return@launch
                 tab.url = url
-                tab.webView.loadDataWithBaseURL(url,page,"text/html","utf-8",null)
+                try {
+                    tab.webView.loadDataWithBaseURL(url,page,"text/html","utf-8",null)
+                } catch (failure: Exception) {
+                    close(tab)
+                    throw failure
+                }
                 previous.forEach(::close)
             } catch (_: Exception) {
                 if (site in installations) { show(); selected?.refusal = "Cannot verify this installation. Remove it and reinstall from Files." }
@@ -581,7 +583,7 @@ class BrowserModel(private val context: Context) {
     fun closeAll() { tabs.toList().forEach { close(it) } }
 
     @SuppressLint("SetJavaScriptEnabled")
-    private fun addTab(opener: BrowserTab? = null, site: InstalledSite? = null): BrowserTab? {
+    private fun addTab(opener: BrowserTab? = null, site: InstalledSite? = null, replacing: List<BrowserTab> = emptyList()): BrowserTab? {
         if (!WebProfiles.supported || !WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) ||
             !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
         ) {
@@ -593,7 +595,7 @@ class BrowserModel(private val context: Context) {
             opener.refusal = "Close a browser tab before opening another popup."
             return null
         }
-        if (tabs.size >= MAX_TABS) tabs.firstOrNull { it.id != selectedId }?.let { close(it) }
+        evictionCandidate(tabs, MAX_TABS, replacing) { it.id == selectedId }?.let(::close)
         val webView = WebView(context).apply {
             // WebView treats a wrap-content height as content-sized even when Compose measures it
             // to fill the screen. Give CSS percentages and viewport units a definite viewport.
