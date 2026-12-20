@@ -1,3 +1,7 @@
+## 0.9.193 (221)
+
+- Filter Routine runs by status, device and edition. Inspect and export answers, open linked chat posts and dismiss confirmed outcomes on this device.
+
 ## 0.9.192 (220)
 
 - Tap your avatar to open App Settings or Manage Workspace directly and see the installed Android build.

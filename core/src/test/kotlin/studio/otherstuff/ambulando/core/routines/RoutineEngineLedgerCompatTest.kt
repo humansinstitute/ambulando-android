@@ -141,4 +141,19 @@ class RoutineEngineLedgerCompatTest {
         assertNull(message.copy(channelId = ws).routineLink(decision))
         assertNull(message.routineLink(channel))
     }
+
+    @Test fun lateCompletionReplacesProvisionalAndDuplicateWithoutChangingHistory() {
+        val result = parseLedgerHistoryItem(ws, app, channel, item("branch_join_succeeded"))
+            .toRunRecord().copy(sourceId = "source")
+        val local = result.copy(id = "source", occurrenceId = null, fromLedger = false,
+            completion = null, sourceId = null, state = "queued", steps = emptyList(), deviceId = "local")
+        val merged = reconcileRuns(listOf(local, result, result)).single()
+        assertEquals(result.steps, merged.steps)
+        assertEquals(result.occurrenceId, merged.occurrenceId)
+        assertEquals("local", merged.deviceId)
+        assertEquals("queued", local.state)
+        assertNull(result.finishedAt)
+        assertEquals(3, reconcileRuns(listOf(result, local.copy(versionId = "older"), result.copy(channelId = "other"))).size)
+        assertEquals(3, reconcileRuns(listOf(local, result, result.copy(occurrenceId = "other"))).size)
+    }
 }

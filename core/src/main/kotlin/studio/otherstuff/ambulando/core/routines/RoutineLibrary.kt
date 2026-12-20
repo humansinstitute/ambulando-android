@@ -98,6 +98,9 @@ data class RoutineRunRecord(
     val fromLedger: Boolean = false,
     val errorCode: String? = null,
     val failedStep: String? = null,
+    val completion: String? = null,
+    val outputs: String? = null,
+    val sourceId: String? = null,
 )
 
 data class RoutineLedgerHistoryItem(
@@ -201,20 +204,13 @@ data class RoutineLibrary(
 
     fun combinedRunsForRoutine(routineId: String, channelId: String): List<RoutineRunRecord> {
         val tableRuns = runs.filter { it.routineId == routineId && it.channelId == channelId }
-        val tableOccurrences = tableRuns.mapNotNullTo(hashSetOf()) { it.occurrenceId }
-        val ledgerRuns = ledgerHistory[channelId]?.items.orEmpty()
-            .filter { it.routineId == routineId && it.occurrenceId !in tableOccurrences }
-            .map { it.toRunRecord() }
-        return (tableRuns + ledgerRuns).sortedByDescending { it.queuedAt }
+        val ledger = ledgerHistory[channelId]?.items.orEmpty().filter { it.routineId == routineId }
+        return reconcileRuns(tableRuns + ledger.map { it.toRunRecord() })
     }
 
-    fun allCombinedRuns(): List<RoutineRunRecord> {
-        val tableOccurrences = runs.mapNotNullTo(hashSetOf()) { it.occurrenceId }
-        val ledgerRuns = ledgerHistory.values.flatMap { it.items }
-            .filter { it.occurrenceId !in tableOccurrences }
-            .map { it.toRunRecord() }
-        return (runs + ledgerRuns).sortedByDescending { it.queuedAt }
-    }
+    fun allCombinedRuns() = reconcileRuns(runs + ledgerHistory.values.flatMap { page ->
+        page.items.map { it.toRunRecord() }
+    })
 
     companion object {
         val TABLE_NAMES = listOf(
@@ -457,8 +453,11 @@ fun RoutineLedgerHistoryItem.toRunRecord(): RoutineRunRecord = RoutineRunRecord(
     triggerKind = triggerKind,
     state = state,
     queuedAt = recordedAt,
-    startedAt = recordedAt,
-    finishedAt = if (completionId != null) recordedAt else null,
+    startedAt = null,
+    finishedAt = null,
+    completion = completionId,
+    sourceId = (raw?.get("admission") as? JsonObject)?.string("source_id"),
+    outputs = rawResult?.get("outputs")?.toString()?.takeUnless { it in setOf("{}", "null") },
     summary = error ?: steps.lastOrNull()?.result?.take(140) ?: state,
     error = error,
     steps = steps,
@@ -567,4 +566,26 @@ internal fun parseLedgerHistoryItem(
         failedStep = failedStep,
         raw = item,
     )
+}
+
+// Resolve provisional source identities only when the admission is unambiguous in this edition.
+internal fun reconcileRuns(records: List<RoutineRunRecord>): List<RoutineRunRecord> {
+    fun RoutineRunRecord.scope() = listOf(channelId, routineId, versionId)
+    val sources = records.filter { it.sourceId != null && it.occurrenceId != null }
+        .groupBy { it.scope() + it.sourceId }
+        .mapValues { (_, rows) -> rows.map { it.occurrenceId }.distinct().singleOrNull() }
+    return records.groupBy {
+        val occurrence = it.occurrenceId ?: sources[it.scope() + (it.sourceId ?: it.id)]
+        it.scope() + (occurrence ?: it.id)
+    }.values.map { rows ->
+        val table = rows.firstOrNull { !it.fromLedger }
+        val ledger = rows.firstOrNull { it.completion != null } ?: rows.firstOrNull { it.fromLedger }
+        when {
+            ledger == null -> rows.maxBy { it.finishedAt.orEmpty() }
+            table == null -> ledger
+            ledger.completion == null -> table.copy(occurrenceId = ledger.occurrenceId)
+            else -> ledger.copy(id = table.id, deviceId = table.deviceId, startedAt = table.startedAt,
+                finishedAt = table.finishedAt, steps = ledger.steps.ifEmpty { table.steps })
+        }
+    }.sortedByDescending { runCatching { java.time.Instant.parse(it.queuedAt) }.getOrNull() }
 }

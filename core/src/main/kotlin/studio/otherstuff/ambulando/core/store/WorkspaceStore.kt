@@ -273,3 +273,13 @@ suspend fun StoreReader.messageCount(workspaceId: String): Int = read {
 }
 
 suspend fun StoreReader.state(key: String): String? = read { textValue("SELECT value FROM app_state WHERE key = ?", key) }
+
+// Filter candidates in SQLite so an older delivery is still discoverable after a busy channel sync.
+// Callers must validate the structured routine link against the visible scope and exact run.
+suspend fun StoreReader.routinePostCandidates(workspaceId: String, channelId: String): List<MessageRecord> = read {
+    query(
+        "SELECT ${Rows.MESSAGE_COLUMNS} FROM messages WHERE workspace_id = ? AND channel_id = ? " +
+            "AND deleted = 0 AND access_removed = 0 AND instr(raw, 'routine_run') > 0 ORDER BY created_at, id",
+        workspaceId, channelId,
+    ) { Rows.message(it, workspaceId) }
+}

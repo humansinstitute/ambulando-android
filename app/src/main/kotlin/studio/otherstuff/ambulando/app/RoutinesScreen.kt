@@ -1,5 +1,11 @@
 package studio.otherstuff.ambulando.app
 
+import kotlinx.coroutines.launch
+import studio.otherstuff.ambulando.app.ui.nav.LocalAppServices
+import studio.otherstuff.ambulando.app.ui.nav.WorkRoute
+import studio.otherstuff.ambulando.core.routines.RoutineTestRunResult
+import studio.otherstuff.ambulando.core.routines.routineLink
+import studio.otherstuff.ambulando.core.store.routinePostCandidates
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -147,6 +153,7 @@ private fun routineMessage(e: Exception): String = when (e) {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun RoutinesScreen(model: AppModel, screen: ScreenScope, routineId: String?, link: RoutineLink? = null, action: String? = null) {
+    val services = LocalAppServices.current
     val activeEntry = model.activeEntry
     val activeRuntime = model.active
     val activeBoundaryId = model.activeBoundaryId
@@ -321,7 +328,7 @@ internal fun RoutinesScreen(model: AppModel, screen: ScreenScope, routineId: Str
             else Text("Routines", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.semantics { heading() })
             Box(Modifier.weight(1f))
             if (refreshing || working) CircularProgressIndicator(Modifier.padding(end = 8.dp).widthIn(max = 20.dp), strokeWidth = 2.dp)
-            if (mode != RoutinesMode.Builder) TextButton(enabled = !refreshing && !working, onClick = { refreshGeneration++ }, modifier = Modifier.testTag("routines.refresh")) { Text("Refresh") }
+            if (mode != RoutinesMode.Builder) TextButton(enabled = !refreshing && !working, onClick = { refreshGeneration++ }, modifier = Modifier.testTag("routines.refresh")) { Text("Refresh status") }
         }
         notice?.let { (tone, text) -> Notice(tone, text, Modifier.padding(horizontal = 16.dp).testTag("routines.notice")) }
         when (val s = status) {
@@ -374,50 +381,86 @@ internal fun RoutinesScreen(model: AppModel, screen: ScreenScope, routineId: Str
                         target = null
                         openBuilder(editable)
                     }
-                } else RoutineDetail(
-                    library = library,
-                    routine = routine,
-                    agents = snapshot.agents,
-                    enabled = ready && !working && !refreshing,
-                    offerReplace = library.assignmentHeads[routine.id]?.isCancelled == false,
-                    onEdit = { d -> openBuilder(d) },
-                    onToggle = { on -> run { b, c -> c.setRoutineEnabled(routine, on); reload(b, c); notice = NoticeTone.SUCCESS to toggleNotice(on) } },
-                    onDelete = {
-                        run { b, c ->
-                            val cancelled = c.deleteRoutine(routine)
-                            RoutineStore.recordArchive(b.store, b.connection.id, b.boundary.workspaceId, b.boundary.appNpub, routine)
-                            mode = RoutinesMode.List
-                            val refreshed = try {
+                } else {
+                    val scopeId = model.channels.firstOrNull { it.id == routine.channelId && it.workspaceId == screen.workspaceId && !it.accessRemoved }?.scopeId
+                    val posts by remember(key, routine.channelId, scopeId) {
+                        val store = captured?.store ?: model.store
+                        store.liveQuery(ScreenInvalidation.conversation(screen.workspaceId, routine.channelId) { setOf(routine.channelId) }) {
+                            store.reader.routinePostCandidates(screen.workspaceId, routine.channelId)
+                                .mapNotNull { post -> post.routineLink(scopeId)?.let { it to post } }
+                        }
+                    }.collectAsState(emptyList())
+                    RoutineDetail(
+                        partition = key.orEmpty(),
+                        chat = { record ->
+                            posts.lastOrNull { it.first.matches(record) }?.second?.let { message ->
+                                {
+                                    if (model.activeBoundaryId == key) {
+                                        val thread = message.threadId
+                                        if (thread != null) services.open(WorkRoute.Thread(screen.workspaceId, routine.channelId, thread))
+                                        else model.act { model.openChannelConversation(message.id, services) }
+                                    }
+                                }
+                            }
+                        },
+                        onAgain = {
+                            run { _, client ->
+                                val result = client.requestTestRun(library, routine, library.assignable(routine.id))
+                                if (model.activeBoundaryId != key) return@run
+                                when (result) {
+                                    is RoutineTestRunResult.Admitted -> {
+                                        notice = NoticeTone.SUCCESS to "New run requested · ${result.occurrenceId}"
+                                        refreshGeneration++
+                                    }
+                                    is RoutineTestRunResult.Blocked -> notice = NoticeTone.WARNING to result.reason
+                                    is RoutineTestRunResult.RequiresEnrolledDevice -> notice = NoticeTone.WARNING to result.reason
+                                }
+                            }
+                        },
+                        library = library,
+                        routine = routine,
+                        agents = snapshot.agents,
+                        enabled = ready && !working && !refreshing,
+                        offerReplace = library.assignmentHeads[routine.id]?.isCancelled == false,
+                        onEdit = { d -> openBuilder(d) },
+                        onToggle = { on -> run { b, c -> c.setRoutineEnabled(routine, on); reload(b, c); notice = NoticeTone.SUCCESS to toggleNotice(on) } },
+                        onDelete = {
+                            run { b, c ->
+                                val cancelled = c.deleteRoutine(routine)
+                                RoutineStore.recordArchive(b.store, b.connection.id, b.boundary.workspaceId, b.boundary.appNpub, routine)
+                                mode = RoutinesMode.List
+                                val refreshed = try {
+                                    reload(b, c)
+                                    true
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (_: Exception) {
+                                    false
+                                }
+                                notice = when {
+                                    !cancelled -> NoticeTone.WARNING to "Routine archived. Device assignment cancellation was not confirmed."
+                                    !refreshed -> NoticeTone.WARNING to "Routine deleted. Refresh to update the list."
+                                    else -> NoticeTone.SUCCESS to "Routine deleted."
+                                }
+                            }
+                        },
+                        onPropose = { d ->
+                            run { b, c ->
+                                c.saveRoutine(pinned(d), proposed = true)
                                 reload(b, c)
-                                true
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (_: Exception) {
-                                false
+                                notice = NoticeTone.SUCCESS to "Version saved. Assign it to an enrolled device to use it."
                             }
-                            notice = when {
-                                !cancelled -> NoticeTone.WARNING to "Routine archived. Device assignment cancellation was not confirmed."
-                                !refreshed -> NoticeTone.WARNING to "Routine deleted. Refresh to update the list."
-                                else -> NoticeTone.SUCCESS to "Routine deleted."
+                        },
+                        onAssign = { p, replace ->
+                            run { b, c ->
+                                val head = library.assignmentHeads[p.routineId]
+                                c.assignProposal(p, head?.takeIf { replace || it.isCancelled }?.eventId)
+                                reload(b, c)
+                                notice = NoticeTone.SUCCESS to if (p.draft.schedule != null) "Version ${p.versionNo} assigned. Next, on the Routine Mac open this Routine and choose Run on this Mac › Enable Agent Host schedule. Assignment alone does not enable the schedule." else "Version ${p.versionNo} assigned to its Routine device."
                             }
-                        }
-                    },
-                    onPropose = { d ->
-                        run { b, c ->
-                            c.saveRoutine(pinned(d), proposed = true)
-                            reload(b, c)
-                            notice = NoticeTone.SUCCESS to "Version saved. Assign it to an enrolled device to use it."
-                        }
-                    },
-                    onAssign = { p, replace ->
-                        run { b, c ->
-                            val head = library.assignmentHeads[p.routineId]
-                            c.assignProposal(p, head?.takeIf { replace || it.isCancelled }?.eventId)
-                            reload(b, c)
-                            notice = NoticeTone.SUCCESS to if (p.draft.schedule != null) "Version ${p.versionNo} assigned. Next, on the Routine Mac open this Routine and choose Run on this Mac › Enable Agent Host schedule. Assignment alone does not enable the schedule." else "Version ${p.versionNo} assigned to its Routine device."
-                        }
-                    },
-                )
+                        },
+                    )
+                }
             }
             RoutinesMode.Builder -> {
                 val current = draft?.takeIf { it.hasVisibleParent(library) }
@@ -509,7 +552,7 @@ internal fun RoutineList(
                     Text(steps.joinToString(" → ") { agentLabel(agents, it.agentNpub) }, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
                 library?.combinedRunsForRoutine(routine.id, routine.channelId)?.firstOrNull()?.let {
-                    Text("Latest run · ${runStateLabel(it.state)} · ${it.queuedAt}", style = MaterialTheme.typography.bodySmall)
+                    Text("Latest run · ${executionLabel(it)} · ${it.queuedAt}", style = MaterialTheme.typography.bodySmall)
                 }
                 latest?.let { Text("Version ${it.versionNo} · ${versionStateLabel(library, it.id, it.state)}", style = MaterialTheme.typography.labelSmall, color = amb.mutedForeground) }
             }
@@ -521,7 +564,7 @@ internal fun RoutineList(
             recent.take(20).forEach { run ->
                 val parent = routines.firstOrNull { it.id == run.routineId && it.channelId == run.channelId }
                 Text(parent?.name ?: "Previous Routine · ${run.routineId}", style = MaterialTheme.typography.labelLarge)
-                RunCard(run, library?.proposals?.get(run.versionId)?.draft, agents)
+                RunCard(run, library?.proposals?.get(run.versionId)?.draft, agents, initiallyExpanded = run.state == "failed")
             }
         }
     }
@@ -561,6 +604,9 @@ internal fun RoutineDetail(
     onDelete: () -> Unit,
     onPropose: (RoutineDraft) -> Unit,
     onAssign: (RoutineProposal, Boolean) -> Unit,
+    partition: String = "",
+    chat: (RoutineRunRecord) -> (() -> Unit)? = { null },
+    onAgain: () -> Unit = {},
 ) {
     val amb = Amb.colors
     val clipboard = LocalClipboardManager.current
@@ -579,6 +625,18 @@ internal fun RoutineDetail(
             Text(if (routine.isEnabled) "Active" else "Paused", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(end = 8.dp))
             Switch(checked = routine.isEnabled, onCheckedChange = onToggle, enabled = enabled && routine.state != "archived", modifier = Modifier.testTag("routines.enabled"))
         }
+        var history by remember(partition, routine.id) { mutableStateOf(false) }
+        Row {
+            TextButton(onClick = { history = false }, enabled = history) { Text("Overview") }
+            TextButton(onClick = { draft?.let(onEdit) }, enabled = enabled && draft != null, modifier = Modifier.testTag("routines.edit")) { Text("Edit") }
+            TextButton(onClick = { history = true }, enabled = !history, modifier = Modifier.testTag("routines.runs")) { Text("Runs") }
+        }
+        if (history) {
+            androidx.compose.runtime.key(partition, routine.channelId, routine.id) {
+                RunHistory(library, routine, agents, partition, chat, enabled, onAgain)
+            }
+            return@Column
+        }
         val readiness = RoutineReadiness.of(library, routine)
         Text(readinessHeadline(readiness), style = MaterialTheme.typography.labelMedium, color = amb.mutedForeground, modifier = Modifier.testTag("routines.readiness"))
         ReadinessChecklist(readiness)
@@ -588,7 +646,6 @@ internal fun RoutineDetail(
             else "Assign a saved version to an enrolled Mac before testing.", modifier = Modifier.testTag("routines.testGuide"))
         Text("Routine device: ${deviceName ?: "Not available"}", style = MaterialTheme.typography.bodyMedium)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (draft != null) OutlinedButton(onClick = { onEdit(draft) }, enabled = enabled, modifier = Modifier.testTag("routines.edit")) { Text("Edit") }
             if (draft != null && latest?.state == "draft") Button(onClick = { onPropose(draft) }, enabled = enabled, modifier = Modifier.testTag("routines.propose")) { Text("Save version") }
             if (edition != null && !readiness.assigned && !offerReplace) OutlinedButton(onClick = { onAssign(edition, false) }, enabled = enabled, modifier = Modifier.testTag("routines.assign")) { Text("Assign version ${edition.versionNo} to device") }
             TextButton(onClick = { clipboard.setText(AnnotatedString(RoutineReference.token(routine.name, routine.id))) }, modifier = Modifier.testTag("routines.copyReference")) { Text("Copy reference") }
@@ -608,15 +665,6 @@ internal fun RoutineDetail(
             HorizontalDivider()
             Text("Flow", style = MaterialTheme.typography.titleMedium)
             RoutineFlowPreview(RoutineValidator.buildPreview(draft, agents.associate { it.npub to it.label }))
-        }
-        HorizontalDivider()
-        Text("Run history", style = MaterialTheme.typography.titleMedium)
-        val runs = library.combinedRunsForRoutine(routine.id, routine.channelId)
-        if (routine.channelId !in library.ledgerHistory) Text("Run history unavailable. Check your access and refresh.")
-        else if (runs.isEmpty()) Text("No runs yet.", color = amb.mutedForeground, modifier = Modifier.testTag("routines.noRuns"))
-        runs.forEach { run ->
-            val definition = library.proposals[run.versionId]?.draft ?: library.draftsByVersion[run.versionId]
-            RunCard(run, definition, agents)
         }
         HorizontalDivider()
         Text("Versions", style = MaterialTheme.typography.titleMedium)
@@ -660,27 +708,28 @@ internal fun runStateLabel(state: String): String = when (state) {
 }
 
 @Composable
-private fun RunCard(run: RoutineRunRecord, draft: RoutineDraft?, agents: List<RoutineAgentOption>, initiallyExpanded: Boolean = false) {
+private fun RunCard(run: RoutineRunRecord, draft: RoutineDraft?, agents: List<RoutineAgentOption>, initiallyExpanded: Boolean = false, openChat: (() -> Unit)? = null) {
     val amb = Amb.colors
-    var expanded by remember(run.id) { mutableStateOf(initiallyExpanded || run.state == "failed") }
+    var expanded by remember(run.id) { mutableStateOf(initiallyExpanded) }
     val failed = run.state == "failed" || !run.error.isNullOrBlank()
-    val rows = runStepRows(run, draft)
+    val rows = remember(run, draft) { runStepRows(run, draft) }
     Column(Modifier.fillMaxWidth().ambCard(amb).clickable { expanded = !expanded }.testTag("routines.run.${run.id}"), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("${run.triggerKind.replaceFirstChar { it.uppercase() }} · ${run.queuedAt.take(16).replace('T', ' ')}", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-            StateBadge(runStateLabel(run.state), !failed && run.state in setOf("succeeded", "completed"))
+            StateBadge(executionLabel(run), !failed && run.state in setOf("succeeded", "completed"))
         }
         run.error?.takeIf { it.isNotBlank() }?.let { error ->
             val where = run.failedStep?.let { key -> rows.firstOrNull { it.key == key }?.title ?: key }
             Text(listOfNotNull(where, error).joinToString(": ") + (run.errorCode?.let { " ($it)" } ?: ""), color = amb.destructive, style = MaterialTheme.typography.bodySmall)
         }
         if (expanded) {
-            Text("Run ${run.occurrenceId ?: run.id} · Version ${run.versionId}", style = MaterialTheme.typography.labelSmall)
+            RunEvidence(run, openChat)
+            if (draft == null) Text("Edition definition unavailable. Showing recorded steps only.")
             if (rows.isEmpty()) Text("No step results recorded.", style = MaterialTheme.typography.bodySmall, color = amb.mutedForeground)
             rows.forEach { row ->
                 val step = row.record
                 Column(Modifier.fillMaxWidth().padding(top = 4.dp).testTag("routines.stepResult.${row.key}")) {
-                    val state = step?.state?.let(::runStateLabel) ?: "Not run"
+                    val state = step?.state?.let(::runStateLabel) ?: "No recorded result"
                     Text("${row.title} · ${agentLabel(agents, row.agentNpub.orEmpty())} — $state", style = MaterialTheme.typography.labelLarge)
                     step?.error?.takeIf { it.isNotBlank() }?.let { Text(it + (step.errorCode?.let { c -> " ($c)" } ?: ""), color = amb.destructive, style = MaterialTheme.typography.bodySmall) }
                     step?.let {
@@ -1131,4 +1180,155 @@ internal fun RoutinePills(open: (String) -> Unit) {
             }
         }
     }
+}
+
+internal fun executionLabel(run: RoutineRunRecord) = when (run.state) {
+    "claimed" -> "Claimed · outcome unconfirmed"
+    "admitted", "queued" -> "Waiting"
+    else -> runStateLabel(run.state)
+}
+
+internal fun RoutineRunRecord.dismissalToken(posted: Boolean): String? {
+    if (completion.isNullOrBlank() || occurrenceId.isNullOrBlank() ||
+        state !in setOf("completed", "succeeded", "failed", "cancelled")) return null
+    val evidence = listOf(channelId, routineId, versionId, deviceId, occurrenceId, completion, state,
+        error, errorCode, failedStep, outputs, steps, posted)
+    return java.security.MessageDigest.getInstance("SHA-256").digest(evidence.toString().toByteArray())
+        .joinToString("") { "%02x".format(it) }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun RunHistory(
+    library: RoutineLibrary, routine: RoutineRecord, agents: List<RoutineAgentOption>,
+    partition: String, chat: (RoutineRunRecord) -> (() -> Unit)?, enabled: Boolean, onAgain: () -> Unit,
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val prefs = remember { context.getSharedPreferences("routine-runs-$partition-${routine.id}", 0) }
+    var hidden by remember { mutableStateOf(prefs.getStringSet("hidden", emptySet()).orEmpty().toSet()) }
+    var undo by remember { mutableStateOf(emptySet<String>()) }
+    var selected by remember { mutableStateOf(emptySet<String>()) }
+    var dismissed by remember { mutableStateOf(false) }
+    fun persist(next: Set<String>) {
+        hidden = next
+        prefs.edit().putStringSet("hidden", next).apply()
+        selected = emptySet()
+    }
+    val runs = remember(library, routine.id) { library.combinedRunsForRoutine(routine.id, routine.channelId) }
+    val editions = library.versionsByRoutine[routine.id].orEmpty().associateBy { it.id }
+    fun device(r: RoutineRunRecord) = r.deviceId ?: editions[r.versionId]?.assignedDeviceId ?: "Unknown"
+    val filters = listOf<Pair<String, (RoutineRunRecord) -> String>>(
+        "Status" to { executionLabel(it) }, "Device" to { device(it) }, "Edition" to { it.versionId },
+    )
+    var choices by remember { mutableStateOf(emptyMap<String, String>()) }
+    filters.forEach { (label, field) ->
+        fun display(id: String): String = when (label) {
+            "Edition" -> editions[id]?.let { "v${it.versionNo} · $id" } ?: id
+            "Device" -> library.devices.find { it.id == id }?.let { "${it.name} · $id" } ?: id
+            else -> id
+        }
+        Picker(label, choices[label]?.let(::display) ?: "All",
+            listOf("" to "All") + runs.map(field).distinct().map { it to display(it) },
+            true, "runs.$label") { id ->
+            choices = if (id.isEmpty()) choices - label else choices + (label to id)
+            selected = emptySet()
+        }
+    }
+    val matched = runs.filter { r -> filters.all { (label, field) -> choices[label]?.let { it == field(r) } ?: true } }
+    val rows = matched.map { r ->
+        val open = chat(r)
+        Triple(r, remember(r, open != null) { r.dismissalToken(open != null) }, open)
+    }.filter { (_, token, _) -> (token != null && token in hidden) == dismissed }
+    val eligible = rows.mapNotNull { it.second }.toSet()
+    val picked = selected.intersect(eligible)
+    FlowRow {
+        TextButton(onClick = { dismissed = !dismissed; selected = emptySet() }) {
+            Text(if (dismissed) "Show history" else "Show dismissed")
+        }
+        if (eligible.isNotEmpty()) TextButton(onClick = { selected = if (picked == eligible) emptySet() else eligible }) {
+            Text(if (picked == eligible) "Clear selection" else "Select all")
+        }
+        if (picked.isNotEmpty()) TextButton(onClick = {
+            undo = if (dismissed) emptySet() else picked
+            persist(if (dismissed) hidden - picked else hidden + picked)
+        }) { Text(if (dismissed) "Restore (${picked.size})" else "Dismiss here (${picked.size})") }
+        if (undo.isNotEmpty()) TextButton(onClick = { persist(hidden - undo); undo = emptySet() }) { Text("Undo") }
+    }
+    val current = library.assignable(routine.id)
+    if (current != null) OutlinedButton(onClick = onAgain, enabled = enabled && routine.isEnabled) {
+        Text("Run again · new run on v${current.versionNo}")
+    }
+    Text("Only confirmed outcomes can be dismissed here. Manage saved answers and delivery retries on the execution device.", style = MaterialTheme.typography.bodySmall)
+    if (routine.channelId !in library.ledgerHistory) Text("Shared history unavailable. Check access and refresh.")
+    if (rows.isEmpty()) Text(if (runs.isEmpty()) "No runs yet." else "No matching runs.", modifier = Modifier.testTag("routines.noRuns"))
+    rows.groupBy { (r, _, _) ->
+        if (r.state == "running" && r.finishedAt == null) "Running"
+        else runCatching { java.time.Instant.parse(r.queuedAt).atZone(ZoneId.systemDefault()).toLocalDate().toString() }.getOrDefault("Date unavailable")
+    }.entries.sortedBy { it.key != "Running" }.forEach { (day, group) ->
+        Text(day, style = MaterialTheme.typography.titleMedium)
+        group.forEach { (r, token, open) ->
+            val edition = editions[r.versionId]
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (token != null) androidx.compose.material3.Checkbox(token in picked, {
+                    selected = if (it) selected + token else selected - token
+                })
+                Text("Edition ${edition?.versionNo ?: r.versionId} · ${if (r.deviceId == null) "Assigned" else "Device"} ${device(r)}")
+            }
+            RunCard(r, library.proposals[r.versionId]?.draft ?: library.draftsByVersion[r.versionId], agents, openChat = open)
+        }
+    }
+}
+
+internal fun runReport(r: RoutineRunRecord): String = buildString {
+    appendLine("Routine ${r.routineId} · Channel ${r.channelId}")
+    r.approvalId?.let { appendLine("Approval $it") }
+    r.sourceId?.let { appendLine("Source $it") }
+    appendLine("Record ${r.id} · Occurrence ${r.occurrenceId ?: "unconfirmed"}")
+    appendLine("Edition ${r.versionId} · Device ${r.deviceId ?: "not recorded"}")
+    appendLine("${r.triggerKind} · ${executionLabel(r)} · Queued ${r.queuedAt}")
+    val duration = runCatching {
+        java.time.Duration.between(java.time.Instant.parse(r.startedAt), java.time.Instant.parse(r.finishedAt))
+            .takeUnless { it.isNegative }?.toString()
+    }.getOrNull()
+    appendLine("Start ${r.startedAt ?: "unknown"} · End ${r.finishedAt ?: "unknown"} · Duration ${duration ?: "needs both timestamps"}")
+    r.completion?.let { appendLine("Completion $it") }
+    r.error?.let { appendLine("${r.errorCode.orEmpty()} $it") }
+    appendLine("Final output · ${r.outputs ?: "No separate output recorded. See step answers."}")
+    if (!r.fromLedger && r.summary.isNotBlank()) appendLine(r.summary)
+    r.steps.forEach {
+        appendLine("Step ${it.stepKey} · ${it.id} · ${it.agentNpub ?: "Agent unknown"} · ${it.state}")
+        appendLine("Inputs ${it.inputsJson ?: "not recorded"}")
+        appendLine(it.result.ifBlank { it.dataJson.orEmpty() })
+        it.error?.let { error -> appendLine(error) }
+    }
+}
+
+@Composable
+private fun RunEvidence(r: RoutineRunRecord, openChat: (() -> Unit)?) {
+    val clipboard = LocalClipboardManager.current
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val report = remember(r) { runReport(r) }
+    var result by remember { mutableStateOf("") }
+    val export = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri ->
+        if (uri != null) scope.launch {
+            result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                try {
+                    checkNotNull(context.contentResolver.openOutputStream(uri)).bufferedWriter().use { it.write(report) }
+                    "Exported"
+                } catch (_: Exception) { "Export failed. Check the destination." }
+            }
+        }
+    }
+    Text(if (r.completion != null) "Sync · confirmed" else "Sync · no completion receipt")
+    Text(if (openChat != null) "Delivery · post found" else "Delivery · no linked post verified here")
+    Text(runReport(r.copy(steps = emptyList(), error = null)), style = MaterialTheme.typography.bodySmall)
+    Row {
+        TextButton(onClick = { clipboard.setText(AnnotatedString(report)) }) { Text("Copy") }
+        TextButton(onClick = { export.launch("run-${r.id}.txt") }) { Text("Export") }
+        if (openChat != null) TextButton(onClick = openChat) { Text("Open chat") }
+    }
+    if (result.isNotEmpty()) Text(result)
 }

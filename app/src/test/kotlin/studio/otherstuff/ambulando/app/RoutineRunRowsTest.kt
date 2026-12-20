@@ -80,4 +80,19 @@ class RoutineRunRowsTest {
         assertEquals(route, codec.decode(state, id(1))!!.stacks["loops"]!!.single())
         assertTrue(codec.decode(state, id(7))!!.stacks.getValue("loops").isEmpty())
     }
+
+    @Test fun dismissalRequiresCompletionAndTracksOutcomeDeviceAndEdition() {
+        val pending = run("claimed")
+        assertNull(pending.dismissalToken(false))
+        assertNull(pending.copy(state = "failed").dismissalToken(false))
+        val failed = pending.copy(state = "failed", completion = "receipt", deviceId = "mac-a")
+        val token = requireNotNull(failed.dismissalToken(false))
+        assertEquals(token, failed.copy().dismissalToken(false))
+        assertTrue(token != failed.copy(deviceId = "mac-b").dismissalToken(false))
+        assertTrue(token != failed.copy(versionId = "v2").dismissalToken(false))
+        assertTrue(token != failed.copy(state = "succeeded").dismissalToken(false))
+        assertTrue(token != failed.dismissalToken(true))
+        assertNull(failed.copy(state = "running").dismissalToken(false))
+        assertTrue(executionLabel(pending).contains("unconfirmed"))
+    }
 }

@@ -166,7 +166,7 @@ class RoutineBuilderDeviceTest {
         compose.onNodeWithTag("routines.run.run").performScrollTo().performClick()
         compose.onNodeWithTag("routines.stepResult.lookup").assertDoesNotExist()
         compose.onNodeWithTag("routines.run.run").performScrollTo().performClick()
-        for (text in listOf("fixture input", "partial", "No response", "10:32", "Timed out")) {
+        for (text in listOf("fixture input", "partial", "No response", "Finished 10:32", "End 10:32", "Timed out")) {
             compose.onNodeWithText(text, substring = true, useUnmergedTree = true).assertExists()
         }
     }
@@ -196,5 +196,40 @@ class RoutineBuilderDeviceTest {
         compose.onNodeWithTag("routines.cancelAssignment").performClick()
         compose.onNodeWithText("Cancel assignment").performClick()
         compose.runOnIdle { assertEquals(1, calls) }
+    }
+
+    @Test fun runsDismissLocallyRestoreAndResurfaceAfterLateChange() {
+        val routine = RoutineRecord("r", channel, "Debrief", "", "paused", "mac", 1, "skip", 1, "", JsonObject(emptyMap()))
+        val run = studio.otherstuff.ambulando.core.routines.RoutineRunRecord(
+            "run", "r", "v", channel, null, "occurrence", "mac", "manual", "failed",
+            "2026-12-19T11:00:00Z", null, null, "", "Timed out", emptyList(), completion = "receipt")
+        val partition = java.util.UUID.randomUUID().toString()
+        var current by mutableStateOf(run)
+        compose.setContent {
+            AmbulandoTheme {
+                val library = RoutineLibrary("workspace", "viewer", listOf(routine), emptyMap(), emptyMap(),
+                    emptyMap(), listOf(current, run.copy(id = "pending", occurrenceId = "p", completion = null, state = "claimed")),
+                    emptyMap(), emptyList(), emptyMap())
+                RoutineDetail(library, routine, emptyList(), false, false, {}, {}, {}, {}, { _, _ -> }, partition)
+            }
+        }
+        fun tap(label: String) { compose.onNodeWithText(label).performScrollTo().performClick() }
+        fun dismiss() { tap("Select all"); tap("Dismiss here (1)") }
+        tap("Runs")
+        dismiss()
+        compose.onNodeWithTag("routines.run.pending").assertExists()
+        compose.onNodeWithTag("routines.run.run").assertDoesNotExist()
+        tap("Undo")
+        dismiss()
+        tap("Overview")
+        tap("Runs")
+        compose.onNodeWithTag("routines.run.run").assertDoesNotExist()
+        tap("Show dismissed")
+        tap("Select all")
+        tap("Restore (1)")
+        tap("Show history")
+        dismiss()
+        compose.runOnIdle { current = run.copy(state = "succeeded", error = null) }
+        compose.onNodeWithTag("routines.run.run").assertExists()
     }
 }
