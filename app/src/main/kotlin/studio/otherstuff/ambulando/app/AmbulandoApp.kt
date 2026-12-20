@@ -376,6 +376,17 @@ import studio.otherstuff.ambulando.core.docs.DocumentRender
             override fun notifications() { focusManager.clearFocus(force = true); keyboard?.hide(); notifications = true }
             override fun showBrowser() { focusManager.clearFocus(force = true); keyboard?.hide(); browser.show() }
             override fun settings() { focusManager.clearFocus(force = true); keyboard?.hide(); settings = true }
+            override val manageCurrentWorkspace: (() -> Unit)? = model.activeEntry
+                ?.takeIf { it.id == boundaryHere && !it.workspace.accessRemoved && model.identityState is IdentityState.Unlocked }
+                ?.let { entry ->
+                    {
+                        if (model.activeEntry === entry && model.identityState is IdentityState.Unlocked && !entry.workspace.accessRemoved) {
+                            focusManager.clearFocus(force = true)
+                            keyboard?.hide()
+                            management = ManagementTarget(AdminRoute.Home, entry.id)
+                        }
+                    }
+                }
             override fun unlock() { model.lock() }
         }
         val workspaceAvatarUrl = w?.raw?.string("avatar_url")?.trim()?.takeIf { it.isNotEmpty() }

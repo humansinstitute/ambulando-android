@@ -139,7 +139,8 @@ class VisualCapture {
             detail(AppSection.FILES, "sync-results.txt", "file-detail")
             compose.runOnIdle { model.section = AppSection.DECK }
             Thread.sleep(500)
-            compose.onNodeWithContentDescription("Settings").performClick()
+            compose.onNodeWithContentDescription("Account menu").performClick()
+            compose.onNodeWithText("App Settings").performClick()
             Thread.sleep(1_500)
             shoot(tag, "settings")
             compose.onAllNodes(isRoot()).onLast().performTouchInput { swipeUp(startY = bottom * 0.9f, endY = top + 200f) }

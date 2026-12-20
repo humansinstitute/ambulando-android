@@ -216,6 +216,7 @@ class AppDataHomeChatRecoveryDeviceTest {
                 compose.runOnIdle { model.selectContext(null, null); model.section = AppSection.HOME }
                 compose.waitUntil(10_000) { compose.onAllNodesWithTag("settings", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
                 compose.onAllNodesWithTag("settings", useUnmergedTree = true).onFirst().performClick()
+                compose.onNodeWithText("App Settings").performClick()
                 compose.waitUntil(10_000) { compose.onAllNodesWithTag("settings.page.Advanced").fetchSemanticsNodes().isNotEmpty() }
                 compose.onNodeWithTag("settings.page.Advanced").performScrollTo().performClick()
                 compose.onNodeWithTag("settings.advanced.queue").performClick()

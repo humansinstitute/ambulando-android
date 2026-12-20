@@ -1,3 +1,7 @@
+## 0.9.192 (220)
+
+- Tap your avatar to open App Settings or Manage Workspace directly and see the installed Android build.
+
 ## 0.9.191 (219)
 
 - Manage apps now shows installed private NSites and runtime Naplets. Open them directly or add them to your personal library.

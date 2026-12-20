@@ -36,6 +36,9 @@ import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Science
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import studio.otherstuff.ambulando.app.BuildConfig
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.Icon
@@ -196,6 +199,7 @@ interface ShellActions : ShellNavigation {
     fun notifications()
     fun showBrowser()
     fun settings()
+    val manageCurrentWorkspace: (() -> Unit)? get() = null
     fun unlock()
 }
 
@@ -470,10 +474,27 @@ private fun TopBar(
                 if (chrome.browserTabs > 0) Text("${chrome.browserTabs}", style = MaterialTheme.typography.labelSmall, color = amb.primaryForeground,
                     modifier = Modifier.padding(top = 6.dp, end = 6.dp).background(amb.primaryButton, CircleShape).padding(horizontal = 4.dp))
             }
-            Box(Modifier.size(40.dp).clickable(onClick = actions::settings).semantics { contentDescription = "Settings" }.testTag("settings"), contentAlignment = Alignment.Center) {
-                val me = chrome.me
-                if (me != null) Box(Modifier.border(1.dp, amb.border, CircleShape)) { PersonAvatar(me, 28.dp) }
-                else InitialsAvatar("?", 28.dp)
+            var expanded by remember(chrome.me, actions.manageCurrentWorkspace != null) { mutableStateOf(false) }
+            Box(contentAlignment = Alignment.Center) {
+                Box(Modifier.size(40.dp).clickable { expanded = true }.semantics { contentDescription = "Account menu" }.testTag("settings"), contentAlignment = Alignment.Center) {
+                    val me = chrome.me
+                    if (me != null) Box(Modifier.border(1.dp, amb.border, CircleShape)) { PersonAvatar(me, 28.dp) }
+                    else InitialsAvatar("?", 28.dp)
+                }
+                DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                    DropdownMenuItem(text = { Text("App Settings") }, onClick = {
+                        expanded = false
+                        actions.settings()
+                    })
+                    val manage = actions.manageCurrentWorkspace
+                    DropdownMenuItem(text = { Text("Manage Workspace") }, enabled = manage != null, onClick = {
+                        expanded = false
+                        manage?.invoke()
+                    })
+                    HorizontalDivider()
+                    Text("Build: ${BuildConfig.VERSION_NAME}-${BuildConfig.VERSION_CODE}-Android",
+                        Modifier.padding(horizontal = 16.dp, vertical = 12.dp), style = MaterialTheme.typography.bodySmall)
+                }
             }
         }
     }

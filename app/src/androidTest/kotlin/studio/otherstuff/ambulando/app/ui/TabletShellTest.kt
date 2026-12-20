@@ -70,6 +70,15 @@ class TabletShellTest {
         }
     }
 
+    @Test fun unavailableWorkspaceLeavesAppSettingsAccessible() {
+        width = 390.dp
+        show()
+        compose.onNodeWithTag("settings").performClick()
+        compose.onNodeWithText("Manage Workspace").assertIsNotEnabled()
+        compose.onNodeWithText("App Settings").assertIsEnabled().performClick()
+        compose.onNodeWithText("Manage Workspace").assertDoesNotExist()
+    }
+
     @Test fun aWideWindowShowsTheSectionsAndContextBesideTheContentWithoutABottomBar() {
         show()
         compose.onNodeWithTag("tablet.sidebar").assertIsDisplayed()
