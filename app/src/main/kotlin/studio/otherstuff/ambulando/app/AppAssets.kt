@@ -22,9 +22,30 @@ import okhttp3.MediaType.Companion.toMediaType
 import studio.otherstuff.ambulando.core.crypto.*
 import studio.otherstuff.ambulando.core.nostr.*
 import java.io.File
+import java.io.InputStream
 import java.util.Base64
 
 private val assetsClient by lazy { OkHttpClient.Builder().followRedirects(false).followSslRedirects(false).build() }
+
+private const val MAX_THUMBNAIL_BYTES = 5 * 1024 * 1024
+
+internal fun readThumbnail(input: InputStream): ByteArray = input.use { stream ->
+    val bytes = ByteArray(MAX_THUMBNAIL_BYTES)
+    var size = 0
+    while (size < bytes.size) {
+        val count = stream.read(bytes, size, bytes.size - size)
+        if (count < 0) break
+        require(count > 0)
+        size += count
+    }
+    require(size > 0)
+    if (size == bytes.size) {
+        require(stream.read() == -1) // Probe one byte beyond the limit.
+        bytes
+    } else {
+        bytes.copyOf(size)
+    }
+}
 
 @Composable internal fun ThumbnailUpload(model: AppModel, done: (String) -> Unit) {
     val context = LocalContext.current
@@ -40,8 +61,7 @@ private val assetsClient by lazy { OkHttpClient.Builder().followRedirects(false)
                     val resolver=context.contentResolver
                     val type=requireNotNull(resolver.getType(uri))
                     require(type in setOf("image/jpeg","image/png","image/webp"))
-                    val bytes=requireNotNull(resolver.openInputStream(uri)).use { it.readNBytes(5242881) }
-                    require(bytes.size in 1..5242880)
+                    val bytes=readThumbnail(requireNotNull(resolver.openInputStream(uri)))
                     val options=android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds=true }
                     android.graphics.BitmapFactory.decodeByteArray(bytes,0,bytes.size,options)
                     require(options.outMimeType==type && options.outWidth in 1..4096 && options.outHeight in 1..4096)

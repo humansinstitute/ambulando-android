@@ -14,7 +14,8 @@ with any existing release owner and inspect current public versions before assig
 ## Validate the source
 
 1. Preserve existing work and commit the tested tracked tree. Review the feature matrix and known limitations.
-2. Run core/app tests, editor preservation tests, lint and the dedicated-emulator workflows. Separate synthetic,
+2. Run core/app tests, editor preservation tests, full release lint (`./gradlew :app:lintRelease`) and the dedicated-emulator workflows.
+   Assembly runs only vital lint checks. Review full lint for API calls unavailable at the minimum SDK. Separate synthetic,
    read-only host contract checks and actual authenticated member UI evidence.
 3. Check source, licenses/artwork notices, public metadata and the final APK for secrets/private identifiers.
 4. Increment the Android version code. Keep the application ID and signing certificate stable so upgrades retain data.
