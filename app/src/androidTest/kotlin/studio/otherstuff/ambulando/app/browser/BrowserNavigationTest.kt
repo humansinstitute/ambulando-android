@@ -49,6 +49,20 @@ class BrowserNavigationTest {
         compose.waitUntil(20_000) { browser.selected?.title == "READY" }
         return browser
     }
+    @Test fun refreshReloadsTheSelectedPageInPlace() {
+        val browser = start()
+        try {
+            val tab = browser.selected!!
+            fixture.respond = { BrowserHttpsFixture.Response("<title>REFRESHED</title>") }
+            compose.onNodeWithContentDescription("Refresh page").assertIsDisplayed().performClick()
+            compose.waitUntil(20_000) { tab.title == "REFRESHED" }
+            compose.runOnIdle {
+                assertSame(tab, browser.selected)
+                assertFalse(tab.canGoBack)
+            }
+        } finally { compose.runOnUiThread { browser.closeAll() }; fixture.close() }
+    }
+
     private fun tap(y: Float) {
         val density = instrumentation.targetContext.resources.displayMetrics.density
         compose.onNodeWithTag("browser.page").performTouchInput { click(Offset(40f * density, y * density)) }
