@@ -26,6 +26,7 @@ import studio.otherstuff.ambulando.core.transport.TowerError
 import studio.otherstuff.ambulando.core.transport.isUUID
 import studio.otherstuff.ambulando.core.transport.parseJsonObjectOrNull
 import studio.otherstuff.ambulando.core.transport.string
+import studio.otherstuff.ambulando.core.transport.*
 import java.time.Instant
 import java.util.Base64
 import java.util.UUID
@@ -94,7 +95,7 @@ class RoutineClient(
         val caps = parseJsonObjectOrNull(v6Resp.body) ?: return RoutineProfileStatus.Unavailable("http_${v6Resp.status}")
         // The v6 read profile stays supported when storage is v6 itself or the reviewed, bundled additive successor.
         val storages = listOf(RoutinesSchema.VERSION to RoutinesSchema.SHA256) +
-            listOfNotNull(studio.otherstuff.ambulando.core.agentconfig.AgentConfigProfile.bundled?.let { it.version to it.sha256 })
+            listOfNotNull(RoutinesSchema.stepData?.review?.let { it.version to it.sha256 }, studio.otherstuff.ambulando.core.agentconfig.AgentConfigProfile.bundled?.let { it.version to it.sha256 })
         val ok = v6Resp.status in 200..299 && storages.any { (storage, sha) ->
             caps.matchesTypedProfile(
                 read = RoutinesSchema.VERSION,
@@ -458,101 +459,70 @@ class RoutineClient(
         return RoutineTestRunResult.Admitted(occurrenceId)
     }
 
-    /**
-     * Reads durable step data stored in NStack (`POST /execution/step-data` with action `read`) when inline
-     * `data` was omitted from the 64 KiB completion summary. Human Runs UI callers omit [attemptId] (NStack
-     * reserves `attempt_id` on `read` for active-agent attempt scoping). Verifies scope, payload size bound,
-     * and SHA-256 digest.
-     */
+    /** Fetch only a ledger-bound result. Never guess the latest attempt from channel rows. */
     suspend fun fetchStepData(
-        channelId: String,
-        routineId: String,
-        occurrenceId: String,
-        stepKey: String,
-        attemptId: String? = null,
-        expectedSha256: String? = null,
+        channelId: String, routineId: String, occurrenceId: String, stepKey: String,
+        attemptId: String? = null, expectedSha256: String? = null, revision: Long? = null,
     ): RoutineFetchedStepData {
-        if (!isUUID(channelId) || !isUUID(routineId) || !isUUID(occurrenceId) || stepKey.isBlank()) {
-            throw RoutineClientException("routine_scope_mismatch")
+        fun checkScope(ok: Boolean) {
+            if (!ok) throw RoutineClientException("routine_scope_mismatch")
         }
-        if (attemptId != null && !isUUID(attemptId)) {
-            throw RoutineClientException("routine_scope_mismatch")
-        }
+        checkScope(isUUID(channelId) && isUUID(routineId) && isUUID(occurrenceId) && stepKey.length in 1..256 &&
+            stepKey.isNotBlank() && (attemptId == null || isUUID(attemptId)) && (revision == null || revision > 0))
+        if (attemptId == null || revision == null || expectedSha256 == null) throw RoutineClientException("step_data_unavailable")
         requireVerifiedProfile()
-        val fields = linkedMapOf<String, JsonElement>(
-            "action" to JsonPrimitive("read"),
-            "channel_id" to JsonPrimitive(channelId),
-            "occurrence_id" to JsonPrimitive(occurrenceId),
-            "step_key" to JsonPrimitive(stepKey),
-            "subject_id" to JsonPrimitive(routineId),
-        )
-        attemptId?.let { fields["attempt_id"] = JsonPrimitive(it) }
-        val body = RoutineCanonicalJson.encode(JsonObject(fields)).encodeToByteArray()
-        val (status, respBytes) = routinePost(body, stepData = true)
-        val obj = parseJsonObjectOrNull(respBytes)
-        if (status !in 200..299 || obj == null) {
-            throw RoutineClientException(obj?.string("code") ?: "step_data_unavailable")
+        val profile = RoutinesSchema.stepData?.review ?: throw RoutineClientException("step_data_unavailable")
+        val caps = client.exchange("GET", "$base/capabilities", null, null,
+            extraHeaders = mapOf(TypedInboxInstaller.PROFILE_HEADER to profile.version.toString()))
+        if (caps.status !in 200..299 || parseJsonObjectOrNull(caps.body)?.matchesTypedProfile(
+                profile.version, profile.sha256, profile.version, profile.sha256, profile.adds) != true)
+            throw RoutineClientException("step_data_schema_required")
+        val filters = linkedMapOf("container_id" to channelId, "occurrence_id" to occurrenceId, "step_key" to stepKey)
+        filters["attempt_id"] = attemptId
+        val where = filters.map { (key, value) -> jsonObjectOf("column" to key, "op" to "eq", "value" to value) }.toMutableList()
+        where += jsonObjectOf("column" to "revision", "op" to "eq", "value" to revision)
+        val rows = TypedInboxTables(client, workspaceId, appNpub, profile.version)
+            .rows("routine_step_data", maxPages = 3, where = JsonArray(where), limit = 8)
+        if (rows.isEmpty()) throw RoutineClientException("step_data_unavailable")
+        for (row in rows) {
+            checkScope(filters.all { (k, v) -> row.string(k) == v } && row.string("subject_id") == routineId &&
+                flexibleLong(row["revision"]) == revision)
         }
-        val item = (obj["step_data"] as? JsonObject) ?: obj
-        if ((item["found"] as? JsonPrimitive)?.booleanOrNull == false) {
-            throw RoutineClientException("step_data_unavailable")
+        checkScope(rows.size in 1..22)
+        val sorted = rows.sortedBy { flexibleLong(it["chunk_index"]) }
+        val encoded = buildString {
+            sorted.forEachIndexed { index, row ->
+                val part = row.string("payload_base64").orEmpty()
+                checkScope(flexibleLong(row["chunk_index"]) == index.toLong() &&
+                    flexibleLong(row["chunk_count"]) == rows.size.toLong() &&
+                    part.length in 1..32768 && (index == rows.lastIndex || part.length == 32768))
+                append(part)
+            }
         }
-        item.string("channel_id")?.let { if (it != channelId) throw RoutineClientException("routine_scope_mismatch") }
-        item.string("subject_id")?.let { if (it != routineId) throw RoutineClientException("routine_scope_mismatch") }
-        item.string("occurrence_id")?.let { if (it != occurrenceId) throw RoutineClientException("routine_scope_mismatch") }
-        item.string("step_key")?.let { if (it != stepKey) throw RoutineClientException("routine_scope_mismatch") }
-        val dataEl = item["data"]?.takeUnless { it is JsonNull }
-            ?: throw RoutineClientException("step_data_unavailable")
-        val canonical = RoutineCanonicalJson.encode(dataEl)
-        val canonicalBytes = canonical.encodeToByteArray()
-        if (canonicalBytes.size > RoutineStepDataContract.MAX_STEP_DATA_BYTES) {
-            throw RoutineClientException("step_data_too_large")
-        }
-        val actualSha = RoutineCanonicalJson.sha256(dataEl)
-        val reportedSha = item.string("data_sha256")
-        if (reportedSha != null && reportedSha != actualSha) {
-            throw RoutineClientException("digest_mismatch")
-        }
-        if (expectedSha256 != null && expectedSha256 != actualSha) {
-            throw RoutineClientException("digest_mismatch")
-        }
-        return RoutineFetchedStepData(
-            stepKey = stepKey,
-            dataJson = canonical,
-            revision = studio.otherstuff.ambulando.core.transport.flexibleLong(item["revision"]),
-            attemptId = item.string("attempt_id"),
-            attemptNo = studio.otherstuff.ambulando.core.transport.flexibleLong(item["attempt_no"])?.toInt(),
-            dataSha256 = actualSha,
-            sizeBytes = studio.otherstuff.ambulando.core.transport.flexibleLong(item["size_bytes"]) ?: canonicalBytes.size.toLong(),
-        )
+        val bytes = try { Base64.getDecoder().decode(encoded) }
+            catch (_: IllegalArgumentException) { throw RoutineClientException("step_data_unavailable") }
+        checkScope(bytes.size <= RoutineStepDataContract.MAX_STEP_DATA_BYTES && Base64.getEncoder().encodeToString(bytes) == encoded)
+        val data = TowerJson.parseToJsonElement(bytes.decodeToString(throwOnInvalidSequence = true))
+        val sha = RoutineCanonicalJson.sha256(data)
+        if (sha != expectedSha256) throw RoutineClientException("digest_mismatch")
+        return RoutineFetchedStepData(stepKey, RoutineCanonicalJson.encode(data), revision, attemptId, null, sha, bytes.size.toLong())
     }
 
-    /**
-     * Scoped, tightly allowlisted POST helper for `/execution`, `/execution/admission`, `/execution/devices`,
-     * and `/execution/step-data`. Keeps the general `TowerOrigin.APP_DATA_PATH` allowlist closed.
-     */
     internal suspend fun routinePost(
         body: ByteArray,
         history: Boolean = false,
         devices: Boolean = false,
-        stepData: Boolean = false,
     ): Pair<Int, ByteArray> {
         val signer = client.signer ?: throw IdentityError.Locked
         if (!BASE_PATTERN.matches(base) || body.size > 8192) throw TowerError.UnsafePath
         if (!client.origin.isFips && !client.origin.url.startsWith("https://")) throw TowerError.UnsafePath
         val fields = parseJsonObjectOrNull(body) ?: throw TowerError.UnsafePath
-        val intent = if (history || stepData) fields else (fields["intent"] as? JsonObject) ?: throw TowerError.UnsafePath
+        val intent = if (history) fields else (fields["intent"] as? JsonObject) ?: throw TowerError.UnsafePath
         val action = intent.string("action") ?: throw TowerError.UnsafePath
         if (devices) {
-            if (history || stepData || action !in setOf("challenge", "list", "enroll", "add_group", "remove_group", "revoke")) {
+            if (history || action !in setOf("challenge", "list", "enroll", "add_group", "remove_group", "revoke")) {
                 throw TowerError.UnsafePath
             }
-        } else if (stepData) {
-            if (history || action !in setOf("read", "list")) throw TowerError.UnsafePath
-            val channelId = intent.string("channel_id") ?: throw TowerError.UnsafePath
-            val subjectId = intent.string("subject_id") ?: throw TowerError.UnsafePath
-            val occurrenceId = intent.string("occurrence_id") ?: throw TowerError.UnsafePath
-            if (!isUUID(channelId) || !isUUID(subjectId) || !isUUID(occurrenceId)) throw TowerError.UnsafePath
         } else {
             val channelId = intent.string("channel_id") ?: throw TowerError.UnsafePath
             if (!isUUID(channelId)) throw TowerError.UnsafePath
@@ -561,7 +531,6 @@ class RoutineClient(
         }
         val suffix = when {
             devices -> "/execution/devices"
-            stepData -> "/execution/step-data"
             history -> "/execution/admission"
             else -> "/execution"
         }

@@ -90,14 +90,14 @@ class TypedInboxTables(private val client: TowerClient, workspaceId: String, app
     }
 
     /** Every visible live row of [table] (the container policy already limits them to the Inbox channel), paged to its end. */
-    suspend fun rows(table: String, maxPages: Int = 50): List<JsonObject> {
+    suspend fun rows(table: String, maxPages: Int = 50, where: JsonArray = JsonArray(emptyList()), limit: Int = 200): List<JsonObject> {
         val out = ArrayList<JsonObject>(); var after: String? = null; var pages = 0
         while (true) {
             if (++pages > maxPages) throw TypedInboxTablesException(0, "too_many_pages")
             val body = linkedMapOf<String, JsonElement>(
-                "where" to JsonArray(emptyList()),
+                "where" to where,
                 "order" to JsonArray(listOf(JsonObject(linkedMapOf("column" to JsonPrimitive("id"), "direction" to JsonPrimitive("asc"))))),
-                "limit" to JsonPrimitive(200),
+                "limit" to JsonPrimitive(limit),
             )
             after?.let { body["after"] = JsonPrimitive(it) }
             val r = client.exchange("POST", "$base/tables/$table/query", null, jsonBody(JsonObject(body)), extraHeaders = headers)

@@ -150,6 +150,8 @@ internal fun StepExpectedDataEditor(
             Text("Optional", style = MaterialTheme.typography.labelSmall, color = amb.mutedForeground)
         }
 
+        Text("Saving step results requires the optional version 8 update in Manage Workspace. You can edit the definition without it.",
+            style = MaterialTheme.typography.bodySmall, color = amb.mutedForeground)
         if (!advancedOpen) {
             if (rows.isNotEmpty()) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -457,15 +459,15 @@ internal fun RunStepSavedDataSection(
     val amb = Amb.colors
     val scope = rememberCoroutineScope()
     val stepDef = remember(draft, stepKey) { draft?.steps?.firstOrNull { it.key == stepKey } }
-    var fetchedDataJson by remember(step.id, step.dataJson) { mutableStateOf<String?>(null) }
-    var loadingData by remember(step.id) { mutableStateOf(false) }
-    var loadError by remember(step.id) { mutableStateOf<String?>(null) }
+    var fetchedDataJson by remember(step.id, step.dataJson, step.stepData) { mutableStateOf<String?>(null) }
+    var loadingData by remember(step.id, step.stepData) { mutableStateOf(false) }
+    var loadError by remember(step.id, step.stepData) { mutableStateOf<String?>(null) }
 
     val effectiveDataJson = step.dataJson ?: fetchedDataJson
     val savedVars = remember(effectiveDataJson, stepDef?.expectedData) {
         RoutineStepData.parseSavedVariables(effectiveDataJson, stepDef?.expectedData)
     }
-    var showRawJson by remember(step.id) { mutableStateOf(false) }
+    var showRawJson by remember(step.id, step.stepData) { mutableStateOf(false) }
     val displayRawJson = remember(effectiveDataJson, showRawJson, savedVars == null) {
         if (effectiveDataJson != null && (showRawJson || savedVars == null)) {
             formatRawJsonForDisplay(effectiveDataJson)
@@ -597,7 +599,11 @@ internal fun RunStepSavedDataSection(
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (e: Exception) {
-                                loadError = e.message ?: "Could not load saved data from NStack."
+                                loadError = when (e.message) {
+                                    "step_data_schema_required" -> "Saved data needs the optional version 8 update in Manage Workspace."
+                                    "digest_mismatch", "routine_scope_mismatch" -> "Saved data could not be verified for this run."
+                                    else -> "Saved data is unavailable. Check your channel access and try again."
+                                }
                             } finally {
                                 loadingData = false
                             }

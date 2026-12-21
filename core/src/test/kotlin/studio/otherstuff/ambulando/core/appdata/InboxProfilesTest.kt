@@ -62,6 +62,8 @@ class InboxProfilesTest {
             InboxProfiles.Pair(two, chiefOfStaffFive),
             InboxProfiles.verify(caps(two, chiefOfStaffFive)),
         )
+        val eight = InboxProfiles.Identity("8", "7f490205ddfcfd5a486dda6809de9a965a705f5113cb68ea0e4beefcdaf8dc09")
+        assertEquals(InboxProfiles.Pair(two, eight), InboxProfiles.verify(caps(two, eight)))
         val routinesSix = InboxProfiles.Identity("6", RoutinesSchema.SHA256)
         // Agents storage 7 (frozen release-7 digest) keeps the Inbox read profile working.
         val agentsSeven = InboxProfiles.Identity("7", "2ab2003e2a4ec6eca74598be63bf9f889925e124aa3c52f420fb3e6860a163f9")
@@ -80,6 +82,7 @@ class InboxProfilesTest {
                 InboxProfiles.Pair(two, chiefOfStaffFive),
                 InboxProfiles.Pair(two, routinesSix),
                 InboxProfiles.Pair(two, agentsSeven),
+                InboxProfiles.Pair(two, eight),
                 InboxProfiles.Pair(two, two),
             ),
             InboxProfiles.supported,

@@ -75,7 +75,9 @@ class TypedChiefOfStaffPackage private constructor(
             // Agents storage 7 extends Routines v6 with every Chief of Staff table unchanged: the v5 profile keeps reading it, at the
             // exact verified bundled digest only.
             val agents = studio.otherstuff.ambulando.core.agentconfig.AgentConfigProfile.bundled ?: return routines
-            return routines.withSuccessor(TypedChiefOfStaffState.Ready(v5.version, v5.sha256, agents.version, agents.sha256))
+            val seven = routines.withSuccessor(TypedChiefOfStaffState.Ready(v5.version, v5.sha256, agents.version, agents.sha256))
+            val eight = RoutinesSchema.stepData?.review ?: return seven
+            return seven.withSuccessor(TypedChiefOfStaffState.Ready(v5.version, v5.sha256, eight.version, eight.sha256))
         }
 
         fun parse(source: String): TypedChiefOfStaffPackage {

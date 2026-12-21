@@ -83,6 +83,15 @@ class NStackSchemaUiTest {
         rule.onNodeWithTag("nstackSchema.loading").assertIsDisplayed()
     }
 
+    @Test fun optionalStepDataReviewUsesTheChannelPolicyAndAllowsDeferral() {
+        val update = RoutinesSchema.stepData!!.review
+        val calls = mutableListOf<String>()
+        show(NStackSchemaUi(known(update.baseVersion, update.baseSha256), canApprove = true, reviewOpen = true), calls)
+        rule.onNodeWithText("Routine readers can read saved step data", substring = true).assertExists()
+        rule.onNodeWithTag("nstackSchema.cancel").performClick()
+        assertEquals(listOf("dismiss"), calls)
+    }
+
     @Test fun channelReviewExplainsExecutionBoundaryAndCancelNeverApproves() {
         val base = cos.profiles.maxBy { it.version }
         val p = NStackSchemaReview(NStackSchemaKind.ROUTINES, base.version + 1, "f".repeat(64),

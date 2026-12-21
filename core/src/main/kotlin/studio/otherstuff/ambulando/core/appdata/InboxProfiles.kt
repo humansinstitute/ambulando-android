@@ -38,7 +38,8 @@ object InboxProfiles {
         Pair(profile2, chiefOfStaffStorage4),
         Pair(profile2, chiefOfStaffStorage5),
         Pair(profile2, routinesStorage6),
-    ) + listOfNotNull(agentsStorage7?.let { Pair(profile2, it) }) + listOf(
+    ) + listOfNotNull(agentsStorage7?.let { Pair(profile2, it) },
+        RoutinesSchema.stepData?.review?.let { Pair(profile2, Identity(it.version.toString(), it.sha256)) }) + listOf(
         Pair(profile2, profile2),
     )
     private fun fail(): Nothing = throw AppDataFormatError("inbox_profile_mismatch")

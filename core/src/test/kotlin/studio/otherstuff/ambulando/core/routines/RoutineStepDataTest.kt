@@ -433,123 +433,7 @@ class RoutineStepDataTest {
     }
 
     @Test
-    fun clientFetchStepDataPostsToConfirmedEndpointAndVerifiesDigest(): Unit = runBlocking {
-        val signerNpub = TestKeys.syntheticNpub(0x33)
-        val secret = TestKeys.SECRET_HEX.chunked(2).map { h -> h.toInt(16).toByte() }.toByteArray()
-        val signer = EventSigner { NostrKeys.sign(it, secret) }
-        val payloadData = JsonObject(mapOf("ideas" to JsonArray(listOf(JsonPrimitive("Last Train")))))
-        val expectedSha = RoutineCanonicalJson.sha256(payloadData)
-        var capturedStepDataPath: String? = null
-        var capturedBody: JsonObject? = null
-        val transport = object : HttpTransport {
-            override suspend fun send(request: HttpRequest): HttpResponse {
-                val path = request.url.substringAfter("https://tower.example")
-                return when {
-                    path.endsWith("/encryption/state") -> HttpResponse(
-                        200,
-                        """{"workspace_id":"$workspaceId","mode":"standard"}""".encodeToByteArray(),
-                        emptyMap(),
-                    )
-                    path.endsWith("/capabilities") -> HttpResponse(
-                        200,
-                        JsonObject(
-                            mapOf(
-                                "contract" to JsonPrimitive("app-data-v5"),
-                                "app_slug" to JsonPrimitive("ambulando"),
-                                "ready" to JsonPrimitive(true),
-                                "manifest_version" to JsonPrimitive(RoutinesSchema.VERSION.toString()),
-                                "manifest_sha256" to JsonPrimitive(RoutinesSchema.SHA256),
-                                "storage_manifest_version" to JsonPrimitive(RoutinesSchema.VERSION.toString()),
-                                "storage_manifest_sha256" to JsonPrimitive(RoutinesSchema.SHA256),
-                                "read_profile" to JsonObject(
-                                    mapOf(
-                                        "version" to JsonPrimitive(RoutinesSchema.VERSION.toString()),
-                                        "verified" to JsonPrimitive(true),
-                                    ),
-                                ),
-                                "tables" to JsonArray(
-                                    RoutineLibrary.TABLE_NAMES.map { name ->
-                                        JsonObject(
-                                            mapOf(
-                                                "name" to JsonPrimitive(name),
-                                                "binding" to JsonObject(
-                                                    mapOf(
-                                                        "state" to JsonPrimitive("active"),
-                                                        "verified" to JsonPrimitive(true),
-                                                    ),
-                                                ),
-                                            ),
-                                        )
-                                    },
-                                ),
-                            ),
-                        ).toString().encodeToByteArray(),
-                        emptyMap(),
-                    )
-                    path.endsWith("/execution/step-data") -> {
-                        capturedStepDataPath = path
-                        capturedBody = TowerJson.parseToJsonElement(request.body!!.decodeToString()).jsonObject
-                        val resp = JsonObject(
-                            mapOf(
-                                "step_data" to JsonObject(
-                                    mapOf(
-                                        "attempt_no" to JsonPrimitive(1),
-                                        "channel_id" to JsonPrimitive(channelId),
-                                        "data" to payloadData,
-                                        "data_sha256" to JsonPrimitive(expectedSha),
-                                        "occurrence_id" to JsonPrimitive(occurrenceId),
-                                        "revision" to JsonPrimitive(2),
-                                        "size_bytes" to JsonPrimitive(26),
-                                        "step_key" to JsonPrimitive("find_ideas"),
-                                        "subject_id" to JsonPrimitive(routineId),
-                                    ),
-                                ),
-                            ),
-                        )
-                        HttpResponse(200, resp.toString().encodeToByteArray(), emptyMap())
-                    }
-                    else -> HttpResponse(404, "{}".encodeToByteArray(), emptyMap())
-                }
-            }
-        }
-        val client = RoutineClient(
-            client = TowerClient(TowerOrigin("https://tower.example"), transport, signer),
-            workspaceId = workspaceId,
-            appNpub = agentA,
-            signerNpub = signerNpub,
-        )
-
-        val fetched = client.fetchStepData(
-            channelId = channelId,
-            routineId = routineId,
-            occurrenceId = occurrenceId,
-            stepKey = "find_ideas",
-            expectedSha256 = expectedSha,
-        )
-        assertTrue(capturedStepDataPath!!.endsWith("/execution/step-data"))
-        val bodyObj = capturedBody!!
-        assertEquals("read", bodyObj.string("action"))
-        assertEquals("find_ideas", bodyObj.string("step_key"))
-        assertEquals(2L, fetched.revision)
-        assertEquals(expectedSha, fetched.dataSha256)
-        assertEquals("""{"ideas":["Last Train"]}""", fetched.dataJson)
-
-        // Wrong expected SHA-256 must fail closed.
-        assertThrows(RoutineClientException::class.java) {
-            runBlocking {
-                client.fetchStepData(
-                    channelId = channelId,
-                    routineId = routineId,
-                    occurrenceId = occurrenceId,
-                    stepKey = "find_ideas",
-                    expectedSha256 = "0".repeat(64),
-                )
-            }
-        }
-    }
-
-    @Test
-    fun clientFetchStepDataReadsLargeDurableNstackPayloadOver64KiBWithoutAttemptId(): Unit = runBlocking {
+    fun largeResultRequiresLedgerAttemptRevisionAndDigest(): Unit = runBlocking {
         val signerNpub = TestKeys.syntheticNpub(0x34)
         val secret = TestKeys.SECRET_HEX.chunked(2).map { h -> h.toInt(16).toByte() }.toByteArray()
         val signer = EventSigner { NostrKeys.sign(it, secret) }
@@ -577,9 +461,13 @@ class RoutineStepDataTest {
         val expectedSha = RoutineCanonicalJson.sha256(largePayload)
         var capturedBody: JsonObject? = null
         var returnFound = true
+        var incomplete = false
         val transport = object : HttpTransport {
             override suspend fun send(request: HttpRequest): HttpResponse {
                 val path = request.url.substringAfter("https://tower.example")
+                val profile = RoutinesSchema.stepData!!.review
+                val eight = request.headers[studio.otherstuff.ambulando.core.appdata.TypedInboxInstaller.PROFILE_HEADER] == "8"
+                val version = if (eight) "8" else "6"
                 return when {
                     path.endsWith("/encryption/state") -> HttpResponse(
                         200,
@@ -593,18 +481,18 @@ class RoutineStepDataTest {
                                 "contract" to JsonPrimitive("app-data-v5"),
                                 "app_slug" to JsonPrimitive("ambulando"),
                                 "ready" to JsonPrimitive(true),
-                                "manifest_version" to JsonPrimitive(RoutinesSchema.VERSION.toString()),
-                                "manifest_sha256" to JsonPrimitive(RoutinesSchema.SHA256),
-                                "storage_manifest_version" to JsonPrimitive(RoutinesSchema.VERSION.toString()),
-                                "storage_manifest_sha256" to JsonPrimitive(RoutinesSchema.SHA256),
+                                "manifest_version" to JsonPrimitive(version),
+                                "manifest_sha256" to JsonPrimitive(if (eight) profile.sha256 else RoutinesSchema.SHA256),
+                                "storage_manifest_version" to JsonPrimitive("8"),
+                                "storage_manifest_sha256" to JsonPrimitive(profile.sha256),
                                 "read_profile" to JsonObject(
                                     mapOf(
-                                        "version" to JsonPrimitive(RoutinesSchema.VERSION.toString()),
+                                        "version" to JsonPrimitive(version),
                                         "verified" to JsonPrimitive(true),
                                     ),
                                 ),
                                 "tables" to JsonArray(
-                                    RoutineLibrary.TABLE_NAMES.map { name ->
+                                    (if (eight) profile.adds else RoutineLibrary.TABLE_NAMES).map { name ->
                                         JsonObject(
                                             mapOf(
                                                 "name" to JsonPrimitive(name),
@@ -622,41 +510,19 @@ class RoutineStepDataTest {
                         ).toString().encodeToByteArray(),
                         emptyMap(),
                     )
-                    path.endsWith("/execution/step-data") -> {
+                    path.endsWith("/tables/routine_step_data/query") -> {
+                        assertTrue(eight)
                         capturedBody = TowerJson.parseToJsonElement(request.body!!.decodeToString()).jsonObject
-                        // Real NStack top-level response shape from execution-step-data.ts.
-                        val resp = if (returnFound) {
-                            JsonObject(
-                                mapOf(
-                                    "occurrence_id" to JsonPrimitive(occurrenceId),
-                                    "step_key" to JsonPrimitive("find_ideas"),
-                                    "found" to JsonPrimitive(true),
-                                    "revision" to JsonPrimitive(4),
-                                    "attempt_id" to JsonPrimitive("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"),
-                                    "attempt_no" to JsonPrimitive(2),
-                                    "attempt_state" to JsonPrimitive("succeeded"),
-                                    "writer_npub" to JsonPrimitive(agentA),
-                                    "data" to largePayload,
-                                    "data_sha256" to JsonPrimitive(expectedSha),
-                                    "size_bytes" to JsonPrimitive(payloadBytes),
-                                    "recorded_at" to JsonPrimitive("2026-12-21T05:30:00Z"),
-                                    "attempts" to JsonArray(emptyList()),
-                                ),
-                            )
-                        } else {
-                            JsonObject(
-                                mapOf(
-                                    "occurrence_id" to JsonPrimitive(occurrenceId),
-                                    "step_key" to JsonPrimitive("find_ideas"),
-                                    "found" to JsonPrimitive(false),
-                                    "revision" to JsonPrimitive(0),
-                                    "data" to kotlinx.serialization.json.JsonNull,
-                                    "data_sha256" to kotlinx.serialization.json.JsonNull,
-                                    "size_bytes" to JsonPrimitive(0),
-                                ),
-                            )
+                        assertTrue(capturedBody.toString().contains(channelId))
+                        val chunks = java.util.Base64.getEncoder().encodeToString(canonical.encodeToByteArray()).chunked(32768)
+                        val rows = chunks.mapIndexed { index, part ->
+                            studio.otherstuff.ambulando.core.transport.jsonObjectOf(
+                                "container_id" to channelId, "subject_id" to routineId, "occurrence_id" to occurrenceId,
+                                "step_key" to "find_ideas", "revision" to 4, "attempt_id" to "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                                "chunk_count" to chunks.size, "chunk_index" to index, "payload_base64" to part)
                         }
-                        HttpResponse(200, resp.toString().encodeToByteArray(), emptyMap())
+                        val result = JsonArray(if (incomplete) rows.drop(1) else if (returnFound) rows.reversed() else emptyList())
+                        HttpResponse(200, """{"rows":$result,"has_more":false}""".encodeToByteArray(), emptyMap())
                     }
                     else -> HttpResponse(404, "{}".encodeToByteArray(), emptyMap())
                 }
@@ -669,23 +535,38 @@ class RoutineStepDataTest {
             signerNpub = signerNpub,
         )
 
-        val fetched = client.fetchStepData(
-            channelId = channelId,
-            routineId = routineId,
-            occurrenceId = occurrenceId,
-            stepKey = "find_ideas",
-            expectedSha256 = expectedSha,
-        )
-        // Human readback MUST omit attempt_id so NStack does not enforce active-agent attempt binding.
-        assertFalse("attempt_id" in capturedBody!!)
+        val attempt = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        val missingPointer = assertThrows(RoutineClientException::class.java) {
+            runBlocking { client.fetchStepData(channelId, routineId, occurrenceId, "find_ideas", expectedSha256 = expectedSha) }
+        }
+        assertEquals("step_data_unavailable", missingPointer.code)
+        assertEquals(null, capturedBody)
+        val fetched = client.fetchStepData(channelId, routineId, occurrenceId, "find_ideas", attempt, expectedSha, 4)
         assertEquals(4L, fetched.revision)
-        assertEquals(2, fetched.attemptNo)
+        assertEquals(null, fetched.attemptNo)
         assertEquals("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", fetched.attemptId)
         assertEquals(expectedSha, fetched.dataSha256)
         assertEquals(payloadBytes.toLong(), fetched.sizeBytes)
         assertEquals(canonical, fetched.dataJson)
 
-        // found=false must fail closed.
+        val mismatch = assertThrows(RoutineClientException::class.java) {
+            runBlocking { client.fetchStepData(channelId, routineId, occurrenceId, "find_ideas", attempt, "0".repeat(64), 4) }
+        }
+        assertEquals("digest_mismatch", mismatch.code)
+
+        assertTrue(capturedBody.toString().contains(attempt))
+        assertTrue(capturedBody.toString().contains("revision"))
+        for (wrong in listOf(true, false)) {
+            incomplete = !wrong
+            val rejected = assertThrows(RoutineClientException::class.java) {
+                runBlocking {
+                    client.fetchStepData(channelId, routineId, occurrenceId, "find_ideas",
+                        if (wrong) workspaceId else attempt, expectedSha, 4)
+                }
+            }
+            assertEquals("routine_scope_mismatch", rejected.code)
+        }
+        incomplete = false
         returnFound = false
         val missing = assertThrows(RoutineClientException::class.java) {
             runBlocking {
@@ -693,7 +574,7 @@ class RoutineStepDataTest {
                     channelId = channelId,
                     routineId = routineId,
                     occurrenceId = occurrenceId,
-                    stepKey = "find_ideas",
+                    stepKey = "find_ideas", attemptId = attempt, revision = 4, expectedSha256 = expectedSha,
                 )
             }
         }

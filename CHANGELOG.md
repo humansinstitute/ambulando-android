@@ -1,3 +1,7 @@
+## 0.9.201 (229)
+
+- Review the optional Routine step data update in Manage Workspace. Runs can load large saved results after approval. Existing Routines keep working if you defer.
+
 ## 0.9.200 (228)
 
 - Agent editing follows the workspace Chief of Staff assignment. Each Mac still controls drafting and requires owner approval for setup. Routine permissions stay separate.

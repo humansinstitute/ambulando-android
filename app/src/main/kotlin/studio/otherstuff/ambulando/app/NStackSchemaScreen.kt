@@ -129,7 +129,7 @@ private fun Known(s: NStackSchemaState.Known, ui: NStackSchemaUi, actions: NStac
 
 @Composable
 private fun ReviewDialog(p: NStackSchemaReview, ui: NStackSchemaUi, actions: NStackSchemaActions) {
-    val what = if (p.kind == NStackSchemaKind.ROUTINES) "Routines" else if (p.kind == NStackSchemaKind.INBOX) "private Inbox" else "private Chief of Staff topic index"
+    val what = if (p.kind == NStackSchemaKind.STEP_DATA) "optional Routine step data" else if (p.kind == NStackSchemaKind.ROUTINES) "Routines" else if (p.kind == NStackSchemaKind.INBOX) "private Inbox" else "private Chief of Staff topic index"
     AlertDialog(
         onDismissRequest = { if (!ui.busy) actions.dismissReview() },
         modifier = Modifier.testTag("nstackSchema.reviewDialog"),
@@ -138,7 +138,7 @@ private fun ReviewDialog(p: NStackSchemaReview, ui: NStackSchemaUi, actions: NSt
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(if (p.adds.isEmpty()) "Adds: ${p.addedColumns.size} fields for your $what to this workspace's Ambulando data (version ${p.baseVersion} to ${p.version}): ${p.addedColumns.joinToString(", ")}. No table is added. It cannot be removed afterwards." else "Adds: ${p.adds.size} tables for your $what to this workspace's Ambulando data (version ${p.baseVersion} to ${p.version}): ${p.adds.joinToString(", ")}. It cannot be removed afterwards.", style = MaterialTheme.typography.bodySmall)
                 Text("Keeps: existing data is unchanged (${p.keeps.joinToString(", ")}).", style = MaterialTheme.typography.bodySmall)
-                if (p.kind == NStackSchemaKind.ROUTINES) {
+                if (p.kind == NStackSchemaKind.ROUTINES || p.kind == NStackSchemaKind.STEP_DATA) {
                     Text("Channel permissions for Routines — ${p.channelPermissions}. Approval covers only version ${p.version} with the reviewed checksum. Later stages need separate approval. Schema approval does not authorise execution.",
                         style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("nstackSchema.routines"))
                 } else Text("Permits, on your private channel only: you (${p.ownerPermissions.sorted().joinToString(", ")}); your assigned Chief of Staff (${p.chiefOfStaffPermissions.sorted().joinToString(", ")}); nobody else, including workspace admins and groups. Content is stored as plaintext readable by the NStack operator.", style = MaterialTheme.typography.bodySmall)

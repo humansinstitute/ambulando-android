@@ -434,8 +434,12 @@ internal fun RoutinesScreen(model: AppModel, screen: ScreenScope, routineId: Str
                     routineId = runRecord.routineId,
                     occurrenceId = occ,
                     stepKey = stepRecord.stepKey,
+                    attemptId = stepRecord.stepData?.attemptId,
+                    revision = stepRecord.stepData?.revision,
                     expectedSha256 = stepRecord.stepData?.dataSha256,
-                ).dataJson
+                ).dataJson.also {
+                    if (model.activeBoundaryId != key) throw RoutineClientException("routine_scope_mismatch")
+                }
             }
         }
         when (val m = mode) {

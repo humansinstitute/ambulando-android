@@ -19,7 +19,7 @@ import studio.otherstuff.ambulando.core.transport.string
  * Confirmed cross-client contract constants for Routine agent step structured data:
  * - No new App Data manifest version (works on storage 6 & 7).
  * - Step config lives under `step.config_json.expected_data`.
- * - Durable step data endpoint: `POST /api/v5/workspaces/{ws}/apps/{app}/execution/step-data`.
+ * - Durable step data uses the optional v8 routine_step_data app table.
  * - Agent CLI commands: `ambulando routines step-data set` / `get`.
  */
 object RoutineStepDataContract {

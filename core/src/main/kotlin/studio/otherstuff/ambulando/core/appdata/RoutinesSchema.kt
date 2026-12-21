@@ -27,6 +27,27 @@ class RoutinesSchema private constructor(
             reviewed(cos, v5.version, v5.sha256, VERSION, SHA256, source, CHANNEL_PERMISSIONS)
         }
 
+        val stepData: RoutinesSchema? by lazy {
+            val agents = studio.otherstuff.ambulando.core.agentconfig.AgentConfigProfile.bundled ?: return@lazy null
+            fun resource(name: String) = RoutinesSchema::class.java.classLoader!!
+                .getResourceAsStream("app-schema/$name.json")?.bufferedReader()?.use { it.readText() }
+            val source = resource("ambulando-routine-step-data-v8") ?: return@lazy null
+            val sha = "7f490205ddfcfd5a486dda6809de9a965a705f5113cb68ea0e4beefcdaf8dc09"
+            require(AppSchemaManifestDigest.of(source) == sha)
+            val previous = TowerJson.parseToJsonElement(resource("ambulando-agents-v7") ?: return@lazy null)
+                .jsonObject.getValue("manifest").jsonObject
+            val target = TowerJson.parseToJsonElement(source).jsonObject
+            val kept = previous.getValue("tables").jsonObject
+            val tables = target.getValue("tables").jsonObject
+            require(target["version"] == JsonPrimitive(8) && tables.keys - kept.keys == setOf("routine_step_data"))
+            require(tables.entries.containsAll(kept.entries))
+            require(target - "tables" - "version" == previous - "tables" - "version")
+            val review = NStackSchemaReview(NStackSchemaKind.STEP_DATA, 8, sha, agents.version, agents.sha256,
+                listOf("routine_step_data"), kept.keys.sorted(), emptySet(), emptySet(),
+                channelPermissions = "Routine readers can read saved step data. Routine writers can add it. Ordinary Routines work without this update")
+            RoutinesSchema(review, source, previous.toString())
+        }
+
         internal fun reviewed(
             cos: TypedChiefOfStaffPackage, baseVersion: Long, baseSha: String,
             version: Long, sha: String, source: String, permissions: String,

@@ -149,7 +149,10 @@ class AgentConfigClient(
         if (stored == null || stored < p.version) return AgentConfigAvailability.NeedsSchemaUpdate
         val pinned = client.exchange("GET", "$base/capabilities", null, null, extraHeaders = mapOf(TypedInboxInstaller.PROFILE_HEADER to p.version.toString()))
         val caps = parseJsonObjectOrNull(pinned.body) ?: return AgentConfigAvailability.Unavailable("http_${pinned.status}")
-        val ok = pinned.status in 200..299 && caps.matchesTypedProfile(p.version, p.sha256, p.version, p.sha256, AgentConfigProfile.TABLES)
+        val next = RoutinesSchema.stepData?.review
+        val ok = pinned.status in 200..299 && (caps.matchesTypedProfile(p.version, p.sha256, p.version, p.sha256, AgentConfigProfile.TABLES) ||
+            (next != null && p.version == next.baseVersion && p.sha256 == next.baseSha256 &&
+                caps.matchesTypedProfile(p.version, p.sha256, next.version, next.sha256, AgentConfigProfile.TABLES)))
         return if (ok) AgentConfigAvailability.Ready else AgentConfigAvailability.Unavailable("agent_profile_unavailable")
     }
 
