@@ -10,7 +10,7 @@ The execution service must support direct assignments for Ambulando v6 before ro
 
 New scheduled Routines start paused. A same-channel edit checks the parent revision and leaves its state unchanged. Saving, refreshing and upgrading never assign a device or enable a schedule. Android uses the inspected assignment and scheduled history for that assignment as evidence of past execution. Only the Mac knows its current local schedule setting.
 
-Pause and resume update the parent state without changing the assignment. Delete archives the parent with a revision check, then cancels the inspected execution head. A failed cancellation leaves the parent archived and produces a warning. Historical editions and ledger events remain intact.
+Pause and resume update the parent state without changing the assignment. Delete sends one batch update to archive the parent at the displayed revision. NStack checks write permission and the revision. On conflict, refresh and obtain a new confirmation. Never retry against a newer revision automatically. The archived parent prevents new claims, while leaving the execution head alone lets claimed work finish. Historical editions, runs and chat remain intact. Discard draft removes only the local builder copy.
 
 ## Release boundary
 

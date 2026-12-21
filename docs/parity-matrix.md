@@ -392,3 +392,7 @@ Android build 167 added an [account roster and encrypted offline editor](owned-a
 - Mac: the Swift host and editor must publish v2 `s_` snapshots and read `p_` before Android edits through v2; until then Android uses the v1 path. Mac source delivery is tracked on the feature task.
 - Web parity remains open for scheduled catch-up. Verify the v2 fixture, encrypted draft interoperability, owner partitioning and offline recovery before enabling editing.
 - iPhone parity remains open. The shared Swift library alone does not expose remote agents or editing in the iPhone Agents view.
+
+## Delete Routine
+
+Android exposes Delete Routine on each card and in the overview. Confirm the displayed name and revision, explain that scheduled and manual launches stop, and retain active work, run history and chat. Discard draft is local only. Check that a second client loses the card and launch actions on refresh and cannot save an interrupted edit against an archived parent. Include web and iPhone in nightly parity checks after Android and Mac.

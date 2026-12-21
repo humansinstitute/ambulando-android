@@ -1,3 +1,7 @@
+## 0.9.197 (225)
+
+- Delete a Routine from its list card or overview. Confirm its name to stop new runs across devices. Work underway can finish, and past runs and chat stay available. Discard a local draft separately.
+
 ## 0.9.196 (224)
 
 - Create and edit Mac agents from Android once the workspace has the agent settings update: choose a machine and a model it reports, set folders, internet and instructors, and let a Chief of Staff edit within the owner's limits. The machine owner approves setup on the machine.

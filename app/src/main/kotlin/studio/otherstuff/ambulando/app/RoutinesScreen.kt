@@ -193,7 +193,9 @@ private fun routineMessage(e: Exception): String = when (e) {
         "routine_schema_upgrade_required" -> "This workspace needs the Routines schema update. Review it in NStack Schema."
         "standard_workspace_required" -> "Routines are available in standard (unencrypted) workspaces."
         "channel_unavailable" -> "Channel access changed. Choose a writable channel and try again."
-        "routine_conflict" -> "This Routine changed. Refresh and reopen it before saving."
+        "routine_conflict", "row_version_conflict", "version_conflict", "routine_archived" ->
+            "This Routine changed or was deleted. Refresh and review it before trying again."
+        "forbidden", "permission_denied", "http_403" -> "You don’t have permission to change this Routine."
         "assignment_changed" -> "The device assignment changed. Refresh before replacing it."
         "live_lease" -> "The current version is running right now. Try again when the run finishes."
         "write_unconfirmed", "decision_unconfirmed", "assignment_unconfirmed" -> "NStack did not confirm the change. Refresh before trying again."
@@ -349,6 +351,23 @@ internal fun RoutinesScreen(model: AppModel, screen: ScreenScope, routineId: Str
         if (model.activeBoundaryId == b.boundary.id) RoutineStore.saveLibrary(b.store, b.connection.id, b.boundary.workspaceId, b.boundary.appNpub, fresh)
     }
 
+    val writableIds = writable.mapTo(hashSetOf()) { it.id }
+    fun canDelete(row: RoutineRecord) = verifiedRefresh && !refreshing && !working &&
+        row.channelId in writableIds && row.state in setOf("active", "paused")
+
+    fun deleteRoutine(row: RoutineRecord) {
+        if (!canDelete(row) || model.activeBoundaryId != key || library?.routines?.contains(row) != true) return
+        run { b, client ->
+            client.deleteRoutine(row)
+            RoutineStore.recordArchive(b.store, b.connection.id, b.boundary.workspaceId, b.boundary.appNpub, row)
+            if (model.activeBoundaryId != key) return@run
+            mode = RoutinesMode.List
+            target = null
+            notice = NoticeTone.SUCCESS to "Routine deleted."
+            refreshGeneration++
+        }
+    }
+
     fun clearDraft() {
         val b = captured ?: return
         draft = null
@@ -412,6 +431,10 @@ internal fun RoutinesScreen(model: AppModel, screen: ScreenScope, routineId: Str
                 onOpen = { mode = RoutinesMode.Detail(it) },
                 onNew = { openBuilder(newDraft()) },
                 onResume = { openBuilder(it) },
+                partition = key.orEmpty(),
+                canDelete = ::canDelete,
+                onDelete = ::deleteRoutine,
+                onDiscard = ::clearDraft,
             )
             is RoutinesMode.Detail -> {
                 val routine = library?.routines?.firstOrNull { it.id == m.routineId }
@@ -482,26 +505,8 @@ internal fun RoutinesScreen(model: AppModel, screen: ScreenScope, routineId: Str
                         offerReplace = library.assignmentHeads[routine.id]?.isCancelled == false,
                         onEdit = { d -> openBuilder(d) },
                         onToggle = { on -> run { b, c -> c.setRoutineEnabled(routine, on); reload(b, c); notice = NoticeTone.SUCCESS to toggleNotice(on) } },
-                        onDelete = {
-                            run { b, c ->
-                                val cancelled = c.deleteRoutine(routine)
-                                RoutineStore.recordArchive(b.store, b.connection.id, b.boundary.workspaceId, b.boundary.appNpub, routine)
-                                mode = RoutinesMode.List
-                                val refreshed = try {
-                                    reload(b, c)
-                                    true
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (_: Exception) {
-                                    false
-                                }
-                                notice = when {
-                                    !cancelled -> NoticeTone.WARNING to "Routine archived. Device assignment cancellation was not confirmed."
-                                    !refreshed -> NoticeTone.WARNING to "Routine deleted. Refresh to update the list."
-                                    else -> NoticeTone.SUCCESS to "Routine deleted."
-                                }
-                            }
-                        },
+                        onDelete = { deleteRoutine(routine) },
+                        canDelete = canDelete(routine),
                         onPropose = { d ->
                             run { b, c ->
                                 c.saveRoutine(pinned(d), proposed = true)
@@ -582,6 +587,10 @@ internal fun RoutineList(
     onOpen: (String) -> Unit,
     onNew: () -> Unit,
     onResume: (RoutineDraft) -> Unit,
+    partition: String = "",
+    canDelete: (RoutineRecord) -> Boolean = { false },
+    onDelete: (RoutineRecord) -> Unit = {},
+    onDiscard: () -> Unit = {},
 ) {
     val amb = Amb.colors
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -591,6 +600,19 @@ internal fun RoutineList(
             if (savedDraft != null && savedDraft.hasVisibleParent(library)) OutlinedButton(onClick = { onResume(savedDraft) }, modifier = Modifier.testTag("routines.resumeDraft")) {
                 Text("Continue editing${savedDraft.name.takeIf { it.isNotBlank() }?.let { " “$it”" } ?: ""}")
             }
+        }
+        if (savedDraft != null && savedDraft.hasVisibleParent(library)) {
+            var discard by remember(partition, savedDraft) { mutableStateOf(false) }
+            TextButton(onClick = { discard = true }, modifier = Modifier.testTag("routines.discard")) {
+                Text("Discard draft", color = amb.destructive)
+            }
+            if (discard) AlertDialog(
+                onDismissRequest = { discard = false },
+                title = { Text("Discard draft “${savedDraft.name.ifBlank { "Untitled" }}”?") },
+                text = { Text("Only unsaved edits on this device will be removed. Shared Routines and schedules won’t change.") },
+                confirmButton = { TextButton(onClick = { discard = false; onDiscard() }) { Text("Discard", color = amb.destructive) } },
+                dismissButton = { TextButton(onClick = { discard = false }) { Text("Cancel") } },
+            )
         }
         val routines = library?.routines.orEmpty()
         if (library == null) Text("No saved Routines available.", color = amb.mutedForeground)
@@ -615,6 +637,7 @@ internal fun RoutineList(
                     Text("Latest run · ${executionLabel(it)} · ${it.queuedAt}", style = MaterialTheme.typography.bodySmall)
                 }
                 latest?.let { Text("Version ${it.versionNo} · ${versionStateLabel(library, it.id, it.state)}", style = MaterialTheme.typography.labelSmall, color = amb.mutedForeground) }
+                DeleteRoutineAction(partition, routine, canDelete(routine), "routines.delete.${routine.id}") { onDelete(routine) }
             }
         }
         val recent = library?.allCombinedRuns().orEmpty()
@@ -667,6 +690,7 @@ internal fun RoutineDetail(
     partition: String = "",
     chat: (RoutineRunRecord) -> (() -> Unit)? = { null },
     onAgain: () -> Unit = {},
+    canDelete: Boolean = enabled,
 ) {
     val amb = Amb.colors
     val clipboard = LocalClipboardManager.current
@@ -674,7 +698,6 @@ internal fun RoutineDetail(
     val versions = library.versionsByRoutine[routine.id].orEmpty()
     val latest = versions.firstOrNull()
     val edition = library.assignable(routine.id)
-    var confirmDelete by remember(routine.id, routine.rowVersion) { mutableStateOf(false) }
     var confirmReplace by remember(routine.id, library.assignmentHeads[routine.id]?.eventId) { mutableStateOf<RoutineProposal?>(null) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -710,14 +733,7 @@ internal fun RoutineDetail(
             if (edition != null && !readiness.assigned && !offerReplace) OutlinedButton(onClick = { onAssign(edition, false) }, enabled = enabled, modifier = Modifier.testTag("routines.assign")) { Text("Assign version ${edition.versionNo} to device") }
             TextButton(onClick = { clipboard.setText(AnnotatedString(RoutineReference.token(routine.name, routine.id))) }, modifier = Modifier.testTag("routines.copyReference")) { Text("Copy reference") }
         }
-        TextButton(onClick = { confirmDelete = true }, enabled = enabled, modifier = Modifier.testTag("routines.delete")) { Text("Delete Routine") }
-        if (confirmDelete) AlertDialog(
-            onDismissRequest = { confirmDelete = false },
-            title = { Text("Delete ${routine.name}?") },
-            text = { Text("Future runs will stop. Recorded history is retained.") },
-            confirmButton = { TextButton(onClick = { confirmDelete = false; onDelete() }, enabled = enabled) { Text("Delete") } },
-            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
-        )
+        DeleteRoutineAction(partition, routine, enabled && canDelete, "routines.delete", onDelete)
         if (edition != null && offerReplace && !readiness.assigned) {
             OutlinedButton(onClick = { confirmReplace = edition }, enabled = enabled, modifier = Modifier.testTag("routines.replaceAssignment")) { Text("Replace current device assignment") }
         }
@@ -1391,4 +1407,20 @@ private fun RunEvidence(r: RoutineRunRecord, openChat: (() -> Unit)?) {
         if (openChat != null) TextButton(onClick = openChat) { Text("Open chat") }
     }
     if (result.isNotEmpty()) Text(result)
+}
+
+@Composable
+private fun DeleteRoutineAction(partition: String, routine: RoutineRecord, enabled: Boolean, tag: String, onDelete: () -> Unit) {
+    var confirming by remember(partition, routine.id, routine.channelId, routine.rowVersion) { mutableStateOf(false) }
+    val color = if (enabled) Amb.colors.destructive else Amb.colors.mutedForeground
+    TextButton(onClick = { confirming = true }, enabled = enabled, modifier = Modifier.testTag(tag)) {
+        Text("Delete Routine", color = color)
+    }
+    if (confirming) AlertDialog(
+        onDismissRequest = { confirming = false },
+        title = { Text("Delete “${routine.name}”?") },
+        text = { Text("This removes the Routine across devices and stops future schedules, triggers and manual runs. Work already underway can finish. Past runs and chat messages are kept.") },
+        confirmButton = { TextButton(onClick = { confirming = false; onDelete() }, enabled = enabled) { Text("Delete", color = color) } },
+        dismissButton = { TextButton(onClick = { confirming = false }) { Text("Cancel") } },
+    )
 }

@@ -95,6 +95,33 @@ class RoutineBuilderDeviceTest {
         compose.onNodeWithTag("routines.empty").assertExists()
     }
 
+    @Test fun listDeletePinsRevisionAndDiscardOnlyTouchesDraft() {
+        val row = RoutineRecord("r", channel, "Debrief", "", "active", "mac", 1, "skip", 1, "", JsonObject(emptyMap()))
+        var current by mutableStateOf(row)
+        var removed: RoutineRecord? = null
+        var discarded = false
+        compose.setContent {
+            AmbulandoTheme {
+                RoutineList(RoutineLibrary.build("workspace", emptyMap(), null).copy(routines = listOf(current)),
+                    emptyList(), RoutineDraft(channelId = channel, deviceId = "mac", name = "Notes"), true,
+                    { error("Opened row") }, {}, {}, canDelete = { true }, onDelete = { removed = it },
+                    onDiscard = { discarded = true })
+            }
+        }
+        compose.onNodeWithTag("routines.discard").performClick()
+        compose.onNodeWithText("Discard").performClick()
+        compose.runOnIdle { assertTrue(discarded); assertEquals(null, removed) }
+        compose.onNodeWithTag("routines.delete.r").performScrollTo().performClick()
+        compose.onNodeWithText("Delete “Debrief”?").assertExists()
+        compose.onNodeWithText("Past runs and chat messages are kept.", substring = true).assertExists()
+        compose.runOnIdle { current = row.copy(rowVersion = 2) }
+        compose.onNodeWithText("Delete").assertDoesNotExist()
+        compose.runOnIdle { assertEquals(null, removed) }
+        compose.onNodeWithTag("routines.delete.r").performScrollTo().performClick()
+        compose.onNodeWithText("Delete").performClick()
+        compose.runOnIdle { assertEquals(current, removed) }
+    }
+
     @Test fun pendingSecurityReviewOffersAssignmentAndRequiresExplicitDeletion() {
         val raw = JsonObject(emptyMap())
         val draft = RoutineDraft(channelId = channel, deviceId = "mac")

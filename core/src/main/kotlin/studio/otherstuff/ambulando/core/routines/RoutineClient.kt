@@ -317,7 +317,8 @@ class RoutineClient(
             data = JsonObject(mapOf("state" to JsonPrimitive(targetState))),
         )
         val mutationId = UUID.randomUUID().toString().lowercase()
-        when (val write = tables.write(op, mutationId)) {
+        val result = if (targetState == "archived") tables.batch(mutationId, listOf(op)) else tables.write(op, mutationId)
+        when (val write = result) {
             is TypedWrite.Committed -> {
                 val updated = tables.read("routines", routine.id) ?: throw RoutineClientException("write_unconfirmed")
                 if (updated.string("state") != targetState) throw RoutineClientException("write_unconfirmed")
@@ -333,15 +334,9 @@ class RoutineClient(
         }
     }
 
-    /** Archive first so an interrupted cancellation cannot leave the Routine eligible. */
-    suspend fun deleteRoutine(routine: RoutineRecord): Boolean {
+    /** The terminal parent state blocks new claims without cancelling work already claimed. */
+    suspend fun deleteRoutine(routine: RoutineRecord) {
         updateState(routine, "archived")
-        return try {
-            cancelArchived(routine)
-        } catch (e: Exception) {
-            currentCoroutineContext().ensureActive()
-            false
-        }
     }
 
     private suspend fun postCancellation(routine: RoutineRecord, head: RoutineAssignmentHead): Int {
@@ -354,19 +349,6 @@ class RoutineClient(
         val body = RoutineCanonicalJson.encode(JsonObject(mapOf("intent" to intent))).encodeToByteArray()
         val (status, _) = routinePost(body)
         return status
-    }
-
-    private suspend fun cancelArchived(routine: RoutineRecord): Boolean {
-        fun parse(raw: JsonElement) = RoutineAssignmentHead.parse(raw, routine.channelId, routine.id)
-        repeat(2) { attempt ->
-            val head = parse(inspectHead(routine.channelId, routine.id)) ?: return true
-            if (head.isCancelled) return true
-            if (attempt > 0 && tables.read("routines", routine.id)?.string("state") != "archived") return false
-            val status = postCancellation(routine, head)
-            if (status == 200) return parse(inspectHead(routine.channelId, routine.id))?.isCancelled == true
-            if (status != 409) return false
-        }
-        return false
     }
 
     /** Assigns [proposal] and returns the exact assignment the confirmed decision created. */
@@ -425,6 +407,10 @@ class RoutineClient(
         proposal: RoutineProposal?,
         inputs: JsonObject = JsonObject(emptyMap()),
     ): RoutineTestRunResult {
+        if (library.routines.none { it.id == routine.id && it.channelId == routine.channelId &&
+                it.rowVersion == routine.rowVersion && it.state == routine.state && it.state != "archived" }) {
+            return RoutineTestRunResult.Blocked("This Routine changed or was deleted. Refresh before running.")
+        }
         if (!routine.isEnabled) {
             return RoutineTestRunResult.Blocked("Routine is paused. Enable it before running.")
         }
@@ -460,7 +446,12 @@ class RoutineClient(
         val (status, respBytes) = routinePost(RoutineCanonicalJson.encode(admitPayload).encodeToByteArray(), history = true)
         val obj = parseJsonObjectOrNull(respBytes)
         if (status !in 200..299 || obj == null) {
-            return RoutineTestRunResult.Blocked(obj?.string("code") ?: "http_$status")
+            val reason = when (status) {
+                403 -> "You don’t have permission to run this Routine."
+                404, 409 -> "This Routine or its assignment changed. Refresh before running."
+                else -> obj?.string("code") ?: "http_$status"
+            }
+            return RoutineTestRunResult.Blocked(reason)
         }
         val occurrenceId = obj.string("occurrence_id") ?: return RoutineTestRunResult.Blocked("invalid_admission")
         return RoutineTestRunResult.Admitted(occurrenceId)

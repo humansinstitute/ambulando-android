@@ -176,9 +176,9 @@ class RoutineLibraryApprovalTest {
         val client = RoutineClient(TowerClient(TowerOrigin("https://typed.example"), this, signer), ws, app, app)
         val events = mutableListOf<JsonObject>()
         var deny = false
-        var rejectCancel = false
+        var conflict = false
+        var attempts = 0
         var explicitCancel = false
-        var raceCancel = false
         var state = "active"
         var current: JsonObject? = null
 
@@ -202,6 +202,17 @@ class RoutineLibraryApprovalTest {
                     "verified_fingerprint" to Sha256Hex.of(key.chunked(2).map { it.toInt(16).toByte() }.toByteArray()),
                 ))))
                 path.endsWith("/query") -> reply(jsonObjectOf("rows" to tables(false)[path.substringBeforeLast('/').substringAfterLast('/')].orEmpty()))
+                path.endsWith("/batch") -> {
+                    attempts++
+                    assertEquals("POST", request.method)
+                    val op = (body!!.getValue("ops") as kotlinx.serialization.json.JsonArray).single().jsonObject
+                    assertEquals(jsonObjectOf("table" to "routines", "key" to routineId, "kind" to "update",
+                        "expected_row_version" to "1", "data" to mapOf("state" to "archived")), op)
+                    if (deny) return denied
+                    if (conflict) return reply(jsonObjectOf("code" to "row_version_conflict"), 409)
+                    state = "archived"
+                    reply(jsonObjectOf("status" to "committed"))
+                }
                 path.endsWith("/rows/$routineId") -> {
                     assertTrue(request.method in setOf("GET", "PATCH"))
                     if (request.method == "PATCH") {
@@ -216,14 +227,9 @@ class RoutineLibraryApprovalTest {
                     assertTrue(request.headers["Authorization"]!!.startsWith("Nostr "))
                     val intent = body!!.getValue("intent").jsonObject
                     if (intent.string("action") == "inspect") return reply(jsonObjectOf("head" to (current ?: JsonNull)))
-                    if (deny || rejectCancel && intent.string("action") == "cancel") return denied
+                    if (deny) return denied
                     if (intent.string("action") == "cancel") {
-                        if (!explicitCancel) assertEquals("archived", state)
-                        if (raceCancel) {
-                            raceCancel = false
-                            current = jsonObjectOf("id" to java.util.UUID.randomUUID().toString(), "intent" to current!!["intent"])
-                            return reply(jsonObjectOf("code" to "assignment_changed"), 409)
-                        }
+                        assertTrue(explicitCancel)
                         assertEquals(jsonObjectOf("action" to "cancel", "channel_id" to channel,
                             "subject_id" to routineId, "previous_id" to current!!.string("id")), intent)
                     }
@@ -236,7 +242,7 @@ class RoutineLibraryApprovalTest {
         }
     }
 
-    @Test fun pendingAssignmentUsesFreshPinsPauseDoesNotReassignAndArchivePrecedesCancellation() = runBlocking {
+    @Test fun pendingAssignmentUsesFreshPinsPauseDoesNotReassignAndArchiveLeavesAssignmentIntact() = runBlocking {
         val server = Server()
         val lib = RoutineLibrary.build(ws, tables(false), author)
         val routine = lib.routines.single()
@@ -255,9 +261,8 @@ class RoutineLibraryApprovalTest {
         val resumed = server.client.setRoutineEnabled(paused, true)
         assertTrue(resumed.isEnabled)
         assertEquals(listOf(intent), server.events)
-        server.raceCancel = true
-        assertTrue(server.client.deleteRoutine(resumed))
-        assertEquals(listOf("assign", "cancel"), server.events.map { it.string("action") })
+        server.client.deleteRoutine(resumed)
+        assertEquals(listOf("assign"), server.events.map { it.string("action") })
     }
 
     @Test fun explicitReassignmentAfterCancellationNeverReusesTheDecision() = runBlocking {
@@ -277,7 +282,7 @@ class RoutineLibraryApprovalTest {
         for (previous in listOf(null, head("cancel")!!.raw)) {
             val server = Server()
             server.current = previous
-            assertTrue(server.client.deleteRoutine(routine))
+            server.client.deleteRoutine(routine)
             assertEquals("archived", server.state)
             assertEquals(previous, server.current)
             assertTrue(server.events.isEmpty())
@@ -300,6 +305,10 @@ class RoutineLibraryApprovalTest {
                 assertTrue(loaded.routines.isEmpty())
                 assertNull(loaded.editableDraft(routineId))
                 assertNull(loaded.assignable(routineId))
+                val server = Server()
+                val stale = lib.routines.single()
+                assertTrue(server.client.requestTestRun(loaded, stale, lib.assignable(routineId)) is RoutineTestRunResult.Blocked)
+                assertTrue(server.events.isEmpty())
                 assertEquals(decision, loaded.proposals.getValue(versionId).decisionId)
                 assertEquals(lib.rawTables - "routines", loaded.rawTables - "routines")
                 assertEquals(draft.base, RoutineStore.loadBuilderDraft(store, "conn", ws, "app")!!.base)
@@ -320,7 +329,7 @@ class RoutineLibraryApprovalTest {
         }
     }
 
-    @Test fun forbiddenWritesFailAndPartialCancellationIsReported() = runBlocking {
+    @Test fun forbiddenAndStaleDeletesDoNotRetryOrCancel() = runBlocking {
         val server = Server()
         val lib = RoutineLibrary.build(ws, tables(false), author)
         val routine = lib.routines.single()
@@ -331,9 +340,11 @@ class RoutineLibraryApprovalTest {
         assertEquals("active", server.state)
         server.deny = false
         server.current = head("assign")!!.raw
-        server.rejectCancel = true
-        assertFalse(server.client.deleteRoutine(routine))
-        assertEquals("archived", server.state)
+        server.conflict = true
+        assertTrue(runCatching { server.client.deleteRoutine(routine) }.isFailure)
+        assertEquals(2, server.attempts)
+        assertEquals("active", server.state)
+        assertTrue(server.events.isEmpty())
     }
 
     @Test fun movePreservesIdentityPausesParentAndPinsDestinationInANewEdition() {
