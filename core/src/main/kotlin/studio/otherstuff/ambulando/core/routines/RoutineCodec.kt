@@ -5,6 +5,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -34,7 +35,12 @@ data class RoutineSaveBatch(
  * extra triggers verbatim while failing closed on digest mismatches or unsupported step/trigger kinds.
  */
 object RoutineCodec {
-    private val KNOWN_STEP_CONFIG_KEYS = setOf("agent", "prompt", "inputs")
+    private val KNOWN_STEP_CONFIG_KEYS = setOf(
+        "agent",
+        "prompt",
+        "inputs",
+        RoutineStepDataContract.CONFIG_EXPECTED_DATA,
+    )
     private val KNOWN_SCHEDULE_CONFIG_KEYS = setOf("hour", "minute", "missed", "runs", "timezone", "weekdays")
 
     fun encodeStepConfig(step: RoutineStepDraft): String {
@@ -46,6 +52,9 @@ object RoutineCodec {
         }
         fields["inputs"] = JsonObject(step.inputs.entries.sortedBy { it.key }.associate { (k, v) -> k to JsonPrimitive(v) })
         fields["prompt"] = JsonPrimitive(step.prompt)
+        step.expectedData?.let { expected ->
+            fields[RoutineStepDataContract.CONFIG_EXPECTED_DATA] = expected.toJsonObject()
+        }
         val encoded = RoutineCanonicalJson.encode(JsonObject(fields))
         if (encoded.length > 32768) throw RoutineCodecException("step_config_too_large", "Step '${step.key}' config exceeds 32 KiB.")
         return encoded
@@ -389,8 +398,16 @@ object RoutineCodec {
             val value = (v as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return@mapNotNull null
             k to value
         }?.toMap(LinkedHashMap()).orEmpty()
+        val rawExpected = configObj[RoutineStepDataContract.CONFIG_EXPECTED_DATA]
+        val expectedData = (rawExpected as? JsonObject)?.let(RoutineExpectedDataSpec::fromJsonObject)
         val unknownConfig = configObj.entries
-            .filter { (k, _) -> k !in KNOWN_STEP_CONFIG_KEYS }
+            .filter { (k, _) ->
+                when (k) {
+                    in setOf("agent", "prompt", "inputs") -> false
+                    RoutineStepDataContract.CONFIG_EXPECTED_DATA -> expectedData == null
+                    else -> true
+                }
+            }
             .associateTo(LinkedHashMap()) { (k, v) -> k to v }
         return RoutineStepDraft(
             key = key,
@@ -402,6 +419,7 @@ object RoutineCodec {
             inputs = inputs,
             permissions = permissions,
             functionSource = functionSource,
+            expectedData = expectedData,
             unknownConfigFields = unknownConfig,
         )
     }

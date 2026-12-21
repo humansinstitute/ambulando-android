@@ -106,6 +106,21 @@ object RoutineValidator {
             if (step.kind in RoutineStepKind.SUPPORTED && !isValidText(step.prompt, 32768)) {
                 issues += RoutineValidationIssue("invalid_step_prompt", "Step '${step.title.ifBlank { step.key }}' requires instructions.", step.key)
             }
+            step.expectedData?.let { expected ->
+                val provider = (step.unknownConfigFields["provider"] as? kotlinx.serialization.json.JsonPrimitive)?.content
+                    ?: (step.unknownConfigFields["execution_provider"] as? kotlinx.serialization.json.JsonPrimitive)?.content
+                if (provider == "apple_on_device") {
+                    issues += RoutineValidationIssue(
+                        "expected_data_unsupported_provider",
+                        "Step '${step.title.ifBlank { step.key }}': expected structured data is not supported on apple_on_device agents.",
+                        step.key,
+                    )
+                }
+                val schemaErrors = RoutineStepData.validateSpec(expected)
+                for (err in schemaErrors) {
+                    issues += RoutineValidationIssue("invalid_expected_data", "Step '${step.title.ifBlank { step.key }}': $err", step.key)
+                }
+            }
             if (step.permissions.size != step.permissions.toSet().size || step.permissions.any { !PERMISSION_PATTERN.matches(it) }) {
                 issues += RoutineValidationIssue("invalid_permissions", "Step '${step.key}' has invalid or duplicate permissions.", step.key)
             }
@@ -237,13 +252,42 @@ object RoutineValidator {
         targetStepKey: String,
         upstreamStepKey: String,
         preferredVarName: String? = null,
+    ): RoutineDraft = bindUpstreamField(
+        draft = draft,
+        targetStepKey = targetStepKey,
+        upstreamStepKey = upstreamStepKey,
+        field = "result",
+        preferredVarName = preferredVarName ?: "${upstreamStepKey}_reply",
+    )
+
+    /**
+     * Binds `<upstreamStepKey>.data` (friendly Saved data) into [targetStepKey]'s `inputs` and `depends_on`.
+     */
+    fun bindSavedData(
+        draft: RoutineDraft,
+        targetStepKey: String,
+        upstreamStepKey: String,
+        preferredVarName: String? = null,
+    ): RoutineDraft = bindUpstreamField(
+        draft = draft,
+        targetStepKey = targetStepKey,
+        upstreamStepKey = upstreamStepKey,
+        field = "data",
+        preferredVarName = preferredVarName ?: "${upstreamStepKey}_data",
+    )
+
+    private fun bindUpstreamField(
+        draft: RoutineDraft,
+        targetStepKey: String,
+        upstreamStepKey: String,
+        field: String,
+        preferredVarName: String,
     ): RoutineDraft {
         val target = draft.steps.firstOrNull { it.key == targetStepKey } ?: return draft
-        if (upstreamStepKey == targetStepKey || draft.steps.none { it.key == upstreamStepKey }) return draft
-        val expectedRef = "$upstreamStepKey.result"
-        // If already bound to this upstream's final reply, keep existing variable name and ensure depends_on includes it.
+        if (upstreamStepKey == targetStepKey || draft.steps.none { it.key == upstreamStepKey } || field !in ALLOWED_STEP_FIELDS) return draft
+        val expectedRef = "$upstreamStepKey.$field"
         val existingVar = target.inputs.entries.firstOrNull { it.value == expectedRef }?.key
-        val varName = existingVar ?: uniqueInputVarName(target.inputs.keys, preferredVarName ?: "${upstreamStepKey}_reply")
+        val varName = existingVar ?: uniqueInputVarName(target.inputs.keys, preferredVarName)
         val updatedDeps = if (upstreamStepKey in target.dependencies) target.dependencies else target.dependencies + upstreamStepKey
         val updatedInputs = LinkedHashMap(target.inputs).apply { put(varName, expectedRef) }
         return draft.copy(
@@ -388,7 +432,11 @@ object RoutineValidator {
                     } else {
                         val srcStep = srcKey?.let { stepByKey[it] }
                         val srcAgent = srcStep?.agentNpub?.let { npub -> agentLabels[npub] }
-                        val fieldLabel = if (field == "result") "Final reply" else field
+                        val fieldLabel = when (field) {
+                            "result" -> "Final reply"
+                            "data" -> "Saved data"
+                            else -> field
+                        }
                         val who = srcAgent ?: srcStep?.title?.ifBlank { srcKey } ?: srcKey.orEmpty()
                         RoutineResolvedInput(
                             varName = varName,
@@ -413,6 +461,7 @@ object RoutineValidator {
                         }
                     }
                 }
+                val convention = if (step.isAgent) RoutineStepData.buildPromptConventionPreview(draft, step, stepByKey) else null
                 previews += RoutineStepPreview(
                     step = step,
                     displayNumber = displayNumber,
@@ -423,6 +472,7 @@ object RoutineValidator {
                     resolvedInputs = resolvedInputs,
                     effectivePromptPreview = promptPreview,
                     sampleReply = sampleReply,
+                    promptConvention = convention,
                 )
             }
         }

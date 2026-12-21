@@ -484,6 +484,19 @@ internal fun RoutinesScreen(model: AppModel, screen: ScreenScope, routineId: Str
                                 }
                             }
                         },
+                        onLoadStepData = { runRecord, stepRecord ->
+                            val b = captured ?: throw RoutineClientException("routine_scope_mismatch")
+                            val occ = runRecord.occurrenceId ?: throw RoutineClientException("step_data_unavailable")
+                            if (model.activeBoundaryId != key) throw RoutineClientException("routine_scope_mismatch")
+                            b.client(model).fetchStepData(
+                                channelId = runRecord.channelId,
+                                routineId = runRecord.routineId,
+                                occurrenceId = occ,
+                                stepKey = stepRecord.stepKey,
+                                attemptId = stepRecord.stepData?.attemptId,
+                                expectedSha256 = stepRecord.stepData?.dataSha256,
+                            ).dataJson
+                        },
                         onAgain = {
                             run { _, client ->
                                 val result = client.requestTestRun(library, routine, library.assignable(routine.id))
@@ -691,6 +704,7 @@ internal fun RoutineDetail(
     chat: (RoutineRunRecord) -> (() -> Unit)? = { null },
     onAgain: () -> Unit = {},
     canDelete: Boolean = enabled,
+    onLoadStepData: (suspend (RoutineRunRecord, RoutineStepResultRecord) -> String)? = null,
 ) {
     val amb = Amb.colors
     val clipboard = LocalClipboardManager.current
@@ -716,7 +730,7 @@ internal fun RoutineDetail(
         }
         if (history) {
             androidx.compose.runtime.key(partition, routine.channelId, routine.id) {
-                RunHistory(library, routine, agents, partition, chat, enabled, onAgain)
+                RunHistory(library, routine, agents, partition, chat, enabled, onAgain, onLoadStepData)
             }
             return@Column
         }
@@ -784,13 +798,23 @@ internal fun runStateLabel(state: String): String = when (state) {
 }
 
 @Composable
-private fun RunCard(run: RoutineRunRecord, draft: RoutineDraft?, agents: List<RoutineAgentOption>, initiallyExpanded: Boolean = false, openChat: (() -> Unit)? = null) {
+private fun RunCard(
+    run: RoutineRunRecord,
+    draft: RoutineDraft?,
+    agents: List<RoutineAgentOption>,
+    initiallyExpanded: Boolean = false,
+    openChat: (() -> Unit)? = null,
+    onLoadStepData: (suspend (RoutineRunRecord, RoutineStepResultRecord) -> String)? = null,
+) {
     val amb = Amb.colors
     var expanded by remember(run.id) { mutableStateOf(initiallyExpanded) }
     val failed = run.state == "failed" || !run.error.isNullOrBlank()
     val rows = remember(run, draft) { runStepRows(run, draft) }
-    Column(Modifier.fillMaxWidth().ambCard(amb).clickable { expanded = !expanded }.testTag("routines.run.${run.id}"), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+    Column(Modifier.fillMaxWidth().ambCard(amb), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(
+            Modifier.fillMaxWidth().clickable { expanded = !expanded }.testTag("routines.run.${run.id}"),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Text("${run.triggerKind.replaceFirstChar { it.uppercase() }} · ${run.queuedAt.take(16).replace('T', ' ')}", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
             StateBadge(executionLabel(run), !failed && run.state in setOf("succeeded", "completed"))
         }
@@ -804,14 +828,20 @@ private fun RunCard(run: RoutineRunRecord, draft: RoutineDraft?, agents: List<Ro
             if (rows.isEmpty()) Text("No step results recorded.", style = MaterialTheme.typography.bodySmall, color = amb.mutedForeground)
             rows.forEach { row ->
                 val step = row.record
-                Column(Modifier.fillMaxWidth().padding(top = 4.dp).testTag("routines.stepResult.${row.key}")) {
+                Column(Modifier.fillMaxWidth().padding(top = 6.dp).testTag("routines.stepResult.${row.key}"), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     val state = step?.state?.let(::runStateLabel) ?: "No recorded result"
                     Text("${row.title} · ${agentLabel(agents, row.agentNpub.orEmpty())} — $state", style = MaterialTheme.typography.labelLarge)
                     step?.error?.takeIf { it.isNotBlank() }?.let { Text(it + (step.errorCode?.let { c -> " ($c)" } ?: ""), color = amb.destructive, style = MaterialTheme.typography.bodySmall) }
                     step?.let {
                         Text("Started ${it.startedAt.ifBlank { "unavailable" }} · Finished ${it.finishedAt ?: "unavailable"}", style = MaterialTheme.typography.labelSmall)
                         Text("Inputs  ${it.inputsJson ?: "Not recorded"}", style = MaterialTheme.typography.bodySmall)
-                        Text("Output  ${it.result.ifBlank { it.dataJson ?: "No output" }}", style = MaterialTheme.typography.bodySmall)
+                        RunStepSavedDataSection(
+                            stepKey = row.key,
+                            step = it,
+                            draft = draft,
+                            agents = agents,
+                            onLoadStepData = onLoadStepData?.let { loader -> { loader(run, it) } },
+                        )
                     }
                     if (step != null && step.files.isNotEmpty()) Text("${step.files.size} file${if (step.files.size == 1) "" else "s"}", style = MaterialTheme.typography.labelSmall, color = amb.mutedForeground)
                 }
@@ -1100,6 +1130,10 @@ private fun StepCard(
                 minLines = 3,
                 modifier = Modifier.fillMaxWidth().testTag("routines.step.${step.key}.prompt"),
             )
+            StepExpectedDataEditor(
+                step = step,
+                onUpdate = { nextExpected -> update { it.copy(expectedData = nextExpected) } },
+            )
             Text("Uses", style = MaterialTheme.typography.labelLarge)
             if (step.inputs.isEmpty()) Text("Nothing from earlier steps. Runs as soon as the Routine starts.", style = MaterialTheme.typography.bodySmall, color = amb.mutedForeground)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1113,21 +1147,38 @@ private fun StepCard(
                     }
                 }
             }
-            val upstream = RoutineValidator.availableUpstreamSteps(draft, step.key).filter { up -> step.inputs.values.none { it == "${up.key}.result" } }
-            if (upstream.isNotEmpty()) Picker(
+            val upstreamOptions = buildList {
+                RoutineValidator.availableUpstreamSteps(draft, step.key).forEach { up ->
+                    val name = up.title.ifBlank { up.key }
+                    val who = agentLabel(agents, up.agentNpub)
+                    if (step.inputs.values.none { it == "${up.key}.result" }) {
+                        add(up.key to "$who · Final reply ($name)")
+                    }
+                    if (step.inputs.values.none { it == "${up.key}.data" }) {
+                        add("${up.key}.data" to "$who · Saved data ($name)")
+                    }
+                }
+            }
+            if (upstreamOptions.isNotEmpty()) Picker(
                 label = "Add",
-                value = "Use a final reply…",
-                options = upstream.map { up -> up.key to "${agentLabel(agents, up.agentNpub)} · Final reply (${up.title.ifBlank { up.key }})" },
+                value = "Use an earlier reply or saved data…",
+                options = upstreamOptions,
                 enabled = true,
                 tag = "routines.step.${step.key}.use",
-            ) { upKey -> onChange(RoutineValidator.bindFinalReply(draft, step.key, upKey)) }
-            if (preview != null && preview.resolvedInputs.isNotEmpty()) {
-                TextButton(onClick = { showPreview = !showPreview }, modifier = Modifier.testTag("routines.step.${step.key}.previewToggle")) { Text(if (showPreview) "Hide resolved inputs" else "Preview resolved inputs") }
-                if (showPreview) Text(
-                    preview.effectivePromptPreview,
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.fillMaxWidth().background(amb.muted, RoundedCornerShape(Amb.radiusControl)).padding(8.dp).testTag("routines.step.${step.key}.preview"),
-                )
+            ) { choice ->
+                if (choice.endsWith(".data")) {
+                    onChange(RoutineValidator.bindSavedData(draft, step.key, choice.removeSuffix(".data")))
+                } else {
+                    onChange(RoutineValidator.bindFinalReply(draft, step.key, choice))
+                }
+            }
+            if (preview != null && (preview.resolvedInputs.isNotEmpty() || step.expectedData != null || step.prompt.isNotBlank())) {
+                TextButton(onClick = { showPreview = !showPreview }, modifier = Modifier.testTag("routines.step.${step.key}.previewToggle")) {
+                    Text(if (showPreview) "Hide agent prompt preview" else "Preview agent prompt")
+                }
+                if (showPreview) {
+                    StepPromptConventionPreviewCard(stepKey = step.key, preview = preview)
+                }
             }
         }
         issues.forEach { Text(it, color = amb.destructive, style = MaterialTheme.typography.bodySmall) }
@@ -1278,6 +1329,7 @@ internal fun RoutineRunRecord.dismissalToken(posted: Boolean): String? {
 private fun RunHistory(
     library: RoutineLibrary, routine: RoutineRecord, agents: List<RoutineAgentOption>,
     partition: String, chat: (RoutineRunRecord) -> (() -> Unit)?, enabled: Boolean, onAgain: () -> Unit,
+    onLoadStepData: (suspend (RoutineRunRecord, RoutineStepResultRecord) -> String)? = null,
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val prefs = remember { context.getSharedPreferences("routine-runs-$partition-${routine.id}", 0) }
@@ -1350,7 +1402,7 @@ private fun RunHistory(
                 })
                 Text("Edition ${edition?.versionNo ?: r.versionId} · ${if (r.deviceId == null) "Assigned" else "Device"} ${device(r)}")
             }
-            RunCard(r, library.proposals[r.versionId]?.draft ?: library.draftsByVersion[r.versionId], agents, openChat = open)
+            RunCard(r, library.proposals[r.versionId]?.draft ?: library.draftsByVersion[r.versionId], agents, openChat = open, onLoadStepData = onLoadStepData)
         }
     }
 }
@@ -1372,9 +1424,13 @@ internal fun runReport(r: RoutineRunRecord): String = buildString {
     appendLine("Final output · ${r.outputs ?: "No separate output recorded. See step answers."}")
     if (!r.fromLedger && r.summary.isNotBlank()) appendLine(r.summary)
     r.steps.forEach {
-        appendLine("Step ${it.stepKey} · ${it.id} · ${it.agentNpub ?: "Agent unknown"} · ${it.state}")
+        appendLine("Step ${it.stepKey} · ${it.id} · ${it.agentNpub ?: "Agent unknown"} · ${it.state} · Attempt ${it.attempt}")
         appendLine("Inputs ${it.inputsJson ?: "not recorded"}")
-        appendLine(it.result.ifBlank { it.dataJson.orEmpty() })
+        if (it.result.isNotBlank()) appendLine("Result ${it.result}")
+        it.dataJson?.takeIf { d -> d.isNotBlank() }?.let { d -> appendLine("Saved data $d") }
+        if (it.dataOmitted && it.dataJson == null) appendLine("Saved data omitted from summary (stored in NStack)")
+        if (it.repairAttempted) appendLine("Repair attempted: true")
+        it.validationErrors.forEach { ve -> appendLine("Validation error ${ve.displayText()}") }
         it.error?.let { error -> appendLine(error) }
     }
 }

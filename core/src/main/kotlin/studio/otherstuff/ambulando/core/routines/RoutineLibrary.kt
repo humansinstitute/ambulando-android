@@ -77,6 +77,10 @@ data class RoutineStepResultRecord(
     val files: List<String> = emptyList(),
     val dir: String? = null,
     val inputsJson: String? = null,
+    val stepData: RoutineStepDataSummary? = null,
+    val dataOmitted: Boolean = false,
+    val validationErrors: List<RoutineStepValidationError> = emptyList(),
+    val repairAttempted: Boolean = false,
 )
 
 data class RoutineRunRecord(
@@ -526,11 +530,39 @@ internal fun parseLedgerHistoryItem(
         val stepState = obj?.string("state")
             ?: if (stepError != null) "failed" else if (stepResultText != null) "succeeded" else "unknown"
         val dataJson = obj?.get("data")?.takeIf { it !is JsonNull }?.let { RoutineCanonicalJson.encode(it) }
+        val stepDataSummary = (obj?.get("step_data") as? JsonObject)?.let { sd ->
+            val rev = flexibleLong(sd["revision"]) ?: return@let null
+            RoutineStepDataSummary(
+                revision = rev,
+                attemptId = sd.string("attempt_id"),
+                attemptNo = flexibleLong(sd["attempt_no"])?.toInt()?.coerceAtLeast(1) ?: 1,
+                dataSha256 = sd.string("data_sha256"),
+                sizeBytes = flexibleLong(sd["size_bytes"]),
+                storedInNstack = (sd["stored_in_nstack"] as? JsonPrimitive)?.booleanOrNull ?: true,
+            )
+        }
+        val dataOmitted = (obj?.get("data_omitted") as? JsonPrimitive)?.booleanOrNull == true ||
+            (dataJson == null && stepDataSummary?.storedInNstack == true)
+        val validationErrors = (obj?.get("validation_errors") as? JsonArray)?.mapNotNull { el ->
+            when (el) {
+                is JsonObject -> RoutineStepValidationError(
+                    path = el.string("path").orEmpty(),
+                    code = el.string("code").orEmpty(),
+                    message = el.string("message").orEmpty(),
+                )
+                is JsonPrimitive -> if (el.isString) RoutineStepValidationError("", "validation_error", el.content) else null
+                else -> null
+            }
+        }.orEmpty()
+        val repairAttempted = (obj?.get("repair_attempted") as? JsonPrimitive)?.booleanOrNull == true
+        val attempt = stepDataSummary?.attemptNo
+            ?: flexibleLong(obj?.get("attempt"))?.toInt()?.coerceAtLeast(1)
+            ?: if (repairAttempted) 2 else 1
         RoutineStepResultRecord(
             id = "$occurrenceId:$stepKey",
             runId = occurrenceId,
             stepKey = stepKey,
-            attempt = 1,
+            attempt = attempt,
             state = stepState,
             result = stepResultText.orEmpty(),
             dataJson = dataJson,
@@ -542,6 +574,10 @@ internal fun parseLedgerHistoryItem(
             agentNpub = obj?.string("agent"),
             files = (obj?.get("files") as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content }.orEmpty(),
             dir = obj?.string("dir"),
+            stepData = stepDataSummary,
+            dataOmitted = dataOmitted,
+            validationErrors = validationErrors,
+            repairAttempted = repairAttempted,
         )
     }
 

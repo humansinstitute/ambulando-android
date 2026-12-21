@@ -5,6 +5,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import studio.otherstuff.ambulando.core.store.LocalStore
@@ -240,6 +241,7 @@ object RoutineStore {
                         linkedMapOf(
                             "agent_npub" to JsonPrimitive(s.agentNpub),
                             "dependencies" to JsonArray(s.dependencies.map { JsonPrimitive(it) }),
+                            "expected_data" to (s.expectedData?.toJsonObject() ?: JsonNull),
                             "function_source" to JsonPrimitive(s.functionSource),
                             "inputs" to JsonObject(s.inputs.mapValues { (_, v) -> JsonPrimitive(v) }),
                             "key" to JsonPrimitive(s.key),
@@ -291,6 +293,7 @@ object RoutineStore {
                 inputs = (s["inputs"] as? JsonObject)?.mapNotNull { (k, v) -> (v as? JsonPrimitive)?.content?.let { k to it } }?.toMap().orEmpty(),
                 permissions = (s["permissions"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content }.orEmpty(),
                 functionSource = s.string("function_source") ?: "",
+                expectedData = (s["expected_data"] as? JsonObject)?.let(RoutineExpectedDataSpec::fromJsonObject),
                 unknownConfigFields = (s["unknown_config"] as? JsonObject)?.toMap().orEmpty(),
             )
         }.orEmpty()

@@ -98,6 +98,8 @@ data class RoutineStepDraft(
     val inputs: Map<String, String> = emptyMap(),
     val permissions: List<String> = emptyList(),
     val functionSource: String = "",
+    /** Optional expected structured output contract saved by the agent via Ambulando CLI (`step.config_json.expected_data`). */
+    val expectedData: RoutineExpectedDataSpec? = null,
     /** Any extra keys from `step.config_json` preserved verbatim on round-trip edits. */
     val unknownConfigFields: Map<String, JsonElement> = emptyMap(),
 ) {
@@ -175,6 +177,7 @@ data class RoutineStepPreview(
     val resolvedInputs: List<RoutineResolvedInput>,
     val effectivePromptPreview: String,
     val sampleReply: String,
+    val promptConvention: RoutinePromptConventionPreview? = null,
 )
 
 data class ValidatedRoutinePlan(

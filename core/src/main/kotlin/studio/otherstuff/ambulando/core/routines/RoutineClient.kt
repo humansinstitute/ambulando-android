@@ -458,24 +458,91 @@ class RoutineClient(
     }
 
     /**
-     * Scoped, tightly allowlisted POST helper for `/execution`, `/execution/admission`, and `/execution/devices`.
-     * Keeps the general `TowerOrigin.APP_DATA_PATH` allowlist closed.
+     * Reads durable step data stored in NStack (`POST /execution/step-data` with action `read`) when inline
+     * `data` was omitted from the 64 KiB completion summary. Verifies scope and optional SHA-256 digest.
+     */
+    suspend fun fetchStepData(
+        channelId: String,
+        routineId: String,
+        occurrenceId: String,
+        stepKey: String,
+        attemptId: String? = null,
+        expectedSha256: String? = null,
+    ): RoutineFetchedStepData {
+        if (!isUUID(channelId) || !isUUID(routineId) || !isUUID(occurrenceId) || stepKey.isBlank()) {
+            throw RoutineClientException("routine_scope_mismatch")
+        }
+        if (attemptId != null && !isUUID(attemptId)) {
+            throw RoutineClientException("routine_scope_mismatch")
+        }
+        requireVerifiedProfile()
+        val fields = linkedMapOf<String, JsonElement>(
+            "action" to JsonPrimitive("read"),
+            "channel_id" to JsonPrimitive(channelId),
+            "occurrence_id" to JsonPrimitive(occurrenceId),
+            "step_key" to JsonPrimitive(stepKey),
+            "subject_id" to JsonPrimitive(routineId),
+        )
+        attemptId?.let { fields["attempt_id"] = JsonPrimitive(it) }
+        val body = RoutineCanonicalJson.encode(JsonObject(fields)).encodeToByteArray()
+        val (status, respBytes) = routinePost(body, stepData = true)
+        val obj = parseJsonObjectOrNull(respBytes)
+        if (status !in 200..299 || obj == null) {
+            throw RoutineClientException(obj?.string("code") ?: "step_data_unavailable")
+        }
+        val item = (obj["step_data"] as? JsonObject) ?: obj
+        item.string("channel_id")?.let { if (it != channelId) throw RoutineClientException("routine_scope_mismatch") }
+        item.string("subject_id")?.let { if (it != routineId) throw RoutineClientException("routine_scope_mismatch") }
+        item.string("occurrence_id")?.let { if (it != occurrenceId) throw RoutineClientException("routine_scope_mismatch") }
+        item.string("step_key")?.let { if (it != stepKey) throw RoutineClientException("routine_scope_mismatch") }
+        val dataEl = item["data"]?.takeUnless { it is JsonNull }
+            ?: throw RoutineClientException("step_data_unavailable")
+        val canonical = RoutineCanonicalJson.encode(dataEl)
+        val actualSha = RoutineCanonicalJson.sha256(dataEl)
+        val reportedSha = item.string("data_sha256")
+        if (reportedSha != null && reportedSha != actualSha) {
+            throw RoutineClientException("digest_mismatch")
+        }
+        if (expectedSha256 != null && expectedSha256 != actualSha) {
+            throw RoutineClientException("digest_mismatch")
+        }
+        return RoutineFetchedStepData(
+            stepKey = stepKey,
+            dataJson = canonical,
+            revision = studio.otherstuff.ambulando.core.transport.flexibleLong(item["revision"]),
+            attemptId = item.string("attempt_id"),
+            attemptNo = studio.otherstuff.ambulando.core.transport.flexibleLong(item["attempt_no"])?.toInt(),
+            dataSha256 = actualSha,
+            sizeBytes = studio.otherstuff.ambulando.core.transport.flexibleLong(item["size_bytes"]) ?: canonical.encodeToByteArray().size.toLong(),
+        )
+    }
+
+    /**
+     * Scoped, tightly allowlisted POST helper for `/execution`, `/execution/admission`, `/execution/devices`,
+     * and `/execution/step-data`. Keeps the general `TowerOrigin.APP_DATA_PATH` allowlist closed.
      */
     internal suspend fun routinePost(
         body: ByteArray,
         history: Boolean = false,
         devices: Boolean = false,
+        stepData: Boolean = false,
     ): Pair<Int, ByteArray> {
         val signer = client.signer ?: throw IdentityError.Locked
         if (!BASE_PATTERN.matches(base) || body.size > 8192) throw TowerError.UnsafePath
         if (!client.origin.isFips && !client.origin.url.startsWith("https://")) throw TowerError.UnsafePath
         val fields = parseJsonObjectOrNull(body) ?: throw TowerError.UnsafePath
-        val intent = if (history) fields else (fields["intent"] as? JsonObject) ?: throw TowerError.UnsafePath
+        val intent = if (history || stepData) fields else (fields["intent"] as? JsonObject) ?: throw TowerError.UnsafePath
         val action = intent.string("action") ?: throw TowerError.UnsafePath
         if (devices) {
-            if (history || action !in setOf("challenge", "list", "enroll", "add_group", "remove_group", "revoke")) {
+            if (history || stepData || action !in setOf("challenge", "list", "enroll", "add_group", "remove_group", "revoke")) {
                 throw TowerError.UnsafePath
             }
+        } else if (stepData) {
+            if (history || action !in setOf("read", "list")) throw TowerError.UnsafePath
+            val channelId = intent.string("channel_id") ?: throw TowerError.UnsafePath
+            val subjectId = intent.string("subject_id") ?: throw TowerError.UnsafePath
+            val occurrenceId = intent.string("occurrence_id") ?: throw TowerError.UnsafePath
+            if (!isUUID(channelId) || !isUUID(subjectId) || !isUUID(occurrenceId)) throw TowerError.UnsafePath
         } else {
             val channelId = intent.string("channel_id") ?: throw TowerError.UnsafePath
             if (!isUUID(channelId)) throw TowerError.UnsafePath
@@ -484,6 +551,7 @@ class RoutineClient(
         }
         val suffix = when {
             devices -> "/execution/devices"
+            stepData -> "/execution/step-data"
             history -> "/execution/admission"
             else -> "/execution"
         }
