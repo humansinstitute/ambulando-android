@@ -183,7 +183,7 @@ internal fun assignmentNotice(versionNo: Int, scheduled: Boolean, consent: Routi
             // Storage 6 or no agent settings update: the existing local enable is the expected path, not a failure.
             "not_bundled", "needs_schema_update", "encrypted_workspace" -> NoticeTone.SUCCESS to "$assigned Next, ${enableOnMac.replaceFirstChar { it.lowercase() }}"
             "self_authorisation" -> NoticeTone.WARNING to "$assigned You wrote this version, so your consent can't enable its schedule. $enableOnMac"
-            "not_authorised", "not_member" -> NoticeTone.WARNING to "$assigned Only the owner or their Chief of Staff for agent settings can sign consent. $enableOnMac"
+            "not_authorised", "not_member" -> NoticeTone.WARNING to "$assigned Only the owner or their authorised delegate can sign consent. $enableOnMac"
             else -> NoticeTone.WARNING to "$assigned Signed consent wasn't saved (${consent.code}), so the schedule isn't enabled yet. $enableOnMac"
         }
         null -> NoticeTone.SUCCESS to "$assigned Next, ${enableOnMac.replaceFirstChar { it.lowercase() }}"

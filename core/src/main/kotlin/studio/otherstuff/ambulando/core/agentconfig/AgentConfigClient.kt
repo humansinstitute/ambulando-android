@@ -1,5 +1,10 @@
 package studio.otherstuff.ambulando.core.agentconfig
 
+import kotlinx.coroutines.CancellationException
+import studio.otherstuff.ambulando.core.chiefofstaff.CachedChiefOfStaffAssignment
+import studio.otherstuff.ambulando.core.chiefofstaff.ChiefOfStaffAssignment
+import studio.otherstuff.ambulando.core.chiefofstaff.AssignmentLoadResult
+import studio.otherstuff.ambulando.core.chiefofstaff.readChiefOfStaffAssignment
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
@@ -82,6 +87,7 @@ data class AgentConfigServerRows(
     val ownerNpub: String?,
     val selfActorId: String?,
     val selfIsDelegate: Boolean,
+    val chiefActorId: String? = null,
 )
 
 sealed interface AgentSendResult {
@@ -99,8 +105,15 @@ interface AgentConfigRemote {
     suspend fun availability(): AgentConfigAvailability
     suspend fun send(pending: PendingAgentEdition): AgentSendResult
     suspend fun fetch(): AgentConfigServerRows
-    suspend fun grantDelegation(id: String, granteeActorId: String, mutationId: String): TypedWrite
-    suspend fun revokeDelegation(row: JsonObject, mutationId: String): TypedWrite
+}
+
+internal fun ChiefOfStaffAssignment.agentEditor(
+    workspace: String, owner: String, app: String, members: List<AgentMember>, previous: ChiefOfStaffAssignment?,
+): String? {
+    if (workspaceId != workspace || workspaceOwnerNpub != owner || appNpub != app || !isAssigned || assignmentRevision < 1) return null
+    if (previous != null && (assignmentRevision < previous.assignmentRevision ||
+            (assignmentRevision == previous.assignmentRevision && this != previous))) return null
+    return members.singleOrNull { it.isAgent && it.actorId == assignedActorId && it.npub == assignedNpub }?.actorId
 }
 
 /** Network side for one workspace boundary. Called only from background sync jobs, never from Compose. */
@@ -112,6 +125,7 @@ class AgentConfigClient(
     private val profile: AgentConfigProfile?,
     private val routines: RoutineClient,
     private val signerNpub: String,
+    private val cachedAssignment: suspend () -> CachedChiefOfStaffAssignment? = { null },
 ) : AgentConfigRemote {
     private val base = "/api/v5/workspaces/${workspaceId.lowercase()}/apps/$appNpub"
     private val tables = profile?.let { TypedInboxTables(client, workspaceId, appNpub, it.version) }
@@ -150,17 +164,29 @@ class AgentConfigClient(
         val members = TowerAPI(client).members(workspaceId, appNpub).filter { it.workspaceId == ws }
             .map { AgentMember(it.actorId.lowercase(), it.npub, it.isAgent, it.label) }
         val owner = ownerNpub?.let { npub -> members.singleOrNull { it.npub == npub && !it.isAgent }?.actorId }
-        val self = members.singleOrNull { it.npub == signerNpub && !it.isAgent }?.actorId
+        val self = members.singleOrNull { it.npub == signerNpub }?.actorId
         val editions = t.rows(AgentEdition.TABLE)
         val offers = t.rows(AgentMachineOffer.TABLE)
         val isOwner = owner != null && self == owner && signerNpub == ownerNpub
         val machines = if (!isOwner) emptyList() else routines.fetchDevicesVerified().map {
             AgentMachine(it.id, it.name, it.npub, it.revoked, it.modelIds, it.modelsReportedAt)
         }
-        // Owner-scoped rows are readable to a non-owner only through an owner grant; NStack still decides every write.
-        val delegate = !isOwner && owner != null && (editions + offers).any { it.string("owner_id") == owner }
-        return AgentConfigServerRows(editions, t.rows(AgentStatus.TABLE), if (isOwner) t.rows(AgentGrant.TABLE) else emptyList(), offers,
-            machines, members, owner, ownerNpub, self, delegate)
+        // Preserve the separate Routine consent check. Row visibility never authorises an agent edit.
+        val routineDelegate = !isOwner && owner != null && members.any { it.actorId == self && !it.isAgent } && (editions + offers).any { it.string("owner_id") == owner }
+        val chief = if (owner == null || ownerNpub == null) null else try {
+            val cached = cachedAssignment()
+            val result = TowerAPI(client).readChiefOfStaffAssignment(ws, ownerNpub, appNpub, verifyAcl = true,
+                expectedCanonicalChannelId = cached?.canonicalChannelId, expectedCanonicalFileId = cached?.canonicalFileId)
+            if (cached != cachedAssignment()) null else (result as? AssignmentLoadResult.Ready)?.assignment
+                ?.agentEditor(ws, ownerNpub, appNpub, members, cached?.assignment)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null // Assignment unavailable. Preserve owner access and reject delegated writes.
+        }
+        val visible = isOwner || (chief != null && chief == self)
+        return AgentConfigServerRows(if (visible) editions else emptyList(), if (visible) t.rows(AgentStatus.TABLE) else emptyList(),
+            emptyList(), if (visible) offers else emptyList(), machines, members, owner, ownerNpub, self, routineDelegate, chief)
     }
 
     /** One insert per edition with the edition id as row key and a stable mutation id, so a lost reply replays from the receipt. */
@@ -173,20 +199,5 @@ class AgentConfigClient(
             is TypedWrite.Conflict -> AgentSendResult.Conflict(r.code)
             is TypedWrite.Failed -> if (r.status in 500..599 || r.status == 429 || r.status == 0) AgentSendResult.Retry(r.status, r.code) else AgentSendResult.Refused(r.status, r.code)
         }
-    }
-
-    /** Owner only: an explicit `agent_grants` row (read and write) for one member. NStack lets only the grantor create or see it. */
-    override suspend fun grantDelegation(id: String, granteeActorId: String, mutationId: String): TypedWrite {
-        val t = checkNotNull(tables) { "profile" }
-        return t.write(TypedRowOp(AgentGrant.TABLE, id, "insert", "0", JsonObject(linkedMapOf("grantee_id" to JsonPrimitive(granteeActorId),
-            "can_read" to JsonPrimitive(true), "can_write" to JsonPrimitive(true))), null), mutationId)
-    }
-
-    /** Tombstones a delegation at the row version the owner saw. */
-    override suspend fun revokeDelegation(row: JsonObject, mutationId: String): TypedWrite {
-        val t = checkNotNull(tables) { "profile" }
-        val id = row.string("id") ?: error("id")
-        val version = row["row_version"]?.let { (it as? JsonPrimitive)?.content } ?: error("row_version")
-        return t.write(TypedRowOp(AgentGrant.TABLE, id, "delete", version, JsonObject(emptyMap()), null), mutationId)
     }
 }

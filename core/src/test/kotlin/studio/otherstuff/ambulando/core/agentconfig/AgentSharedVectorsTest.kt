@@ -31,7 +31,7 @@ class AgentSharedVectorsTest {
     private fun authority(c: JsonObject): AgentAuthority {
         val owner = c.s("owner_id")
         val delegates = c.ids("delegates")
-        return AgentAuthority(owner, delegates.mapIndexed { i, d -> AgentGrant("00000000-0000-4000-8000-%012d".format(900 + i), d, true, true, owner) },
+        return AgentAuthority(owner, delegates.toSet(),
             memberActorIds = (delegates + owner).toSet())
     }
 
@@ -65,7 +65,7 @@ class AgentSharedVectorsTest {
     @Test fun statusSelectionMatchesEveryVector() {
         for (c in v.getValue("status_selection").jsonArray.map { it.jsonObject }) {
             val rows = c.getValue("rows").jsonArray.mapNotNull { runCatching { AgentStatus.parse(it.jsonObject) }.getOrNull() }
-            val chosen = AgentConfigProjection.currentStatus(rows, AgentAuthority(c.s("owner_id"), emptyList(), memberActorIds = setOf(c.s("owner_id"))), c.s("agent_id"))
+            val chosen = AgentConfigProjection.currentStatus(rows, AgentAuthority(c.s("owner_id"), emptySet(), memberActorIds = setOf(c.s("owner_id"))), c.s("agent_id"))
             val expected = c.getValue("expected").let { if (it is JsonObject) it.s("id") else it.jsonPrimitive.content }
             assertEquals(c.s("name"), expected, chosen?.id ?: "")
         }
@@ -104,7 +104,7 @@ class AgentSharedVectorsTest {
                 val row = JsonObject(g.jsonObject.filterValues { it !is kotlinx.serialization.json.JsonNull })
                 runCatching { AgentGrant.parse(row) }.getOrNull()
             }
-            val auth = AgentAuthority(c.s("owner_id"), grants, memberActorIds = members)
+            val auth = AgentAuthority(c.s("owner_id"), grants.filter { it.createdByActorId == c.s("owner_id") && it.canRead && it.canWrite }.map { it.granteeActorId }.toSet(), memberActorIds = members)
             val expected = c.getValue("expected")
             // sol throws without a member set ("error"); Android fails closed the same way: nobody is a delegate.
             if (expected is JsonPrimitive) { assertEquals(c.s("name"), "error", expected.content); assertTrue(c.s("name"), members == null && auth.delegates.isEmpty()) }

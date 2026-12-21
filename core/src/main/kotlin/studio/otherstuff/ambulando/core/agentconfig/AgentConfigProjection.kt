@@ -3,23 +3,14 @@ package studio.otherstuff.ambulando.core.agentconfig
 /** Who wrote an edition, as far as authority goes. */
 enum class AgentEditor { OWNER, DELEGATE }
 
-/**
- * Port of the storage 7 reference rules (`sol src/app-data/agents-contract.js`). Every rule uses only rows in the
- * workspace owner's scope (`owner_id` = owner actor). The owner is always an editor; anyone else only through a live
- * `agent_grants` row the owner created with `can_read` and `can_write` (`ownerDelegates`). Instructors, roles and
- * channel grants never qualify.
- */
+/** Only verified workspace designations enter the projection. Legacy grants are not an authority source. */
 class AgentAuthority(
     val ownerActorId: String?,
-    grants: List<AgentGrant>,
-    private val selfActorId: String? = null,
-    private val selfIsDelegate: Boolean = false,
+    assigned: Set<String>,
     /** Current workspace member actor ids (required). A grant to a former member never counts; unknown members (null) means no delegates, fail closed. */
     memberActorIds: Set<String>?,
 ) {
-    val delegates: Set<String> = (grants.filter { ownerActorId != null && it.createdByActorId == ownerActorId && it.canRead && it.canWrite && it.granteeActorId != ownerActorId }
-        .map { it.granteeActorId } + listOfNotNull(selfActorId.takeIf { selfIsDelegate && it != ownerActorId }))
-        .filter { memberActorIds != null && it in memberActorIds }.toSet()
+    val delegates = assigned.filter { ownerActorId != null && it != ownerActorId && memberActorIds?.contains(it) == true }.toSet()
 
     fun isOwner(actorId: String?) = actorId != null && actorId == ownerActorId
     fun isDelegate(actorId: String?) = actorId != null && actorId in delegates
@@ -29,8 +20,6 @@ class AgentAuthority(
         else -> null
     }
     fun inScope(ownerId: String?) = ownerId != null && ownerId == ownerActorId
-    /** A delegate's device can't read other grants (owner-only), so it can't judge a peer delegate's edits itself. */
-    val seesGrants: Boolean get() = !selfIsDelegate
 }
 
 /** An edition saved on this device and not yet confirmed by NStack. */
@@ -167,13 +156,8 @@ object AgentConfigProjection {
      * (never rolled back when a delegation is revoked), then a root over a backup, then owner over delegate, then the
      * earliest server time and id. A child counts only when it is on the applied path or its author is authorised now
      * (adopt and promote: owner only).
-     *
-     * A delegate's device can't read peer grants, so it doesn't judge a peer's edits itself: it also trusts the path to
-     * [reportedEditionId], the requested edition the owner session reported in its status, and leaves later edits by
-     * authors it can't place unjudged (`ignored`, never `rejected`). Its own next save then steps from that head.
      */
-    fun requestedEdition(editions: List<AgentEdition>, authority: AgentAuthority, agentId: String, appliedEditionId: String?,
-                         reportedEditionId: String? = null): AgentChain {
+    fun requestedEdition(editions: List<AgentEdition>, authority: AgentAuthority, agentId: String, appliedEditionId: String?): AgentChain {
         val scoped = editions.filter { authority.inScope(it.ownerId) && it.agentId == agentId }
         val byId = scoped.associateBy { it.id }
         fun ancestors(id: String?): Set<String> {
@@ -182,11 +166,9 @@ object AgentConfigProjection {
             return out
         }
         val trusted = ancestors(appliedEditionId)
-        val reported = if (authority.seesGrants) emptySet() else ancestors(reportedEditionId)
         fun who(e: AgentEdition) = authority.of(e.createdByActorId)
-        fun unplaced(e: AgentEdition) = !authority.seesGrants && who(e) == null
         fun allowed(e: AgentEdition): Boolean {
-            if (e.id in trusted || e.id in reported) return true
+            if (e.id in trusted) return true
             val w = who(e)
             return w == AgentEditor.OWNER || w == AgentEditor.DELEGATE && e.kind != AgentEditionKind.ADOPT && e.kind != AgentEditionKind.PROMOTE
         }
@@ -196,7 +178,7 @@ object AgentConfigProjection {
             if (head.kind == AgentEditionKind.BACKUP) return e.kind == AgentEditionKind.BACKUP || e.kind == AgentEditionKind.PROMOTE
             return e.kind == AgentEditionKind.EDIT && root != null && e.machineBindingId == root.machineBindingId && e.homeWorkspaceId == root.homeWorkspaceId
         }
-        val better = compareBy<AgentEdition>({ if (it.id in trusted) 0 else if (it.id in reported) 1 else 2 }, { if (it.kind == AgentEditionKind.BACKUP) 1 else 0 },
+        val better = compareBy<AgentEdition>({ if (it.id in trusted) 0 else 1 }, { if (it.kind == AgentEditionKind.BACKUP) 1 else 0 },
             { if (who(it) == AgentEditor.OWNER) 0 else 1 }, { it.createdAt ?: "" }, { it.id })
         val rejected = linkedSetOf<String>()
         val conflicts = mutableListOf<AgentConflict>()
@@ -206,7 +188,7 @@ object AgentConfigProjection {
         while (true) {
             val h = head
             val children = scoped.filter { it.baseEditionId == h?.id && it !in path && follows(h, root, it) }
-            children.filter { !allowed(it) && !unplaced(it) }.forEach { rejected += it.id }
+            children.filter { !allowed(it) }.forEach { rejected += it.id }
             val ranked = children.filter { allowed(it) }.sortedWith(better)
             val next = ranked.firstOrNull() ?: break
             ranked.drop(1).forEach { conflicts += AgentConflict(it, next.id) }
@@ -230,7 +212,7 @@ object AgentConfigProjection {
         val agents = (editions.filter { authority.inScope(it.ownerId) }.map { it.agentId } + local.map { it.edition.agentId }).toSortedSet()
         return agents.map { agent ->
             val status = currentStatus(statuses, authority, agent)
-            val chain = requestedEdition(editions, authority, agent, status?.appliedEditionId, status?.requestedEditionId)
+            val chain = requestedEdition(editions, authority, agent, status?.appliedEditionId)
             val mine = local.filter { it.edition.agentId == agent }.maxByOrNull { it.edition.revisionNo }
             RemoteAgent(agent, chain, chain.requested?.let { if (authority.isOwner(it.createdByActorId)) AgentEditor.OWNER else AgentEditor.DELEGATE }, status, mine)
         }.filter { it.chain.path.isNotEmpty() || it.pending != null }

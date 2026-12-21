@@ -41,7 +41,6 @@ import studio.otherstuff.ambulando.core.agentconfig.AgentConfigSnapshot
 import studio.otherstuff.ambulando.core.agentconfig.AgentConfigStore
 import studio.otherstuff.ambulando.core.agentconfig.AgentConfigSync
 import studio.otherstuff.ambulando.core.agentconfig.AgentEdition
-import studio.otherstuff.ambulando.core.agentconfig.AgentGrant
 import studio.otherstuff.ambulando.core.agentconfig.AgentFolder
 import studio.otherstuff.ambulando.core.agentconfig.AgentFolderMode
 import studio.otherstuff.ambulando.core.agentconfig.AgentHarness
@@ -50,7 +49,6 @@ import studio.otherstuff.ambulando.core.agentconfig.AgentMachine
 import studio.otherstuff.ambulando.core.agentconfig.AgentModels
 import studio.otherstuff.ambulando.core.agentconfig.AgentSettings
 import studio.otherstuff.ambulando.core.agentconfig.RemoteAgent
-import studio.otherstuff.ambulando.core.appdata.TypedWrite
 import studio.otherstuff.ambulando.core.routines.RoutineClient
 import studio.otherstuff.ambulando.core.store.ScreenInvalidation
 import studio.otherstuff.ambulando.core.store.liveQuery
@@ -60,7 +58,7 @@ import studio.otherstuff.ambulando.core.transport.TowerClient
 import studio.otherstuff.ambulando.core.transport.TowerOrigin
 import studio.otherstuff.ambulando.core.workspaces.WorkspaceBoundary
 
-/** A person who can be named as an instructor or Chief of Staff. */
+/** A person who can be named as an instructor. */
 internal data class RemoteAgentPerson(val actorId: String, val npub: String, val label: String)
 
 /**
@@ -141,13 +139,16 @@ private fun remoteAgentSync(model: AppModel, runtime: WorkspaceRuntime): AgentCo
     return AgentConfigSync(runtime.store, runtime.engine, boundary.id, boundary.workspaceId, AgentConfigStore.key(boundary), boundary.signerNpub, {
         val tower = TowerClient(TowerOrigin(boundary.origin), transport, signer).guardedBy(session)
         AgentConfigClient(tower, boundary.workspaceId, boundary.appNpub, runtime.workspace.ownerNpub, AgentConfigProfile.bundled,
-            RoutineClient(tower, boundary.workspaceId, boundary.appNpub, boundary.signerNpub), boundary.signerNpub)
+            RoutineClient(tower, boundary.workspaceId, boundary.appNpub, boundary.signerNpub), boundary.signerNpub) {
+            studio.otherstuff.ambulando.core.chiefofstaff.ChiefOfStaffStore.loadCachedAssignment(
+                runtime.store, runtime.connection.id, boundary.workspaceId, runtime.workspace.ownerNpub, boundary.appNpub)
+        }
     })
 }
 
 /**
  * Remote agent configuration in the active boundary. What each signer may see and do comes from the owner-private rows
- * NStack returns to them (owner, or an explicit owner grant). Null for sample data and when this build carries no
+ * NStack returns to them (owner, or the assigned Chief of Staff). Null for sample data and when this build carries no
  * reviewed agent profile.
  */
 @Composable internal fun rememberRemoteAgents(model: AppModel): RemoteAgentsHost? {
@@ -182,7 +183,7 @@ internal class RemoteAgentBackupTarget(val label: String, val sync: AgentConfigS
         value = others.mapNotNull { r ->
             val sync = remoteAgentSync(model, r)
             val s = sync.snapshot()
-            RemoteAgentBackupTarget(r.workspace.label, sync).takeIf { s.availability == "ready" && (s.isOwner || s.selfIsDelegate) }
+            RemoteAgentBackupTarget(r.workspace.label, sync).takeIf { s.availability == "ready" && (s.isOwner || s.selfIsChief) }
         }
     }
     return targets
@@ -191,7 +192,7 @@ internal class RemoteAgentBackupTarget(val label: String, val sync: AgentConfigS
 internal fun availabilityNote(code: String?): String? = when (code) {
     null, "ready" -> null
     "not_bundled" -> "This build can't set up agents remotely."
-    "needs_schema_update" -> "This workspace needs the agent settings schema update. The owner approves it from the Mac app once every machine reports its models."
+    "needs_schema_update" -> "This workspace needs the agent settings schema update. The owner approves it from the Mac app."
     "encrypted_workspace" -> "Remote agent setup is available in standard (unencrypted) workspaces."
     else -> "Agent settings are unavailable right now ($code)."
 }
@@ -201,14 +202,13 @@ internal fun LazyListScope.remoteAgentsSection(
     localOwner: Boolean,
     open: (RemoteAgent) -> Unit,
     create: () -> Unit,
-    delegates: () -> Unit,
 ) {
-    // Someone who is neither the owner nor explicitly granted sees nothing here. The owner also sees why it is
+    // Someone who is neither the owner nor assigned Chief of Staff sees nothing here. The owner also sees why it is
     // unavailable (for example the storage 7 update), before any agent settings can be read.
     // Saves still on this device stay visible with their reason (for example after a revoked grant) so they can be discarded.
     // Before the local state loads, only the workspace owner (known from the signing identity) sees the section.
     if (snapshot == null && !localOwner) return
-    if (snapshot != null && !snapshot.isOwner && !snapshot.selfIsDelegate && !(localOwner && snapshot.availability != "ready") && snapshot.pending.isEmpty()) return
+    if (snapshot != null && !snapshot.isOwner && !snapshot.selfIsChief && !(localOwner && snapshot.availability != "ready") && snapshot.pending.isEmpty()) return
     item(key = "h:remote-agents") { GroupedHeader("Set up from here") }
     val agents = snapshot?.agents().orEmpty()
     val note = availabilityNote(snapshot?.availability)
@@ -232,12 +232,8 @@ internal fun LazyListScope.remoteAgentsSection(
             }
         }
     }
-    val owner = snapshot?.isOwner == true
     item(key = "remote-agents-create") {
-        GroupedRow(agents.isEmpty(), !owner, onClick = create, enabled = snapshot?.availability == "ready" && (snapshot.isOwner || snapshot.selfIsDelegate), tag = "agents.remote.create") { Text("Create agent on a machine") }
-    }
-    if (owner) item(key = "remote-agents-delegates") {
-        GroupedRow(false, true, onClick = delegates, enabled = snapshot.availability == "ready", tag = "agents.remote.delegates") { Text("Chief of Staff for agent settings") }
+        GroupedRow(agents.isEmpty(), true, onClick = create, enabled = snapshot?.availability == "ready" && (snapshot.isOwner || snapshot.selfIsChief), tag = "agents.remote.create") { Text("Create agent on a machine") }
     }
 }
 
@@ -367,43 +363,7 @@ internal fun LazyListScope.remoteAgentsSection(
         dismissButton = { TextButton(enabled = !saving, onClick = close) { Text("Close") } })
 }
 
-/** Owner only: explicit read-and-write grants for agent settings. Only the owner sees them. Needs a connection. */
-@Composable internal fun RemoteAgentDelegates(host: RemoteAgentsHost, snapshot: AgentConfigSnapshot, people: List<RemoteAgentPerson>, close: () -> Unit) {
-    var busy by remember { mutableStateOf(false) }
-    var message by remember { mutableStateOf<String?>(null) }
-    val scope = rememberCoroutineScope()
-    val owner = snapshot.ownerActorId
-    AlertDialog(onDismissRequest = { if (!busy) close() }, title = { Text("Chief of Staff for agent settings") }, text = {
-        Column(Modifier.verticalScroll(rememberScrollState()).testTag("agents.remote.delegates.dialog"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("A Chief of Staff can see these agents, draft new ones on machines you offer, and make edits that don't widen access. Wider folders, internet access or new instructors still need your own save.",
-                fontSize = AmbType.footnote, color = Amb.colors.mutedForeground)
-            people.filter { it.actorId != owner }.forEach { p ->
-                val row = snapshot.grants.firstOrNull { r ->
-                    runCatching { AgentGrant.parse(r) }.getOrNull()?.let { it.granteeActorId == p.actorId && it.createdByActorId == owner && it.canRead && it.canWrite } == true
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(p.label, Modifier.weight(1f))
-                    TextButton(enabled = !busy, onClick = {
-                        busy = true
-                        scope.launch {
-                            message = try {
-                                when (val r = if (row == null) host.sync.grant(p.actorId) else host.sync.revoke(row)) {
-                                    is TypedWrite.Committed -> null
-                                    is TypedWrite.Conflict -> "Changed elsewhere. Reopen and try again."
-                                    is TypedWrite.Failed -> "Not changed (${r.code ?: r.status})."
-                                }
-                            } catch (e: CancellationException) { throw e } catch (_: Exception) { "Couldn't reach NStack. Try again when connected." }
-                            busy = false
-                        }
-                    }) { Text(if (row == null) "Make Chief of Staff" else "Remove") }
-                }
-            }
-            message?.let { Text(it) }
-        }
-    }, confirmButton = { TextButton(enabled = !busy, onClick = close) { Text("Done") } })
-}
-
-/** People in the workspace, for the instructor and Chief of Staff pickers. */
+/** People in the workspace, for the instructor picker. */
 @Composable internal fun rememberRemoteAgentPeople(model: AppModel, workspaceId: String): List<RemoteAgentPerson> {
     val store = model.active?.store ?: return emptyList()
     val members by remember(store, workspaceId) {

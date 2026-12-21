@@ -84,7 +84,7 @@ class RemoteAgentsDeviceTest {
     private val spare = "3e5caefd-dd65-45d2-b747-ee874e8e5fc9"
     private val machine = "a3333333-3333-4333-8333-333333333333"
     private val spareMachine = "a3333333-3333-4333-8333-33333333333b"
-    private val members = listOf(AgentMember(owner, ownerNpub, false, "Pete"), AgentMember(rick, rickNpub, false, "Rick"))
+    private val members = listOf(AgentMember(owner, ownerNpub, false, "Pete"), AgentMember(rick, rickNpub, true, "Rick"))
     private val people = members.map { RemoteAgentPerson(it.actorId, it.npub, it.name) }
     private val models = listOf("claude_code/claude-opus-5-5", "claude_code/claude-sonnet-5-5", "claude_code/claude-haiku-5-5", "claude_code/claude-fable-5-2", "pi")
     private val root = File(InstrumentationRegistry.getInstrumentation().targetContext.noBackupFilesDir, "remote-agents-device").apply { deleteRecursively(); mkdirs() }
@@ -95,12 +95,12 @@ class RemoteAgentsDeviceTest {
     private inner class Server(val workspace: String, machineId: String) {
         val editions = mutableListOf<JsonObject>()
         val statuses = mutableListOf<JsonObject>()
-        val grants = mutableListOf<JsonObject>()
+        var assigned: String? = null
         val offers = mutableListOf<JsonObject>()
         val machines = listOf(AgentMachine(machineId, if (workspace == home) "Mac mini" else "MacBook Pro", ownerNpub, false, models, "2026-12-20T00:00:00Z"))
         var clock = 0
         fun now() = "2026-12-20T00:%02d:%02dZ".format(clock / 60, clock++ % 60)
-        fun isDelegate(actor: String) = grants.any { it["grantee_id"] == JsonPrimitive(actor) }
+        fun isDelegate(actor: String) = assigned == actor
 
         var availability: AgentConfigAvailability = AgentConfigAvailability.Ready
 
@@ -110,8 +110,8 @@ class RemoteAgentsDeviceTest {
                 val isOwner = actor == owner
                 val visible = isOwner || isDelegate(actor)
                 return AgentConfigServerRows(if (visible) editions.toList() else emptyList(), if (visible) statuses.toList() else emptyList(),
-                    if (isOwner) grants.toList() else emptyList(), if (visible) offers.toList() else emptyList(),
-                    if (isOwner) machines else emptyList(), members, owner, ownerNpub, actor, !isOwner && visible)
+                    emptyList(), if (visible) offers.toList() else emptyList(),
+                    if (isOwner) machines else emptyList(), members, owner, ownerNpub, actor, !isOwner && visible, assigned)
             }
             override suspend fun send(pending: PendingAgentEdition): AgentSendResult {
                 if (actor != owner && !isDelegate(actor)) return AgentSendResult.Refused(403, "forbidden")
@@ -120,15 +120,6 @@ class RemoteAgentsDeviceTest {
                     "created_by_actor_id" to JsonPrimitive(actor), "created_at" to JsonPrimitive(now()), "row_version" to JsonPrimitive("1")))
                 editions += row
                 return AgentSendResult.Committed(row)
-            }
-            override suspend fun grantDelegation(id: String, granteeActorId: String, mutationId: String): TypedWrite {
-                grants += JsonObject(mapOf("id" to JsonPrimitive(id), "owner_id" to JsonPrimitive(owner), "grantee_id" to JsonPrimitive(granteeActorId),
-                    "can_read" to JsonPrimitive(true), "can_write" to JsonPrimitive(true), "created_by_actor_id" to JsonPrimitive(actor), "row_version" to JsonPrimitive("1")))
-                return TypedWrite.Committed(emptyList(), false)
-            }
-            override suspend fun revokeDelegation(row: JsonObject, mutationId: String): TypedWrite {
-                grants.removeAll { it["id"] == row["id"] }
-                return TypedWrite.Committed(emptyList(), false)
             }
         }
 
@@ -195,18 +186,16 @@ class RemoteAgentsDeviceTest {
     @Composable private fun Screen(d: Device, backups: List<RemoteAgentBackupTarget>) {
         val snapshot by remember(d) { d.store.liveQuery(ScreenInvalidation.agents(d.workspace)) { d.host.sync.snapshot() } }.collectAsState(null)
         var form by remember { mutableStateOf<Pair<RemoteAgent?, RemoteAgentForm>?>(null) }
-        var delegates by remember { mutableStateOf(false) }
         AmbulandoTheme {
             LazyColumn(Modifier.testTag("remote.screen")) {
                 remoteAgentsSection(snapshot, d.host.localOwner, open = { a -> form = a to RemoteAgentForm.of(a) },
-                    create = { form = null to RemoteAgentForm() }, delegates = { delegates = true })
+                    create = { form = null to RemoteAgentForm() })
             }
             val snap = snapshot
             if (snap != null) {
                 form?.let { (agent, f) ->
                     RemoteAgentEditor(d.host, snap, agent, f, people, backups, close = { form = null }, copy = { a -> form = null to RemoteAgentForm.copyOf(a) })
                 }
-                if (delegates) RemoteAgentDelegates(d.host, snap, people) { delegates = false }
             }
         }
     }
@@ -283,7 +272,7 @@ class RemoteAgentsDeviceTest {
             pete.scheduler.drain()
             waitText("needs the agent settings schema update")
             compose.onNodeWithTag("agents.remote.create").assertIsNotEnabled()
-            assertTrue(server.editions.isEmpty() && server.grants.isEmpty())   // nothing written before install
+            assertTrue(server.editions.isEmpty() && server.assigned == null)   // nothing written before install
             shoot("preinstall-owner")
             // A member who isn't the owner sees no agent section and no note.
             who = rickDevice
@@ -296,7 +285,7 @@ class RemoteAgentsDeviceTest {
         }
     }
 
-    @Test fun ownerCreatesEditsBacksUpPromotesCopiesAndGrants() {
+    @Test fun ownerCreatesEditsBacksUpPromotesAndCopiesWithoutAnotherPicker() {
         LocalStore(File(root, "owner")).use { store ->
             val homeServer = Server(home, machine)
             val spareServer = Server(spare, spareMachine)
@@ -347,8 +336,8 @@ class RemoteAgentsDeviceTest {
             // Stale sibling: another device saved revision 3 on the same base first; the owner's save wins it.
             homeServer.write(rev2.copy(id = UUID.randomUUID().toString(), revisionNo = 3, kind = AgentEditionKind.EDIT, baseEditionId = rev2.id,
                 settings = rev2.settings.copy(name = "Rick's rename")), rick)
-            homeServer.grants.clear()
-            runBlocking { d.host.sync.grant(rick) }; d.scheduler.drain()
+            homeServer.assigned = null
+            homeServer.assigned = rick; d.scheduler.drain()
             homeServer.write(rev2.copy(id = UUID.randomUUID().toString(), revisionNo = 3, kind = AgentEditionKind.EDIT, baseEditionId = rev2.id,
                 settings = rev2.settings.copy(name = "Owner's rename")), owner)
             d.host.sync.refresh(); d.scheduler.drain()
@@ -378,11 +367,7 @@ class RemoteAgentsDeviceTest {
             shoot("06-copy-form")
             compose.onNodeWithText("Close").performClick()
 
-            // Chief of Staff grants are owner only, and listed.
-            compose.onNodeWithTag("agents.remote.delegates").performClick()
-            waitText("Remove")
-            shoot("07-chief-of-staff")
-            compose.onNodeWithText("Done").performClick()
+            assertTrue(compose.onAllNodes(hasTestTag("agents.remote.delegates")).fetchSemanticsNodes().isEmpty())
 
             // In the spare workspace the backup is passive until its owner promotes it on a machine there.
             compose.runOnIdle { showing = backupDevice }
@@ -412,7 +397,7 @@ class RemoteAgentsDeviceTest {
                     studio.otherstuff.ambulando.core.agentconfig.AgentHarness.CLAUDE_CODE, "claude-opus-5-5", listOf(ownerNpub),
                     studio.otherstuff.ambulando.core.agentconfig.AgentInternet.OFF, emptyList(), "1"), server.machines.single()) }
                 pete.scheduler.drain()
-                runBlocking { pete.host.sync.grant(rick) }
+                server.assigned = rick
             } finally { ownerStore.close() }
             val d = device(store, server, rick, rickNpub)
             compose.setContent { Screen(d, emptyList()) }
@@ -440,12 +425,12 @@ class RemoteAgentsDeviceTest {
             compose.onNodeWithTag("agents.remote.row").performClick()
             compose.onNodeWithTag("agents.remote.name").performTextClearance()
             compose.onNodeWithTag("agents.remote.name").performTextInput("After revocation")
-            server.grants.clear()
+            server.assigned = null
             server.editions.size.let { before ->
                 tapAndSync("agents.remote.save", d)
                 assertEquals(before, server.editions.size)
             }
-            // Without the grant NStack returns nothing to Rick; his unsent save stays visible, rejected, to discard.
+            // After reassignment NStack returns nothing to Rick; his unsent save stays visible, rejected, to discard.
             assertEquals(PendingAgentEdition.PendingState.FAILED, snapshot(d).agents().single().pending?.state)
             waitText("Not saved: you can't edit these agents")
             compose.onNodeWithTag("agents.remote.create").assertIsNotEnabled()

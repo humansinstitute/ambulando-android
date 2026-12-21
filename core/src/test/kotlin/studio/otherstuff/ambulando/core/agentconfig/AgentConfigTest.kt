@@ -50,7 +50,7 @@ class AgentConfigTest {
     private val rickNpub = TestKeys.syntheticNpub(0x22)
     private val strangerNpub = TestKeys.syntheticNpub(0x33)
     private val boundary = WorkspaceBoundary("https://sb4.example", TestKeys.NPUB, "npub1hd37reqgfcnz3pvzj4grknd2nkzc94p9ercmunrxx22razr2rfxsw6dns5", ws)
-    private val members = listOf(AgentMember(owner, ownerNpub, false, "Owner"), AgentMember(rick, rickNpub, false, "Rick"),
+    private val members = listOf(AgentMember(owner, ownerNpub, false, "Owner"), AgentMember(rick, rickNpub, true, "Rick"),
         AgentMember(stranger, strangerNpub, false, "Stranger"))
 
     private val settings = AgentSettings("Researcher", AgentHarness.CLAUDE_CODE, "claude-opus-5-5", listOf(TestKeys.NPUB),
@@ -85,7 +85,6 @@ class AgentConfigTest {
                        created: String = "2026-12-20T01:%02d:00Z".format(idN % 60)) =
         AgentStatus.parse(statusRow(idN, by, id(requested), requested, applied?.let { id(it) }, applied ?: 0, state, ownerId, created))
 
-    private fun grant(grantee: String, by: String = owner, n: Int = 200, read: Boolean = true, write: Boolean = true) = AgentGrant(id(n), grantee, read, write, by)
 
     private fun offerRow(binding: String, offered: Boolean = true, by: String = owner, n: Int = 300, created: String = at(n), ids: List<String>? = models) =
         JsonObject(mapOf("id" to JsonPrimitive(id(n)), "owner_id" to JsonPrimitive(owner), "binding_id" to JsonPrimitive(binding),
@@ -97,7 +96,7 @@ class AgentConfigTest {
     private fun shared() = TowerJson.parseToJsonElement(javaClass.classLoader!!.getResourceAsStream("agents/shared-vectors.json")!!.bufferedReader().readText()).jsonObject
 
     private val memberIds = setOf(owner, rick, stranger)
-    private fun authority(vararg delegates: String) = AgentAuthority(owner, delegates.mapIndexed { i, d -> grant(d, n = 200 + i) }, memberActorIds = memberIds)
+    private fun authority(vararg delegates: String) = AgentAuthority(owner, delegates.toSet(), memberActorIds = memberIds)
 
     private fun chain(editions: List<AgentEdition>, auth: AgentAuthority = authority(), applied: Int? = null) =
         AgentConfigProjection.requestedEdition(editions, auth, agent, applied?.let { id(it) })
@@ -246,14 +245,30 @@ class AgentConfigTest {
         assertEquals(id(1), chain(editions, authority()).requested!!.id)
     }
 
-    @Test fun delegatesNeedALiveOwnerGrantToACurrentMember() {
-        assertTrue(AgentAuthority(owner, listOf(grant(rick)), memberActorIds = memberIds).isDelegate(rick))
-        assertFalse(AgentAuthority(owner, listOf(grant(rick, by = stranger)), memberActorIds = memberIds).isDelegate(rick))       // not issued by the owner
-        assertFalse(AgentAuthority(owner, listOf(grant(rick, read = false)), memberActorIds = memberIds).isDelegate(rick))
-        assertFalse(AgentAuthority(owner, listOf(grant(rick, write = false)), memberActorIds = memberIds).isDelegate(rick))
-        assertFalse(AgentAuthority(owner, listOf(grant(rick)), memberActorIds = setOf(owner)).isDelegate(rick))   // former member
-        assertFalse(AgentAuthority(owner, emptyList(), memberActorIds = memberIds).isDelegate(stranger))
-        assertFalse(AgentAuthority(owner, listOf(grant(rick)), memberActorIds = null).isDelegate(rick))          // members unknown: fail closed
+    @Test fun onlyCurrentWorkspaceChiefCanEdit() {
+        val agents = members
+        val current = studio.otherstuff.ambulando.core.chiefofstaff.ChiefOfStaffAssignment(
+            ws, ownerNpub, "app", 2, rick, rickNpub, "Rick", null, owner, ownerNpub, at(1))
+        assertEquals(rick, current.agentEditor(ws, ownerNpub, "app", agents, null))
+        assertNull(current.agentEditor(otherWs, ownerNpub, "app", agents, null))
+        assertNull(current.agentEditor(ws, ownerNpub, "app", members.map { it.copy(isAgent = false) }, null))
+        assertNull(current.agentEditor(ws, ownerNpub, "app", agents, current.copy(assignmentRevision = 3)))
+        val revoked = current.copy(assignedActorId = null, assignedNpub = null)
+        assertNull(current.agentEditor(ws, ownerNpub, "app", agents, revoked))
+        assertNull(revoked.agentEditor(ws, ownerNpub, "app", agents, null))
+        val legacy = AgentConfigSnapshot(ownerActorId = owner, selfActorId = rick, members = agents,
+            selfIsDelegate = true, grants = listOf(JsonObject(mapOf("grantee_id" to JsonPrimitive(rick),
+                "id" to JsonPrimitive(id(201)), "created_by_actor_id" to JsonPrimitive(owner),
+                "can_read" to JsonPrimitive(true), "can_write" to JsonPrimitive(true)))))
+        assertFalse(legacy.authority.isDelegate(rick))
+        assertTrue(legacy.copy(chiefActorId = rick).authority.isDelegate(rick))
+    }
+
+    @Test fun delegatesNeedAnAssignmentToACurrentMember() {
+        assertTrue(AgentAuthority(owner, setOf(rick), memberActorIds = memberIds).isDelegate(rick))
+        assertFalse(AgentAuthority(owner, setOf(rick), memberActorIds = setOf(owner)).isDelegate(rick))   // former member
+        assertFalse(AgentAuthority(owner, emptySet(), memberActorIds = memberIds).isDelegate(stranger))
+        assertFalse(AgentAuthority(owner, setOf(rick), memberActorIds = null).isDelegate(rick))          // members unknown: fail closed
         // Adopt and promote by a delegate never enter the chain.
         val backup = edition(1, owner, kind = AgentEditionKind.BACKUP, home = otherWs)
         assertEquals(listOf(id(2)), chain(listOf(backup, edition(2, rick, kind = AgentEditionKind.PROMOTE)), authority(rick)).rejected.map { it.id })
@@ -340,6 +355,8 @@ class AgentConfigTest {
         assertNull(check(edition(1, null), signer = rickNpub, auth = d, offers = listOf(offerRow(machine))))
         assertEquals("binding_not_offered", check(edition(1, null), signer = rickNpub, auth = d, offers = listOf(offerRow(machine, offered = false))))
         val editions = listOf(edition(1, owner))
+        assertNull(check(edition(2, null, narrow), editions, rickNpub, d))
+        assertEquals("owner_approval_required", check(edition(2, null, wide), editions, rickNpub, d))
         assertNull(check(edition(2, null, narrow), editions, rickNpub, d, listOf(offerRow(machine))))
         for (w in listOf(wide, settings.copy(instructors = listOf(TestKeys.NPUB, rickNpub)),
             settings.copy(folders = listOf(AgentFolder.of("/srv/work/notes", AgentFolderMode.READ_WRITE))),
@@ -371,16 +388,11 @@ class AgentConfigTest {
             return outcomes.removeFirst()(pending).also { r -> if (r is AgentSendResult.Committed && r.row != null) rows = rows.copy(editions = rows.editions + r.row) }
         }
         override suspend fun fetch() = rows.also { fetches++ }
-        val grants = mutableListOf<Pair<String, String>>()
-        override suspend fun grantDelegation(id: String, granteeActorId: String, mutationId: String): TypedWrite {
-            grants += id to granteeActorId; return TypedWrite.Committed(emptyList(), false)
-        }
-        override suspend fun revokeDelegation(row: JsonObject, mutationId: String): TypedWrite = TypedWrite.Conflict("stale", null)
     }
 
     private fun serverRows(editions: List<AgentEdition> = emptyList(), offers: List<JsonObject> = emptyList(),
                            statuses: List<JsonObject> = emptyList(), self: String = owner, selfIsDelegate: Boolean = false) =
-        AgentConfigServerRows(editions.map { row(it) }, statuses, emptyList(), offers, if (self == owner) listOf(mac) else emptyList(), members, owner, ownerNpub, self, selfIsDelegate)
+        AgentConfigServerRows(editions.map { row(it) }, statuses, emptyList(), offers, if (self == owner) listOf(mac) else emptyList(), members, owner, ownerNpub, self, selfIsDelegate, self.takeIf { selfIsDelegate })
 
     /** Records posted jobs without running them, so each test drives [AgentConfigSync.run] itself. */
     private class RecordingScheduler : SyncScheduler {
@@ -491,34 +503,20 @@ class AgentConfigTest {
         }
     }
 
-    @Test fun aDelegateDeviceFollowsTheOwnersReportedRequestedEditionInsteadOfRejectingPeerEdits() {
-        // Rick's device can't read the owner's grant to the peer (stranger), only his own delegation.
+    @Test fun staleRequestedStatusCannotRestoreAFormerEditorsAuthority() {
         val eds = listOf(edition(1, owner), edition(2, stranger, settings.copy(name = "Peer")))
-        val onRick = AgentAuthority(owner, emptyList(), rick, true, setOf(owner, rick, stranger))
-        val reported = AgentConfigProjection.requestedEdition(eds, onRick, agent, id(1), id(2))
-        assertEquals(id(2), reported.requested!!.id)
-        assertTrue(reported.rejected.isEmpty())
-        // Before the owner session reports, the peer edit is left unjudged, never rejected; Rick steps from what he can place.
-        val unreported = AgentConfigProjection.requestedEdition(eds, onRick, agent, id(1), null)
-        assertEquals(id(1), unreported.requested!!.id)
-        assertTrue(unreported.rejected.isEmpty())
-        assertEquals(listOf(id(2)), unreported.ignored.map { it.id })
-        // The owner's device, which sees every grant, still rejects an author with none (and ignores any reported id).
-        val onOwner = AgentAuthority(owner, emptyList(), owner, false, setOf(owner, rick, stranger))
-        assertEquals(listOf(id(2)), AgentConfigProjection.requestedEdition(eds, onOwner, agent, id(1), id(2)).rejected.map { it.id })
-        // Rick's next save steps from the owner's reported head.
         val fake = FakeRemote(serverRows(eds, offers = listOf(offerRow(machine)), self = rick, selfIsDelegate = true)
             .let { it.copy(statuses = listOf(statusRow(1, owner, id(2), 2, id(1), 1, "awaiting_local_approval"))) }, ArrayDeque())
         withSync(fake, signer = rickNpub) { sync, _ ->
             val a = sync.snapshot().agents().single()
-            assertTrue(a.chain.rejected.isEmpty())
+            assertEquals(listOf(id(2)), a.chain.rejected.map { it.id })
             val e = sync.edit(a, settings.copy(name = "Rick"))
-            assertEquals(id(2), e.baseEditionId)
-            assertEquals(3, e.revisionNo)
+            assertEquals(id(1), e.baseEditionId)
+            assertEquals(2, e.revisionNo)
         }
     }
 
-    @Test fun theOwnerStartsAloneWithNoGrantOfferOrDelegateThenAddsTheFirstChiefOfStaff() {
+    @Test fun theOwnerStartsAloneWithNoGrantOfferOrDelegate() {
         // Nothing exists yet: no agent_grants, no agent_machines offer, no delegate. Only the owner's enrolled directory.
         val fake = FakeRemote(serverRows(), ArrayDeque(listOf({ p -> AgentSendResult.Committed(row(p.edition.copy(createdByActorId = owner, createdAt = at(20)))) })))
         withSync(fake) { sync, _ ->
@@ -529,9 +527,6 @@ class AgentConfigTest {
             sync.run()
             assertEquals(1, fake.sent.size)
             assertEquals(1, sync.snapshot().agents().single().requested!!.revisionNo)
-            // Only then, the first grant: it needs no channel, DM or existing delegate.
-            assertTrue(sync.grant(rick) is TypedWrite.Committed)
-            assertEquals(listOf(rick), fake.grants.map { it.second })
         }
     }
 
@@ -625,18 +620,6 @@ class AgentConfigTest {
         }
     }
 
-    @Test fun grantingNeedsTheOwnerAndACurrentMember() {
-        val fake = FakeRemote(serverRows(), ArrayDeque())
-        withSync(fake) { sync, _ ->
-            assertTrue(sync.grant(rick) is TypedWrite.Committed)
-            assertEquals("invalid_grantee", (sync.grant(otherOwner) as TypedWrite.Failed).code)
-            assertEquals("invalid_grantee", (sync.grant(owner) as TypedWrite.Failed).code)
-            assertEquals(listOf(rick), fake.grants.map { it.second })
-        }
-        val asRick = FakeRemote(serverRows(self = rick), ArrayDeque())
-        withSync(asRick, signer = rickNpub) { sync, _ -> assertEquals("owner_only", (sync.grant(stranger) as TypedWrite.Failed).code) }
-        assertTrue(asRick.grants.isEmpty())
-    }
 
     @Test fun anEncryptedOrUnreadyWorkspaceSendsNothingAndKeepsTheEdit() = runBlocking {
         for (state in listOf(AgentConfigAvailability.EncryptedWorkspaceUnsupported, AgentConfigAvailability.NeedsSchemaUpdate, AgentConfigAvailability.Unavailable("encryption_state_unknown"))) {

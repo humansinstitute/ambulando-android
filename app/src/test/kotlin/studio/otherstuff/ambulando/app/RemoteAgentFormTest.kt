@@ -65,7 +65,7 @@ class RemoteAgentFormTest {
             if (n == 1) null else "00000000-0000-4000-8000-00000000000${n - 1}", ws, mini.bindingId, s, by, "2026-12-20T00:00:0${n}Z")
 
     private val base = AgentSettings("Researcher", AgentHarness.PI, "retired/model", listOf(npub), AgentInternet.WEEK, listOf(AgentFolder.of("/a", AgentFolderMode.READ_WRITE)), "1")
-    private val delegates = AgentAuthority(owner, listOf(AgentGrant("00000000-0000-4000-8000-000000000200", rick, true, true, owner)), memberActorIds = setOf(owner, rick))
+    private val delegates = AgentAuthority(owner, setOf(rick), memberActorIds = setOf(owner, rick))
     private fun agent(vararg editions: AgentEdition) = AgentConfigProjection.project(editions.toList(), emptyList(), delegates).single()
 
     @Test fun editingLoadsTheRequestedSettingsAndKeepsAnUnchangedModel() {

@@ -1,7 +1,5 @@
 package studio.otherstuff.ambulando.core.agentconfig
 
-import kotlinx.serialization.json.JsonObject
-import studio.otherstuff.ambulando.core.appdata.TypedWrite
 import studio.otherstuff.ambulando.core.store.LocalStore
 import studio.otherstuff.ambulando.core.sync.SyncPriority
 import studio.otherstuff.ambulando.core.sync.SyncScheduler
@@ -100,28 +98,6 @@ class AgentConfigSync(
         return edition
     }
 
-    /** Owner only, online: an explicit read-and-write grant for one member. NStack lets only the grantor create or see it. */
-    suspend fun grant(granteeActorId: String): TypedWrite {
-        val id = newId()
-        val r = scheduler.perform("agents:config-grant:$boundaryId") {
-            val remote = network()
-            val rows = remote.fetch()
-            when {
-                rows.ownerActorId == null || rows.selfActorId != rows.ownerActorId || signerNpub != rows.ownerNpub -> TypedWrite.Failed(403, "owner_only")
-                granteeActorId == rows.ownerActorId || rows.members.none { it.actorId == granteeActorId } -> TypedWrite.Failed(422, "invalid_grantee")
-                else -> remote.grantDelegation(id, granteeActorId, newId())
-            }
-        }
-        refresh(SyncPriority.USER)
-        return r
-    }
-
-    suspend fun revoke(grant: JsonObject): TypedWrite {
-        val r = scheduler.perform("agents:config-grant:$boundaryId") { network().revokeDelegation(grant, newId()) }
-        refresh(SyncPriority.USER)
-        return r
-    }
-
     internal suspend fun run() {
         val remote = network()
         val availability = remote.availability()
@@ -133,7 +109,7 @@ class AgentConfigSync(
         rebaseOntoLandedSaves()
         val queue = snapshot().pending.filter { it.state != PendingAgentEdition.PendingState.FAILED }.sortedBy { it.edition.revisionNo }
         for (p in queue) {
-            // Rechecked against the read just made, before every send or retry.
+            if (sent && !snapshot().isOwner) store(remote.fetch())
             val code = snapshot().check(p.edition)
             if (code != null) {
                 val state = if (code in AgentWriteRules.REJECTED) PendingAgentEdition.PendingState.FAILED else PendingAgentEdition.PendingState.HELD
@@ -182,6 +158,6 @@ class AgentConfigSync(
     private suspend fun store(rows: AgentConfigServerRows) = AgentConfigStore.update(store, workspaceId, key) {
         it.copy(editions = rows.editions, statuses = rows.statuses, grants = rows.grants, offers = rows.offers, machines = rows.machines,
             members = rows.members, ownerActorId = rows.ownerActorId, ownerNpub = rows.ownerNpub, selfActorId = rows.selfActorId,
-            selfIsDelegate = rows.selfIsDelegate, refreshedAt = now().toString())
+            chiefActorId = rows.chiefActorId, selfIsDelegate = rows.selfIsDelegate, refreshedAt = now().toString())
     }
 }

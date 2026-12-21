@@ -30,9 +30,11 @@ data class AgentConfigSnapshot(
     val refreshedAt: String? = null,
     /** The last availability check: `ready`, `not_bundled`, `needs_schema_update`, `encrypted_workspace` or an error code. */
     val availability: String? = null,
+    val chiefActorId: String? = null,
 ) {
-    val authority get() = AgentAuthority(ownerActorId, grants.mapNotNull { runCatching { AgentGrant.parse(it) }.getOrNull() }, selfActorId, selfIsDelegate,
-        members.map { it.actorId }.toSet().takeIf { it.isNotEmpty() }) // no member list read yet: nobody is a delegate
+    val authority get() = AgentAuthority(ownerActorId, setOfNotNull(chiefActorId),
+        members.filter { it.isAgent }.map { it.actorId }.toSet())
+    val selfIsChief get() = chiefActorId != null && selfActorId == chiefActorId && members.any { it.isAgent && it.actorId == chiefActorId }
     val parsedEditions get() = editions.mapNotNull { runCatching { AgentEdition.parse(it) }.getOrNull() }
     val parsedStatuses get() = statuses.mapNotNull { runCatching { AgentStatus.parse(it) }.getOrNull() }
     val offered get() = AgentConfigProjection.offeredBindings(offers.mapNotNull { runCatching { AgentMachineOffer.parse(it) }.getOrNull() }, authority)
@@ -54,6 +56,7 @@ data class AgentConfigSnapshot(
         "owner_actor_id" to (ownerActorId?.let { JsonPrimitive(it) } ?: JsonNull),
         "owner_npub" to (ownerNpub?.let { JsonPrimitive(it) } ?: JsonNull),
         "self_actor_id" to (selfActorId?.let { JsonPrimitive(it) } ?: JsonNull),
+        "chief_actor_id" to (chiefActorId?.let { JsonPrimitive(it) } ?: JsonNull),
         "self_is_delegate" to JsonPrimitive(selfIsDelegate),
         "pending" to JsonArray(pending.map { it.encode() }),
         "refreshed_at" to (refreshedAt?.let { JsonPrimitive(it) } ?: JsonNull),
@@ -74,7 +77,7 @@ data class AgentConfigSnapshot(
                 o.text("owner_actor_id"), o.text("owner_npub"), o.text("self_actor_id"),
                 (o["self_is_delegate"] as? JsonPrimitive)?.booleanOrNull == true,
                 rows("pending").mapNotNull { decodePending(it) },
-                o.text("refreshed_at"), o.text("availability"),
+                o.text("refreshed_at"), o.text("availability"), o.text("chief_actor_id"),
             )
         }
 

@@ -55,7 +55,7 @@ no files.
   `tests/fixtures/agents-channel/vectors.json` (selection draft 3). `AgentSharedVectorsTest` consumes `selection`,
   `status_selection`, `access_rules`, `expands_access` and `model_usable`; `AgentConfigTest` consumes `consent_event`.
   `agent-edition-v1.json` is the Android edition vector.
-- **Device checks.** `RemoteAgentsDeviceTest` drives the real section, editor and Chief of Staff dialog on an emulator
+- **Device checks.** `RemoteAgentsDeviceTest` drives the real section and editor on an emulator
   over the real store and sync. `RemoteAgentsAppDeviceTest` opens the full app with the profile bundled.
 
 ## Starting out and privacy
@@ -64,21 +64,18 @@ The agent tables are owner-private (`owner_or_grant`). There is no channel, DM o
 never exposed to other channel readers. The same scope applies on every client.
 
 - **The owner starts alone.** With no grants, offers or delegates, the owner creates on any enrolled binding from
-  their device directory. They can then add the first delegate with an `agent_grants` row for a workspace member.
+  their device directory. Manage the existing workspace Chief of Staff assignment in Settings.
 - **A Chief of Staff uses a binding the owner already offers.** A delegate never sees the device directory. They can
-  draft only on an enrolled binding the owner offered in `agent_machines`. Without a grant they see nothing.
+  draft only on a binding offered in `agent_machines` through **Let delegates draft agents on this Mac**. Setup still needs owner approval.
 
 ## Authority (checked again before every send or retry)
 
-Delegates are `ownerDelegates`: live `agent_grants` rows the owner created with `can_read` and `can_write`, for
-current workspace members only. If the member list has not been read yet, nobody is a delegate (fail closed).
-Instructors, roles and channel grants confer nothing.
+Android checks the workspace Chief of Staff assignment, its ACL, owner, application, actor and current agent membership.
+A missing, older or conflicting assignment gives no editing rights. Neither old `agent_grants` rows nor readable data
+establish authority. NStack still enforces row access independently. Routine consent uses its own check.
 
-A delegate's device can't read other grants, so it doesn't judge a peer delegate's edits itself. It trusts the path to
-the requested edition the owner session reported in its status (as well as the applied path), and leaves later edits by
-authors it can't place unjudged (`ignored`, never `rejected`). Its own next save steps from that head. NStack and the
-Mac enforce the full rule; widening is still measured only against applied or owner-written revisions.
-
+An applied revision stays in the chain after reassignment. A pending request in machine status cannot restore
+the former editor’s authority. Widening is measured against applied or owner-written revisions.
 `AgentWriteRules` checks:
 
 - **Signer.** The signer must be the owner or a delegate (`not_authorised`), and the row must be in the owner's scope.
@@ -88,8 +85,8 @@ Mac enforce the full rule; widening is still measured only against applied or ow
   Otherwise it is refused with `conflict`. A conflicted save stays on the device with its settings. Editing it again
   rebases it on the new head.
 - **Binding and home.** Edits keep the root's binding and home (`binding_changed`).
-- **Machines.** The owner chooses from the device directory; a delegate only from the owner's offers
-  (`binding_not_offered`). Revoked machines are refused.
+- **Machines.** The owner chooses from the device directory; a Chief of Staff drafts new agents only on offered machines
+  (`binding_not_offered`). Existing edits keep their binding and need no drafting offer.
 - **Models.** A changed model must be one the machine reports (`model_unavailable`).
 - **Widening.** A delegate's edit may not widen folders (a new exact path, or `read_only` → `read_write`), internet or
   instructors beyond the `baseline`: the last revision on the path that was applied or written by the owner
@@ -140,5 +137,5 @@ at that exact digest, taken from the bundled release that is verified on load:
 - Routines (read profile 6).
 
 Any other version 7 digest is unsupported everywhere. NStack Schema shows storage 7 once it is applied but never offers to
-stage it, because the owner activates it from the Mac app once every machine reports its models.
+stage it, because the owner activates it from the Mac app.
 `AgentsStorage7CapabilitiesTest` drives every gate with capabilities captured from a real Tower on storage 6 and 7.

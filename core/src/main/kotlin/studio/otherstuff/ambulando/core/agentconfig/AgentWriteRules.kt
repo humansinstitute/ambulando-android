@@ -38,10 +38,11 @@ object AgentWriteRules {
         machines: List<AgentMachine>,
         offers: Map<String, AgentMachineOffer>,
     ): String? {
-        val signer = members.singleOrNull { it.npub == signerNpub && !it.isAgent }?.actorId ?: return "not_member"
+        val member = members.singleOrNull { it.npub == signerNpub } ?: return "not_member"
+        val signer = member.actorId
         val editor = when {
-            authority.isOwner(signer) && signerNpub == ownerNpub -> AgentEditor.OWNER
-            authority.isDelegate(signer) -> AgentEditor.DELEGATE
+            !member.isAgent && authority.isOwner(signer) && signerNpub == ownerNpub -> AgentEditor.OWNER
+            member.isAgent && authority.isDelegate(signer) -> AgentEditor.DELEGATE
             else -> return "not_authorised"
         }
         if (!authority.inScope(edition.ownerId)) return "not_authorised"
@@ -69,11 +70,13 @@ object AgentWriteRules {
             }
             AgentEditionKind.ADOPT -> return "owner_only"
         }
-        val machine = machineFor(edition.machineBindingId) ?: return if (editor == AgentEditor.DELEGATE) "binding_not_offered" else "machine_unknown"
-        if (machine.revoked) return "machine_revoked"
+        val machine = machineFor(edition.machineBindingId)
+        if (machine == null && editor == AgentEditor.OWNER) return "machine_unknown"
+        if (machine == null && edition.kind == AgentEditionKind.CREATE) return "binding_not_offered"
+        if (machine?.revoked == true) return "machine_revoked"
         val base = head?.settings
         val modelChanged = base == null || base.harness != edition.settings.harness || base.modelId != edition.settings.modelId
-        if (modelChanged && !AgentModels.usable(machine.modelIds, edition.settings.harness, edition.settings.modelId)) return "model_unavailable"
+        if (modelChanged && !AgentModels.usable(machine?.modelIds, edition.settings.harness, edition.settings.modelId)) return "model_unavailable"
         // A delegate's edit never widens folders, internet or instructors beyond what the owner applied or wrote. A create
         // always needs the local owner's approval on the machine, which shows the requested access.
         if (editor != AgentEditor.OWNER) {

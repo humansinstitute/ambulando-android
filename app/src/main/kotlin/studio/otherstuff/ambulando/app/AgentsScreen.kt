@@ -115,7 +115,6 @@ internal val agentFilters = AgentDirectory.filters(canHost = false)
     val remote = rememberRemoteAgents(model)
     val remoteSnapshot = rememberRemoteAgentSnapshot(model, remote)
     var remoteForm by remember(boundary, w.id) { mutableStateOf<Pair<RemoteAgent?, RemoteAgentForm>?>(null) }
-    var remoteDelegates by remember(boundary, w.id) { mutableStateOf(false) }
     val shown = AgentDirectory.visible(entries, filter, query)
     GroupedSurface(Modifier.fillMaxSize()) {
         PreferencePanes(selected != null, { selected = null }, index = {
@@ -130,8 +129,7 @@ internal val agentFilters = AgentDirectory.filters(canHost = false)
                 if (!w.accessRemoved) item(key = "agent-connect") { AgentEnrollment(model) }
                 if (remote != null) remoteAgentsSection(remoteSnapshot, remote.localOwner,
                     open = { a -> remoteForm = a to RemoteAgentForm.of(a) },
-                    create = { remoteForm = null to RemoteAgentForm() },
-                    delegates = { remoteDelegates = true })
+                    create = { remoteForm = null to RemoteAgentForm() })
                 if (shown.isEmpty()) item(key = "agents-empty") {
                     Text(when {
                         installations == null && account?.rows == null -> "Loading…"
@@ -196,7 +194,6 @@ internal val agentFilters = AgentDirectory.filters(canHost = false)
             RemoteAgentEditor(remote, snap, agent, form, people, backupTargets, close = { remoteForm = null },
                 copy = { a -> remoteForm = null to RemoteAgentForm.copyOf(a) })
         }
-        if (remoteDelegates) RemoteAgentDelegates(remote, snap, people) { remoteDelegates = false }
     }
 }
 
