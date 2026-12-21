@@ -23,7 +23,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -77,7 +76,6 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -228,7 +226,9 @@ private fun BottomBar(browser: BrowserModel, tab: BrowserTab?) {
             } else {
                 IconButton(onClick = { browser.hide() }, modifier = Modifier.semantics { contentDescription = "Back to Ambulando" }.testTag("browser.ambulando")) { PassageMark(22.dp) }
                 IconButton(onClick = { tab?.let { browser.back(it) } }, enabled = tab?.canGoBack == true) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back") }
-                IconButton(onClick = { tab?.let { browser.forward(it) } }, enabled = tab?.canGoForward == true) { Icon(Icons.AutoMirrored.Outlined.ArrowForward, "Forward") }
+                if (tab?.canGoForward == true) {
+                    IconButton(onClick = { browser.forward(tab) }) { Icon(Icons.AutoMirrored.Outlined.ArrowForward, "Forward") }
+                }
                 Row(
                     Modifier.weight(1f).heightIn(min = 36.dp).background(amb.muted, RoundedCornerShape(10.dp))
                         .clickable { address = tab?.url?.takeUnless { tab.isBlank }.orEmpty(); editing = true }
@@ -241,6 +241,11 @@ private fun BottomBar(browser: BrowserModel, tab: BrowserTab?) {
                         style = MaterialTheme.typography.bodyMedium, color = if (tab?.isBlank != false) amb.secondaryForeground else amb.foreground,
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
+                }
+                if (tab != null && !tab.isBlank && tab.site == null) {
+                    IconButton(onClick = { browser.reload(tab) }, modifier = Modifier.testTag("browser.refresh")) {
+                        Icon(Icons.Outlined.Refresh, "Refresh page")
+                    }
                 }
                 Box(
                     Modifier.padding(horizontal = 6.dp).size(28.dp).border(1.5.dp, amb.foreground, RoundedCornerShape(6.dp))
@@ -351,15 +356,20 @@ fun NostrApprovalSheet(prompt: NIP07Prompt, decide: (NIP07Decision) -> Unit) {
     ) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(if (connect) "Connect to Nostr" else if (cipher != null) "$action with NIP-44" else "Sign with Nostr", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Icon(Icons.Outlined.Lock, null, tint = amb.foreground, modifier = Modifier.size(18.dp))
-                Text(host, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.testTag("nostr.origin"))
+            Row(
+                Modifier.fillMaxWidth().background(amb.muted, RoundedCornerShape(Amb.radiusControl)).padding(14.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(Icons.Outlined.Lock, null, tint = amb.foreground, modifier = Modifier.size(20.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(host, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.testTag("nostr.origin"))
+                    Text(prompt.context.origin, style = MaterialTheme.typography.bodyMedium.copy(fontFamily = GeistMono), color = amb.secondaryForeground)
+                }
             }
-            Text(prompt.context.origin, style = MaterialTheme.typography.labelSmall.copy(fontFamily = GeistMono), color = amb.mutedForeground)
             Text(
-                if (connect) "$host wants to see your Nostr public key. Signing, encryption and decryption have separate permissions."
-                else if (cipher != null) "$host wants to ${action.lowercase()} a message using your active Nostr account. Encryption and decryption have separate permissions."
-                else "$host wants your signature on the event below.",
+                if (connect) "This site wants to see your Nostr public key. Signing, encryption and decryption have separate permissions."
+                else if (cipher != null) "This site wants to ${action.lowercase()} a message using your active Nostr account. Encryption and decryption have separate permissions."
+                else "This site wants your signature on the event below.",
                 style = MaterialTheme.typography.bodyMedium,
             )
             val kind = prompt.kind
@@ -408,17 +418,21 @@ fun NostrApprovalSheet(prompt: NIP07Prompt, decide: (NIP07Decision) -> Unit) {
                     }
                 } else {
                     if (event.content.isEmpty()) Text("No content", color = amb.mutedForeground)
-                    else Text(event.content.take(4000), style = MaterialTheme.typography.bodySmall.copy(fontFamily = GeistMono),
+                    else Text(event.content.take(4000), style = MaterialTheme.typography.bodyMedium.copy(fontFamily = GeistMono),
                         modifier = Modifier.fillMaxWidth().background(amb.muted, RoundedCornerShape(Amb.radiusControl)).padding(8.dp).testTag("nostr.content"))
-                    event.tags.take(20).forEach { tag -> Text(tag.joinToString(" · "), style = MaterialTheme.typography.labelSmall.copy(fontFamily = GeistMono), maxLines = 2, overflow = TextOverflow.Ellipsis) }
+                    if (event.content.length > 4000) Text("Showing the first 4,000 characters")
+                    event.tags.take(20).forEach { tag ->
+                        Text(tag.joinToString(" · "), style = MaterialTheme.typography.bodyMedium.copy(fontFamily = GeistMono), maxLines = 4, overflow = TextOverflow.Ellipsis)
+                    }
                 }
                 if (prompt.context.installation == null && event.tags.size > 20) Text("and ${event.tags.size - 20} more", style = MaterialTheme.typography.labelSmall, color = amb.mutedForeground)
             }
             if (cipher != null) Labeled("Peer key", cipher.peer)
             prompt.npub?.let { Labeled("Your key", shortNpub(it)) }
-            if (prompt.context.installation == null) Text(if (connect) "Allow once shares your public key for this request. Always allow remembers this site for this account."
+            if (prompt.context.installation == null) Text(if (connect) "Allow once shares your public key for this request. Always allow remembers this exact site and account until revoked in the browser menu."
                 else "Always allow remembers only ${if (cipher != null) (if (cipher.decrypt) "decryption" else "encryption") else "signing kind ${(kind as NIP07Prompt.Kind.Sign).event.kind}"} for this exact site and account. Revoke it in the browser menu.",
-                style = MaterialTheme.typography.labelSmall, color = amb.mutedForeground)
+                style = MaterialTheme.typography.bodyMedium, color = amb.secondaryForeground)
+            HorizontalDivider()
             PrimaryButton("Allow once", onClick = { decide(NIP07Decision.Allow(false)) }, modifier = Modifier.fillMaxWidth().testTag("nostr.allow"))
             if (prompt.context.installation == null) OutlinedButton(onClick = { decide(NIP07Decision.Allow(true)) }, modifier = Modifier.fillMaxWidth().testTag("nostr.always")) {
                 Text("Always allow for this site")
@@ -453,7 +467,7 @@ fun NostrApprovalSheet(prompt: NIP07Prompt, decide: (NIP07Decision) -> Unit) {
                     ) { Text("Allow all key requests for this app · $duration") }
                 }
             }
-            OutlinedButton(onClick = { decide(NIP07Decision.Deny(false)) }, modifier = Modifier.fillMaxWidth().testTag("nostr.deny")) { Text("Deny") }
+            OutlinedButton(destructive = true, onClick = { decide(NIP07Decision.Deny(false)) }, modifier = Modifier.fillMaxWidth().testTag("nostr.deny")) { Text("Deny", fontWeight = FontWeight.SemiBold) }
 
         }
     }
@@ -461,10 +475,9 @@ fun NostrApprovalSheet(prompt: NIP07Prompt, decide: (NIP07Decision) -> Unit) {
 
 @Composable
 private fun Labeled(label: String, value: String) {
-    Row(Modifier.fillMaxWidth()) {
-        Text(label, color = Amb.colors.mutedForeground, modifier = Modifier.widthIn(min = 80.dp))
-        Spacer(Modifier.weight(0.05f))
-        Text(value, textAlign = TextAlign.End, modifier = Modifier.weight(1f))
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(label, style = MaterialTheme.typography.labelLarge, color = Amb.colors.secondaryForeground)
+        Text(value, style = MaterialTheme.typography.bodyMedium)
     }
 }
 

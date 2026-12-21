@@ -48,3 +48,13 @@ or account credentials. Public-site availability is separate from deterministic 
 Device/vendor differences, third-party login providers, anti-embedded-browser restrictions, authenticated sites and
 sites that require automatic popups still need field-specific reports. A passing public landing page does not verify
 an authenticated workflow. No particular failing URL was supplied for the original report.
+
+## Refresh and signer review
+
+The bottom bar shows Refresh page beside the address for ordinary web tabs. Forward appears when
+forward history exists. Refresh uses the selected WebView's reload path, preserving its session and
+history. Blank start pages and installed sites omit the control. Stop loading remains in the menu.
+
+The Nostr sheet groups the host and full origin, including any port. Scroll to review the action,
+account and applicable permission scope. Allow once, remembered access and Deny retain their existing
+decisions. Dismissing the sheet denies the request without remembering a decision.

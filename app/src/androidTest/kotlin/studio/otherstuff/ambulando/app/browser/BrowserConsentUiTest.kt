@@ -1,6 +1,9 @@
 package studio.otherstuff.ambulando.app.browser
 
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -18,6 +21,24 @@ import java.util.UUID
 @RunWith(AndroidJUnit4::class)
 class BrowserConsentUiTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test fun largeTextKeepsOriginAndDecisionsReachable() {
+        val origin = "https://long-subdomain.example.org:8443"
+        val context = NIP07Context(UUID.randomUUID(), 1, origin)
+        val prompt = NIP07Prompt(UUID.randomUUID(), context, NIP07Prompt.Kind.Connect, null)
+        var decision: NIP07Decision? = null
+        compose.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 1.6f)) {
+                AmbulandoTheme { NostrApprovalSheet(prompt) { decision = it } }
+            }
+        }
+        compose.onNodeWithText(origin).performScrollTo().assertIsDisplayed()
+        for (tag in listOf("allow", "always", "deny")) {
+            compose.onNodeWithTag("nostr.$tag").performScrollTo().assertIsDisplayed().assertHasClickAction()
+        }
+        compose.onNodeWithTag("nostr.deny").performClick()
+        compose.runOnIdle { assertEquals(NIP07Decision.Deny(false), decision) }
+    }
 
     @Test fun installedAppChoices() {
         val manifest = SiteManifest(1,"Garden","garden.ambulando",emptyList())

@@ -1,3 +1,7 @@
+## 0.9.198 (226)
+
+- Review the requesting site, account and action in a clearer Nostr prompt. Refresh the current web page from the bottom bar.
+
 ## 0.9.197 (225)
 
 - Delete a Routine from its list card or overview. Confirm its name to stop new runs across devices. Work underway can finish, and past runs and chat stay available. Discard a local draft separately.
