@@ -127,6 +127,8 @@ internal val agentFilters = AgentDirectory.filters(canHost = false)
                 item(key = "account-notice") { AccountAgentsNotice(account) }
                 item(key = "h:agents") { GroupedHeader(filter.label + " agents") }
                 if (!w.accessRemoved) item(key = "agent-connect") { AgentEnrollment(model) }
+                if (remote != null && remote.localOwner && remoteSnapshot != null)
+                    approvalItems(remoteSnapshot, remote.sync)
                 if (remote != null) remoteAgentsSection(remoteSnapshot, remote.localOwner,
                     open = { a -> remoteForm = a to RemoteAgentForm.of(a) },
                     create = { remoteForm = null to RemoteAgentForm() })

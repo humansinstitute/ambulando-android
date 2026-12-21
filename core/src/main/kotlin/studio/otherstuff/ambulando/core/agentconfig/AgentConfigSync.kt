@@ -3,6 +3,7 @@ package studio.otherstuff.ambulando.core.agentconfig
 import studio.otherstuff.ambulando.core.store.LocalStore
 import studio.otherstuff.ambulando.core.sync.SyncPriority
 import studio.otherstuff.ambulando.core.sync.SyncScheduler
+import kotlinx.serialization.json.*
 import java.time.Instant
 import java.util.UUID
 
@@ -98,12 +99,69 @@ class AgentConfigSync(
         return edition
     }
 
+    suspend fun decide(review: ProposalReview, action: String, reason: String) {
+        AgentConfigStore.update(store, workspaceId, key) { state ->
+            require(state.ownerNpub == signerNpub && state.decisions.none { it.text("agent") == review.agent })
+            val entry = buildJsonObject {
+                put("agent", review.agent)
+                put("id", newId())
+                put("mutation", newId())
+                put("data", state.decision(review, action, reason))
+                put("spec", review.spec)
+            }
+            state.copy(decisions = state.decisions + entry)
+        }
+        refresh(SyncPriority.USER)
+    }
+
+    suspend fun dismissFailure(agent: String) {
+        AgentConfigStore.update(store, workspaceId, key) { state ->
+            state.copy(decisions = state.decisions.filterNot { it.text("agent") == agent && "error" in it })
+        }
+    }
+
+    private suspend fun flushDecisions(remote: AgentConfigRemote) {
+        for (entry in snapshot().decisions.filterNot { "error" in it }) {
+            val state = snapshot()
+            val data = entry.getValue("data").jsonObject
+            val review = state.reviews().singleOrNull { it.agent == entry.text("agent") }
+            val landed = state.events.any { it.text("id") == entry.text("id") }
+            val valid = state.ownerNpub == signerNpub && review != null && review.spec == entry["spec"] &&
+                runCatching { state.decision(review, data.text("action")!!, data.text("reason")!!) }.getOrNull() == data
+            val failure = when {
+                landed -> null
+                !valid -> "Proposal or authority changed"
+                else -> when (remote.decide(entry)) {
+                    is AgentSendResult.Retry -> throw AgentConfigRetryException("decision")
+                    is AgentSendResult.Conflict -> "Revision changed or invalid"
+                    is AgentSendResult.Refused -> "Decision refused"
+                    is AgentSendResult.Committed -> null
+                }
+            }
+            if (valid && !landed) {
+                val refreshed = remote.fetch()
+                store(refreshed)
+                if (failure == null && refreshed.events.none { it.text("id") == entry.text("id") })
+                    throw AgentConfigRetryException("decision_not_visible")
+            }
+            AgentConfigStore.update(store, workspaceId, key) { current ->
+                current.copy(decisions = current.decisions.mapNotNull {
+                    if (it != entry) it else failure?.let { message -> JsonObject(entry + ("error" to JsonPrimitive(message))) }
+                })
+            }
+        }
+    }
+
     internal suspend fun run() {
         val remote = network()
         val availability = remote.availability()
-        if (snapshot().availability != availability.wire) AgentConfigStore.update(store, workspaceId, key) { it.copy(availability = availability.wire) }
-        if (availability != AgentConfigAvailability.Ready) return
+        if (availability != AgentConfigAvailability.Ready) {
+            if (snapshot().availability != availability.wire)
+                AgentConfigStore.update(store, workspaceId, key) { it.copy(availability = availability.wire) }
+            return
+        }
         store(remote.fetch())
+        flushDecisions(remote)
         var retry: AgentConfigRetryException? = null
         var sent = false
         rebaseOntoLandedSaves()
@@ -156,7 +214,7 @@ class AgentConfigSync(
     }
 
     private suspend fun store(rows: AgentConfigServerRows) = AgentConfigStore.update(store, workspaceId, key) {
-        it.copy(editions = rows.editions, statuses = rows.statuses, grants = rows.grants, offers = rows.offers, machines = rows.machines,
+        it.copy(availability = "ready", events = rows.events, editions = rows.editions, statuses = rows.statuses, grants = rows.grants, offers = rows.offers, machines = rows.machines,
             members = rows.members, ownerActorId = rows.ownerActorId, ownerNpub = rows.ownerNpub, selfActorId = rows.selfActorId,
             chiefActorId = rows.chiefActorId, selfIsDelegate = rows.selfIsDelegate, refreshedAt = now().toString())
     }

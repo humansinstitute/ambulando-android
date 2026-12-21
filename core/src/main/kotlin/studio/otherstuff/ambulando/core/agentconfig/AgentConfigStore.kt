@@ -31,6 +31,8 @@ data class AgentConfigSnapshot(
     /** The last availability check: `ready`, `not_bundled`, `needs_schema_update`, `encrypted_workspace` or an error code. */
     val availability: String? = null,
     val chiefActorId: String? = null,
+    val events: List<JsonObject> = emptyList(),
+    val decisions: List<JsonObject> = emptyList(),
 ) {
     val authority get() = AgentAuthority(ownerActorId, setOfNotNull(chiefActorId),
         members.filter { it.isAgent }.map { it.actorId }.toSet())
@@ -46,6 +48,8 @@ data class AgentConfigSnapshot(
 
     fun encode(): String = JsonObject(linkedMapOf(
         "v" to JsonPrimitive(VERSION),
+        "events" to JsonArray(events),
+        "decisions" to JsonArray(decisions),
         "editions" to JsonArray(editions),
         "statuses" to JsonArray(statuses),
         "grants" to JsonArray(grants),
@@ -77,7 +81,7 @@ data class AgentConfigSnapshot(
                 o.text("owner_actor_id"), o.text("owner_npub"), o.text("self_actor_id"),
                 (o["self_is_delegate"] as? JsonPrimitive)?.booleanOrNull == true,
                 rows("pending").mapNotNull { decodePending(it) },
-                o.text("refreshed_at"), o.text("availability"), o.text("chief_actor_id"),
+                o.text("refreshed_at"), o.text("availability"), o.text("chief_actor_id"), rows("events"), rows("decisions"),
             )
         }
 

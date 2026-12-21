@@ -380,6 +380,17 @@ class AgentConfigTest {
     private class FakeRemote(var rows: AgentConfigServerRows, val outcomes: ArrayDeque<(PendingAgentEdition) -> AgentSendResult>,
                              var available: AgentConfigAvailability = AgentConfigAvailability.Ready) : AgentConfigRemote {
         val sent = mutableListOf<Pair<String, JsonObject>>()
+        val attempts = mutableListOf<JsonObject>()
+        var loseAcknowledgement = false
+        override suspend fun decide(entry: JsonObject): AgentSendResult {
+            attempts += entry
+            if (loseAcknowledgement) {
+                val committed = JsonObject(entry.getValue("data").jsonObject + mapOf(
+                    "id" to entry.getValue("id"), "created_by_actor_id" to JsonPrimitive(rows.ownerActorId)))
+                rows = rows.copy(events = rows.events + committed)
+            }
+            return AgentSendResult.Retry(503, "offline")
+        }
         var fetches = 0
         override suspend fun availability() = available
         override suspend fun send(pending: PendingAgentEdition): AgentSendResult {
@@ -776,5 +787,71 @@ class AgentConfigTest {
         assertTrue(tampered != release)
         try { AgentConfigProfile.reviewed(tampered, 7, AgentConfigProfile.REVIEWED_SHA256); fail() } catch (_: IllegalArgumentException) {}
         try { AgentConfigProfile.reviewed(release, 7, "0".repeat(64)); fail() } catch (_: IllegalArgumentException) {}
+    }
+    private fun event(n: Int, previous: String, revision: Int, action: String) = TowerJson.parseToJsonElement("""
+        {"id":"${id(n)}","agent_id":"$agent","owner_id":"$owner","previous_id":"$previous",
+         "created_by_actor_id":"${if (action == "propose") rick else owner}","revision_no":$revision,
+         "action":"$action","reason":"review","spec":${if (action != "propose") "null" else """
+          {"machine_binding_id":"$machine","name":"Scout","harness":"codex","model_id":"example",
+           "instructions":"Research only","working_folder":"/work","folders":[{"path":"/work","mode":"read_only"}],
+           "internet":"off","instructors":[]}"""}}
+    """).jsonObject
+
+    @Test fun exactEventTableAndVersionEightBaseMatchCandidatePin() {
+        assertEquals(9L, approvalProfile?.version)
+    }
+
+    private fun proposals() = FakeRemote(serverRows(offers = listOf(offerRow(machine))).copy(
+        chiefActorId = rick, events = listOf(event(1, "", 1, "propose"))), ArrayDeque())
+
+    @Test fun offlineOwnerDecisionRetriesIdenticallyAndStopsOnRevocation() {
+        val remote = proposals()
+        withSync(remote) { sync, store ->
+            val review = sync.snapshot().reviews().single()
+            sync.decide(review, "approve", "")
+            assertTrue(runCatching { sync.decide(review, "reject", "") }.isFailure)
+            assertTrue(remote.attempts.isEmpty())
+            val restarted = AgentConfigSync(store, RecordingScheduler(), "b1", ws, sync.key, ownerNpub, { remote })
+            repeat(2) { assertTrue(runCatching { restarted.run() }.exceptionOrNull() is AgentConfigRetryException) }
+            assertEquals(remote.attempts.first().toString(), remote.attempts.last().toString())
+            val data = remote.attempts.first().getValue("data").jsonObject
+            assertEquals(id(1), data.text("previous_id"))
+            assertEquals(kotlinx.serialization.json.JsonNull, data["spec"])
+            remote.rows = remote.rows.copy(chiefActorId = null)
+            restarted.run()
+            assertEquals(2, remote.attempts.size)
+            assertTrue("error" in restarted.snapshot().decisions.single())
+        }
+    }
+
+    @Test fun changedRevisionNeedsFreshReviewAndForksFailClosed() {
+        val remote = proposals()
+        withSync(remote) { sync, _ ->
+            val original = sync.snapshot().reviews().single()
+            assertTrue(runCatching { sync.decide(original, "request_changes", " ") }.isFailure)
+            sync.decide(original, "approve", "")
+            remote.rows = remote.rows.copy(events = listOf(event(3, id(2), 2, "propose"),
+                event(2, id(1), 1, "request_changes")) + remote.rows.events)
+            sync.run()
+            assertTrue(remote.attempts.isEmpty())
+            val state = sync.snapshot()
+            assertEquals(2, state.reviews().single().revision)
+            assertTrue(runCatching { state.decision(original, "approve", "") }.isFailure)
+            assertTrue(state.copy(events = state.events + event(4, id(1), 1, "reject")).reviews().isEmpty())
+            val approved = state.copy(events = state.events + event(5, id(3), 2, "approve"))
+            assertEquals(listOf("revoke"), approved.reviews().single().actions)
+            assertTrue(approved.copy(events = approved.events + event(6, id(5), 2, "claim")).reviews().single().actions.isEmpty())
+        }
+    }
+    @Test fun lostReplyIsReconciledWithoutSecondDecision() {
+        val remote = proposals().apply { loseAcknowledgement = true }
+        withSync(remote) { sync, _ ->
+            sync.decide(sync.snapshot().reviews().single(), "request_changes", "Use read-only access")
+            assertTrue(runCatching { sync.run() }.exceptionOrNull() is AgentConfigRetryException)
+            sync.run()
+            assertEquals(1, remote.attempts.size)
+            assertTrue(sync.snapshot().decisions.isEmpty())
+            assertEquals("request_changes", sync.snapshot().reviews().single().action)
+        }
     }
 }

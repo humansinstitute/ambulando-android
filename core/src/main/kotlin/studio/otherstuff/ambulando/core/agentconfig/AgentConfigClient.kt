@@ -88,6 +88,7 @@ data class AgentConfigServerRows(
     val selfActorId: String?,
     val selfIsDelegate: Boolean,
     val chiefActorId: String? = null,
+    val events: List<JsonObject> = emptyList(),
 )
 
 sealed interface AgentSendResult {
@@ -104,6 +105,7 @@ sealed interface AgentSendResult {
 interface AgentConfigRemote {
     suspend fun availability(): AgentConfigAvailability
     suspend fun send(pending: PendingAgentEdition): AgentSendResult
+    suspend fun decide(entry: JsonObject): AgentSendResult = AgentSendResult.Refused(404, "unsupported")
     suspend fun fetch(): AgentConfigServerRows
 }
 
@@ -130,7 +132,10 @@ class AgentConfigClient(
     private val base = "/api/v5/workspaces/${workspaceId.lowercase()}/apps/$appNpub"
     private val tables = profile?.let { TypedInboxTables(client, workspaceId, appNpub, it.version) }
 
+    private var eventTables: TypedInboxTables? = null
+
     override suspend fun availability(): AgentConfigAvailability {
+        eventTables = null
         val p = profile ?: return AgentConfigAvailability.NotBundled
         // Fail closed: a workspace known to be sync-encrypted never receives these plaintext rows, and one whose state
         // this process has not read yet is not treated as plaintext by default.
@@ -147,6 +152,17 @@ class AgentConfigClient(
         if (discovery.status == 404 && d?.string("code") == "not_installed") return AgentConfigAvailability.NeedsSchemaUpdate
         if (discovery.status !in 200..299 || d == null) return AgentConfigAvailability.Unavailable(d?.string("code") ?: "http_${discovery.status}")
         if (stored == null || stored < p.version) return AgentConfigAvailability.NeedsSchemaUpdate
+        val reviewed = if (stored == 9L) approvalProfile else null
+        if (reviewed != null && stored == reviewed.version) {
+            val response = client.exchange("GET", "$base/capabilities", null, null,
+                extraHeaders = mapOf(TypedInboxInstaller.PROFILE_HEADER to stored.toString()))
+            val profileCaps = parseJsonObjectOrNull(response.body)
+            if (response.status !in 200..299 || profileCaps?.matchesTypedProfile(stored, reviewed.sha256,
+                    stored, reviewed.sha256, AgentConfigProfile.TABLES + EVENTS) != true)
+                return AgentConfigAvailability.Unavailable("agent_profile_unavailable")
+            eventTables = TypedInboxTables(client, workspaceId, appNpub, stored)
+            return AgentConfigAvailability.Ready
+        }
         val pinned = client.exchange("GET", "$base/capabilities", null, null, extraHeaders = mapOf(TypedInboxInstaller.PROFILE_HEADER to p.version.toString()))
         val caps = parseJsonObjectOrNull(pinned.body) ?: return AgentConfigAvailability.Unavailable("http_${pinned.status}")
         val next = RoutinesSchema.stepData?.review
@@ -162,7 +178,7 @@ class AgentConfigClient(
      * delegate's choice of machines comes from the owner's offers alone, so the directory is never widened.
      */
     override suspend fun fetch(): AgentConfigServerRows {
-        val t = checkNotNull(tables) { "profile" }
+        val t = eventTables ?: checkNotNull(tables) { "profile" }
         val ws = workspaceId.lowercase()
         val members = TowerAPI(client).members(workspaceId, appNpub).filter { it.workspaceId == ws }
             .map { AgentMember(it.actorId.lowercase(), it.npub, it.isAgent, it.label) }
@@ -189,15 +205,25 @@ class AgentConfigClient(
         }
         val visible = isOwner || (chief != null && chief == self)
         return AgentConfigServerRows(if (visible) editions else emptyList(), if (visible) t.rows(AgentStatus.TABLE) else emptyList(),
-            emptyList(), if (visible) offers else emptyList(), machines, members, owner, ownerNpub, self, routineDelegate, chief)
+            emptyList(), if (visible) offers else emptyList(), machines, members, owner, ownerNpub, self, routineDelegate, chief,
+            if (isOwner) eventTables?.rows(EVENTS).orEmpty() else emptyList())
+    }
+
+    override suspend fun decide(entry: JsonObject): AgentSendResult {
+        val t = eventTables ?: return AgentSendResult.Refused(404, "unsupported")
+        return result(t.write(entry.operation(), entry.uuid("mutation")))
     }
 
     /** One insert per edition with the edition id as row key and a stable mutation id, so a lost reply replays from the receipt. */
     override suspend fun send(pending: PendingAgentEdition): AgentSendResult {
-        val t = checkNotNull(tables) { "profile" }
+        val t = eventTables ?: checkNotNull(tables) { "profile" }
         val e = pending.edition
         val op = TypedRowOp(AgentEdition.TABLE, e.id, "insert", "0", e.rowData(), null)
-        return when (val r = t.write(op, pending.mutationId)) {
+        return result(t.write(op, pending.mutationId))
+    }
+
+    private fun result(r: TypedWrite): AgentSendResult {
+        return when (r) {
             is TypedWrite.Committed -> AgentSendResult.Committed(r.rows.firstOrNull())
             is TypedWrite.Conflict -> AgentSendResult.Conflict(r.code)
             is TypedWrite.Failed -> if (r.status in 500..599 || r.status == 429 || r.status == 0) AgentSendResult.Retry(r.status, r.code) else AgentSendResult.Refused(r.status, r.code)

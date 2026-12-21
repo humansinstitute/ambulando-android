@@ -139,3 +139,20 @@ at that exact digest, taken from the bundled release that is verified on load:
 Any other version 7 digest is unsupported everywhere. NStack Schema shows storage 7 once it is applied but never offers to
 stage it, because the owner activates it from the Mac app.
 `AgentsStorage7CapabilitiesTest` drives every gate with capabilities captured from a real Tower on storage 6 and 7.
+
+## Workspace owner review
+
+Storage 9 adds the immutable `agent_remote_events` chain to storage 8. Android checks the exact manifest digest
+and verified read profile. Install only after NStack enforces the remote approval contract and older writers are
+drained. Android never installs the table or substitutes a storage 7 edition. Standard workspaces only.
+
+In Agents, the owner can inspect the full proposed specification and event ID, approve, reject, or request changes.
+The proposal carries initial instructions and working folder separately from portable settings. No host files or
+credentials are copied. Changes require a new complete proposal and a new review. The owner may revoke approval
+until the target claims it. A claim records owner authority, not proof of machine identity. The target must check
+local opt-in and filesystem policy and reconcile its local identity before reporting a result.
+
+The workspace's agent sync job reads all visible pages and follows predecessor IDs. A decision is queued in the
+boundary's SQLite snapshot with its exact predecessor, revision, event and mutation IDs. It stays queued offline.
+On refresh, a previously committed ID resolves a lost acknowledgement. Invalidated decisions require fresh review
+and are never silently rebased. A failed host result requires local reconciliation before further provisioning.
