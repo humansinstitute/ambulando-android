@@ -1,3 +1,7 @@
+## 0.9.199 (227)
+
+- Define structured data for Routine agent steps, enable optional validation and inspect large results in Runs.
+
 ## 0.9.198 (226)
 
 - Review the requesting site, account and action in a clearer Nostr prompt. Refresh the current web page from the bottom bar.

@@ -547,4 +547,156 @@ class RoutineStepDataTest {
             }
         }
     }
+
+    @Test
+    fun clientFetchStepDataReadsLargeDurableNstackPayloadOver64KiBWithoutAttemptId(): Unit = runBlocking {
+        val signerNpub = TestKeys.syntheticNpub(0x34)
+        val secret = TestKeys.SECRET_HEX.chunked(2).map { h -> h.toInt(16).toByte() }.toByteArray()
+        val signer = EventSigner { NostrKeys.sign(it, secret) }
+        // Build a ~120 KiB durable step-data payload (well above the 64 KiB completion summary cap).
+        val largeIdeas = JsonArray((1..120).map { idx ->
+            JsonObject(
+                mapOf(
+                    "title" to JsonPrimitive("Perth After Dark Episode $idx"),
+                    "notes" to JsonPrimitive("Story detail ".repeat(75) + "#$idx"),
+                ),
+            )
+        })
+        val largePayload = JsonObject(
+            mapOf(
+                "confidence" to JsonPrimitive(92),
+                "episode_count" to JsonPrimitive(120),
+                "ideas" to largeIdeas,
+                "recommendation" to JsonPrimitive("Perth After Dark Episode 1"),
+            ),
+        )
+        val canonical = RoutineCanonicalJson.encode(largePayload)
+        val payloadBytes = canonical.encodeToByteArray().size
+        assertTrue("Expected >64 KiB payload, got $payloadBytes", payloadBytes > 65_536)
+        assertTrue("Expected <=512 KiB payload, got $payloadBytes", payloadBytes <= RoutineStepDataContract.MAX_STEP_DATA_BYTES)
+        val expectedSha = RoutineCanonicalJson.sha256(largePayload)
+        var capturedBody: JsonObject? = null
+        var returnFound = true
+        val transport = object : HttpTransport {
+            override suspend fun send(request: HttpRequest): HttpResponse {
+                val path = request.url.substringAfter("https://tower.example")
+                return when {
+                    path.endsWith("/encryption/state") -> HttpResponse(
+                        200,
+                        """{"workspace_id":"$workspaceId","mode":"standard"}""".encodeToByteArray(),
+                        emptyMap(),
+                    )
+                    path.endsWith("/capabilities") -> HttpResponse(
+                        200,
+                        JsonObject(
+                            mapOf(
+                                "contract" to JsonPrimitive("app-data-v5"),
+                                "app_slug" to JsonPrimitive("ambulando"),
+                                "ready" to JsonPrimitive(true),
+                                "manifest_version" to JsonPrimitive(RoutinesSchema.VERSION.toString()),
+                                "manifest_sha256" to JsonPrimitive(RoutinesSchema.SHA256),
+                                "storage_manifest_version" to JsonPrimitive(RoutinesSchema.VERSION.toString()),
+                                "storage_manifest_sha256" to JsonPrimitive(RoutinesSchema.SHA256),
+                                "read_profile" to JsonObject(
+                                    mapOf(
+                                        "version" to JsonPrimitive(RoutinesSchema.VERSION.toString()),
+                                        "verified" to JsonPrimitive(true),
+                                    ),
+                                ),
+                                "tables" to JsonArray(
+                                    RoutineLibrary.TABLE_NAMES.map { name ->
+                                        JsonObject(
+                                            mapOf(
+                                                "name" to JsonPrimitive(name),
+                                                "binding" to JsonObject(
+                                                    mapOf(
+                                                        "state" to JsonPrimitive("active"),
+                                                        "verified" to JsonPrimitive(true),
+                                                    ),
+                                                ),
+                                            ),
+                                        )
+                                    },
+                                ),
+                            ),
+                        ).toString().encodeToByteArray(),
+                        emptyMap(),
+                    )
+                    path.endsWith("/execution/step-data") -> {
+                        capturedBody = TowerJson.parseToJsonElement(request.body!!.decodeToString()).jsonObject
+                        // Real NStack top-level response shape from execution-step-data.ts.
+                        val resp = if (returnFound) {
+                            JsonObject(
+                                mapOf(
+                                    "occurrence_id" to JsonPrimitive(occurrenceId),
+                                    "step_key" to JsonPrimitive("find_ideas"),
+                                    "found" to JsonPrimitive(true),
+                                    "revision" to JsonPrimitive(4),
+                                    "attempt_id" to JsonPrimitive("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"),
+                                    "attempt_no" to JsonPrimitive(2),
+                                    "attempt_state" to JsonPrimitive("succeeded"),
+                                    "writer_npub" to JsonPrimitive(agentA),
+                                    "data" to largePayload,
+                                    "data_sha256" to JsonPrimitive(expectedSha),
+                                    "size_bytes" to JsonPrimitive(payloadBytes),
+                                    "recorded_at" to JsonPrimitive("2026-12-21T05:30:00Z"),
+                                    "attempts" to JsonArray(emptyList()),
+                                ),
+                            )
+                        } else {
+                            JsonObject(
+                                mapOf(
+                                    "occurrence_id" to JsonPrimitive(occurrenceId),
+                                    "step_key" to JsonPrimitive("find_ideas"),
+                                    "found" to JsonPrimitive(false),
+                                    "revision" to JsonPrimitive(0),
+                                    "data" to kotlinx.serialization.json.JsonNull,
+                                    "data_sha256" to kotlinx.serialization.json.JsonNull,
+                                    "size_bytes" to JsonPrimitive(0),
+                                ),
+                            )
+                        }
+                        HttpResponse(200, resp.toString().encodeToByteArray(), emptyMap())
+                    }
+                    else -> HttpResponse(404, "{}".encodeToByteArray(), emptyMap())
+                }
+            }
+        }
+        val client = RoutineClient(
+            client = TowerClient(TowerOrigin("https://tower.example"), transport, signer),
+            workspaceId = workspaceId,
+            appNpub = agentA,
+            signerNpub = signerNpub,
+        )
+
+        val fetched = client.fetchStepData(
+            channelId = channelId,
+            routineId = routineId,
+            occurrenceId = occurrenceId,
+            stepKey = "find_ideas",
+            expectedSha256 = expectedSha,
+        )
+        // Human readback MUST omit attempt_id so NStack does not enforce active-agent attempt binding.
+        assertFalse("attempt_id" in capturedBody!!)
+        assertEquals(4L, fetched.revision)
+        assertEquals(2, fetched.attemptNo)
+        assertEquals("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", fetched.attemptId)
+        assertEquals(expectedSha, fetched.dataSha256)
+        assertEquals(payloadBytes.toLong(), fetched.sizeBytes)
+        assertEquals(canonical, fetched.dataJson)
+
+        // found=false must fail closed.
+        returnFound = false
+        val missing = assertThrows(RoutineClientException::class.java) {
+            runBlocking {
+                client.fetchStepData(
+                    channelId = channelId,
+                    routineId = routineId,
+                    occurrenceId = occurrenceId,
+                    stepKey = "find_ideas",
+                )
+            }
+        }
+        assertEquals("step_data_unavailable", missing.code)
+    }
 }

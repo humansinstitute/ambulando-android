@@ -429,6 +429,19 @@ internal fun StepPromptConventionPreviewCard(
     }
 }
 
+private const val RAW_JSON_DISPLAY_CHAR_LIMIT = 32_768
+private const val LARGE_LIST_PREVIEW_LIMIT = 50
+
+private fun formatRawJsonForDisplay(rawJson: String): String {
+    val pretty = if (rawJson.length <= 131_072) RoutineStepData.prettyPrintJsonString(rawJson) ?: rawJson else rawJson
+    return if (pretty.length <= RAW_JSON_DISPLAY_CHAR_LIMIT) {
+        pretty
+    } else {
+        val totalBytes = rawJson.encodeToByteArray().size
+        pretty.take(RAW_JSON_DISPLAY_CHAR_LIMIT) + "\n… (showing first $RAW_JSON_DISPLAY_CHAR_LIMIT chars of $totalBytes bytes)"
+    }
+}
+
 /**
  * Expandable Runs display for one step's saved structured data, raw JSON, validation/retry status,
  * targeted NStack load for omitted (>64 KiB) data, and downstream Ambulando CLI consumers.
@@ -452,10 +465,14 @@ internal fun RunStepSavedDataSection(
     val savedVars = remember(effectiveDataJson, stepDef?.expectedData) {
         RoutineStepData.parseSavedVariables(effectiveDataJson, stepDef?.expectedData)
     }
-    val prettyRawJson = remember(effectiveDataJson) {
-        effectiveDataJson?.let { RoutineStepData.prettyPrintJsonString(it) ?: it }
-    }
     var showRawJson by remember(step.id) { mutableStateOf(false) }
+    val displayRawJson = remember(effectiveDataJson, showRawJson, savedVars == null) {
+        if (effectiveDataJson != null && (showRawJson || savedVars == null)) {
+            formatRawJsonForDisplay(effectiveDataJson)
+        } else {
+            null
+        }
+    }
 
     // Validation & corrective retry status (confirmed completion summary fields).
     val hasValidationInfo = step.repairAttempted || step.validationErrors.isNotEmpty() || step.attempt > 1
@@ -520,14 +537,14 @@ internal fun RunStepSavedDataSection(
             savedVars.forEach { variable ->
                 SavedVariableRow(stepKey = stepKey, variable = variable)
             }
-            if (prettyRawJson != null) {
+            if (effectiveDataJson != null) {
                 TextButton(
                     onClick = { showRawJson = !showRawJson },
                     modifier = Modifier.testTag("routines.stepResult.$stepKey.rawJsonToggle"),
                 ) { Text(if (showRawJson) "Hide saved JSON" else "View saved JSON") }
-                if (showRawJson) {
+                if (showRawJson && displayRawJson != null) {
                     Text(
-                        prettyRawJson,
+                        displayRawJson,
                         style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                         modifier = Modifier.fillMaxWidth()
                             .background(amb.muted, RoundedCornerShape(Amb.radiusControl))
@@ -537,7 +554,7 @@ internal fun RunStepSavedDataSection(
                 }
             }
         }
-    } else if (prettyRawJson != null) {
+    } else if (displayRawJson != null) {
         Column(
             Modifier.fillMaxWidth()
                 .border(1.dp, amb.border, RoundedCornerShape(Amb.radiusControl))
@@ -547,7 +564,7 @@ internal fun RunStepSavedDataSection(
         ) {
             Text("Saved data", style = MaterialTheme.typography.labelLarge)
             Text(
-                prettyRawJson,
+                displayRawJson,
                 style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                 modifier = Modifier.testTag("routines.stepResult.$stepKey.rawJson"),
             )
@@ -560,7 +577,9 @@ internal fun RunStepSavedDataSection(
                 .testTag("routines.stepResult.$stepKey.dataOmitted"),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            val sizeNote = step.stepData?.sizeBytes?.let { " (${it / 1024} KB)" }.orEmpty()
+            val sizeNote = step.stepData?.sizeBytes?.let { bytes ->
+                if (bytes >= 1024) " (${bytes / 1024} KB)" else " ($bytes B)"
+            }.orEmpty()
             Text(
                 "Saved data$sizeNote is stored in NStack and omitted from the compact run summary.",
                 style = MaterialTheme.typography.bodySmall,
@@ -630,6 +649,7 @@ private fun SavedVariableRow(
 ) {
     val amb = Amb.colors
     var expanded by remember(stepKey, variable.key) { mutableStateOf(false) }
+    var showAllItems by remember(stepKey, variable.key) { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth()) {
         Row(
             Modifier.fillMaxWidth()
@@ -656,14 +676,19 @@ private fun SavedVariableRow(
             ) {
                 when (val value = variable.value) {
                     is JsonArray -> {
+                        val visibleItems = if (showAllItems || value.size <= LARGE_LIST_PREVIEW_LIMIT) {
+                            value
+                        } else {
+                            value.subList(0, LARGE_LIST_PREVIEW_LIMIT)
+                        }
                         if (value.isEmpty()) {
                             Text("(Empty list)", style = MaterialTheme.typography.bodySmall, color = amb.mutedForeground)
-                        } else if (value.all { it is JsonPrimitive }) {
-                            value.forEachIndexed { idx, item ->
+                        } else if (visibleItems.all { it is JsonPrimitive }) {
+                            visibleItems.forEachIndexed { idx, item ->
                                 Text("${idx + 1}. ${RoutineStepData.formatValueSummary(item)}", style = MaterialTheme.typography.bodySmall)
                             }
                         } else {
-                            value.forEachIndexed { idx, item ->
+                            visibleItems.forEachIndexed { idx, item ->
                                 if (item is JsonObject) {
                                     Text("Item ${idx + 1}", style = MaterialTheme.typography.labelSmall, color = amb.mutedForeground)
                                     item.entries.forEach { (k, v) ->
@@ -673,6 +698,12 @@ private fun SavedVariableRow(
                                     Text("${idx + 1}. ${RoutineStepData.prettyPrint(item)}", style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace))
                                 }
                             }
+                        }
+                        if (!showAllItems && value.size > LARGE_LIST_PREVIEW_LIMIT) {
+                            TextButton(
+                                onClick = { showAllItems = true },
+                                modifier = Modifier.testTag("routines.stepResult.$stepKey.var.${variable.key}.showAll"),
+                            ) { Text("Show all ${value.size} items") }
                         }
                     }
                     is JsonObject -> {

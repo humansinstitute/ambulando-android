@@ -336,4 +336,108 @@ class RoutineStepDataUiTest {
         compose.onNodeWithText("ambulando routines step-data get --step find_ideas --json", substring = true).performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("NStack CLI", substring = true).assertDoesNotExist()
     }
+
+    @Test
+    fun runsDisplayHandlesLargeOver64KiBDurableReadbackSafelyFromRecentRuns() {
+        val largeItems = (1..80).joinToString(",") { idx ->
+            """"Episode $idx: ${"Perth after dark story notes ".repeat(35)}""""
+        }
+        val largeJson = """{"ideas":[$largeItems],"recommendation":"Episode 1","confidence":91}"""
+        val byteLen = largeJson.encodeToByteArray().size
+        assertTrue("Expected >64 KiB JSON, got $byteLen", byteLen > 65_536)
+
+        val step1Result = RoutineStepResultRecord(
+            id = "run-large:find_ideas",
+            runId = "run-large",
+            stepKey = "find_ideas",
+            attempt = 1,
+            state = "failed",
+            result = "Partial response preserved.",
+            dataJson = null,
+            error = "Validation failed",
+            startedAt = "2026-12-21T05:00:00Z",
+            finishedAt = "2026-12-21T05:00:42Z",
+            agentNpub = rick.npub,
+            stepData = RoutineStepDataSummary(
+                revision = 1,
+                attemptId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+                attemptNo = 1,
+                dataSha256 = null,
+                sizeBytes = byteLen.toLong(),
+                storedInNstack = true,
+            ),
+            dataOmitted = true,
+        )
+        val run = RoutineRunRecord(
+            id = "run-large",
+            routineId = "11111111-1111-4111-8111-111111111111",
+            versionId = "22222222-2222-4222-8222-222222222222",
+            channelId = channel,
+            approvalId = null,
+            occurrenceId = "99999999-9999-4999-8999-999999999999",
+            deviceId = device,
+            triggerKind = "manual",
+            state = "failed",
+            queuedAt = "2026-12-21T05:00:00Z",
+            startedAt = "2026-12-21T05:00:00Z",
+            finishedAt = "2026-12-21T05:00:42Z",
+            summary = "Failed",
+            error = "Validation failed",
+            steps = listOf(step1Result),
+            fromLedger = true,
+        )
+        val routine = RoutineRecord(
+            id = run.routineId,
+            channelId = channel,
+            name = "Podcast ideas",
+            description = "Two-agent podcast flow",
+            state = "active",
+            assignedDeviceId = device,
+            maxConcurrentRuns = 1,
+            missedSchedule = "catch_up_once",
+            rowVersion = 1,
+            updatedAt = "2026-12-21T05:00:00Z",
+            raw = JsonObject(emptyMap()),
+        )
+        val library = RoutineLibrary(
+            workspaceId = "ws-1",
+            viewerActorId = null,
+            routines = listOf(routine),
+            versionsByRoutine = emptyMap(),
+            proposals = emptyMap(),
+            draftsByVersion = emptyMap(),
+            runs = listOf(run),
+            ledgerHistory = emptyMap(),
+            devices = emptyList(),
+            rawTables = emptyMap(),
+        )
+
+        compose.setContent {
+            AmbulandoTheme {
+                RoutineList(
+                    library = library,
+                    agents = listOf(rick, producer),
+                    savedDraft = null,
+                    canCreate = true,
+                    onOpen = {},
+                    onNew = {},
+                    onResume = {},
+                    onLoadStepData = { _, _ -> largeJson },
+                )
+            }
+        }
+
+        // Failed recent run is expanded by default and offers Load saved data from RoutineList.
+        compose.onNodeWithTag("routines.stepResult.find_ideas.dataOmitted").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag("routines.stepResult.find_ideas.loadData").performScrollTo().performClick()
+
+        // Loaded 80-item list expands with bounded 50-item preview + Show all toggle, and raw JSON truncates safely.
+        compose.onNodeWithTag("routines.stepResult.find_ideas.var.ideas").performScrollTo().performClick()
+        compose.onNodeWithTag("routines.stepResult.find_ideas.var.ideas.showAll").performScrollTo()
+            .assertTextContains("Show all 80 items", substring = true)
+
+        compose.onNodeWithTag("routines.stepResult.find_ideas.rawJsonToggle").performScrollTo().performClick()
+        compose.onNodeWithTag("routines.stepResult.find_ideas.rawJson").performScrollTo()
+            .assertTextContains("bytes)", substring = true)
+    }
 }

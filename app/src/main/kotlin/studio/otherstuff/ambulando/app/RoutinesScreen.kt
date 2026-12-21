@@ -57,7 +57,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import studio.otherstuff.ambulando.app.ui.nav.ScreenScope
 import studio.otherstuff.ambulando.app.ui.theme.Amb
 import studio.otherstuff.ambulando.app.ui.theme.Button
@@ -422,6 +424,20 @@ internal fun RoutinesScreen(model: AppModel, screen: ScreenScope, routineId: Str
             else -> Unit
         }
         val ready = status == RoutineProfileStatus.Ready || (status == null && library != null)
+        val loadStepData: suspend (RoutineRunRecord, RoutineStepResultRecord) -> String = { runRecord, stepRecord ->
+            val b = captured ?: throw RoutineClientException("routine_scope_mismatch")
+            val occ = runRecord.occurrenceId ?: throw RoutineClientException("step_data_unavailable")
+            if (model.activeBoundaryId != key) throw RoutineClientException("routine_scope_mismatch")
+            withContext(Dispatchers.IO) {
+                b.client(model).fetchStepData(
+                    channelId = runRecord.channelId,
+                    routineId = runRecord.routineId,
+                    occurrenceId = occ,
+                    stepKey = stepRecord.stepKey,
+                    expectedSha256 = stepRecord.stepData?.dataSha256,
+                ).dataJson
+            }
+        }
         when (val m = mode) {
             RoutinesMode.List -> RoutineList(
                 library = library,
@@ -435,6 +451,7 @@ internal fun RoutinesScreen(model: AppModel, screen: ScreenScope, routineId: Str
                 canDelete = ::canDelete,
                 onDelete = ::deleteRoutine,
                 onDiscard = ::clearDraft,
+                onLoadStepData = loadStepData,
             )
             is RoutinesMode.Detail -> {
                 val routine = library?.routines?.firstOrNull { it.id == m.routineId }
@@ -447,7 +464,7 @@ internal fun RoutinesScreen(model: AppModel, screen: ScreenScope, routineId: Str
                     if (record == null) Text(if (refreshing) "Finding run…" else "Run unavailable. Check channel access and refresh.")
                     else Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp)) {
                         Text("Run ${ref.run}")
-                        RunCard(record, library.proposals[ref.version]?.draft ?: library.draftsByVersion[ref.version], snapshot.agents, true)
+                        RunCard(record, library.proposals[ref.version]?.draft ?: library.draftsByVersion[ref.version], snapshot.agents, true, onLoadStepData = loadStepData)
                     }
                 } else if (routine == null || !permitted || (ref != null && routine.channelId != ref.channel)) {
                     Text(
@@ -484,19 +501,7 @@ internal fun RoutinesScreen(model: AppModel, screen: ScreenScope, routineId: Str
                                 }
                             }
                         },
-                        onLoadStepData = { runRecord, stepRecord ->
-                            val b = captured ?: throw RoutineClientException("routine_scope_mismatch")
-                            val occ = runRecord.occurrenceId ?: throw RoutineClientException("step_data_unavailable")
-                            if (model.activeBoundaryId != key) throw RoutineClientException("routine_scope_mismatch")
-                            b.client(model).fetchStepData(
-                                channelId = runRecord.channelId,
-                                routineId = runRecord.routineId,
-                                occurrenceId = occ,
-                                stepKey = stepRecord.stepKey,
-                                attemptId = stepRecord.stepData?.attemptId,
-                                expectedSha256 = stepRecord.stepData?.dataSha256,
-                            ).dataJson
-                        },
+                        onLoadStepData = loadStepData,
                         onAgain = {
                             run { _, client ->
                                 val result = client.requestTestRun(library, routine, library.assignable(routine.id))
@@ -604,6 +609,7 @@ internal fun RoutineList(
     canDelete: (RoutineRecord) -> Boolean = { false },
     onDelete: (RoutineRecord) -> Unit = {},
     onDiscard: () -> Unit = {},
+    onLoadStepData: (suspend (RoutineRunRecord, RoutineStepResultRecord) -> String)? = null,
 ) {
     val amb = Amb.colors
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -660,7 +666,7 @@ internal fun RoutineList(
             recent.take(20).forEach { run ->
                 val parent = routines.firstOrNull { it.id == run.routineId && it.channelId == run.channelId }
                 Text(parent?.name ?: "Previous Routine · ${run.routineId}", style = MaterialTheme.typography.labelLarge)
-                RunCard(run, library?.proposals?.get(run.versionId)?.draft, agents, initiallyExpanded = run.state == "failed")
+                RunCard(run, library?.proposals?.get(run.versionId)?.draft, agents, initiallyExpanded = run.state == "failed", onLoadStepData = onLoadStepData)
             }
         }
     }

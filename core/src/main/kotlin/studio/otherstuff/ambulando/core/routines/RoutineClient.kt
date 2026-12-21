@@ -7,6 +7,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonObject
 import studio.otherstuff.ambulando.core.appdata.RoutinesSchema
 import studio.otherstuff.ambulando.core.appdata.TypedInboxInstaller
@@ -459,7 +460,9 @@ class RoutineClient(
 
     /**
      * Reads durable step data stored in NStack (`POST /execution/step-data` with action `read`) when inline
-     * `data` was omitted from the 64 KiB completion summary. Verifies scope and optional SHA-256 digest.
+     * `data` was omitted from the 64 KiB completion summary. Human Runs UI callers omit [attemptId] (NStack
+     * reserves `attempt_id` on `read` for active-agent attempt scoping). Verifies scope, payload size bound,
+     * and SHA-256 digest.
      */
     suspend fun fetchStepData(
         channelId: String,
@@ -491,6 +494,9 @@ class RoutineClient(
             throw RoutineClientException(obj?.string("code") ?: "step_data_unavailable")
         }
         val item = (obj["step_data"] as? JsonObject) ?: obj
+        if ((item["found"] as? JsonPrimitive)?.booleanOrNull == false) {
+            throw RoutineClientException("step_data_unavailable")
+        }
         item.string("channel_id")?.let { if (it != channelId) throw RoutineClientException("routine_scope_mismatch") }
         item.string("subject_id")?.let { if (it != routineId) throw RoutineClientException("routine_scope_mismatch") }
         item.string("occurrence_id")?.let { if (it != occurrenceId) throw RoutineClientException("routine_scope_mismatch") }
@@ -498,6 +504,10 @@ class RoutineClient(
         val dataEl = item["data"]?.takeUnless { it is JsonNull }
             ?: throw RoutineClientException("step_data_unavailable")
         val canonical = RoutineCanonicalJson.encode(dataEl)
+        val canonicalBytes = canonical.encodeToByteArray()
+        if (canonicalBytes.size > RoutineStepDataContract.MAX_STEP_DATA_BYTES) {
+            throw RoutineClientException("step_data_too_large")
+        }
         val actualSha = RoutineCanonicalJson.sha256(dataEl)
         val reportedSha = item.string("data_sha256")
         if (reportedSha != null && reportedSha != actualSha) {
@@ -513,7 +523,7 @@ class RoutineClient(
             attemptId = item.string("attempt_id"),
             attemptNo = studio.otherstuff.ambulando.core.transport.flexibleLong(item["attempt_no"])?.toInt(),
             dataSha256 = actualSha,
-            sizeBytes = studio.otherstuff.ambulando.core.transport.flexibleLong(item["size_bytes"]) ?: canonical.encodeToByteArray().size.toLong(),
+            sizeBytes = studio.otherstuff.ambulando.core.transport.flexibleLong(item["size_bytes"]) ?: canonicalBytes.size.toLong(),
         )
     }
 

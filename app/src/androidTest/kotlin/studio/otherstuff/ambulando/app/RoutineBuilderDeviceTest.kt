@@ -259,4 +259,137 @@ class RoutineBuilderDeviceTest {
         compose.runOnIdle { current = run.copy(state = "succeeded", error = null) }
         compose.onNodeWithTag("routines.run.run").assertExists()
     }
+
+    @Test fun expectedDataFormAdvancedRoundTripAndLargeDurableReadbackOnDevice() {
+        var draft by mutableStateOf(
+            RoutineDraft(
+                channelId = channel,
+                name = "Podcast ideas",
+                summary = "Two-agent podcast Routine",
+                deviceId = "00000000-0000-4000-8000-000000000002",
+                schedule = RoutineSchedule(hour = 6, minute = 0, timezone = "Australia/Perth"),
+                steps = listOf(
+                    studio.otherstuff.ambulando.core.routines.RoutineStepDraft(
+                        key = "find_ideas",
+                        title = "Find ideas",
+                        agentNpub = rick.npub,
+                        prompt = "Pitch two podcast episodes about Perth after dark.",
+                    ),
+                ),
+            ),
+        )
+        var showRuns by mutableStateOf(false)
+        val largeItems = (1..80).joinToString(",") { idx ->
+            """"Episode $idx: ${"Perth after dark story notes ".repeat(35)}""""
+        }
+        val largeJson = """{"ideas":[$largeItems],"recommendation":"Episode 1","confidence":91}"""
+        val byteLen = largeJson.encodeToByteArray().size
+        assertTrue(byteLen > 65_536)
+
+        val run = studio.otherstuff.ambulando.core.routines.RoutineRunRecord(
+            id = "run-large",
+            routineId = "11111111-1111-4111-8111-111111111111",
+            versionId = "22222222-2222-4222-8222-222222222222",
+            channelId = channel,
+            approvalId = null,
+            occurrenceId = "99999999-9999-4999-8999-999999999999",
+            deviceId = "00000000-0000-4000-8000-000000000002",
+            triggerKind = "manual",
+            state = "succeeded",
+            queuedAt = "2026-12-21T05:00:00Z",
+            startedAt = "2026-12-21T05:00:00Z",
+            finishedAt = "2026-12-21T05:00:42Z",
+            summary = "Completed",
+            error = null,
+            steps = listOf(
+                studio.otherstuff.ambulando.core.routines.RoutineStepResultRecord(
+                    id = "run-large:find_ideas",
+                    runId = "run-large",
+                    stepKey = "find_ideas",
+                    attempt = 2,
+                    state = "succeeded",
+                    result = "I'd record Episode 1 first.",
+                    dataJson = null,
+                    error = null,
+                    startedAt = "2026-12-21T05:00:00Z",
+                    finishedAt = "2026-12-21T05:00:42Z",
+                    agentNpub = rick.npub,
+                    stepData = studio.otherstuff.ambulando.core.routines.RoutineStepDataSummary(
+                        revision = 2,
+                        attemptId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                        attemptNo = 2,
+                        dataSha256 = null,
+                        sizeBytes = byteLen.toLong(),
+                        storedInNstack = true,
+                    ),
+                    dataOmitted = true,
+                    repairAttempted = true,
+                ),
+            ),
+            fromLedger = true,
+        )
+        val routine = RoutineRecord(run.routineId, channel, "Podcast ideas", "", "active", run.deviceId, 1, "catch_up_once", 1, "2026-12-21T05:00:00Z", JsonObject(emptyMap()))
+
+        compose.setContent {
+            AmbulandoTheme {
+                if (!showRuns) {
+                    RoutineBuilder(draft, listOf(rick, socrates), null, listOf(channel to "General"), true, { draft = it }, {}, {})
+                } else {
+                    val library = RoutineLibrary(
+                        workspaceId = "workspace",
+                        viewerActorId = "viewer",
+                        routines = listOf(routine),
+                        versionsByRoutine = emptyMap(),
+                        proposals = emptyMap(),
+                        draftsByVersion = mapOf(run.versionId to draft),
+                        runs = listOf(run),
+                        ledgerHistory = emptyMap(),
+                        devices = emptyList(),
+                        rawTables = emptyMap(),
+                    )
+                    RoutineDetail(
+                        library = library,
+                        routine = routine,
+                        agents = listOf(rick, socrates),
+                        enabled = true,
+                        offerReplace = false,
+                        onEdit = {},
+                        onToggle = {},
+                        onDelete = {},
+                        onPropose = {},
+                        onAssign = { _, _ -> },
+                        onLoadStepData = { _, _ -> largeJson },
+                    )
+                }
+            }
+        }
+
+        // 1. Add typed variable in Form mode, switch to Advanced nested JSON, switch back losslessly, toggle validation, check Ambulando CLI preview.
+        compose.onNodeWithTag("routines.step.find_ideas.addVar").performScrollTo().performClick()
+        compose.onNodeWithTag("routines.step.find_ideas.var.0.name").performScrollTo().performTextReplacement("Confidence")
+        compose.onNodeWithTag("routines.step.find_ideas.var.0.type").performScrollTo().performClick()
+        compose.onNodeWithTag("routines.step.find_ideas.var.0.type.option.PERCENTAGE").performClick()
+
+        compose.onNodeWithTag("routines.step.find_ideas.advancedToggle").performScrollTo().performClick()
+        val nested = """{"type":"object","properties":{"ideas":{"type":"array","items":{"type":"string"}},"confidence":{"type":"number","minimum":0,"maximum":100},"meta":{"type":"object","properties":{"city":{"type":"string"}}}},"required":["ideas","confidence"]}"""
+        compose.onNodeWithTag("routines.step.find_ideas.advancedJson").performScrollTo().performTextReplacement(nested)
+        compose.onNodeWithTag("routines.step.find_ideas.advancedToggle").performScrollTo().performClick()
+        compose.onNodeWithTag("routines.step.find_ideas.nestedBadge").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag("routines.step.find_ideas.validate").performScrollTo().performClick()
+        compose.onNodeWithTag("routines.step.find_ideas.previewToggle").performScrollTo().performClick()
+        compose.onNodeWithText("ambulando routines step-data set --json-file <path> --json").performScrollTo().assertIsDisplayed()
+
+        // 2. Switch to Runs and verify >64 KiB omitted data loads cleanly with bounded list & raw JSON.
+        compose.runOnIdle { showRuns = true }
+        compose.onNodeWithTag("routines.runs").performClick()
+        compose.onNodeWithTag("routines.run.run-large").performScrollTo().performClick()
+        compose.onNodeWithTag("routines.stepResult.find_ideas.dataOmitted").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag("routines.stepResult.find_ideas.loadData").performScrollTo().performClick()
+        compose.onNodeWithTag("routines.stepResult.find_ideas.savedData").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("91%").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag("routines.stepResult.find_ideas.var.ideas").performScrollTo().performClick()
+        compose.onNodeWithTag("routines.stepResult.find_ideas.var.ideas.showAll").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag("routines.stepResult.find_ideas.rawJsonToggle").performScrollTo().performClick()
+        compose.onNodeWithTag("routines.stepResult.find_ideas.rawJson").performScrollTo().assertIsDisplayed()
+    }
 }
