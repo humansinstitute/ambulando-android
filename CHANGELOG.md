@@ -1,3 +1,7 @@
+## 0.9.202 (230)
+
+- Workspace owners can review the version 9 schema update in Settings, then inspect agent proposals in Agents. Approve, reject, request changes or revoke an unclaimed approval. Offline decisions are checked again before sending.
+
 ## 0.9.201 (229)
 
 - Review the optional Routine step data update in Manage Workspace. Runs can load large saved results after approval. Existing Routines keep working if you defer.

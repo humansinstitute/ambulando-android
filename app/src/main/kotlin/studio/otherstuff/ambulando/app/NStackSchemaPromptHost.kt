@@ -50,6 +50,7 @@ internal fun NStackSchemaPromptHost(model: AppModel, suppressed: Boolean, openSc
         val pending = try {
             ((model.nstackSchemaView(c, w, boundary) as? NStackSchemaView.Typed)?.state as? NStackSchemaState.Known)?.pending
         } catch (e: CancellationException) { throw e } catch (e: Exception) { null } ?: return@LaunchedEffect
+        if (pending.kind == NStackSchemaKind.APPROVALS) return@LaunchedEffect // Settings only
         if (model.activeBoundaryId == boundaryId && model.schemaPromptDue(boundary, pending.sha256)) shown = pending
     }
     val p = shown ?: return

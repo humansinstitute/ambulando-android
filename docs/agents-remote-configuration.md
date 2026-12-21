@@ -144,7 +144,13 @@ stage it, because the owner activates it from the Mac app.
 
 Storage 9 adds the immutable `agent_remote_events` chain to storage 8. Android checks the exact manifest digest
 and verified read profile. Install only after NStack enforces the remote approval contract and older writers are
-drained. Android never installs the table or substitutes a storage 7 edition. Standard workspaces only.
+drained. In a standard workspace, the owner opens Settings → Manage Workspace → NStack Schema.
+At version 7, review version 8 first. At version 8, review version 9 separately. Deferring leaves the
+installed schema unchanged. Android checks the bundled release against the exact version 8 base,
+verifies the staged inventory and checksum, then checks the installed version and active bindings.
+If confirmation was interrupted, reopen Settings and refresh before retrying. A matching existing stage
+can be approved without restaging. Other staged contents block approval. No device vote is needed.
+Installation grants no runtime permission. Decisions are event inserts and never create legacy editions.
 
 In Agents, the owner can inspect the full proposed specification and event ID, approve, reject, or request changes.
 The proposal carries initial instructions and working folder separately from portable settings. No host files or

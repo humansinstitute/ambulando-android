@@ -122,14 +122,14 @@ private fun Known(s: NStackSchemaState.Known, ui: NStackSchemaUi, actions: NStac
             Text(if (e.addedTables.isEmpty()) "Adds ${e.addedColumns.size} fields to existing tables: ${e.addedColumns.joinToString(", ")}." else "Adds ${e.addedTables.size} tables: ${e.addedTables.joinToString(", ")}.", style = MaterialTheme.typography.bodySmall)
             if (e.status == NStackSchemaStatus.WAITING_FOR_EARLIER) Text("Approve the earlier update first.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("nstackSchema.blocked.${e.version}"))
             else if (ui.canApprove) TextButton(onClick = actions::review, modifier = Modifier.testTag("nstackSchema.review")) { Text("Review and approve version ${e.version}") }
-            else Text("The workspace owner or a manager must review and approve this update. Everything you use keeps working until then.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("nstackSchema.ownerMustReview"))
+            else Text(if (e.kind == NStackSchemaKind.APPROVALS) "Only the workspace owner can approve this update." else "The workspace owner or a manager must review and approve this update. Everything you use keeps working until then.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("nstackSchema.ownerMustReview"))
         }
     }
 }
 
 @Composable
 private fun ReviewDialog(p: NStackSchemaReview, ui: NStackSchemaUi, actions: NStackSchemaActions) {
-    val what = if (p.kind == NStackSchemaKind.STEP_DATA) "optional Routine step data" else if (p.kind == NStackSchemaKind.ROUTINES) "Routines" else if (p.kind == NStackSchemaKind.INBOX) "private Inbox" else "private Chief of Staff topic index"
+    val what = if (p.kind == NStackSchemaKind.APPROVALS) "agent proposal review" else if (p.kind == NStackSchemaKind.STEP_DATA) "optional Routine step data" else if (p.kind == NStackSchemaKind.ROUTINES) "Routines" else if (p.kind == NStackSchemaKind.INBOX) "private Inbox" else "private Chief of Staff topic index"
     AlertDialog(
         onDismissRequest = { if (!ui.busy) actions.dismissReview() },
         modifier = Modifier.testTag("nstackSchema.reviewDialog"),
@@ -138,7 +138,8 @@ private fun ReviewDialog(p: NStackSchemaReview, ui: NStackSchemaUi, actions: NSt
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(if (p.adds.isEmpty()) "Adds: ${p.addedColumns.size} fields for your $what to this workspace's Ambulando data (version ${p.baseVersion} to ${p.version}): ${p.addedColumns.joinToString(", ")}. No table is added. It cannot be removed afterwards." else "Adds: ${p.adds.size} tables for your $what to this workspace's Ambulando data (version ${p.baseVersion} to ${p.version}): ${p.adds.joinToString(", ")}. It cannot be removed afterwards.", style = MaterialTheme.typography.bodySmall)
                 Text("Keeps: existing data is unchanged (${p.keeps.joinToString(", ")}).", style = MaterialTheme.typography.bodySmall)
-                if (p.kind == NStackSchemaKind.ROUTINES || p.kind == NStackSchemaKind.STEP_DATA) {
+                if (p.kind == NStackSchemaKind.APPROVALS) Text(p.channelPermissions.orEmpty())
+                else if (p.kind == NStackSchemaKind.ROUTINES || p.kind == NStackSchemaKind.STEP_DATA) {
                     Text("Channel permissions for Routines — ${p.channelPermissions}. Approval covers only version ${p.version} with the reviewed checksum. Later stages need separate approval. Schema approval does not authorise execution.",
                         style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("nstackSchema.routines"))
                 } else Text("Permits, on your private channel only: you (${p.ownerPermissions.sorted().joinToString(", ")}); your assigned Chief of Staff (${p.chiefOfStaffPermissions.sorted().joinToString(", ")}); nobody else, including workspace admins and groups. Content is stored as plaintext readable by the NStack operator.", style = MaterialTheme.typography.bodySmall)
@@ -192,6 +193,6 @@ internal fun NStackSchemaPage(model: AppModel, session: AdministrationSession, w
                 }
             }
         }
-        NStackSchemaContent(NStackSchemaUi(view, canApprove = owner || session.canAdminister, reviewOpen = reviewOpen, busy = busy, error = error, notice = notice), actions)
+        NStackSchemaContent(NStackSchemaUi(view, canApprove = owner || (session.canAdminister && pending?.kind != NStackSchemaKind.APPROVALS), reviewOpen = reviewOpen, busy = busy, error = error, notice = notice), actions)
     }
 }

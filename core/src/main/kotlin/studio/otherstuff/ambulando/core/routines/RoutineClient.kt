@@ -95,7 +95,7 @@ class RoutineClient(
         val caps = parseJsonObjectOrNull(v6Resp.body) ?: return RoutineProfileStatus.Unavailable("http_${v6Resp.status}")
         // The v6 read profile stays supported when storage is v6 itself or the reviewed, bundled additive successor.
         val storages = listOf(RoutinesSchema.VERSION to RoutinesSchema.SHA256) +
-            listOfNotNull(RoutinesSchema.stepData?.review?.let { it.version to it.sha256 }, studio.otherstuff.ambulando.core.agentconfig.AgentConfigProfile.bundled?.let { it.version to it.sha256 })
+            listOfNotNull(RoutinesSchema.approvals?.review?.let { it.version to it.sha256 }, RoutinesSchema.stepData?.review?.let { it.version to it.sha256 }, studio.otherstuff.ambulando.core.agentconfig.AgentConfigProfile.bundled?.let { it.version to it.sha256 })
         val ok = v6Resp.status in 200..299 && storages.any { (storage, sha) ->
             caps.matchesTypedProfile(
                 read = RoutinesSchema.VERSION,
@@ -474,8 +474,10 @@ class RoutineClient(
         val profile = RoutinesSchema.stepData?.review ?: throw RoutineClientException("step_data_unavailable")
         val caps = client.exchange("GET", "$base/capabilities", null, null,
             extraHeaders = mapOf(TypedInboxInstaller.PROFILE_HEADER to profile.version.toString()))
-        if (caps.status !in 200..299 || parseJsonObjectOrNull(caps.body)?.matchesTypedProfile(
-                profile.version, profile.sha256, profile.version, profile.sha256, profile.adds) != true)
+        if (caps.status !in 200..299 || listOfNotNull(profile, RoutinesSchema.approvals?.review).none {
+                parseJsonObjectOrNull(caps.body)?.matchesTypedProfile(
+                    profile.version, profile.sha256, it.version, it.sha256, profile.adds) == true
+            })
             throw RoutineClientException("step_data_schema_required")
         val filters = linkedMapOf("container_id" to channelId, "occurrence_id" to occurrenceId, "step_key" to stepKey)
         filters["attempt_id"] = attemptId

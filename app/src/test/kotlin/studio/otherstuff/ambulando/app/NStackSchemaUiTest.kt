@@ -83,6 +83,24 @@ class NStackSchemaUiTest {
         rule.onNodeWithTag("nstackSchema.loading").assertIsDisplayed()
     }
 
+    @Test fun versionNineApprovalRequiresExplicitConfirmation() {
+        val update = RoutinesSchema.approvals!!.review
+        val calls = mutableListOf<String>()
+        show(NStackSchemaUi(known(update.baseVersion, update.baseSha256), canApprove = true, reviewOpen = true), calls)
+        rule.onNodeWithText("Approve version 9").performClick()
+        assertEquals(listOf("approve"), calls)
+    }
+
+    @Test fun ownerReviewsApprovalStorageSeparately() {
+        val update = RoutinesSchema.approvals!!.review
+        val calls = mutableListOf<String>()
+        show(NStackSchemaUi(known(update.baseVersion, update.baseSha256), canApprove = true, reviewOpen = true), calls)
+        rule.onNodeWithText("(version 8 to 9): agent_remote_events", substring = true).assertExists()
+        rule.onNodeWithText("immutable proposals", substring = true).assertExists()
+        rule.onNodeWithTag("nstackSchema.cancel").performClick()
+        assertEquals(listOf("dismiss"), calls)
+    }
+
     @Test fun optionalStepDataReviewUsesTheChannelPolicyAndAllowsDeferral() {
         val update = RoutinesSchema.stepData!!.review
         val calls = mutableListOf<String>()

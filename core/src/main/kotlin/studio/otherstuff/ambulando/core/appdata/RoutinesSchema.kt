@@ -48,6 +48,30 @@ class RoutinesSchema private constructor(
             RoutinesSchema(review, source, previous.toString())
         }
 
+        val approvals: RoutinesSchema? by lazy {
+            val base = stepData ?: return@lazy null
+            val release = RoutinesSchema::class.java.classLoader!!
+                .getResourceAsStream("app-schema/release-9.json")?.bufferedReader()?.use {
+                    TowerJson.parseToJsonElement(it.readText()).jsonObject
+                } ?: return@lazy null
+            val sha = "3e9873ce354fb553d1c301665ec2d81e663a3fddb7ed1b9e2ef3022932b970b3"
+            require(release["manifest_version"] == JsonPrimitive(9) && release["manifest_sha256"] == JsonPrimitive(sha))
+            require(release["install_from"] == JsonArray(listOf(jsonObjectOf(
+                "manifest_version" to base.review.version, "manifest_sha256" to base.review.sha256))))
+            val target = release.getValue("manifest").jsonObject
+            require(AppSchemaManifestDigest.of(target.toString()) == sha)
+            val previous = TowerJson.parseToJsonElement(base.manifest).jsonObject
+            val kept = previous.getValue("tables").jsonObject
+            val tables = target.getValue("tables").jsonObject
+            require(target["version"] == JsonPrimitive(9) && tables.keys - kept.keys == setOf("agent_remote_events"))
+            require(tables.entries.containsAll(kept.entries))
+            require(target - "tables" - "version" == previous - "tables" - "version")
+            val review = NStackSchemaReview(NStackSchemaKind.APPROVALS, 9, sha, base.review.version, base.review.sha256,
+                listOf("agent_remote_events"), kept.keys.sorted(), emptySet(), emptySet(),
+                channelPermissions = "The workspace owner reviews immutable proposals in Agents. Installing this table does not approve a proposal or run an agent. Proposal details are stored on NStack.")
+            RoutinesSchema(review, target.toString(), base.manifest)
+        }
+
         internal fun reviewed(
             cos: TypedChiefOfStaffPackage, baseVersion: Long, baseSha: String,
             version: Long, sha: String, source: String, permissions: String,

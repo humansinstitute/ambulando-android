@@ -77,7 +77,9 @@ class TypedChiefOfStaffPackage private constructor(
             val agents = studio.otherstuff.ambulando.core.agentconfig.AgentConfigProfile.bundled ?: return routines
             val seven = routines.withSuccessor(TypedChiefOfStaffState.Ready(v5.version, v5.sha256, agents.version, agents.sha256))
             val eight = RoutinesSchema.stepData?.review ?: return seven
-            return seven.withSuccessor(TypedChiefOfStaffState.Ready(v5.version, v5.sha256, eight.version, eight.sha256))
+            val throughEight = seven.withSuccessor(TypedChiefOfStaffState.Ready(v5.version, v5.sha256, eight.version, eight.sha256))
+            val nine = RoutinesSchema.approvals?.review ?: return throughEight
+            return throughEight.withSuccessor(TypedChiefOfStaffState.Ready(v5.version, v5.sha256, nine.version, nine.sha256))
         }
 
         fun parse(source: String): TypedChiefOfStaffPackage {

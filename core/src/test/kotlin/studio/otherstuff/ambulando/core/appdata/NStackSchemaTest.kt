@@ -253,58 +253,65 @@ class NStackSchemaTest {
         assertEquals(NStackSchemaStatus.APPLIED_CURRENT, atV6.entries.last().status)
     }
 
-    @Test fun stepDataDiscoveryAndDeferralNeverWriteAndExplicitPushIsIdempotent() = runBlocking {
-        val review = RoutinesSchema.stepData!!.review
-        var staged = false
-        var done = false
-        val writes = mutableListOf<String>()
-        val server = object : HttpTransport {
-            override suspend fun send(request: HttpRequest): HttpResponse {
-                val version = if (done) 8L else 7L
-                val sha = if (done) review.sha256 else review.baseSha256
-                val body = when (request.url.substringAfter("/apps/$app/")) {
-                    "capabilities" -> {
-                        assertEquals("GET", request.method)
-                        val tables = review.keeps + (if (done) review.adds else emptyList())
-                        jsonObjectOf("contract" to "app-data-v5", "app_slug" to "ambulando", "ready" to true,
-                            "storage_manifest_version" to version.toString(), "storage_manifest_sha256" to sha,
-                            "manifest_version" to version.toString(), "manifest_sha256" to sha,
-                            "read_profile" to mapOf("verified" to true, "version" to version.toString()),
-                            "tables" to tables.map { jsonObjectOf("name" to it, "binding" to mapOf("verified" to true, "state" to "active")) })
+    @Test fun eachOfSevenToEightAndEightToNineNeedsSeparateExactConfirmation() = runBlocking {
+        for (review in listOf(RoutinesSchema.stepData!!.review, RoutinesSchema.approvals!!.review)) {
+            var staged = false
+            var drift = false
+            var done = false
+            val writes = mutableListOf<String>()
+            val server = object : HttpTransport {
+                override suspend fun send(request: HttpRequest): HttpResponse {
+                    val version = if (done) review.version else review.baseVersion
+                    val sha = if (done) review.sha256 else review.baseSha256
+                    val body = when (request.url.substringAfter("/apps/$app/")) {
+                        "capabilities" -> {
+                            assertEquals("GET", request.method)
+                            val tables = review.keeps + (if (done) review.adds else emptyList())
+                            jsonObjectOf("contract" to "app-data-v5", "app_slug" to "ambulando", "ready" to true,
+                                "storage_manifest_version" to version.toString(), "storage_manifest_sha256" to sha,
+                                "manifest_version" to version.toString(), "manifest_sha256" to sha,
+                                "read_profile" to mapOf("verified" to true, "version" to version.toString()),
+                                "tables" to tables.map { jsonObjectOf("name" to it, "binding" to mapOf("verified" to true, "state" to "active")) })
+                        }
+                        "manifests?status=staged" -> {
+                            val head = if (staged) review.version else review.baseVersion
+                            val hashes = listOf(if (staged) review.sha256 else sha, sha)
+                            jsonObjectOf("approved_head" to review.baseVersion, "all_head" to if (drift) head + 1 else head, "next_after_version" to null,
+                                "snapshot" to Sha256Hex.of(toJsonElement(listOf(ws, app, review.baseVersion, head, hashes)).toString()),
+                                "staged" to if (staged) listOf(jsonObjectOf("manifest_version" to review.version, "checksum" to review.sha256)) else emptyList())
+                        }
+                        "manifest" -> {
+                            writes += request.method
+                            val payload = parseJsonObjectOrNull(request.body!!)!!
+                            assertEquals(JsonPrimitive(review.baseVersion), payload["expected_manifest_version"])
+                            assertEquals(review.sha256, AppSchemaManifestDigest.of(payload["manifest"].toString()))
+                            staged = true
+                            jsonObjectOf("manifest_version" to review.version, "checksum" to review.sha256, "approved" to false)
+                        }
+                        "manifest/approve" -> {
+                            assertTrue(staged)
+                            writes += request.method
+                            assertEquals(jsonObjectOf("manifest_version" to review.version, "manifest_sha256" to review.sha256), parseJsonObjectOrNull(request.body!!))
+                            done = true
+                            jsonObjectOf("manifest_version" to review.version, "checksum" to review.sha256, "approved" to true)
+                        }
+                        else -> error(request.url)
                     }
-                    "manifests?status=staged" -> {
-                        val head = if (staged) 8L else 7L
-                        val hashes = listOf(if (staged) review.sha256 else sha, sha)
-                        jsonObjectOf("approved_head" to 7, "all_head" to head, "next_after_version" to null,
-                            "snapshot" to Sha256Hex.of(toJsonElement(listOf(ws, app, 7L, head, hashes)).toString()),
-                            "staged" to if (staged) listOf(jsonObjectOf("manifest_version" to 8, "checksum" to review.sha256)) else emptyList())
-                    }
-                    "manifest" -> {
-                        writes += request.method
-                        val payload = parseJsonObjectOrNull(request.body!!)!!
-                        assertEquals(JsonPrimitive(7), payload["expected_manifest_version"])
-                        assertEquals(review.sha256, AppSchemaManifestDigest.of(payload["manifest"].toString()))
-                        staged = true
-                        jsonObjectOf("manifest_version" to 8, "checksum" to review.sha256, "approved" to false)
-                    }
-                    "manifest/approve" -> {
-                        assertTrue(staged)
-                        writes += request.method
-                        assertEquals(jsonObjectOf("manifest_version" to 8, "manifest_sha256" to review.sha256), parseJsonObjectOrNull(request.body!!))
-                        done = true
-                        jsonObjectOf("manifest_version" to 8, "checksum" to review.sha256, "approved" to true)
-                    }
-                    else -> error(request.url)
+                    return HttpResponse(200, body.toString().encodeToByteArray())
                 }
-                return HttpResponse(200, body.toString().encodeToByteArray())
             }
+            val reader = NStackSchemaReader(TowerClient(origin, server, signer), ws, app, inbox, cos)
+            repeat(2) { assertEquals(review, (reader.read() as NStackSchemaState.Known).pending) }
+            assertTrue(writes.isEmpty())
+            val approval = NStackSchemaApproval(origin, server, signer, ws, app, inbox, cos)
+            drift = true
+            assertTrue(runCatching { approval.approve(review) }.exceptionOrNull() is NStackSchemaException)
+            assertTrue(writes.isEmpty())
+            drift = false
+            val next = if (review.version == 8L) RoutinesSchema.approvals!!.review else null
+            repeat(2) { assertEquals(next, (approval.approve(review) as NStackSchemaState.Known).pending) }
+            assertEquals(listOf("PUT", "POST"), writes)
         }
-        val reader = NStackSchemaReader(TowerClient(origin, server, signer), ws, app, inbox, cos)
-        repeat(2) { assertEquals(review, (reader.read() as NStackSchemaState.Known).pending) }
-        assertTrue(writes.isEmpty())
-        val approval = NStackSchemaApproval(origin, server, signer, ws, app, inbox, cos)
-        repeat(2) { assertNull((approval.approve(review) as NStackSchemaState.Known).pending) }
-        assertEquals(listOf("PUT", "POST"), writes)
     }
 
     @Test fun agentsStorage7KeepsInboxChiefOfStaffAndRoutinesReadableAtTheExactDigestOnly() {
@@ -333,7 +340,12 @@ class NStackSchemaTest {
         assertEquals(next, atV7.pending)
         assertEquals(listOf("routine_step_data"), next.adds)
         val current = reader.relate(8, next.sha256) as NStackSchemaState.Known
-        assertNull(current.pending)
+        val nine = RoutinesSchema.approvals!!.review
+        assertEquals(nine, current.pending)
+        assertEquals(listOf("agent_remote_events"), nine.adds)
+        assertTrue(reader.relate(9, "0".repeat(64)) is NStackSchemaState.Unsupported)
+        assertTrue(bundled.resolve(9, nine.sha256) is TypedChiefOfStaffPackage.Resolution.Current)
+        assertTrue(inboxPkg.resolve(9, nine.sha256, bundled.inboxSuccessors) is TypedInboxPackage.Resolution.Current)
         assertTrue(reader.relate(8, "0".repeat(64)) is NStackSchemaState.Unsupported)
         assertTrue(bundled.resolve(8, next.sha256) is TypedChiefOfStaffPackage.Resolution.Current)
         assertTrue(inboxPkg.resolve(8, next.sha256, bundled.inboxSuccessors) is TypedInboxPackage.Resolution.Current)

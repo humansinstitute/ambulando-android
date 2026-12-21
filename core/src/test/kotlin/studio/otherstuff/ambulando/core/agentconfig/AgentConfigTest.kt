@@ -797,6 +797,51 @@ class AgentConfigTest {
            "internet":"off","instructors":[]}"""}}
     """).jsonObject
 
+    @Test fun existingStorageNineNeedsVerifiedEventBindingAndExactDigest() = runBlocking {
+        val sha = approvalProfile!!.sha256
+        var digest = sha
+        var verified = true
+        val transport = StubTransport { request ->
+            if (request.url.endsWith("/encryption/state")) 200 to mapOf("workspace_id" to ws, "mode" to "standard")
+            else {
+                assertTrue(request.url.endsWith("/capabilities"))
+                200 to mapOf("contract" to "app-data-v5", "app_slug" to "ambulando", "ready" to true,
+                    "storage_manifest_version" to "9", "storage_manifest_sha256" to digest,
+                    "manifest_version" to "9", "manifest_sha256" to sha,
+                    "read_profile" to mapOf("verified" to true, "version" to "9"),
+                    "tables" to (AgentConfigProfile.TABLES + EVENTS).map {
+                        mapOf("name" to it, "binding" to mapOf("verified" to (verified || it != EVENTS), "state" to "active"))
+                    })
+            }
+        }
+        val auth = studio.otherstuff.ambulando.core.nostr.EventSigner { NostrKeys.sign(it, NostrKeys.secretKey(TestKeys.NSEC)!!) }
+        val tower = TowerClient(TowerOrigin("https://sb4.example"), transport, auth)
+        val client = AgentConfigClient(tower, ws, boundary.appNpub, TestKeys.NPUB, AgentConfigProfile.bundled,
+            RoutineClient(tower, ws, boundary.appNpub, TestKeys.NPUB), TestKeys.NPUB)
+        assertEquals(AgentConfigAvailability.Ready, client.availability())
+        verified = false
+        assertTrue(client.availability() is AgentConfigAvailability.Unavailable)
+        verified = true
+        digest = "0".repeat(64)
+        assertTrue(client.availability() is AgentConfigAvailability.Unavailable)
+    }
+
+    @Test fun rejectAndRevokeUseOnlyTheReviewedEventHead() {
+        for (action in listOf("reject", "revoke")) {
+            val remote = proposals()
+            if (action == "revoke") remote.rows = remote.rows.copy(events = remote.rows.events + event(2, id(1), 1, "approve"))
+            withSync(remote) { sync, _ ->
+                val review = sync.snapshot().reviews().single()
+                sync.decide(review, action, "Stop")
+                assertTrue(runCatching { sync.run() }.exceptionOrNull() is AgentConfigRetryException)
+                val entry = remote.attempts.single()
+                assertEquals(review.head, entry.getValue("data").jsonObject.text("previous_id"))
+                assertEquals(action, entry.getValue("data").jsonObject.text("action"))
+                assertTrue(remote.sent.isEmpty())
+            }
+        }
+    }
+
     @Test fun exactEventTableAndVersionEightBaseMatchCandidatePin() {
         assertEquals(9L, approvalProfile?.version)
     }

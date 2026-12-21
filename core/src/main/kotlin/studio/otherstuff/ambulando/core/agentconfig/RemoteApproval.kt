@@ -5,22 +5,10 @@ import studio.otherstuff.ambulando.core.appdata.TypedRowOp
 
 internal const val EVENTS = "agent_remote_events"
 
-// Candidate for release review. Never accept a digest supplied by the workspace.
 internal val approvalProfile: AgentConfigProfile? by lazy {
-    runCatching {
-        fun resource(name: String) = AgentConfigProfile::class.java.classLoader!!
-            .getResourceAsStream("app-schema/$name.json")!!.bufferedReader().use { Json.parseToJsonElement(it.readText()).jsonObject }
-        val base = resource("ambulando-routine-step-data-v8")
-        val tables = base.getValue("tables").jsonObject
-        require(EVENTS !in tables)
-        val manifest = JsonObject(base + mapOf(
-            "version" to JsonPrimitive(9),
-            "tables" to JsonObject(tables + (EVENTS to resource(EVENTS))),
-        ))
-        val sha = "3e9873ce354fb553d1c301665ec2d81e663a3fddb7ed1b9e2ef3022932b970b3"
-        require(studio.otherstuff.ambulando.core.appdata.AppSchemaManifestDigest.of(manifest.toString()) == sha)
-        AgentConfigProfile(9, sha)
-    }.getOrNull()
+    studio.otherstuff.ambulando.core.appdata.RoutinesSchema.approvals?.review?.let {
+        AgentConfigProfile(it.version, it.sha256)
+    }
 }
 
 data class ProposalReview(
