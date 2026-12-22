@@ -123,7 +123,7 @@ class OwnedAgents(
         return (current.keys + byAgent.keys).sorted().map { OwnedAgent(it, current[it], byAgent[it].orEmpty(), reviewed).apply {
             requiresSignature = management != null
             val row = this.current
-            if (management != null && row != null && !row.queued && row.state != ProfileState.PENDING && legacyOutstanding.isEmpty()) {
+            if (management != null && row != null && (row.spendingChange || !row.queued && row.state != ProfileState.PENDING) && legacyOutstanding.isEmpty()) {
                 managed = row.target?.let { home -> management.read(home) }
             }
         } }
@@ -134,9 +134,9 @@ class OwnedAgents(
         var failure: Exception? = null
         try {
             val held = outstanding(legacy.read(), profiles.reviewedLegacy())
-            profiles.sync(held, upload = management == null)
+            profiles.sync(held, spendingOnly = management != null)
             management?.sync(profiles.read(held).filter {
-                !it.queued && it.state != ProfileState.PENDING && it.agent !in held
+                (it.spendingChange || !it.queued && it.state != ProfileState.PENDING) && it.agent !in held
             }.mapNotNull { it.target })
         } catch (e: CancellationException) { throw e } catch (e: Exception) { failure = e }
         try {

@@ -150,7 +150,7 @@ class AgentProfilesTest {
             mailbox.changeSpending(row, action, SpendingTerm.DAY.takeIf { action == SpendingAction.APPROVE })
             assertTrue(client().read().single().queued)
             report() // a host heartbeat alone does not invalidate the request
-            client().sync()
+            client().sync(spendingOnly = true)
             val pending = mailbox.read().single()
             assertEquals(ProfileState.PENDING, pending.state)
             val edit = requireNotNull(pending.edit)

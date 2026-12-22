@@ -160,9 +160,9 @@ class AgentProfileMailbox(
     }
 
     /** `held` agents keep their queued profile local until the owner resolves their legacy edits. */
-    suspend fun sync(held: Set<String> = emptySet(), upload: Boolean = true) = channel.network.withLock { syncOnce(upload, held) }
+    suspend fun sync(held: Set<String> = emptySet(), spendingOnly: Boolean = false) = channel.network.withLock { syncOnce(true, held, spendingOnly) }
 
-    private suspend fun syncOnce(upload: Boolean, held: Set<String>) {
+    private suspend fun syncOnce(upload: Boolean, held: Set<String>, spendingOnly: Boolean) {
         val items = channel.fetch().toMutableList()
         val writes = channel.lock.withLock {
             channel.guard()
@@ -173,7 +173,7 @@ class AgentProfileMailbox(
             channel.store(items)
             // Rows exist only for agents with a verified host snapshot, so a profile never uploads without one.
             if (!upload) return
-            roster.filter { it.queued }.mapNotNull { row ->
+            roster.filter { it.queued && (!spendingOnly || it.spendingChange) }.mapNotNull { row ->
                 val key = AgentSlots.profile(row.agent)
                 val draft = requireNotNull(channel.draft(key))
                 when {
@@ -185,7 +185,7 @@ class AgentProfileMailbox(
             }
         }
         for (draft in writes) {
-            val saved = channel.put(draft) ?: return syncOnce(false, held)
+            val saved = channel.put(draft) ?: return syncOnce(false, held, spendingOnly)
             channel.lock.withLock {
                 channel.guard()
                 items.removeAll { it.key == saved.key }

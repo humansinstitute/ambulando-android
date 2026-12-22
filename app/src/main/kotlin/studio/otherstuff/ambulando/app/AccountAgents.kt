@@ -20,8 +20,6 @@ import java.text.DateFormat
 import java.time.Instant
 import java.util.Date
 
-private const val signedManagementReady = false
-
 /** The account's own agents at the selected NStack origin (v2 owner profiles with the v1 fallback). */
 internal class AccountAgents(val ownerNpub: String, val agents: OwnedAgents, private val engine: studio.otherstuff.ambulando.core.sync.SyncEngine) {
     var rows by mutableStateOf<List<OwnedAgent>?>(null)
@@ -58,11 +56,10 @@ internal class AccountAgents(val ownerNpub: String, val agents: OwnedAgents, pri
     val owner = NostrKeys.publicKeyHex(c.signerNpub) ?: return null
     val account = remember(model, c.origin, owner, unlocked) {
         AccountAgents(c.signerNpub, OwnedAgents(model.environment.baseDir, c.origin, owner, model.identity, model.transport,
-            // Keep signed management inactive until host contract and upgrade checks are complete.
-            scopes = if (signedManagementReady) ({
-                model.entries.filter { it.enabled && it.connection.id == c.id }
+            scopes = {
+                model.entries.filter { it.enabled && !it.workspace.accessRemoved && it.connection.id == c.id }
                     .map { it.workspace.id to it.workspace.appNpub }.toSet()
-            }) else null) {
+            }) {
             model.identityState === unlocked && model.connection?.origin == c.origin &&
                 model.connection?.signerNpub == c.signerNpub && model.activeEntry?.enabled == true
         }, model.sharedEngine)
@@ -115,7 +112,7 @@ internal fun OwnedAgent.lastSeen() = hosts.maxOfOrNull { it.lastSeen }
     val colors = Amb.colors
     Column(Modifier.padding(horizontal = 20.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(agent.statusLine(now), color = colors.foreground, modifier = Modifier.testTag("agents.owned.status"))
-        Text((if (agent.current?.spendingChange == true) "Spending request " else "Profile ") + agent.state.label().lowercase() + if (agent.migrated) "" else " · older host", color = colors.mutedForeground, fontSize = AmbType.footnote)
+        Text((if (!agent.signedManagement && agent.current?.spendingChange == true) "Spending request " else "Profile ") + agent.state.label().lowercase() + if (agent.migrated) "" else " · older host", color = colors.mutedForeground, fontSize = AmbType.footnote)
         agent.lastSeen()?.let { Text("Last seen " + DateFormat.getDateTimeInstance().format(Date.from(it)), color = colors.mutedForeground, fontSize = AmbType.footnote) }
         if (account.unavailable) Text("Sync unavailable. Saved edits stay on this device until reconnect.", color = colors.mutedForeground, fontSize = AmbType.footnote)
         Text(agent.profile?.about?.ifBlank { null } ?: "No description provided.", color = colors.foreground)

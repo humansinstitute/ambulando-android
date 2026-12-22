@@ -20,10 +20,6 @@ internal fun SpendingTerm.label() = when (this) {
 
 @Composable
 internal fun AgentSpendingControls(account: AccountAgents, agent: OwnedAgent) {
-    if (agent.signedManagement) {
-        Text("Manage spending on the host while signed controls are being verified.")
-        return
-    }
     val row = agent.current
     val permission = row?.spending
     val now = rememberNow()

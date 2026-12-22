@@ -1,3 +1,7 @@
+## 0.9.203 (231)
+
+- Manage a compatible Mac-hosted agent from Android. Sign profile and runtime changes, review host activity, and see when the host confirms a change. Spending approvals stay separate.
+
 ## 0.9.202 (230)
 
 - Workspace owners can review the version 9 schema update in Settings, then inspect agent proposals in Agents. Approve, reject, request changes or revoke an unclaimed approval. Offline decisions are checked again before sending.

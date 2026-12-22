@@ -18,6 +18,8 @@ import studio.otherstuff.ambulando.core.crypto.*
 import studio.otherstuff.ambulando.core.surfaces.AgentDirectory
 import studio.otherstuff.ambulando.core.sync.SyncEngine
 import studio.otherstuff.ambulando.core.transport.*
+import studio.otherstuff.ambulando.core.nostr.*
+import studio.otherstuff.ambulando.core.surfaces.AgentSection
 import java.io.File
 import java.nio.file.Files
 
@@ -136,6 +138,81 @@ class AccountAgentsDeviceTest {
         compose.onNodeWithText("Discard local edit").performClick()
         compose.waitUntil(10000) { account.rows?.singleOrNull()?.queued == false }
         compose.onNodeWithText("Offline").assertIsDisplayed()
+    }
+
+    @Test fun signedRuntimeQueuesOnlyConfirmedHostControlOffline() {
+        val root = Files.createTempDirectory(InstrumentationRegistry.getInstrumentation().targetContext.cacheDir.toPath(), "owned").toFile()
+        val engine = SyncEngine()
+        try {
+            val identity = IdentityService(File(root, "vault"), object : VaultSecretStore {
+                private var data: ByteArray? = null
+                override fun read() = data?.copyOf()
+                override fun write(bytes: ByteArray) { data = bytes.copyOf() }
+            })
+            val owner = runBlocking { identity.createIdentity("123456"); identity.publicKeyHex() }
+            val host = "1".repeat(64)
+            val secret = ByteArray(32) { 2 }
+            val agent = NostrKeys.publicKeyHex(secret)
+            val key = AgentSlots.host(host, agent)
+            val ownerNpub = checkNotNull(NostrKeys.npub(owner))
+            val home = Server(identity, owner, AgentSlots.V2, key,
+                """{"v":1,"owner":"$owner","host":"$host","agent":"$agent","base":"$agent","key":"$key",
+                "revision":"1","name":"Fixture","displayName":"","about":"","instructions":"",
+                "machine":"Test Mac","status":"online","request":""}""")
+            val origin = "https://example.invalid"
+            fun signed(runtime: Boolean): JsonObject {
+                val data = if (runtime) listOf("", "", "", """{"desired":"enabled","connection":"online",
+                    "version":"1","build":"42","provider":"local","model":"","cli":"pi","internet":"off",
+                    "expires":0,"enrolled":1,"automatic":false,"routerAvailable":false,"claudeAvailable":false,
+                    "piAvailable":true,"installed":["pi"],"trusted":["$ownerNpub"],"activity":[],"folders":{}}""", "")
+                    else listOf("Fixture", "", "", "Signed", "")
+                val fields = listOf(if (runtime) "runtime" else "snapshot", origin, AgentSlots.V3, owner, host,
+                    agent, "workspace", "application", "1", agent, "", "online") + data
+                val event = NostrKeys.sign(NostrEventTemplate(4279619, listOf(listOf("protocol", "org.ambulando.management.v1")),
+                    JsonArray(fields.map(::JsonPrimitive)).toString()), secret)
+                return home.item(if (runtime) "r_" + key.drop(2) else key, "1",
+                    runBlocking { identity.nip44(owner, owner, event.toJson(), false) })
+            }
+            val items = JsonArray(listOf(signed(true), signed(false)))
+            val server = object : HttpTransport {
+                override suspend fun send(request: HttpRequest): HttpResponse {
+                    if (home.offline || !request.url.contains(AgentSlots.V3)) return home.send(request)
+                    check(request.method == "GET")
+                    return HttpResponse(200, buildJsonObject {
+                        put("items", items); put("next_after", JsonNull)
+                    }.toString().toByteArray())
+                }
+            }
+            fun client() = OwnedAgents(root, origin, owner, identity, server, { setOf("workspace" to "application") }) { true }
+            val account = AccountAgents(ownerNpub, client(), engine)
+            runBlocking { account.agents.sync(); account.reload() }
+            home.offline = true
+            compose.setContent {
+                AmbulandoTheme {
+                    Column {
+                        val row = account.rows!!.single()
+                        AgentRuntimeControls(account, row, AgentSection.OVERVIEW)
+                        AgentSpendingControls(account, row)
+                    }
+                }
+            }
+            compose.onNodeWithText("Agent spending · Unavailable").assertExists()
+            compose.onNodeWithText("Allow spending…").assertDoesNotExist()
+            compose.onNodeWithText("Stop").performClick()
+            compose.onNodeWithText("Cancel").performClick()
+            Assert.assertFalse(runBlocking { client().read().single().queued })
+            compose.onNodeWithText("Stop").performClick()
+            compose.onNodeWithText("Sign and queue").performClick()
+            compose.waitUntil(10000) { account.rows?.singleOrNull()?.queued == true }
+            runBlocking {
+                engine.waitUntilIdle()
+                val saved = client().read().single()
+                Assert.assertEquals(AgentControl("stop"), saved.runtimeCommand)
+                Assert.assertEquals(ProfileState.PENDING, saved.runtimeState)
+                Assert.assertEquals("Signed", saved.profile!!.instructions)
+                Assert.assertNull(home.delivery)
+            }
+        } finally { engine.close(); root.deleteRecursively() }
     }
 
     private fun run(namespace: String) {
