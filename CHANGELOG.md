@@ -1,3 +1,7 @@
+## 0.9.206 (234)
+
+- Send inaccessible actor mentions as plain @text without notifying recipients. To discard a failed signed message, choose Message actions → Remove from local queue.
+
 ## 0.9.205 (233)
 
 - Expand long chat replies inline with See more… and copy the complete Markdown even while collapsed.
