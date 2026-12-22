@@ -1,3 +1,7 @@
+## 0.9.205 (233)
+
+- Expand long chat replies inline with See more… and copy the complete Markdown even while collapsed.
+
 ## 0.9.204 (232)
 
 - Manage workspace subscriptions for compatible Mac-hosted agents. Identify each subscription by workspace and see the runtime settings reported by the host.

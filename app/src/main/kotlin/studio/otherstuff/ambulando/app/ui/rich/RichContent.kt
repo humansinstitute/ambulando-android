@@ -2,6 +2,11 @@ package studio.otherstuff.ambulando.app.ui.rich
 
 import studio.otherstuff.ambulando.app.ui.theme.GeistMono
 import android.content.ClipData
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -355,6 +360,62 @@ object InlineText {
                 }
                 run.`object` -> withStyle(style.merge(SpanStyle(color = amb.primaryText, background = amb.accent))) { append(run.text) }
                 else -> withStyle(style) { append(run.text) }
+            }
+        }
+    }
+}
+
+
+@Composable
+internal fun ChatMessageBody(id: String, body: String, actions: RichActions) {
+    val blocks = remember(body) { MarkdownCache.blocks(body) }
+    var expanded by rememberSaveable(id, body) { mutableStateOf(false) }
+    var long by remember(id, body) { mutableStateOf(false) }
+    val line = MaterialTheme.typography.bodyLarge.lineHeight
+    Column {
+        SelectionContainer {
+            Layout(
+                modifier = Modifier.fillMaxWidth().clipToBounds(),
+                content = {
+                    blocks.forEach { block ->
+                        Box { RichBlock(block, RichStyle.CHAT, false, actions) }
+                    }
+                }
+            ) { children, constraints ->
+                val limit = (if (line.value.isNaN()) 24.sp else line).roundToPx() * 20
+                val gap = 8.dp.roundToPx()
+                val visible = mutableListOf<androidx.compose.ui.layout.Placeable>()
+                var height = 0
+                var count = 0
+                // Stop at a block boundary. Clip only when the first block alone exceeds the preview.
+                for (item in children) {
+                    val child = item.measure(constraints.copy(minWidth = 0))
+                    val next = height + (if (count == 0) 0 else gap) + child.height
+                    if (!expanded && count > 0 && next > limit) break
+                    visible.add(child)
+                    height = next
+                    count++
+                }
+                long = count < children.size || height > limit
+                layout(constraints.maxWidth, if (expanded) height else minOf(height, limit)) {
+                    var y = 0
+                    repeat(count) { i ->
+                        visible[i].placeRelative(0, y)
+                        y += visible[i].height + gap
+                    }
+                }
+            }
+        }
+        if (long) {
+            val clipboard = LocalClipboard.current
+            val scope = rememberCoroutineScope()
+            Row {
+                TextButton(onClick = { expanded = !expanded }) {
+                    Text(if (expanded) "See less" else "See more…")
+                }
+                TextButton(onClick = {
+                    scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("Markdown", body))) }
+                }) { Text("Copy Markdown") }
             }
         }
     }

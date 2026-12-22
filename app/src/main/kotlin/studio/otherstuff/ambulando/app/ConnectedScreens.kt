@@ -475,7 +475,7 @@ internal class ComposeOnly(val channelId: String, val unsent: String, val consum
                                 }
                             },richActions.storageImage,richActions.openWiki)
                         }
-                        if (message.body.isNotBlank()) RichBlocks(remember(message.body) { studio.otherstuff.ambulando.app.ui.rich.MarkdownCache.blocks(message.body) }, actions = actions)
+                        if (message.body.isNotBlank()) studio.otherstuff.ambulando.app.ui.rich.ChatMessageBody(message.id, message.body, actions)
                         attachments.filter { it.isText }.forEach { attachment ->
                             val preview by produceState<String?>(null, c.id, c.origin, w.id, attachment.storageObjectId) {
                                 value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
