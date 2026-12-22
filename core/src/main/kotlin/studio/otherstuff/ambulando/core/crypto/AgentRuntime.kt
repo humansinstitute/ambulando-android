@@ -6,6 +6,8 @@ import studio.otherstuff.ambulando.core.nostr.*
 import java.time.Instant
 import java.util.UUID
 
+private fun workspaceId(id: String) = runCatching { UUID.fromString(id).toString() == id }.getOrDefault(false)
+
 @Serializable
 data class AgentRuntime(
     val desired: String, val connection: String, val version: String, val build: String,
@@ -13,8 +15,10 @@ data class AgentRuntime(
     val expires: Long, val enrolled: Int, val automatic: Boolean, val routerAvailable: Boolean,
     val claudeAvailable: Boolean, val piAvailable: Boolean, val installed: List<String>,
     val trusted: List<String>, val activity: List<String>, val folders: Map<String, String>, val models: List<String> = emptyList(),
+    val workspaces: List<String>? = null,
 ) {
     init {
+        workspaces?.let { require(it.size <= 256 && it.distinct().size == it.size && it.all(::workspaceId)) }
         require(expires in 0..253402300799L && enrolled >= 0 && activity.size <= 100)
         val values = listOf(desired, connection, version, build, provider, model, cli, internet) +
             models + installed + trusted + activity + folders.keys + folders.values
@@ -31,6 +35,7 @@ data class AgentControl(val action: String, val argument: String = "", val subje
         require(subject.isEmpty() || action == "folder")
         require(listOf(argument, subject).none(sensitive::containsMatchIn))
         require(when (action) {
+            "enrolWorkspace", "revokeWorkspace" -> workspaceId(argument)
             "start", "stop", "ask" -> argument.isEmpty()
             "internet" -> argument in setOf("off", "24h", "7d", "always")
             "model", "cli" -> argument.matches(Regex("[A-Za-z0-9][A-Za-z0-9_./:@+-]{0,127}"))
@@ -43,6 +48,8 @@ data class AgentControl(val action: String, val argument: String = "", val subje
     }
 
     internal fun reflectedBy(runtime: AgentRuntime) = when (action) {
+        "enrolWorkspace" -> runtime.workspaces?.contains(argument) == true
+        "revokeWorkspace" -> runtime.workspaces?.contains(argument) == false
         "ask" -> !runtime.automatic
         "start" -> runtime.desired == "enabled"
         "stop" -> runtime.desired == "stopped"
@@ -55,7 +62,12 @@ data class AgentControl(val action: String, val argument: String = "", val subje
         else -> false
     }
 
+    internal fun inScope(app: String, scopes: Set<Pair<String, String>>) =
+        action !in setOf("enrolWorkspace", "revokeWorkspace") || (argument to app) in scopes
+
     internal fun allowed(runtime: AgentRuntime, target: ManagementTarget) = when (action) {
+        "enrolWorkspace", "revokeWorkspace" -> argument != target.workspace &&
+            runtime.workspaces?.contains(argument) == (action == "revokeWorkspace")
         "addAuthor", "removeAuthor" -> (argument in runtime.trusted) == (action == "removeAuthor") &&
             NostrKeys.publicKeyHex(argument) !in setOf(target.owner, target.agent)
         "folder" -> subject in runtime.folders || (argument != "remove" &&

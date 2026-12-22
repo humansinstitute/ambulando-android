@@ -11,7 +11,8 @@ import studio.otherstuff.ambulando.core.surfaces.AgentSection
 import java.time.Instant
 
 @Composable
-internal fun AgentRuntimeControls(account: AccountAgents?, owned: OwnedAgent?, section: AgentSection, members: List<RemoteAgentPerson> = emptyList()) {
+internal fun AgentRuntimeControls(account: AccountAgents?, owned: OwnedAgent?, section: AgentSection, members: List<RemoteAgentPerson> = emptyList(),
+                                  workspace: String? = null, label: String? = null) {
     val state = owned?.runtime ?: return
     if (account == null) return
     val scope = rememberCoroutineScope()
@@ -55,7 +56,20 @@ internal fun AgentRuntimeControls(account: AccountAgents?, owned: OwnedAgent?, s
             Row { option("Start", "start"); option("Stop", "stop") }
         }
         if (section == AgentSection.ACCESS) {
-            Text("Manage workspace enrolments on the host.")
+            Text("Workspace subscriptions")
+            val subscriptions = state.workspaces
+            subscriptions?.forEach { Text(if (it == owned.managementWorkspace) "Management home · $it" else it) }
+            when {
+                subscriptions == null -> Text("Update the host to manage workspace subscriptions.")
+                workspace == null -> Text("This workspace is unavailable for this host.")
+                workspace == owned.managementWorkspace -> Text("Keep the management home connected.")
+                workspace in subscriptions -> {
+                    Text("Stopping notifications keeps workspace membership.")
+                    option("Stop notifications in $label", "revokeWorkspace", workspace)
+                }
+                else -> option("Enrol in $label", "enrolWorkspace", workspace)
+            }
+            owned.runtimeState?.let { Text("Host settings · ${it.label()}") }
             var candidate by remember(account, owned.agent, owned.managementWorkspace) { mutableStateOf("") }
             OutlinedTextField(candidate, { candidate = it }, enabled = enabled, label = { Text("Find workspace member") })
             if (candidate.isNotBlank()) members.asSequence().filter {
@@ -96,7 +110,12 @@ internal fun AgentRuntimeControls(account: AccountAgents?, owned: OwnedAgent?, s
     }
     pending?.let { (row, action) ->
         AlertDialog(onDismissRequest = { pending = null }, title = { Text("Sign host change?") },
-            text = { Text(listOf(row.agent, row.hosts.single().host, row.managementWorkspace.orEmpty(), action.action, action.argument, action.subject,
+            text = { Text(listOf(row.agent, row.hosts.single().host, "Via ${row.managementWorkspace.orEmpty()}",
+                when (action.action) {
+                    "enrolWorkspace" -> "Enrol in $label and enable notifications"
+                    "revokeWorkspace" -> "Stop notifications in $label and keep membership"
+                    else -> action.action
+                }, action.argument, action.subject,
                 "This command expires after three minutes.").filter(String::isNotBlank).joinToString("\n")) },
             confirmButton = { TextButton(enabled = enabled && (action.action != "addAuthor" || members.any { it.npub == action.argument }), onClick = { pending = null; send(row, action) }) { Text("Sign and queue") } },
             dismissButton = { TextButton(onClick = { pending = null }) { Text("Cancel") } })

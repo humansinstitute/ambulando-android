@@ -78,6 +78,7 @@ internal class ManagementMailbox(
             check(row.queued && row.state != ProfileState.PENDING)
             check(channel.draftFile(RuntimeWire.commandKey(home.agent)).delete())
         } else {
+            check(action.inScope(row.target.app, scopes()))
             val item = RuntimeWire.seal(identity, row, action)
             channel.guard()
             channel.queue(item)
@@ -148,6 +149,7 @@ internal class ManagementMailbox(
             check((target.workspace to target.app) in scopes())
             if (draft.key.startsWith("c_")) {
                 val command = RuntimeWire.open(identity, target, draft, false)
+                check(checkNotNull(command.control).inScope(target.app, scopes()))
                 check(Instant.now().epochSecond - command.signedAt in 0..180)
             } else ManagementProfile.open(identity, target, draft, false, 0, Instant.now().epochSecond)
             channel.put(draft)

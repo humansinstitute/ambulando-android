@@ -22,6 +22,7 @@ class OwnedAgent internal constructor(
     internal var managed: ManagedProfile? = null
     internal var requiresSignature = false
     val signedManagement get() = requiresSignature
+    val managementApp get() = managed?.snapshot?.target?.app
     val managementWorkspace get() = managed?.snapshot?.target?.workspace
     val runtime get() = managed?.runtime?.runtime
     val runtimeState get() = managed?.runtime?.state

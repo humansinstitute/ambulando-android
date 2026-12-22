@@ -18,6 +18,27 @@ class AgentManagementTest {
         "4d4b6cd1361032ca9bd2aeb9d900aa4d45d9ead80ac9423374c451a7254d0766",
         "11111111-1111-4111-8111-111111111111", "npub1fixture")
 
+    @Test fun subscriptionRequiresMatchingAppAndSignedHostState() {
+        val id = UUID.randomUUID().toString()
+        val add = AgentControl("enrolWorkspace", id)
+        val remove = AgentControl("revokeWorkspace", id)
+        val legacy = AgentRuntime("enabled", "online", "1", "42", "local", "", "", "off",
+            0, 1, false, false, false, false, emptyList(), emptyList(), emptyList(), emptyMap())
+        val home = legacy.copy(workspaces = listOf(target.workspace))
+        val both = home.copy(workspaces = listOf(target.workspace, id))
+        assertFalse(add.allowed(legacy, target))
+        assertFalse(remove.reflectedBy(legacy))
+        assertTrue(add.allowed(home, target))
+        assertFalse(add.allowed(both, target))
+        assertTrue(add.reflectedBy(both))
+        assertTrue(remove.allowed(both, target))
+        assertTrue(remove.reflectedBy(home))
+        assertFalse(remove.copy(argument = target.workspace).allowed(home, target))
+        assertFalse(add.inScope(target.app, setOf(id to "other")))
+        assertTrue(add.inScope(target.app, setOf(id to target.app)))
+        assertThrows(IllegalArgumentException::class.java) { add.copy(argument = "invalid") }
+    }
+
     @Test fun swiftProfileRequiresExactScopeSignatureSequenceAndAge() {
         fun read(e: NostrEvent = event, scope: ManagementTarget = target, previous: Long = 1,
                  age: Long = 1, revision: Long = 2, snapshot: Boolean = false) =
@@ -153,6 +174,16 @@ class AgentManagementTest {
             resumed.sync()
             val opened = resumed.read().single()
             assertEquals(runtime, opened.runtime)
+            val destination = UUID.randomUUID().toString()
+            val original = opened.managed!!.runtime!!
+            val route = original.copy(snapshot = original.snapshot.copy(
+                runtime = runtime.copy(workspaces = listOf(target.workspace))))
+            val enrol = AgentControl("enrolWorkspace", destination)
+            val sealed = RuntimeWire.seal(identity, route, enrol)
+            assertEquals(enrol, RuntimeWire.open(identity, route.target, sealed, false).control)
+            assertTrue(runCatching {
+                RuntimeWire.open(identity, route.target.copy(workspace = destination), sealed, false)
+            }.isFailure)
             listOf(AgentControl("cli", "unknown"), AgentControl("removeAuthor", NostrKeys.npub(owner)!!),
                 AgentControl("folder", "remove", "/other")).forEach {
                 assertTrue(runCatching { resumed.control(opened, it) }.isFailure)

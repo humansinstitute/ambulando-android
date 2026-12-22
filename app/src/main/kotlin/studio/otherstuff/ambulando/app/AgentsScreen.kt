@@ -222,7 +222,10 @@ private fun LazyListScope.agentSections(
             val w = model.workspace
             val candidates = if (w != null && !w.accessRemoved && entry.owned?.managementWorkspace == w.id)
                 rememberRemoteAgentPeople(model, w.id) else emptyList()
-            AgentRuntimeControls(account, entry.owned, section, candidates)
+            val destination = w?.takeIf { !it.accessRemoved && it.appNpub == entry.owned?.managementApp }
+            key(account, entry.owned?.agent, destination?.id) {
+                AgentRuntimeControls(account, entry.owned, section, candidates, destination?.id, destination?.label)
+            }
             if (entry.owned != null) GroupedRow(true, !entry.inWorkspace) {
                 Text("Owned by your account. Profile edits apply through its verified host.")
             }
