@@ -73,3 +73,15 @@ An owner can check personal credit independently of spending authority. Neither 
 An explicit action copies the unchanged host profile into the normal encrypted pending p_ envelope. It omits spending and includes only one `spendingRequest` with integer v=1, matching owner, host, agent, request UUID and decimal-string revision, payer equal to owner, the current authority, action (approve, renew or revoke), duration (86400, 604800, 1814400 or 0 for forever, also 0 for revoke), and createdAt in Unix seconds. The owner signs the encrypted compare-and-set using NIP-98. Profile edits strip both extensions. A command cannot change profile text. Pending requests expire after 180 seconds and are never silently rebased. Only the nested host receipt confirms success.
 
 The Mac host validates the grant, payer, model scope and current authority at execution. A notification cursor or heartbeat alone must not change authority. Commands do not extend prior limits by inference. The Android display uses the last reported state, with expiration inclusive at the first instant of the deadline. A disconnected device cannot confirm revocation.
+
+## Review across refreshes
+
+An open editor keeps the host and profile generation that supplied its initial values. A heartbeat preserves the draft. If the binding, generation or outstanding edit changes, the owner can copy unsaved text and reopen to review the new state. Changing workspace, app, agent or account closes the editor. The mailbox rechecks the original base under its lock before queueing a save.
+
+## Signed management profile interoperability
+
+The internal v3 codec is under fixture testing. The shipped profile editor still uses v2. The two formats have separate namespaces. Never retry a failed v3 command as a v2 profile.
+
+The v3 private record contains an owner self-encrypted Nostr event. The owner signs a profile command and the agent signs its snapshot. The verifier compares the complete target against independently supplied pins, checks the signed slot revision against the record and a prior revision, and limits commands to 24 hours. A successful private-record PUT only acknowledges storage. Confirmation requires a matching signed applied snapshot with the same request and requested values. A receiver must persist its high-water mark, check the current base and validate authority before applying an operation.
+
+Use the Swift command fixture in `core/src/test/resources/agents/management-swift.json` with its fixed test clock. The receipt test uses a synthetic agent. These checks do not demonstrate live host support.

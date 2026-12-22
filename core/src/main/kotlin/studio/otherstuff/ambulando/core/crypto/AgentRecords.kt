@@ -15,6 +15,7 @@ import java.util.UUID
 object AgentSlots {
     const val V1 = "ambulando-agents-v1"
     const val V2 = "ambulando-agents-v2"
+    const val V3 = "ambulando-agents-v3"
     private fun suffix(text: String) = Sha256Hex.of(text.toByteArray(Charsets.UTF_8)).take(60)
     /** Host-owned snapshot and receipt, in both namespaces. */
     fun host(host: String, agent: String) = "s_" + suffix(host + agent)
@@ -79,7 +80,7 @@ internal class AgentChannel(
     }
 
     init {
-        require(namespace in setOf(AgentSlots.V1, AgentSlots.V2, APPS))
+        require(namespace in setOf(AgentSlots.V1, AgentSlots.V2, AgentSlots.V3, APPS))
         require(TowerOrigin(origin).url == origin && NostrKeys.npub(owner) != null)
     }
 

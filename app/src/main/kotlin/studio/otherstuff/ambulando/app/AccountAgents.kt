@@ -126,7 +126,10 @@ private fun EditBlock.message() = when (this) {
 }
 
 @Composable internal fun OwnedAgentEditor(account: AccountAgents, agent: OwnedAgent, close: () -> Unit) {
-    val original = remember(agent) { agent.draft ?: agent.profile }
+    // A refresh may replace the host or revision while the owner is typing.
+    val opened = remember { agent }
+    val stale = !opened.sameEditBase(agent)
+    val original = remember { opened.draft ?: opened.profile }
     var name by remember { mutableStateOf(original?.name.orEmpty()) }
     var display by remember { mutableStateOf(original?.displayName.orEmpty()) }
     var about by remember { mutableStateOf(original?.about.orEmpty()) }
@@ -135,7 +138,7 @@ private fun EditBlock.message() = when (this) {
     var saving by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val block = agent.block
-    val editable = block == EditBlock.NONE && !saving
+    val editable = block == EditBlock.NONE && !saving && !stale
     fun act(action: suspend () -> Unit) {
         saving = true
         scope.launch {
@@ -153,6 +156,7 @@ private fun EditBlock.message() = when (this) {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 agent.hosts.forEach { Text("${it.machine.ifBlank { "Host" }} · ${it.host.take(12)}") }
                 Text("Agent ${agent.agent.take(16)}")
+                if (stale) Text("The host or profile changed. Copy any unsaved text and reopen to review the current values.")
                 block.message()?.let { Text(it) }
                 if (agent.legacyOutstanding.isNotEmpty()) Text(if (agent.migrated)
                     "An edit saved by an earlier version has not been applied. Its values are loaded below; saving replaces it."
@@ -170,10 +174,10 @@ private fun EditBlock.message() = when (this) {
             }
         }, confirmButton = {
             Row {
-                if (agent.discardable) TextButton(enabled = !saving, onClick = { act { account.agents.discard(agent) } }) { Text("Discard local edit") }
-                if (agent.migrated && agent.legacyOutstanding.isNotEmpty()) TextButton(enabled = !saving, onClick = { act { account.agents.resolveLegacy(agent) } }) { Text("Keep host values") }
+                if (!stale && agent.discardable) TextButton(enabled = !saving, onClick = { act { account.agents.discard(agent) } }) { Text("Discard local edit") }
+                if (!stale && agent.migrated && agent.legacyOutstanding.isNotEmpty()) TextButton(enabled = !saving, onClick = { act { account.agents.resolveLegacy(agent) } }) { Text("Keep host values") }
                 if (block == EditBlock.NONE) TextButton(enabled = editable && name.isNotBlank(), modifier = Modifier.testTag("agents.owned.save"), onClick = {
-                    act { account.agents.save(agent, agent.edit(name, display, about, instructions)) }
+                    act { account.agents.save(opened, opened.edit(name, display, about, instructions)) }
                 }) { Text("Save edit") }
             }
         }, dismissButton = { TextButton(enabled = !saving, onClick = close) { Text("Close") } })

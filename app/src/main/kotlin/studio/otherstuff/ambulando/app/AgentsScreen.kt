@@ -210,7 +210,7 @@ private fun LazyListScope.agentSections(
             GroupedHeader(section.label)
             val owned = entry.owned
             if (owned != null && account != null) {
-                OwnedAgentOverview(account, owned)
+                key(account, model.workspace?.id, model.workspace?.appNpub, owned.agent) { OwnedAgentOverview(account, owned) }
                 key(account, owned.agent) {
                     ManagedAiCreditSettings(model, account.ownerNpub, agentControls = { AgentSpendingControls(account, owned) })
                 }

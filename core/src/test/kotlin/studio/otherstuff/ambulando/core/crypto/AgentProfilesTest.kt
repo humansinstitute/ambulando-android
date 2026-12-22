@@ -252,6 +252,24 @@ class AgentProfilesTest {
         assertTrue(runCatching { agents.read() }.isFailure)
     }
 
+    @Test fun openEditorSurvivesHeartbeatButCannotRebaseOntoAnotherGeneration() = runBlocking {
+        val identity = makeIdentity(directory = root)
+        val owner = identity.publicKeyHex()
+        val server = PrivateRecordsFixture(owner)
+        val agents = OwnedAgents(root, "https://test.invalid", owner, identity, server) { true }
+        val snapshot = record(owner, "snapshot")
+        suspend fun refresh(value: AgentRecord): OwnedAgent {
+            publish(identity, server, AgentSlots.V2, value)
+            agents.sync()
+            return agents.read().single()
+        }
+        val opened = refresh(snapshot)
+        assertTrue(opened.sameEditBase(refresh(snapshot)))
+        assertFalse(opened.sameEditBase(refresh(snapshot.copy(base = otherHost, name = "New name"))))
+        assertTrue(runCatching { agents.save(opened, opened.edit("Old draft", "", "", "")) }.isFailure)
+        assertFalse(agents.read().single().queued)
+    }
+
     @Test fun olderHostKeepsLegacyDraftForReviewUntilDiscarded() = runBlocking {
         val identity = makeIdentity(directory = root)
         val owner = identity.publicKeyHex()

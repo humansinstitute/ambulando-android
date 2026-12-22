@@ -63,6 +63,14 @@ class OwnedAgent internal constructor(
         return if (legacy.isEmpty()) EditBlock.NO_HOST else EditBlock.LEGACY_HOST
     }
 
+    /** Heartbeats can refresh lastSeen without changing the values the owner reviewed. */
+    fun sameEditBase(other: OwnedAgent): Boolean =
+        agent == other.agent && current?.target?.host == other.current?.target?.host &&
+            current?.target?.record?.base == other.current?.target?.record?.base &&
+            current?.remoteRevision == other.current?.remoteRevision && current?.request == other.current?.request &&
+            state == other.state && block == other.block &&
+            legacyOutstanding.map { it.host to it.request } == other.legacyOutstanding.map { it.host to it.request }
+
     /** The verified host an edit targets and the base it must match. */
     internal fun base(): Pair<String, String> = checkNotNull(current?.target) { "Editing needs one verified v2 host" }
         .let { it.host to it.record.base }
