@@ -43,7 +43,7 @@ class WorkspaceEncryptionIntegrationTest {
 
     /** NStack stand-in for one sync-encrypted workspace. */
     private inner class SealedTower(var enabled: Boolean = true) : HttpTransport {
-        val requests = ArrayList<HttpRequest>()
+        val requests = java.util.concurrent.CopyOnWriteArrayList<HttpRequest>()
         var epoch = 1L
         var rotationRequired = false
         val myKeys = ArrayList<JsonObject>()

@@ -21,8 +21,9 @@ class AgentApprovalsUiTest {
 
     @Test fun reviewShowsExactInstructionsAndBindsDecisionToDisplayedRevision() {
         val review = ProposalReview("agent", "head", 2, "propose", "", buildJsonObject {
-            put("name", "Scout")
+            put("name", "Autopilot")
             put("instructions", "Read only\nReport back")
+            put("target", "Amb-Win")
             put("working_folder", "/work")
         }, "chief")
         val calls = mutableListOf<Pair<ProposalReview, String>>()
@@ -35,8 +36,9 @@ class AgentApprovalsUiTest {
                 }
             }
         }
-        rule.onNodeWithText("Scout · revision 2", substring = true).performClick()
+        rule.onNodeWithText("Autopilot · revision 2", substring = true).performClick()
         rule.onNodeWithText("Read only\nReport back").assertExists()
+        rule.onNodeWithText("Amb-Win").assertExists()
         rule.onNodeWithText("/work").assertExists()
         rule.onNodeWithText("Request changes").assertIsNotEnabled()
         rule.onNodeWithText("Reject").performScrollTo().performClick()

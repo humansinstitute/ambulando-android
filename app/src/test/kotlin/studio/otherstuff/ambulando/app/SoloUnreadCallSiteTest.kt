@@ -48,9 +48,11 @@ class SoloUnreadCallSiteTest {
         val reads = java.util.Collections.synchronizedList(mutableListOf<String>())
         var offline = false
         var ready = false
+        val startupReads = CompletableDeferred<Unit>()
         val transport = object : HttpTransport {
             override suspend fun send(request: HttpRequest): HttpResponse {
                 val path = java.net.URI(request.url).path
+                if (path.contains("/workspaces/${tower.workspacesForTest()}/notifications/")) startupReads.complete(Unit)
                 fun reply(body: JsonObject) = HttpResponse(200, body.toString().toByteArray())
                 if (ready && offline) throw java.io.IOException("Offline test transport")
                 if (ready) {
@@ -70,7 +72,13 @@ class SoloUnreadCallSiteTest {
         compose.runOnUiThread { model = AppModel(AppEnvironment.Sample(context), context, AppSessionDependencies(identity, transport, tower.events), restoreInteractiveIdentity = false) }
         try {
             awaitModel(30_000) { model.active?.validated == true }
-            compose.runOnIdle { model.selectWorkspace(model.workspaces.first { it.id == tower.workspacesForTest() }) }
+            // Selecting the already active workspace schedules another asynchronous Home refresh.
+            // Drain startup reads before seeding offline rows and measuring Solo traffic.
+            if (model.workspace?.id != tower.workspacesForTest()) {
+                val opening = compose.runOnIdle { model.openWorkspace(model.entries.first { it.workspace.id == tower.workspacesForTest() }) }
+                awaitModel(10_000) { opening.isCompleted }
+            }
+            awaitModel(10_000) { startupReads.isCompleted }
             awaitModel(10_000) { model.workspace?.id == tower.workspacesForTest() && model.active?.validated == true }
             runBlocking { model.sharedEngine.waitUntilIdle() }
             val w = model.workspace!!.id

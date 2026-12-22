@@ -62,9 +62,11 @@ class SelfDeckNavigationTest {
         val release = CompletableDeferred<Unit>()
         var offline = false
         var ready = false
+        val startupReads = CompletableDeferred<Unit>()
         val transport = object : HttpTransport {
             override suspend fun send(request: HttpRequest): HttpResponse {
                 val path = java.net.URI(request.url).path
+                if (path.contains("/workspaces/${tower.workspacesForTest()}/notifications/")) startupReads.complete(Unit)
                 fun reply(body: JsonObject) = HttpResponse(200, body.toString().toByteArray())
                 if (ready) {
                     check(request.method == "GET") { "Solo navigation attempted a mutation" }
@@ -92,7 +94,13 @@ class SelfDeckNavigationTest {
         compose.runOnUiThread { model = AppModel(AppEnvironment.Sample(context), context, AppSessionDependencies(identity, transport, tower.events), restoreInteractiveIdentity = false) }
         try {
             awaitModel(30_000) { model.active?.validated == true }
-            compose.runOnIdle { model.selectWorkspace(model.workspaces.first { it.id == tower.workspacesForTest() }) }
+            // Selecting the already active workspace schedules another asynchronous Home refresh.
+            // Drain startup reads before seeding offline rows and measuring Solo traffic.
+            if (model.workspace?.id != tower.workspacesForTest()) {
+                val opening = compose.runOnIdle { model.openWorkspace(model.entries.first { it.workspace.id == tower.workspacesForTest() }) }
+                awaitModel(10_000) { opening.isCompleted }
+            }
+            awaitModel(10_000) { startupReads.isCompleted }
             awaitModel(10_000) { model.workspace?.id == tower.workspacesForTest() && model.active?.validated == true }
             runBlocking { model.sharedEngine.waitUntilIdle() }
             val w = model.workspace!!.id
@@ -137,7 +145,7 @@ class SelfDeckNavigationTest {
             Assert.assertEquals(scope, model.context.scopeId)
             Assert.assertEquals(w, model.workspace!!.id)
             Assert.assertFalse("Cached navigation fetched metadata: $reads", cached && reads.any { it.endsWith("/scopes") || it.endsWith("/channels") || it.endsWith("/me") })
-            Assert.assertTrue("Navigation fetched unrelated tasks", reads.filter { it.endsWith("/tasks") }.all { it.endsWith("/channels/$board/tasks") })
+            Assert.assertTrue("Navigation fetched unrelated tasks $reads", reads.filter { it.endsWith("/tasks") }.all { it.endsWith("/channels/$board/tasks") })
             offline = false
             compose.runOnIdle { model.act { model.openSoloDeck(model.activeEntry!!, channel) } }
             runBlocking { model.sharedEngine.waitUntilIdle() }
