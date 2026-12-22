@@ -21,15 +21,18 @@ internal data class ManagementTarget(
 }
 
 internal class ManagementProfile private constructor(
-    private val target: ManagementTarget,
+    val target: ManagementTarget,
     val edit: OwnedAgentEdit, val picture: String, val request: String, val status: String,
     val revision: Long, val timestamp: Long,
 ) {
     init {
+        require(listOf(edit.name, edit.displayName, edit.about, picture).all { it == it.trim() })
+        require(picture.toByteArray().size <= 2048)
         require(picture.isEmpty() || (picture.length <= 2048 && java.net.URI(picture).run {
             scheme == "https" && host != null && userInfo == null && rawQuery == null && fragment == null
         }))
-        require(request.isEmpty() && status == "online" || UUID.fromString(request).toString() == request)
+        require(if (status == "online") request.isEmpty() else UUID.fromString(request).toString() == request)
+        require(values().drop(2).none(sensitive::containsMatchIn))
     }
 
     fun confirms(command: ManagementProfile) = status == "applied" && command.status == "pending" &&
@@ -54,18 +57,19 @@ internal class ManagementProfile private constructor(
         }
 
         suspend fun open(identity: IdentityService, target: ManagementTarget, item: AgentItem,
-                         snapshot: Boolean, previous: Long, now: Long): ManagementProfile {
+                         snapshot: Boolean, previous: Long, now: Long, historical: Boolean = false): ManagementProfile {
             require(item.key == if (snapshot) AgentSlots.host(target.host, target.agent) else AgentSlots.profile(target.agent))
             require(item.ciphertext.length in 132..87472 && item.revision.toLong().toString() == item.revision)
             val json = identity.nip44(target.owner, target.owner, item.ciphertext, true)
-            return verify(Json.decodeFromString<NostrEvent>(json), target, snapshot, item.revision.toLong(), previous, now)
+            return verify(Json.decodeFromString<NostrEvent>(json), target, snapshot, item.revision.toLong(), previous, now, historical)
         }
 
         fun verify(event: NostrEvent, target: ManagementTarget, snapshot: Boolean, revision: Long,
-                   previous: Long, now: Long): ManagementProfile {
+                   previous: Long, now: Long, historical: Boolean = false): ManagementProfile {
             require(previous >= 0 && revision > previous)
+            require(event.content.toByteArray().size <= 48000)
             require(event.kind == kind && event.tags == tags && event.pubkey == (if (snapshot) target.agent else target.owner))
-            require(event.createdAt in 0..now && (snapshot || now - event.createdAt <= 86400))
+            require(event.createdAt in 0..now && (snapshot || historical || now - event.createdAt <= 86400))
             require(SignatureVerifier.verify(event))
             val f = Json.parseToJsonElement(event.content).jsonArray.map {
                 require(it.jsonPrimitive.isString)

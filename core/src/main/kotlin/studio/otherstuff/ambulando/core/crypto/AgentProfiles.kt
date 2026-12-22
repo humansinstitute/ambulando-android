@@ -160,7 +160,7 @@ class AgentProfileMailbox(
     }
 
     /** `held` agents keep their queued profile local until the owner resolves their legacy edits. */
-    suspend fun sync(held: Set<String> = emptySet()) = channel.network.withLock { syncOnce(true, held) }
+    suspend fun sync(held: Set<String> = emptySet(), upload: Boolean = true) = channel.network.withLock { syncOnce(upload, held) }
 
     private suspend fun syncOnce(upload: Boolean, held: Set<String>) {
         val items = channel.fetch().toMutableList()

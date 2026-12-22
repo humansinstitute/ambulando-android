@@ -1,7 +1,8 @@
 package studio.otherstuff.ambulando.core.crypto
 
 import kotlinx.coroutines.runBlocking
-import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.*
+import kotlinx.serialization.encodeToString
 import org.junit.Assert.*
 import org.junit.Test
 import studio.otherstuff.ambulando.core.nostr.*
@@ -72,5 +73,151 @@ class AgentManagementTest {
             assertEquals(request.toString(), verified.request)
             assertEquals(profile.instructions, verified.edit.instructions)
         } finally { root.deleteRecursively() }
+    }
+
+    private fun swift(name: String) = Json.decodeFromString<NostrEvent>(
+        javaClass.getResource("/agents/management-swift-$name.json")!!.readText())
+
+    @Test fun swiftSnapshotAndReceiptHaveIndependentSequence() {
+        val command = ManagementProfile.verify(event, target, false, 2, 1, event.createdAt)
+        val online = ManagementProfile.verify(swift("snapshot"), target, true, 1, 0, event.createdAt)
+        val applied = ManagementProfile.verify(swift("receipt"), target, true, 2, online.revision, event.createdAt + 1)
+        assertFalse(online.confirms(command))
+        assertTrue(applied.confirms(command))
+        assertThrows(IllegalArgumentException::class.java) {
+            ManagementProfile.verify(swift("receipt"), target, true, 2, applied.revision, event.createdAt + 1)
+        }
+    }
+
+    @Test fun signedEditorSurvivesRestartRevocationLostReplyAndReplay() = runBlocking {
+        val root = tempDir()
+        try {
+            val identity = makeIdentity(directory = root)
+            val owner = identity.publicKeyHex()
+            val server = PrivateRecordsFixture(owner)
+            var enabled = true
+            fun client() = OwnedAgents(root, target.origin, owner, identity, server, {
+                if (enabled) setOf(target.workspace to target.app) else emptySet()
+            }) { true }
+            val key = AgentSlots.host(target.host, target.agent)
+            val v2 = AgentChannel(root, target.origin, owner, AgentSlots.V2, identity, server) { true }
+            v2.put(v2.seal(AgentRecord(1, owner, key, "1", target.host, target.agent, "Legacy", "", "", "",
+                "a".repeat(64), "online", "", "Home")))
+            val space = server.space(AgentSlots.V3)
+            suspend fun publish(name: String, revision: Long, request: String = "") {
+                val body = swift(name).content.replace(target.owner, owner)
+                    .replace("22222222-2222-4222-8222-222222222222", request)
+                val signed = NostrKeys.sign(NostrEventTemplate(event.kind, event.tags, body, Instant.now().epochSecond),
+                    ByteArray(32) { 2 })
+                space[key] = server.item(key, revision, identity.nip44(owner, owner, signed.toJson(), false))
+            }
+            publish("snapshot", 1)
+            val old = space.getValue(key)
+            val first = client()
+            first.sync()
+            val row = first.read().single()
+            assertEquals("Old", row.profile!!.name)
+            server.online = false
+            assertTrue(runCatching { first.save(row, row.edit("Ada", "", "", "password=private")) }.isFailure)
+            first.save(row, row.edit("Ada", "Ada", "Hello", "Test"))
+            val resumed = client()
+            assertTrue(resumed.read().single().queued)
+            server.online = true
+            enabled = false
+            assertTrue(runCatching { resumed.sync() }.isFailure)
+            assertEquals(1, server.puts.size)
+            enabled = true
+            server.loseNextReply = true
+            assertTrue(runCatching { resumed.sync() }.isFailure)
+            resumed.sync()
+            val waiting = resumed.read().single()
+            assertEquals(ProfileState.PENDING, waiting.state)
+            assertFalse(waiting.queued)
+            assertEquals(2, server.puts.size)
+            publish("receipt", 2, waiting.managed!!.command!!.request)
+            resumed.sync()
+            assertEquals(ProfileState.UP_TO_DATE, resumed.read().single().state)
+            val runtimeKey = RuntimeWire.snapshotKey(target)
+            val runtime = AgentRuntime("running", "online", "1", "42", "local", "small", "pi", "off",
+                0, 1, true, false, true, true, listOf("pi"), listOf(NostrKeys.npub(owner)!!),
+                listOf("waiting"), mapOf("/safe" to "read_write"))
+            suspend fun report(rev: Long, request: String = "") {
+                val fields = listOf("runtime") + target.copy(owner = owner).fields + listOf(rev.toString(),
+                    "d".repeat(64), request, if (request.isEmpty()) "online" else "applied",
+                    "", "", "", Json.encodeToString(if (request.isEmpty()) runtime else runtime.copy(automatic = false)), "")
+                val signed = NostrKeys.sign(NostrEventTemplate(event.kind, event.tags,
+                    JsonArray(fields.map(::JsonPrimitive)).toString(), Instant.now().epochSecond), ByteArray(32) { 2 })
+                space[runtimeKey] = server.item(runtimeKey, rev, identity.nip44(owner, owner, signed.toJson(), false))
+            }
+            report(1)
+            resumed.sync()
+            val opened = resumed.read().single()
+            assertEquals(runtime, opened.runtime)
+            listOf(AgentControl("cli", "unknown"), AgentControl("removeAuthor", NostrKeys.npub(owner)!!),
+                AgentControl("folder", "remove", "/other")).forEach {
+                assertTrue(runCatching { resumed.control(opened, it) }.isFailure)
+            }
+            resumed.control(opened, AgentControl("ask"))
+            val restart = client()
+            val queued = restart.read().single().managed!!.runtime!!
+            assertEquals(ProfileState.FAILED, queued.copy(now = queued.command!!.signedAt + 181).state)
+            restart.sync()
+            restart.sync()
+            assertEquals(ProfileState.PENDING, restart.read().single().runtimeState)
+            assertEquals(1L, server.revision(AgentSlots.V3, RuntimeWire.commandKey(target.agent)))
+            report(2, queued.command.request)
+            restart.sync()
+            val applied = restart.read().single()
+            assertEquals(ProfileState.UP_TO_DATE, applied.runtimeState)
+            assertFalse(applied.runtime!!.automatic)
+            assertTrue(runCatching { restart.control(opened, AgentControl("stop")) }.isFailure)
+            space[key] = old
+            assertTrue(runCatching { resumed.sync() }.isFailure)
+            assertEquals("Ada", resumed.read().single().profile!!.name)
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test fun runtimeActionsRequireExactArgumentsAndVerifiedReadback() {
+        val author = NostrKeys.npub(target.agent)!!
+        val before = AgentRuntime("enabled", "online", "1", "42", "managed_tinfoil", "small", "pi", "off",
+            0, 1, false, false, true, true, listOf("pi"), listOf(NostrKeys.npub(target.owner)!!, author),
+            emptyList(), mapOf("/safe" to "read_write"), listOf("small", "large"))
+        listOf(
+            AgentControl("ask") to before,
+            AgentControl("start") to before,
+            AgentControl("stop") to before.copy(desired = "stopped"),
+            AgentControl("internet", "24h") to before.copy(internet = "24h"),
+            AgentControl("model", "large") to before.copy(model = "large"),
+            AgentControl("cli", "pi") to before,
+            AgentControl("removeAuthor", author) to before.copy(trusted = before.trusted.take(1)),
+            AgentControl("folder", "remove", "/safe") to before.copy(folders = emptyMap()),
+            AgentControl("folder", "read_only", "/safe") to before.copy(folders = mapOf("/safe" to "read_only")),
+        ).forEach { (control, result) ->
+            assertTrue(control.allowed(before, target.owner))
+            assertTrue(control.reflectedBy(result))
+            if (result != before) assertFalse(control.reflectedBy(before))
+        }
+        assertFalse(AgentControl("model", "unlisted").allowed(before, target.owner))
+        listOf({ AgentControl("grant") }, { AgentControl("stop", "extra") },
+            { AgentControl("internet", "unlimited") }, { AgentControl("folder", "remove", "/safe/../other") },
+            { AgentControl("folder", "read_write", "/safe") }).forEach {
+            assertTrue(runCatching(it).isFailure)
+        }
+    }
+
+    @Test fun swiftStopReceiptIsReadableButEmptyTrustCannotAuthorizeAnotherCommand() {
+        val command = RuntimeWire.verify(swift("control"), target, "2", false)
+        val report = RuntimeWire.verify(swift("runtime"), target, "2", true)
+        val row = RuntimeRow(target, report, command, false, false, report.signedAt)
+        assertEquals(AgentControl("stop"), command.control)
+        assertEquals(ProfileState.UP_TO_DATE, row.state)
+        assertFalse(row.editable)
+        assertFalse(row.ownerBound)
+        assertThrows(IllegalArgumentException::class.java) {
+            RuntimeWire.verify(swift("runtime"), target.copy(workspace = "other"), "2", true)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            RuntimeWire.verify(swift("control"), target, "3", false)
+        }
     }
 }

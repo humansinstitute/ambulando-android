@@ -208,6 +208,7 @@ private fun LazyListScope.agentSections(
     when (section) {
         AgentSection.OVERVIEW -> item(key = "overview") {
             GroupedHeader(section.label)
+            AgentRuntimeControls(account, entry.owned, section)
             val owned = entry.owned
             if (owned != null && account != null) {
                 key(account, model.workspace?.id, model.workspace?.appNpub, owned.agent) { OwnedAgentOverview(account, owned) }
@@ -218,6 +219,7 @@ private fun LazyListScope.agentSections(
         }
         AgentSection.ACCESS -> item(key = "access") {
             GroupedHeader(section.label)
+            AgentRuntimeControls(account, entry.owned, section)
             val w = model.workspace
             if (entry.owned != null) GroupedRow(true, !entry.inWorkspace) {
                 Text("Owned by your account. Profile edits apply through its verified host.")
@@ -234,6 +236,7 @@ private fun LazyListScope.agentSections(
             val mine = activity.filter { it.agentNpub == entry.npub }
             item(key = "activity") {
                 GroupedHeader(section.label)
+                AgentRuntimeControls(account, entry.owned, section)
                 if (mine.isEmpty()) GroupedRow(true, true) { Text("No recent activity in this scope.") }
             }
             activityGroup("Working now", live.filter { it.agentNpub == entry.npub }, null, name, channelNames, open) { it.progressStatus(now) }
@@ -254,6 +257,7 @@ private fun LazyListScope.agentSections(
         AgentSection.ADVANCED -> item(key = "advanced") {
             var expanded by remember { mutableStateOf(false) }
             GroupedHeader(section.label)
+            AgentRuntimeControls(account, entry.owned, section)
             GroupedRow(true, true, onClick = { expanded = !expanded }, tag = "agents.advanced") {
                 Text(if (expanded) entry.npub else "Show public key and hosts")
             }

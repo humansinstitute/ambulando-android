@@ -57,7 +57,7 @@ data class AgentEntry(
     fun sections(): List<AgentSection> = buildList {
         add(AgentSection.OVERVIEW)
         if (inWorkspace || mine) add(AgentSection.ACCESS)
-        if (inWorkspace) add(AgentSection.ACTIVITY)
+        if (inWorkspace || owned?.runtime != null) add(AgentSection.ACTIVITY)
         if (autopilot) add(AgentSection.AUTOPILOT)
         add(AgentSection.ADVANCED)
     }

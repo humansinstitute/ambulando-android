@@ -25,7 +25,7 @@ object AgentSlots {
     fun profile(agent: String) = "p_" + suffix(agent.lowercase())
 }
 
-private val sensitive = Regex("""(?i)nsec1[a-z0-9]{40}|-----BEGIN .*PRIVATE KEY|\bsk-[a-z0-9_-]{16}|\bbearer\s+[a-z0-9._-]{12}|\b(password|api[_ -]?key|access[_ -]?token|secret)\s*[:=]\s*\S""")
+internal val sensitive = Regex("""(?i)nsec1[a-z0-9]{40}|-----BEGIN .*PRIVATE KEY|\bsk-[a-z0-9_-]{16}|\bbearer\s+[a-z0-9._-]{12}|\b(password|api[_ -]?key|access[_ -]?token|secret)\s*[:=]\s*\S""")
 
 /** The Swift `AccountAgent` Codable JSON (version field `v` = 1) used by every slot in both namespaces. */
 @Serializable
@@ -71,7 +71,7 @@ internal class AgentChannel(
     val id = Sha256Hex.of("$origin|$owner|$namespace".toByteArray())
     val directory = File(root, "$namespace/$id")
     private val cache = File(directory, "records")
-    private val slot = Regex(if (namespace == APPS) "[a-z0-9][a-z0-9_-]{0,63}" else if (namespace == AgentSlots.V1) "[se]_[0-9a-f]{60}" else "[sp]_[0-9a-f]{60}")
+    private val slot = Regex(if (namespace == APPS) "[a-z0-9][a-z0-9_-]{0,63}" else if (namespace == AgentSlots.V1) "[se]_[0-9a-f]{60}" else if (namespace == AgentSlots.V3) "[sprc]_[0-9a-f]{60}" else "[sp]_[0-9a-f]{60}")
     val lock: Mutex = locks.getOrPut(id) { Mutex() }
     val network: Mutex = locks.getOrPut("network:$id") { Mutex() }
     private companion object {
@@ -115,7 +115,7 @@ internal class AgentChannel(
     fun store(items: List<AgentItem>) = replace(cache, Json.encodeToString(items))
 
     /** The sealed local outbox entry for an edit slot, if one is queued on this device. */
-    fun draftFile(key: String) = File(directory, key).also { require(slot.matches(key) && !key.startsWith("s_")) }
+    fun draftFile(key: String) = File(directory, key).also { require(slot.matches(key) && !key.startsWith("s_") && (namespace != AgentSlots.V3 || !key.startsWith("r_"))) }
     fun draft(key: String): AgentItem? = draftFile(key).takeIf { it.exists() }?.let {
         Json.decodeFromString<AgentItem>(it.readText()).also { item -> require(item.key == key) }
     }

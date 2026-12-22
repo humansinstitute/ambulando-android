@@ -20,6 +20,8 @@ import java.text.DateFormat
 import java.time.Instant
 import java.util.Date
 
+private const val signedManagementReady = false
+
 /** The account's own agents at the selected NStack origin (v2 owner profiles with the v1 fallback). */
 internal class AccountAgents(val ownerNpub: String, val agents: OwnedAgents, private val engine: studio.otherstuff.ambulando.core.sync.SyncEngine) {
     var rows by mutableStateOf<List<OwnedAgent>?>(null)
@@ -55,7 +57,12 @@ internal class AccountAgents(val ownerNpub: String, val agents: OwnedAgents, pri
         c.signerNpub != unlocked.npub || model.activeEntry?.enabled != true) return null
     val owner = NostrKeys.publicKeyHex(c.signerNpub) ?: return null
     val account = remember(model, c.origin, owner, unlocked) {
-        AccountAgents(c.signerNpub, OwnedAgents(model.environment.baseDir, c.origin, owner, model.identity, model.transport) {
+        AccountAgents(c.signerNpub, OwnedAgents(model.environment.baseDir, c.origin, owner, model.identity, model.transport,
+            // Keep signed management inactive until host contract and upgrade checks are complete.
+            scopes = if (signedManagementReady) ({
+                model.entries.filter { it.enabled && it.connection.id == c.id }
+                    .map { it.workspace.id to it.workspace.appNpub }.toSet()
+            }) else null) {
             model.identityState === unlocked && model.connection?.origin == c.origin &&
                 model.connection?.signerNpub == c.signerNpub && model.activeEntry?.enabled == true
         }, model.sharedEngine)
@@ -86,6 +93,7 @@ internal fun OwnedAgent.statusLine(now: Instant): String {
     val presence = if (online(now)) "Online" else "Offline"
     val edit = when {
         held -> " · Waiting for review"
+        runtimeState == ProfileState.PENDING -> " · Host change pending"
         state == ProfileState.UP_TO_DATE && !queued -> ""
         else -> " · " + state.label()
     }
@@ -133,6 +141,7 @@ private fun EditBlock.message() = when (this) {
     var name by remember { mutableStateOf(original?.name.orEmpty()) }
     var display by remember { mutableStateOf(original?.displayName.orEmpty()) }
     var about by remember { mutableStateOf(original?.about.orEmpty()) }
+    var picture by remember { mutableStateOf(opened.picture.orEmpty()) }
     var instructions by remember { mutableStateOf(original?.instructions.orEmpty()) }
     var error by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
@@ -156,8 +165,11 @@ private fun EditBlock.message() = when (this) {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 agent.hosts.forEach { Text("${it.machine.ifBlank { "Host" }} · ${it.host.take(12)}") }
                 Text("Agent ${agent.agent.take(16)}")
+                opened.managementWorkspace?.let { Text("Enrolled workspace $it") }
                 if (stale) Text("The host or profile changed. Copy any unsaved text and reopen to review the current values.")
-                block.message()?.let { Text(it) }
+                if (agent.signedManagement && opened.picture == null) {
+                    Text("Signed settings unavailable. Check the enrolled workspace and verified home host.")
+                } else block.message()?.let { Text(it) }
                 if (agent.legacyOutstanding.isNotEmpty()) Text(if (agent.migrated)
                     "An edit saved by an earlier version has not been applied. Its values are loaded below; saving replaces it."
                     else "An edit saved by an earlier version is kept on this device for review. It is not sent. Its values are shown below.")
@@ -165,7 +177,10 @@ private fun EditBlock.message() = when (this) {
                     Text("Previous edit ${agent.state.label().lowercase()}. Current host values:")
                     Text(agent.hostProfile?.run { listOf(name, displayName, about, instructions).joinToString("\n") }.orEmpty())
                 }
-                Text("Only name, display name, about and instructions change here. Avatar and host settings are kept. Keep credentials out of these fields.")
+                if (opened.picture != null) {
+                    Text("Save signs these values for the verified host. Keep credentials out of the profile.")
+                    OutlinedTextField(picture, { picture = it }, enabled = editable, label = { Text("Public picture URL (HTTPS)") })
+                } else Text("Only name, display name, about and instructions change here. Avatar and host settings are kept. Keep credentials out of these fields.")
                 OutlinedTextField(name, { name = it }, enabled = editable, label = { Text("Name") })
                 OutlinedTextField(display, { display = it }, enabled = editable, label = { Text("Display name") })
                 OutlinedTextField(about, { about = it }, enabled = editable, label = { Text("About") })
@@ -177,7 +192,7 @@ private fun EditBlock.message() = when (this) {
                 if (!stale && agent.discardable) TextButton(enabled = !saving, onClick = { act { account.agents.discard(agent) } }) { Text("Discard local edit") }
                 if (!stale && agent.migrated && agent.legacyOutstanding.isNotEmpty()) TextButton(enabled = !saving, onClick = { act { account.agents.resolveLegacy(agent) } }) { Text("Keep host values") }
                 if (block == EditBlock.NONE) TextButton(enabled = editable && name.isNotBlank(), modifier = Modifier.testTag("agents.owned.save"), onClick = {
-                    act { account.agents.save(opened, opened.edit(name, display, about, instructions)) }
+                    act { account.agents.save(opened, opened.edit(name, display, about, instructions), picture) }
                 }) { Text("Save edit") }
             }
         }, dismissButton = { TextButton(enabled = !saving, onClick = close) { Text("Close") } })
