@@ -12,7 +12,7 @@ import java.time.Instant
 
 @Composable
 internal fun AgentRuntimeControls(account: AccountAgents?, owned: OwnedAgent?, section: AgentSection, members: List<RemoteAgentPerson> = emptyList(),
-                                  workspace: String? = null, label: String? = null) {
+                                  workspace: String? = null, label: String? = null, labels: Map<String, String> = emptyMap()) {
     val state = owned?.runtime ?: return
     if (account == null) return
     val scope = rememberCoroutineScope()
@@ -58,7 +58,10 @@ internal fun AgentRuntimeControls(account: AccountAgents?, owned: OwnedAgent?, s
         if (section == AgentSection.ACCESS) {
             Text("Workspace subscriptions")
             val subscriptions = state.workspaces
-            subscriptions?.forEach { Text(if (it == owned.managementWorkspace) "Management home · $it" else it) }
+            subscriptions?.forEach { id ->
+                val name = labels[id]?.let { "$it · $id" } ?: id
+                Text(if (id == owned.managementWorkspace) "Management home · $name" else name)
+            }
             when {
                 subscriptions == null -> Text("Update the host to manage workspace subscriptions.")
                 workspace == null -> Text("This workspace is unavailable for this host.")

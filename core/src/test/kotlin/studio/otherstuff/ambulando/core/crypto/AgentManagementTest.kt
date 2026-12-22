@@ -7,6 +7,7 @@ import org.junit.Assert.*
 import org.junit.Test
 import studio.otherstuff.ambulando.core.nostr.*
 import studio.otherstuff.ambulando.core.support.*
+import studio.otherstuff.ambulando.core.surfaces.*
 import java.time.Instant
 import java.util.UUID
 
@@ -37,6 +38,28 @@ class AgentManagementTest {
         assertFalse(add.inScope(target.app, setOf(id to "other")))
         assertTrue(add.inScope(target.app, setOf(id to target.app)))
         assertThrows(IllegalArgumentException::class.java) { add.copy(argument = "invalid") }
+    }
+
+    @Test fun swiftWorkspaceSnapshotSurvivesSwitchToWorkspaceWithoutMembership() {
+        // Swift ManagementProfile.content() with a ManagementRuntime encoded by JSONEncoder.
+        val content = javaClass.getResource("/agents/management-swift-workspaces.json")!!.readText().trim()
+        fun verify(body: String) = RuntimeWire.verify(NostrKeys.sign(
+            NostrEventTemplate(event.kind, event.tags, body, event.createdAt), ByteArray(32) { 2 }),
+            target, "1", true)
+        val runtime = verify(content).runtime!!
+        assertEquals(listOf(target.workspace, "22222222-2222-4222-8222-222222222222"), runtime.workspaces)
+        // A host-local reservation must never appear as a completed mailbox update.
+        val fields = Json.parseToJsonElement(content).jsonArray.toMutableList()
+        val report = Json.parseToJsonElement(fields[15].jsonPrimitive.content).jsonObject
+        fields[15] = JsonPrimitive(JsonObject(report + ("workspaceAuthorization" to JsonPrimitive("a".repeat(64)))).toString())
+        assertThrows(IllegalArgumentException::class.java) { verify(JsonArray(fields).toString()) }
+        val agent = OwnedAgent(target.agent, null, emptyList(), emptySet())
+        val directory = AgentDirectory.merge(listOf(agent), emptyList(), emptyList(), true)
+        for (filter in listOf(AgentFilter.ALL, AgentFilter.MINE)) {
+            val row = AgentDirectory.visible(directory, filter, "").single()
+            assertFalse(row.inWorkspace)
+            assertTrue(AgentSection.ACCESS in row.sections())
+        }
     }
 
     @Test fun swiftProfileRequiresExactScopeSignatureSequenceAndAge() {
