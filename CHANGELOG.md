@@ -1,3 +1,7 @@
+## 0.9.204 (232)
+
+- Manage workspace subscriptions for compatible Mac-hosted agents. Identify each subscription by workspace and see the runtime settings reported by the host.
+
 ## 0.9.203 (231)
 
 - Manage a compatible Mac-hosted agent from Android. Sign profile and runtime changes, review host activity, and see when the host confirms a change. Spending approvals stay separate.
