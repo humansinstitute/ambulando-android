@@ -27,6 +27,7 @@ import studio.otherstuff.ambulando.core.store.OutboxRemoval
 import studio.otherstuff.ambulando.core.store.OutboxState
 import studio.otherstuff.ambulando.core.store.PendingAttachment
 import studio.otherstuff.ambulando.core.store.acknowledgeSend
+import studio.otherstuff.ambulando.core.store.retryAsPlainMention
 import studio.otherstuff.ambulando.core.store.claimOutboxSend
 import studio.otherstuff.ambulando.core.store.discardOutbox
 import studio.otherstuff.ambulando.core.store.draft
@@ -76,6 +77,18 @@ sealed class SendOutcome {
 }
 
 object OutboxRequest {
+    // This validation refusal precedes storage. The server identifies the field but
+    // not the actor, so never guess which of several recipients was denied.
+    internal fun plainMentionBody(body: String, mentions: List<Mention>, response: ByteArray): String? {
+        val actor = mentions.singleOrNull() ?: return null
+        if (!actor.type.isActor || actor.token !in body) return null
+        val error = parseJsonObjectOrNull(response) ?: return null
+        if (error.string("code") != "validation_error") return null
+        val field = error.obj("details")?.objects("fields")?.singleOrNull() ?: return null
+        if (field.string("path") != "metadata.mentions" || field.string("code") != "inaccessible_actor") return null
+        return body.replace(actor.token, actor.visible)
+    }
+
     /** Tower trims the body before verifying the kind 33358 content, so the client signs the trimmed text. */
     fun normalizedBody(text: String): String = text.trim()
 
@@ -509,7 +522,7 @@ class OutboxSender(
                     }
                     continue
                 }
-                val inherited = ready.threadId?.let { store.reader.thread(ready.workspaceId, it)?.raw?.obj("metadata")?.string("inherited_agent_recipient_npub") }
+                val inherited = ready.threadId?.takeUnless { store.reader.state("outbox-no-inherit:${ready.id}") != null }?.let { store.reader.thread(ready.workspaceId, it)?.raw?.obj("metadata")?.string("inherited_agent_recipient_npub") }
                 val receipts=mutableMapOf<String,kotlinx.serialization.json.JsonObject>()
                 if(boundary!=null) for(ref in StorageMarkdown.references(ready.body)) {
                     val id=ref.storageObjectId
@@ -569,8 +582,16 @@ class OutboxSender(
                     blocked.add(conversation)
                     scheduleRetry(item.attempts + 1)
                 }
-                is SendOutcome.Permanent ->
-                    store.writer.markOutbox(item.id, OutboxState.FAILED, outcome.status, outcome.code, outcome.message, countAttempt = true)
+                is SendOutcome.Permanent -> {
+                    val plain = if (outcome.status == 400)
+                        OutboxRequest.plainMentionBody(item.body, item.mentions, reply.body) else null
+                    if (plain != null && store.writer.retryAsPlainMention(item.id, request, plain)) {
+                        blocked.add(conversation)
+                        scheduleRetry(1)
+                    } else {
+                        store.writer.markOutbox(item.id, OutboxState.FAILED, outcome.status, outcome.code, outcome.message, countAttempt = true)
+                    }
+                }
             }
         }
         nextRetry?.let { kick(connection, delayMillis = SyncBackoff.delayMillis(it, random())) }

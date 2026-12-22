@@ -347,6 +347,7 @@ suspend fun StoreWriter.acknowledgeSend(id: String, message: MessageRecord, thre
     emit(StoreTable.OUTBOX, message.workspaceId)
     writeMessages(listOf(message))
     if (thread != null) { writeThreads(listOf(thread)); emitChannel(StoreTable.THREADS, thread.workspaceId, thread.channelId) }
+    db.run("DELETE FROM app_state WHERE key = ?", "outbox-no-inherit:$id")
     db.run("DELETE FROM outbox WHERE id = ?", id)
 }
 
@@ -409,6 +410,7 @@ suspend fun StoreWriter.discardOutbox(id: String, restoreDraft: Boolean, confirm
         )
         emit(StoreTable.DRAFTS, item.workspaceId)
     }
+    db.run("DELETE FROM app_state WHERE key = ?", "outbox-no-inherit:$id")
     db.run("DELETE FROM outbox WHERE id = ?", id)
     emit(StoreTable.OUTBOX, item.workspaceId)
     OutboxRemoval.Removed(item.attachments, if (restoreDraft) db.draftRow(item.target) else null)
@@ -688,4 +690,19 @@ suspend fun StoreReader.channelConversationActivity(workspaceId: String): Map<St
           AND coalesce(t.deleted,0) = 0 AND coalesce(t.access_removed,0) = 0
           AND NOT EXISTS (SELECT 1 FROM workspaces w WHERE w.workspace_id = m.workspace_id AND w.access_removed = 1)
         GROUP BY m.channel_id""", workspaceId) { if (it.isNull(1)) null else it.text(0)!! to it.long(1) }.filterNotNull().toMap()
+}
+
+// Keep the same id and attachments. The normal sender must sign and seal again.
+// Removing the explicit actor must never implicitly route to another agent.
+internal suspend fun StoreWriter.retryAsPlainMention(id: String, request: ByteArray, body: String): Boolean = write {
+    val changed = db.run(
+        """UPDATE outbox SET body = ?, mentions = '[]', request = NULL, state = ?, updated_at = ?
+           WHERE id = ? AND request = ? AND state = ?""",
+        body, OutboxState.AWAITING_SIGNATURE.wire, StoreTime.now(), id, request, OutboxState.SENDING.wire,
+    ) > 0
+    if (changed) {
+        db.run("INSERT OR REPLACE INTO app_state(key,value) VALUES(?,?)", "outbox-no-inherit:$id", "1")
+        db.outboxWorkspace(id)?.let { emit(StoreTable.OUTBOX, it) }
+    }
+    changed
 }

@@ -20,6 +20,61 @@ import java.io.File
 
 /** Staged text attachments through the durable draft, the outbox and a synthetic Tower. */
 class TextAttachmentOutboxTest {
+    @Test fun inaccessibleActorRetriesOnceWithoutRoutingAndCanBeDiscarded() = runBlocking {
+        withRig { r, c, w, target ->
+            val actor = Mention(MentionType.AGENT, "npub1example", "nstack")
+            val body = "hello ${actor.token} @[File](mention:file:abc)"
+            val error = """{"code":"validation_error","details":{"fields":[{"path":"metadata.mentions","code":"inaccessible_actor"}]}}"""
+            val plain = OutboxRequest.plainMentionBody(body, listOf(actor), error.toByteArray())!!
+            assertEquals("hello @nstack @[File](mention:file:abc)", plain)
+            assertNull(OutboxRequest.plainMentionBody(body, listOf(actor, Mention(MentionType.PERSON, "other", "Bob")), error.toByteArray()))
+            assertNull(OutboxRequest.plainMentionBody(body, listOf(actor), error.replace("inaccessible_actor", "unknown_actor").toByteArray()))
+            val writer = r.store.writer
+            val id = writer.enqueueSend(target, c.origin, c.signerNpub, w.appNpub, body, listOf(actor)).id
+            val request = byteArrayOf(1)
+            assertTrue(writer.freezeOutbox(id, request))
+            assertTrue(writer.claimOutboxSend(id, request))
+            assertFalse(writer.retryAsPlainMention(id, byteArrayOf(2), plain))
+            assertTrue(writer.retryAsPlainMention(id, request, plain))
+            assertFalse(writer.retryAsPlainMention(id, request, plain))
+            val retry = r.store.reader.outboxItem(id)!!
+            assertEquals(plain, retry.body)
+            assertTrue(retry.mentions.isEmpty())
+            assertNull(retry.request)
+            assertEquals("1", r.store.reader.state("outbox-no-inherit:$id"))
+            assertTrue(writer.freezeOutbox(id, request))
+            writer.markOutbox(id, OutboxState.FAILED, 400, "validation_error")
+            assertTrue(writer.discardOutbox(id, false, request) is OutboxRemoval.Removed)
+            assertNull(r.store.reader.outboxItem(id))
+            assertNull(r.store.reader.state("outbox-no-inherit:$id"))
+        }
+    }
+
+    @Test fun rejectedActorResignsWithSameRequestIdAndPlainBody() = runBlocking {
+        withRig { r, c, w, target ->
+            val actor = Mention(MentionType.AGENT, TestKeys.NPUB, "nstack")
+            val row = r.store.writer.enqueueSend(target, c.origin, c.signerNpub, w.appNpub, actor.token, listOf(actor))
+            val posts = mutableListOf<kotlinx.serialization.json.JsonObject>()
+            val transport = object : HttpTransport {
+                override suspend fun send(request: HttpRequest): HttpResponse {
+                    if (request.method == "POST" && java.net.URI(request.url).path.endsWith("/messages")) {
+                        posts += checkNotNull(parseJsonObjectOrNull(request.body!!))
+                        if (posts.size == 1) return HttpResponse(400,
+                            """{"code":"validation_error","details":{"fields":[{"path":"metadata.mentions","code":"inaccessible_actor"}]}}""".toByteArray())
+                    }
+                    return r.tower.send(request)
+                }
+            }
+            OutboxSender(r.store, r.engine, r.sender.identity, transport).kick(c)
+            withTimeout(15_000) { r.engine.waitUntilIdle() }
+            assertEquals(listOf(row.id, row.id), posts.map { it.string("client_request_id") })
+            assertNotNull(posts.first()["mentions"])
+            assertNull(posts.last()["mentions"])
+            assertEquals("@nstack", posts.last().string("body"))
+            assertNull(r.store.reader.outboxItem(row.id))
+        }
+    }
+
     private class Rig(val store: LocalStore, val engine: SyncEngine, val sender: OutboxSender, val sync: WorkspaceSync, val tower: SampleTower,
         val uploadContexts: MutableList<studio.otherstuff.ambulando.core.appdata.FreshCoreMessagingContext>)
 
