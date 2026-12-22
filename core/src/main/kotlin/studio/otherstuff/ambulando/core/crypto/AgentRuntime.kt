@@ -34,8 +34,8 @@ data class AgentControl(val action: String, val argument: String = "", val subje
             "start", "stop", "ask" -> argument.isEmpty()
             "internet" -> argument in setOf("off", "24h", "7d", "always")
             "model", "cli" -> argument.matches(Regex("[A-Za-z0-9][A-Za-z0-9_./:@+-]{0,127}"))
-            "removeAuthor" -> NostrKeys.publicKeyHex(argument) != null
-            "folder" -> argument in setOf("read_only", "remove") && subject.startsWith("/") &&
+            "removeAuthor", "addAuthor" -> NostrKeys.isValidNpub(argument)
+            "folder" -> argument in setOf("read_only", "read_write", "remove") && subject.startsWith("/") &&
                 subject.length in 2..2048 && subject.split('/').drop(1).none { it in setOf("", ".", "..") } &&
                 subject.none(Char::isISOControl)
             else -> false
@@ -49,14 +49,18 @@ data class AgentControl(val action: String, val argument: String = "", val subje
         "internet" -> runtime.internet == argument
         "model" -> runtime.model == argument
         "cli" -> runtime.cli == argument
+        "addAuthor" -> argument in runtime.trusted
         "removeAuthor" -> argument !in runtime.trusted
         "folder" -> if (argument == "remove") subject !in runtime.folders else runtime.folders[subject] == argument
         else -> false
     }
 
-    internal fun allowed(runtime: AgentRuntime, owner: String) = when (action) {
-        "removeAuthor" -> argument in runtime.trusted && NostrKeys.publicKeyHex(argument) != owner
-        "folder" -> subject in runtime.folders
+    internal fun allowed(runtime: AgentRuntime, target: ManagementTarget) = when (action) {
+        "addAuthor", "removeAuthor" -> (argument in runtime.trusted) == (action == "removeAuthor") &&
+            NostrKeys.publicKeyHex(argument) !in setOf(target.owner, target.agent)
+        "folder" -> subject in runtime.folders || (argument != "remove" &&
+            subject.split('/').drop(1).none { it.startsWith(".") || it.equals("Library", true) } &&
+            subject.startsWith("/Users/") && subject.split('/').size >= 4)
         "cli" -> !runtime.automatic && argument in runtime.installed
         "model" -> runtime.provider == "managed_tinfoil" && argument in runtime.models
         else -> true
@@ -98,7 +102,7 @@ internal object RuntimeWire {
 
     suspend fun seal(identity: IdentityService, row: RuntimeRow, control: AgentControl): AgentItem {
         val t = row.target
-        require(row.editable && control.allowed(row.runtime, t.owner))
+        require(row.editable && control.allowed(row.runtime, t))
         val revision = Math.addExact(row.command?.revision ?: 0L, 1L).toString()
         val fields = listOf("control") + t.fields + listOf(revision, row.snapshot.base, UUID.randomUUID().toString(),
             "pending", control.action, control.argument, control.subject, "", "")

@@ -178,7 +178,7 @@ class AgentManagementTest {
     }
 
     @Test fun runtimeActionsRequireExactArgumentsAndVerifiedReadback() {
-        val author = NostrKeys.npub(target.agent)!!
+        val author = NostrKeys.npub(NostrKeys.publicKeyHex(ByteArray(32) { 3 }))!!
         val before = AgentRuntime("enabled", "online", "1", "42", "managed_tinfoil", "small", "pi", "off",
             0, 1, false, false, true, true, listOf("pi"), listOf(NostrKeys.npub(target.owner)!!, author),
             emptyList(), mapOf("/safe" to "read_write"), listOf("small", "large"))
@@ -193,14 +193,23 @@ class AgentManagementTest {
             AgentControl("folder", "remove", "/safe") to before.copy(folders = emptyMap()),
             AgentControl("folder", "read_only", "/safe") to before.copy(folders = mapOf("/safe" to "read_only")),
         ).forEach { (control, result) ->
-            assertTrue(control.allowed(before, target.owner))
+            assertTrue(control.allowed(before, target))
             assertTrue(control.reflectedBy(result))
             if (result != before) assertFalse(control.reflectedBy(before))
         }
-        assertFalse(AgentControl("model", "unlisted").allowed(before, target.owner))
+        val add = AgentControl("addAuthor", author)
+        assertTrue(add.allowed(before.copy(trusted = before.trusted.take(1)), target))
+        assertTrue(add.reflectedBy(before))
+        assertFalse(add.allowed(before, target))
+        assertFalse(AgentControl("addAuthor", NostrKeys.npub(target.agent)!!).allowed(before, target))
+        assertTrue(AgentControl("folder", "read_write", "/Users/fixture/Project").allowed(before, target))
+        listOf("/Users/fixture/.keys", "/Users/fixture/Library/Apps", "/etc").forEach {
+            assertFalse(AgentControl("folder", "read_write", it).allowed(before, target))
+        }
+        assertFalse(AgentControl("model", "unlisted").allowed(before, target))
         listOf({ AgentControl("grant") }, { AgentControl("stop", "extra") },
             { AgentControl("internet", "unlimited") }, { AgentControl("folder", "remove", "/safe/../other") },
-            { AgentControl("folder", "read_write", "/safe") }).forEach {
+            { AgentControl("folder", "execute", "/safe") }).forEach {
             assertTrue(runCatching(it).isFailure)
         }
     }

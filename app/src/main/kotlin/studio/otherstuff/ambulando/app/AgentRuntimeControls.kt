@@ -11,7 +11,7 @@ import studio.otherstuff.ambulando.core.surfaces.AgentSection
 import java.time.Instant
 
 @Composable
-internal fun AgentRuntimeControls(account: AccountAgents?, owned: OwnedAgent?, section: AgentSection) {
+internal fun AgentRuntimeControls(account: AccountAgents?, owned: OwnedAgent?, section: AgentSection, members: List<RemoteAgentPerson> = emptyList()) {
     val state = owned?.runtime ?: return
     if (account == null) return
     val scope = rememberCoroutineScope()
@@ -55,7 +55,21 @@ internal fun AgentRuntimeControls(account: AccountAgents?, owned: OwnedAgent?, s
             Row { option("Start", "start"); option("Stop", "stop") }
         }
         if (section == AgentSection.ACCESS) {
-            Text("Add workspace enrolments and grant new access on the host.")
+            Text("Manage workspace enrolments on the host.")
+            var candidate by remember(account, owned.agent, owned.managementWorkspace) { mutableStateOf("") }
+            OutlinedTextField(candidate, { candidate = it }, enabled = enabled, label = { Text("Find workspace member") })
+            if (candidate.isNotBlank()) members.asSequence().filter {
+                it.npub !in state.trusted && it.npub != account.ownerNpub &&
+                    studio.otherstuff.ambulando.core.nostr.NostrKeys.publicKeyHex(it.npub) != owned.agent &&
+                    (it.label.contains(candidate, true) || it.npub == candidate)
+            }.take(8).toList().forEach { option("Trust ${it.label} · ${it.npub.take(14)}", "addAuthor", it.npub) }
+            var folder by remember(account, owned.agent, owned.managementWorkspace) { mutableStateOf("") }
+            OutlinedTextField(folder, { folder = it }, enabled = enabled, label = { Text("Exact folder path on host") })
+            if (folder.isNotBlank() && folder !in state.folders) {
+                Text("The host checks this directory is accessible and inside its home folder.")
+                option("Grant read-only", "folder", "read_only", folder)
+                option("Grant read and write", "folder", "read_write", folder)
+            }
             Text("Internet · ${state.internet}")
             if (state.expires > 0) Text("Expires ${Instant.ofEpochSecond(state.expires)}")
             listOf("off", "24h", "7d", "always").forEach { option("Set internet · $it", "internet", it) }
@@ -65,6 +79,7 @@ internal fun AgentRuntimeControls(account: AccountAgents?, owned: OwnedAgent?, s
             }
             state.folders.forEach { (path, mode) ->
                 Text("$path · $mode")
+                if (mode != "read_write") option("Allow read and write", "folder", "read_write", path)
                 option("Make read-only", "folder", "read_only", path)
                 option("Remove folder access", "folder", "remove", path)
             }
@@ -83,7 +98,7 @@ internal fun AgentRuntimeControls(account: AccountAgents?, owned: OwnedAgent?, s
         AlertDialog(onDismissRequest = { pending = null }, title = { Text("Sign host change?") },
             text = { Text(listOf(row.agent, row.hosts.single().host, row.managementWorkspace.orEmpty(), action.action, action.argument, action.subject,
                 "This command expires after three minutes.").filter(String::isNotBlank).joinToString("\n")) },
-            confirmButton = { TextButton(enabled = enabled, onClick = { pending = null; send(row, action) }) { Text("Sign and queue") } },
+            confirmButton = { TextButton(enabled = enabled && (action.action != "addAuthor" || members.any { it.npub == action.argument }), onClick = { pending = null; send(row, action) }) { Text("Sign and queue") } },
             dismissButton = { TextButton(onClick = { pending = null }) { Text("Cancel") } })
     }
 }

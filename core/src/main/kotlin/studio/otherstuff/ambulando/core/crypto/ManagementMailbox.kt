@@ -131,7 +131,7 @@ internal class ManagementMailbox(
                     val runtime = row.runtime
                     if (runtime != null && runtime.ownerBound && runtime.queued && runtime.state == ProfileState.PENDING &&
                         runtime.now - runtime.snapshot.signedAt <= 180 &&
-                        checkNotNull(runtime.command?.control).allowed(runtime.runtime, runtime.target.owner))
+                        checkNotNull(runtime.command?.control).allowed(runtime.runtime, runtime.target))
                         add(runtime.target to checkNotNull(channel.draft(RuntimeWire.commandKey(home.agent))))
                 }
             }
