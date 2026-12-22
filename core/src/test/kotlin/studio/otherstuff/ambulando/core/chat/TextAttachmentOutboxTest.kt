@@ -53,7 +53,9 @@ class TextAttachmentOutboxTest {
     @Test fun rejectedActorResignsWithSameRequestIdAndPlainBody() = runBlocking {
         withRig { r, c, w, target ->
             val actor = Mention(MentionType.AGENT, TestKeys.NPUB, "nstack")
-            val row = r.store.writer.enqueueSend(target, c.origin, c.signerNpub, w.appNpub, actor.token, listOf(actor))
+            val person = Mention(MentionType.PERSON, "other", "Bob")
+            val body = "${actor.token} and ${person.token} @[Doc](mention:doc:abc)"
+            val row = r.store.writer.enqueueSend(target, c.origin, c.signerNpub, w.appNpub, body, listOf(actor, person))
             val posts = mutableListOf<kotlinx.serialization.json.JsonObject>()
             val transport = object : HttpTransport {
                 override suspend fun send(request: HttpRequest): HttpResponse {
@@ -70,7 +72,7 @@ class TextAttachmentOutboxTest {
             assertEquals(listOf(row.id, row.id), posts.map { it.string("client_request_id") })
             assertNotNull(posts.first()["mentions"])
             assertNull(posts.last()["mentions"])
-            assertEquals("@nstack", posts.last().string("body"))
+            assertEquals("@nstack and @Bob @[Doc](mention:doc:abc)", posts.last().string("body"))
             assertNull(r.store.reader.outboxItem(row.id))
         }
     }

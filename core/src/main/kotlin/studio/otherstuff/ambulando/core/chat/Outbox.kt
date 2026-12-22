@@ -78,15 +78,14 @@ sealed class SendOutcome {
 
 object OutboxRequest {
     // This validation refusal precedes storage. The server identifies the field but
-    // not the actor, so never guess which of several recipients was denied.
+    // not the actor. Keep every label visible without routing the rejected list.
     internal fun plainMentionBody(body: String, mentions: List<Mention>, response: ByteArray): String? {
-        val actor = mentions.singleOrNull() ?: return null
-        if (!actor.type.isActor || actor.token !in body) return null
+        if (mentions.isEmpty() || mentions.any { !it.type.isActor || it.token !in body }) return null
         val error = parseJsonObjectOrNull(response) ?: return null
         if (error.string("code") != "validation_error") return null
         val field = error.obj("details")?.objects("fields")?.singleOrNull() ?: return null
         if (field.string("path") != "metadata.mentions" || field.string("code") != "inaccessible_actor") return null
-        return body.replace(actor.token, actor.visible)
+        return mentions.fold(body) { text, actor -> text.replace(actor.token, actor.visible) }
     }
 
     /** Tower trims the body before verifying the kind 33358 content, so the client signs the trimmed text. */
