@@ -1,11 +1,8 @@
 package studio.otherstuff.ambulando.core.routines
 
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.coroutines.runBlocking
+import studio.otherstuff.ambulando.core.nostr.*
+import kotlinx.serialization.json.*
 import studio.otherstuff.ambulando.core.appdata.RoutinesSchema
 import studio.otherstuff.ambulando.core.transport.TowerJson
 import studio.otherstuff.ambulando.core.transport.string
@@ -28,6 +25,91 @@ class RoutineCanonicalFixtureTest {
 
     private fun case(name: String) = fixture.getValue(name).jsonObject
     private fun payload(name: String) = case(name).getValue("payload").jsonObject
+
+    @Test fun localDeclarationBindsAccountAndScope() = runBlocking {
+        val draft = RoutineCodec.decodeEditionPayload(payload("branch_join_v1"), channel).copy(base = null)
+        val batch = RoutineCodec.buildSaveOperations(draft, proposed = true)
+        val key = ByteArray(32) { 1 }
+        val account = NostrKeys.npub(NostrKeys.publicKeyHex(key))!!
+        val signer = EventSigner { NostrKeys.sign(it, key) }
+        val operation = batch.declaration("workspace", "app", channel, account, signer, null, channel)
+        assertEquals("insert", operation.kind)
+        assertEquals(batch.routineId, operation.key)
+        val signed = TowerJson.parseToJsonElement(operation.data.string("payload")!!).jsonObject
+        assertEquals(batch.editionPayload, JsonObject(signed - "owner_proof"))
+        val proof = TowerJson.decodeFromJsonElement<NostrEvent>(signed.getValue("owner_proof"))
+        assertTrue(SignatureVerifier.verify(proof))
+        assertEquals(27187, proof.kind)
+        assertEquals("""{"app_npub":"app","channel_id":"$channel","definition_sha256":"${batch.definitionSha256}","type":"ambulando.routine.v1","workspace_id":"workspace"}""", proof.content)
+        val replay = buildJsonObject {
+            put("id", batch.routineId)
+            put("workspace_id", "workspace")
+            put("container_id", channel)
+            put("row_version", 1)
+            put("payload", signed.toString())
+        }
+        suspend fun rejected(expected: String, who: String, identity: EventSigner?, prior: JsonObject?) {
+            val failure = runCatching { batch.declaration("workspace", "app", channel, who, identity, prior, channel) }.exceptionOrNull()
+            assertEquals(expected, (failure as? RoutineClientException)?.code)
+        }
+        val next = RoutineCodec.buildSaveOperations(
+            RoutineCodec.decodeEditionPayload(batch.editionPayload, channel), proposed = true)
+        val update = next.declaration("workspace", "app", channel, account, signer, replay, channel)
+        assertEquals("update", update.kind)
+        assertEquals("1", update.expectedRowVersion)
+        assertNull(update.container)
+        val tampered = JsonObject(replay + ("payload" to JsonPrimitive(JsonObject(signed + ("name" to JsonPrimitive("changed"))).toString())))
+        val rejectedUpdate = runCatching { next.declaration("workspace", "app", channel, account, signer, tampered, channel) }
+        assertEquals("invalid_routine_signature", (rejectedUpdate.exceptionOrNull() as? RoutineClientException)?.code)
+        rejected("routine_conflict", account, signer, replay)
+        rejected("routine_signer_required", account, null, null)
+        rejected("invalid_routine_signature", "another", signer, null)
+    }
+
+    @Test fun localHistoryKeepsOnlyMatchingChannelAndRevision() {
+        val version = RoutineVersionRecord("version", "routine", channel, 1, null, "", "device", "", "",
+            1, 1, "proposed", "", "", buildJsonObject {})
+        fun row(state: String, container: String = channel, revision: Int = 1, step: String? = null) = buildJsonObject {
+            put("id", java.util.UUID.randomUUID().toString())
+            put("container_id", container)
+            put("payload", buildJsonObject {
+                put("run_id", "33333333-3333-4333-8333-333333333333")
+                put("routine_id", version.routineId)
+                put("version_id", version.id)
+                put("version_no", revision)
+                put("state", state)
+                put("timestamp_ms", if (state == "started") 1000 else 2000)
+                if (step != null) put("step_key", step)
+            }.toString())
+        }
+        val records = listOf(row("succeeded"), row("started"), row("started", step = "a"),
+            row("succeeded", step = "a"), row("failed", "wrong"), row("failed", revision = 2))
+        val run = localHistory(records, mapOf(version.id to version)).single()
+        assertEquals("succeeded", run.state)
+        assertEquals("a", run.steps.single().stepKey)
+        assertEquals("1970-01-01T00:00:02Z", run.finishedAt)
+    }
+
+    @Test fun localHistoryReassemblesOnlyCompleteScopedChunks() {
+        val bytes = buildJsonObject { put("text", "🥝".repeat(12000)) }.toString().encodeToByteArray()
+        fun row(index: Int, scope: String = channel, digest: String = Sha256Hex.of(bytes)) = buildJsonObject {
+            put("container_id", scope)
+            put("payload", buildJsonObject {
+                put("type", "ambulando.routine.chunk.v1")
+                put("event_id", "33333333-3333-4333-8333-333333333333")
+                put("index", index)
+                put("count", 2)
+                put("sha256", digest)
+                val data = bytes.copyOfRange(index * 45000, minOf(bytes.size, (index + 1) * 45000))
+                put("data_base64", java.util.Base64.getEncoder().encodeToString(data))
+            }.toString())
+        }
+        assertEquals(bytes.decodeToString(), historyRows(listOf(row(1), row(0))).single().string("payload"))
+        assertTrue(historyRows(listOf(row(0))).isEmpty())
+        assertTrue(historyRows(listOf(row(0), row(0))).isEmpty())
+        assertTrue(historyRows(listOf(row(0), row(1, "other"))).isEmpty())
+        assertTrue(historyRows(listOf(row(0), row(1, digest = "bad"))).isEmpty())
+    }
 
     @Test fun fixturePinsTheBundledManifest() {
         assertEquals(RoutinesSchema.VERSION, fixture.getValue("manifest_version").jsonPrimitive.content.toLong())

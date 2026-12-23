@@ -202,6 +202,8 @@ data class RoutineLibrary(
 
     // A draft never replaces an execution edition. Never fall back past a corrupt proposed edition.
     fun assignable(routineId: String): RoutineProposal? {
+        // A local declaration must never enter the legacy server assignment or admission path.
+        if (rawTables["routine_declarations"].orEmpty().any { it.string("id") == routineId }) return null
         if (routines.none { it.id == routineId && it.state in setOf("active", "paused") }) return null
         val version = versionsByRoutine[routineId]?.firstOrNull { it.state == "proposed" } ?: return null
         return proposals[version.id]
@@ -443,7 +445,7 @@ data class RoutineLibrary(
                 versionsByRoutine = versionsByRoutine,
                 proposals = proposals,
                 draftsByVersion = draftsByVersion,
-                runs = runs,
+                runs = (runs + localHistory(live["routine_history"].orEmpty(), versionsById)).sortedByDescending { it.queuedAt },
                 ledgerHistory = ledgerHistory,
                 devices = enrichedDevices,
                 rawTables = live,

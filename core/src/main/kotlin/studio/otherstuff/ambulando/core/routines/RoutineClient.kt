@@ -59,7 +59,11 @@ class RoutineClient(
     private val base = "/api/v5/workspaces/${workspaceId.lowercase()}/apps/$appNpub"
     private val tables = TypedInboxTables(client, workspaceId, appNpub, RoutinesSchema.VERSION)
 
-    suspend fun verifyProfile(): RoutineProfileStatus {
+    private val localTables = TypedInboxTables(client, workspaceId, appNpub, LOCAL_VERSION)
+
+    suspend fun verifyProfile(): RoutineProfileStatus = checkedProfile {}
+
+    private suspend fun checkedProfile(local: () -> Unit): RoutineProfileStatus {
         val encResp = client.exchange(
             method = "GET",
             path = "/api/v4/flightdeck-pg/workspaces/${workspaceId.lowercase()}/encryption/state",
@@ -85,6 +89,17 @@ class RoutineClient(
         if (storageVer != null && storageVer < RoutinesSchema.VERSION) {
             return RoutineProfileStatus.NeedsSchemaUpgrade
         }
+        if (storageVer == LOCAL_VERSION) {
+            val response = client.exchange("GET", "$base/capabilities", null, null,
+                extraHeaders = mapOf(TypedInboxInstaller.PROFILE_HEADER to LOCAL_VERSION.toString()))
+            if (response.status !in 200..299 || parseJsonObjectOrNull(response.body)?.matchesTypedProfile(
+                    LOCAL_VERSION, LOCAL_SHA, LOCAL_VERSION, LOCAL_SHA,
+                    RoutineLibrary.TABLE_NAMES + listOf("routine_declarations", "routine_history")
+                ) != true
+            ) return RoutineProfileStatus.Unavailable("routine_profile_unavailable")
+            local()
+            return RoutineProfileStatus.Ready
+        }
         val v6Resp = client.exchange(
             method = "GET",
             path = "$base/capabilities",
@@ -108,9 +123,10 @@ class RoutineClient(
         return if (ok) RoutineProfileStatus.Ready else RoutineProfileStatus.Unavailable("routine_profile_unavailable")
     }
 
-    private suspend fun requireVerifiedProfile() {
-        when (val status = verifyProfile()) {
-            RoutineProfileStatus.Ready -> return
+    private suspend fun requireVerifiedProfile(): Boolean {
+        var local = false
+        when (val status = checkedProfile { local = true }) {
+            RoutineProfileStatus.Ready -> return local
             RoutineProfileStatus.NeedsSchemaUpgrade -> throw RoutineClientException("routine_schema_upgrade_required")
             RoutineProfileStatus.EncryptedWorkspaceUnsupported -> throw RoutineClientException("standard_workspace_required")
             is RoutineProfileStatus.Unavailable -> throw RoutineClientException(status.code)
@@ -118,7 +134,8 @@ class RoutineClient(
     }
 
     suspend fun fetchLibrary(includeHistory: Boolean = true, target: RoutineLink? = null): RoutineLibrary {
-        requireVerifiedProfile()
+        val local = requireVerifiedProfile()
+        val tables = if (local) localTables else this.tables
         val members = runCatching { TowerAPI(client).members(workspaceId, appNpub) }.getOrNull()
         val me = members?.filter {
             it.workspaceId == workspaceId && it.npub == signerNpub && !it.isAgent
@@ -131,6 +148,8 @@ class RoutineClient(
             rawTables[name] = tables.rows(name)
         }
 
+        if (local && includeHistory) rawTables["routine_history"] = tables.rows("routine_history")
+        if (local) rawTables["routine_declarations"] = tables.rows("routine_declarations")
         val devices = runCatching { fetchDevicesVerified() }.getOrDefault(emptyList())
         val historyByChannel = linkedMapOf<String, RoutineHistoryPage>()
         if (includeHistory) {
@@ -260,8 +279,16 @@ class RoutineClient(
      * canonical v6 atomic batch. Preserves unknown fields and never writes `routine_decisions`.
      */
     suspend fun saveRoutine(draft: RoutineDraft, proposed: Boolean): RoutineSaveBatch {
-        requireVerifiedProfile()
-        val batch = RoutineCodec.buildSaveOperations(draft, proposed = proposed)
+        val local = requireVerifiedProfile()
+        val tables = if (local) localTables else this.tables
+        val authoring = RoutineCodec.buildSaveOperations(draft, proposed = proposed)
+        val batch = if (local && proposed) {
+            if (authoring.ops.size >= 100) throw RoutineCodecException("batch_too_large")
+            val previous = draft.base?.let { tables.read("routine_declarations", it.routineId) }
+            val declaration = authoring.declaration(workspaceId, appNpub, draft.channelId, signerNpub,
+                client.signer, previous, draft.base?.originalChannel ?: draft.channelId)
+            authoring.copy(ops = authoring.ops + declaration)
+        } else authoring
         draft.base?.let { base ->
             val parent = tables.read("routines", base.routineId)
             if (base.routineRowVersion == null || parent?.string("state") !in setOf("active", "paused") ||
@@ -433,7 +460,8 @@ class RoutineClient(
                 reason = "Test runs for this Routine start on ${deviceName ?: "its Routine Mac"}: open the Routine in Ambulando there and use Test run under Run on this Mac. To start runs from Android, add an API trigger for your account and turn on automatic runs on that Mac.",
             )
         }
-        requireVerifiedProfile()
+        if (requireVerifiedProfile() && localTables.read("routine_declarations", routine.id) != null)
+            return RoutineTestRunResult.Blocked("Run this Routine on its designated host.")
         val admitPayload = JsonObject(
             linkedMapOf(
                 "action" to JsonPrimitive("admit"),
@@ -583,3 +611,6 @@ class RoutineClient(
         }
     }
 }
+
+private const val LOCAL_VERSION = 10L
+private const val LOCAL_SHA = "71223ccae120e5396ac7a42fcb0f9c9d863a4805621a41bad23ea9c0d0dc775a"
