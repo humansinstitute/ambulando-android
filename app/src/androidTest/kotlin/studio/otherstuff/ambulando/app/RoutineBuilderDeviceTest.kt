@@ -52,7 +52,7 @@ class RoutineBuilderDeviceTest {
         // Two agents each use Socrates' final reply (parallel), a third joins both.
         repeat(3) {
             compose.onNodeWithTag("routines.addStep").performScrollTo().performClick()
-            compose.onNodeWithText("Coming soon").assertIsDisplayed()
+            compose.waitUntil(5_000) { compose.onNodeWithText("Coming soon").isDisplayed() }
             compose.onNodeWithTag("routines.chooser.agent").performClick()
         }
         compose.runOnIdle {
@@ -67,7 +67,9 @@ class RoutineBuilderDeviceTest {
         }
         compose.onNodeWithTag("routines.step.step_4.use").performScrollTo().performClick()
         compose.onNodeWithTag("routines.step.step_4.use.option.step_3").performClick()
-        compose.onNodeWithText("Runs in parallel").performScrollTo().assertIsDisplayed()
+        compose.waitUntil(5_000) { draft.steps.last().dependencies.size == 2 }
+        compose.onNodeWithText("Runs in parallel").performScrollTo()
+        compose.waitUntil(5_000) { compose.onNodeWithText("Runs in parallel").isDisplayed() }
         compose.onNodeWithText("Waits for 2 replies").performScrollTo().assertIsDisplayed()
         compose.runOnIdle {
             val plan = (RoutineValidator.validate(draft.copy(summary = defaultSummary(draft))) as RoutinePlanResult.Valid).plan
