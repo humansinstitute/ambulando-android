@@ -1,3 +1,7 @@
+## 0.9.207 (235)
+
+- See provisioned agent names without waiting for a relay. In Agents → Advanced, choose an authorised read/write folder as the default agent directory.
+
 ## 0.9.206 (234)
 
 - Send inaccessible actor mentions as plain @text without notifying recipients. To discard a failed signed message, choose Message actions → Remove from local queue.
