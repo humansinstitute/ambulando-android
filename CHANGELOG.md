@@ -1,3 +1,7 @@
+## 0.9.209 (237)
+
+- Sign proposed routine definitions and see shared run history, including step errors and interrupted runs. Existing schedules are not migrated.
+
 ## 0.9.208 (236)
 
 - Review eligible agents in a workspace group, including nested groups, and confirm trust separately for each agent. Trust allows instructions and task assignments and stays until removed.
