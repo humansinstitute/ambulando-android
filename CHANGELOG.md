@@ -1,3 +1,7 @@
+## 0.9.208 (236)
+
+- Review eligible agents in a workspace group, including nested groups, and confirm trust separately for each agent. Trust allows instructions and task assignments and stays until removed.
+
 ## 0.9.207 (235)
 
 - See provisioned agent names without waiting for a relay. In Agents → Advanced, choose an authorised read/write folder as the default agent directory.
