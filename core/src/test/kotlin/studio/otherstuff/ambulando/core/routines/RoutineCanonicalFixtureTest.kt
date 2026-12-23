@@ -80,6 +80,7 @@ class RoutineCanonicalFixtureTest {
                 put("state", state)
                 put("timestamp_ms", if (state == "started") 1000 else 2000)
                 if (step != null) put("step_key", step)
+                if (state == "failed") put("error", "Agent unavailable")
             }.toString())
         }
         val records = listOf(row("succeeded"), row("started"), row("started", step = "a"),
@@ -88,6 +89,16 @@ class RoutineCanonicalFixtureTest {
         assertEquals("succeeded", run.state)
         assertEquals("a", run.steps.single().stepKey)
         assertEquals("1970-01-01T00:00:02Z", run.finishedAt)
+
+        val failed = localHistory(listOf(row("failed"), row("started"),
+            row("failed", step = "a"), row("cancelled", step = "b"), row("interrupted", step = "c"),
+            row("started", step = "a"), row("started", step = "b"), row("started", step = "c")),
+            mapOf(version.id to version)).single()
+        assertEquals("Agent unavailable", failed.error)
+        assertEquals("Agent unavailable", failed.steps.single { it.stepKey == "a" }.error)
+        assertEquals(mapOf("a" to "failed", "b" to "cancelled", "c" to "interrupted"),
+            failed.steps.associate { it.stepKey to it.state })
+        assertTrue(failed.steps.all { it.finishedAt == failed.finishedAt })
     }
 
     @Test fun localHistoryReassemblesOnlyCompleteScopedChunks() {

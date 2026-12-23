@@ -61,7 +61,7 @@ internal fun localHistory(rows: List<JsonObject>, versions: Map<String, RoutineV
         val state = payload.string("state") ?: return@mapNotNull null
         if (version.channelId != row.string("container_id") || version.routineId != payload.string("routine_id") ||
             version.versionNo.toLong() != flexibleLong(payload["version_no"]) || !isUUID(run) ||
-            state !in setOf("started", "succeeded", "failed", "uncertain")
+            state !in setOf("started", "succeeded", "failed", "uncertain", "cancelled", "interrupted")
         ) return@mapNotNull null
         Event(row.string("id") ?: return@mapNotNull null, run, version, payload.string("step_key"), state, time, payload)
     }
@@ -73,12 +73,12 @@ internal fun localHistory(rows: List<JsonObject>, versions: Map<String, RoutineV
             val steps = group.filter { it.step != null }.groupBy { it.step!! }.map { (key, records) ->
                 val end = records.last()
                 RoutineStepResultRecord(end.id, first.run, key, records.count { it.state == "started" }.coerceAtLeast(1),
-                    end.state, end.payload["outputs"]?.toString().orEmpty(), end.payload.toString(), null,
+                    end.state, end.payload["outputs"]?.toString().orEmpty(), end.payload.toString(), end.payload.string("error"),
                     records.first().timestamp, end.timestamp.takeIf { end.state != "started" })
             }
             RoutineRunRecord(first.run, first.version.routineId, first.version.id, first.version.channelId,
                 null, null, first.version.assignedDeviceId, "local", last.state, first.timestamp, first.timestamp,
-                last.timestamp.takeIf { last.state != "started" }, "", null, steps,
+                last.timestamp.takeIf { last.state != "started" }, "", last.payload.string("error"), steps,
                 outputs = last.payload["outputs"]?.toString())
         }
 }
