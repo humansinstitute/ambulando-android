@@ -30,6 +30,23 @@ import java.io.File
 import java.nio.file.Files
 
 class RoutineStepDataTest {
+    @Test fun manualRetrySurvivesReopenAndStaleConfirmation() {
+        val directory = java.nio.file.Files.createTempDirectory("manual-run").toFile()
+        try {
+            val initial = ManualRunSources(directory).reserve("first")
+            val reopened = ManualRunSources(directory)
+            assertEquals(initial, reopened.reserve("first"))
+            assertTrue(initial != reopened.reserve("other assignment"))
+            reopened.confirm("first", initial)
+            val next = reopened.reserve("first")
+            assertTrue(initial != next)
+            reopened.confirm("first", initial)
+            assertEquals(next, reopened.reserve("first"))
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
     @Test fun listIterationPreservesOtherInputsAndConfig() {
         val schema = JsonObject(mapOf("properties" to JsonObject(mapOf(
             "options" to JsonObject(mapOf("type" to JsonPrimitive("array"))),

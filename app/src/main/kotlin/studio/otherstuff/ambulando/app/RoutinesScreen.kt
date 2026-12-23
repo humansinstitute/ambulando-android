@@ -227,6 +227,7 @@ internal fun RoutinesScreen(model: AppModel, screen: ScreenScope, routineId: Str
         if (activeBoundaryId != boundary.id || runtime.boundary != boundary) return@remember null
         RoutinesBoundary(entry.connection, entry.workspace, boundary, runtime.store)
     }
+    val contextForRuns = LocalContext.current.applicationContext
     val key = captured?.boundary?.id
     var target by remember(key, link, action) { mutableStateOf(link) }
     var mode by remember(key, routineId, link, action) { mutableStateOf<RoutinesMode>(routineId?.let { RoutinesMode.Detail(it) } ?: RoutinesMode.List) }
@@ -506,9 +507,11 @@ internal fun RoutinesScreen(model: AppModel, screen: ScreenScope, routineId: Str
                             }
                         },
                         onLoadStepData = loadStepData,
-                        onAgain = {
+                        onTest = { values ->
                             run { _, client ->
-                                val result = client.requestTestRun(library, routine, library.assignable(routine.id))
+                                val result = client.requestTestRun(library, routine, library.assignable(routine.id),
+                                    inputs = kotlinx.serialization.json.JsonObject(values.mapValues { JsonPrimitive(it.value) }),
+                                    manualSources = studio.otherstuff.ambulando.core.routines.ManualRunSources(contextForRuns.noBackupFilesDir))
                                 if (model.activeBoundaryId != key) return@run
                                 when (result) {
                                     is RoutineTestRunResult.Admitted -> {
@@ -713,6 +716,7 @@ internal fun RoutineDetail(
     partition: String = "",
     chat: (RoutineRunRecord) -> (() -> Unit)? = { null },
     onAgain: () -> Unit = {},
+    onTest: (Map<String, String>) -> Unit = { onAgain() },
     canDelete: Boolean = enabled,
     onLoadStepData: (suspend (RoutineRunRecord, RoutineStepResultRecord) -> String)? = null,
 ) {
@@ -722,6 +726,32 @@ internal fun RoutineDetail(
     val versions = library.versionsByRoutine[routine.id].orEmpty()
     val latest = versions.firstOrNull()
     val edition = library.assignable(routine.id)
+    var testing by remember(partition, routine.id, edition?.digest, library.assignmentHeads[routine.id]?.decisionId) {
+        mutableStateOf(false)
+    }
+    if (testing && edition != null) {
+        val names = edition.draft.inputs
+        var values by remember { mutableStateOf(emptyMap<String, String>()) }
+        AlertDialog(
+            onDismissRequest = { testing = false },
+            title = { Text("Test run") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text("This runs the saved steps on the assigned host. Results won’t be posted to chat.")
+                    names.forEach { name ->
+                        OutlinedTextField(value = values[name].orEmpty(),
+                            onValueChange = { values = values + (name to it) },
+                            label = { Text(name) }, modifier = Modifier.fillMaxWidth())
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = { testing = false; onTest(values) },
+                    enabled = enabled && names.all { !values[it].isNullOrBlank() }) { Text("Start test") }
+            },
+            dismissButton = { TextButton(onClick = { testing = false }) { Text("Cancel") } },
+        )
+    }
     var confirmReplace by remember(routine.id, library.assignmentHeads[routine.id]?.eventId) { mutableStateOf<RoutineProposal?>(null) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -740,7 +770,7 @@ internal fun RoutineDetail(
         }
         if (history) {
             androidx.compose.runtime.key(partition, routine.channelId, routine.id) {
-                RunHistory(library, routine, agents, partition, chat, enabled, onAgain, onLoadStepData)
+                RunHistory(library, routine, agents, partition, chat, enabled, { testing = true }, onLoadStepData)
             }
             return@Column
         }
@@ -749,10 +779,10 @@ internal fun RoutineDetail(
         ReadinessChecklist(readiness)
         draft?.schedule?.let { Text("Schedule: ${it.summaryLabel()}", style = MaterialTheme.typography.bodyMedium) }
         val deviceName = readiness.deviceName
-        Button(onClick = onAgain, enabled = enabled && readiness.assigned && routine.isEnabled,
+        Button(onClick = { testing = true }, enabled = enabled && readiness.assigned && routine.isEnabled,
             modifier = Modifier.testTag("routines.testRun")) { Text("Test run") }
         Text(if (!routine.isEnabled) "Enable this Routine before testing."
-            else if (readiness.assigned) "Android can request a run with an authorised API trigger. For host-only tests, choose Test Run on ${deviceName ?: "the assigned Mac"}."
+            else if (readiness.assigned) "Test runs use ${deviceName ?: "the assigned Mac"} and do not post to chat. Check Runs for results."
             else "Assign a saved version to an enrolled Mac before testing.", modifier = Modifier.testTag("routines.testGuide"))
         Text("Routine device: ${deviceName ?: "Not available"}", style = MaterialTheme.typography.bodyMedium)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

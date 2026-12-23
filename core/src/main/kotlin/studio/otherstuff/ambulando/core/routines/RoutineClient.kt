@@ -425,16 +425,13 @@ class RoutineClient(
             decisionId.lowercase(), deviceId.lowercase(), current.digest)
     }
 
-    /**
-     * Triggers an immediate Test Run when the assigned Routine authorizes the viewer (via an `api` trigger on
-     * `/execution/admission`). If the Routine only has Mac-executor `manual`/`schedule` triggers, reports
-     * truthfully without faking execution or bypassing admission.
-     */
+    /** Request admission only. The assigned host owns execution. */
     suspend fun requestTestRun(
         library: RoutineLibrary,
         routine: RoutineRecord,
         proposal: RoutineProposal?,
         inputs: JsonObject = JsonObject(emptyMap()),
+        manualSources: ManualRunSources? = null,
     ): RoutineTestRunResult {
         if (library.routines.none { it.id == routine.id && it.channelId == routine.channelId &&
                 it.rowVersion == routine.rowVersion && it.state == routine.state && it.state != "archived" }) {
@@ -449,6 +446,43 @@ class RoutineClient(
         val readiness = RoutineReadiness.of(library, routine)
         if (!readiness.assigned) return RoutineTestRunResult.Blocked("Assign this version to its enrolled device first.")
         val viewerId = library.viewerActorId ?: return RoutineTestRunResult.Blocked("Account access could not be verified.")
+        if (manualSources != null) {
+            val current = fetchLibrary(includeHistory = false)
+            val decision = library.assignmentHeads[routine.id]?.decisionId
+            val active = current.routines.singleOrNull { it.id == routine.id }
+            if (active == null || active.rowVersion != routine.rowVersion || !active.isEnabled || current.viewerActorId != viewerId ||
+                current.assignable(routine.id)?.digest != proposal.digest ||
+                current.assignable(routine.id)?.versionId != proposal.versionId ||
+                decision == null || current.assignmentHeads[routine.id]?.decisionId != decision ||
+                !RoutineReadiness.of(current, active).assigned
+            ) return RoutineTestRunResult.Blocked("Assignment changed. Refresh before testing.")
+            if (inputs.keys != proposal.draft.inputs.toSet())
+                return RoutineTestRunResult.Blocked("Supply all declared Routine inputs before testing.")
+            val fields = linkedMapOf<String, JsonElement>(
+                "action" to JsonPrimitive("admit"),
+                "channel_id" to JsonPrimitive(proposal.channelId),
+                "subject_id" to JsonPrimitive(proposal.routineId),
+                "version_id" to JsonPrimitive(proposal.versionId),
+                "trigger_key" to JsonPrimitive("manual"),
+                "inputs" to inputs,
+                "post_to_chat" to JsonPrimitive(false),
+            )
+            val identity = RoutineCanonicalJson.encode(JsonArray(listOf(
+                JsonPrimitive(client.origin.url), JsonPrimitive(workspaceId), JsonPrimitive(appNpub),
+                JsonPrimitive(signerNpub), JsonPrimitive(proposal.digest), JsonPrimitive(decision), JsonObject(fields),
+            )))
+            return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                val source = manualSources.reserve(identity)
+                fields["source_id"] = JsonPrimitive(source)
+                val payload = RoutineCanonicalJson.encode(JsonObject(fields)).encodeToByteArray()
+                val (status, bytes) = routinePost(payload, history = true)
+                val occurrence = parseJsonObjectOrNull(bytes)?.string("occurrence_id")
+                if (status != 200 || occurrence == null || !isUUID(occurrence))
+                    return@withContext RoutineTestRunResult.Blocked("Test request unconfirmed. Check Runs before retrying.")
+                manualSources.confirm(identity, source)
+                RoutineTestRunResult.Admitted(occurrence)
+            }
+        }
         val apiTrigger = proposal.draft.extraTriggers.firstOrNull { trigger ->
             trigger.kind == RoutineTriggerKind.API &&
                 RoutineCanonicalJson.parseObjectOrNull(trigger.configJson)?.string("actor_id") == viewerId
@@ -614,3 +648,32 @@ class RoutineClient(
 
 private const val LOCAL_VERSION = 10L
 private const val LOCAL_SHA = "71223ccae120e5396ac7a42fcb0f9c9d863a4805621a41bad23ea9c0d0dc775a"
+
+/** Persist only opaque source IDs in app-private no-backup storage across ambiguous responses. */
+class ManualRunSources(private val directory: java.io.File) {
+    private companion object { val lock = Any() }
+
+    private fun file(identity: String): java.io.File {
+        val hash = java.security.MessageDigest.getInstance("SHA-256").digest(identity.encodeToByteArray())
+        return java.io.File(directory, "manual-run-" + hash.joinToString("") { "%02x".format(it) })
+    }
+
+    internal fun reserve(identity: String): String = synchronized(lock) {
+        val target = file(identity)
+        if (target.exists()) return@synchronized target.readText().also { check(isUUID(it)) }
+        val id = UUID.randomUUID().toString()
+        val temp = java.io.File.createTempFile("manual-", ".tmp", directory)
+        try {
+            temp.outputStream().use { it.write(id.encodeToByteArray()); it.fd.sync() }
+            check(temp.renameTo(target))
+        } finally {
+            temp.delete()
+        }
+        id
+    }
+
+    internal fun confirm(identity: String, source: String) = synchronized(lock) {
+        val target = file(identity)
+        if (target.exists() && target.readText() == source) check(target.delete())
+    }
+}
