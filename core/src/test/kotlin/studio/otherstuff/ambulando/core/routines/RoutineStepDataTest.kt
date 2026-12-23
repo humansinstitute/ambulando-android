@@ -30,6 +30,23 @@ import java.io.File
 import java.nio.file.Files
 
 class RoutineStepDataTest {
+    @Test fun listIterationPreservesOtherInputsAndConfig() {
+        val schema = JsonObject(mapOf("properties" to JsonObject(mapOf(
+            "options" to JsonObject(mapOf("type" to JsonPrimitive("array"))),
+            "name" to JsonObject(mapOf("type" to JsonPrimitive("string"))),
+        ))))
+        val source = RoutineStepDraft("start", "Start", expectedData = RoutineExpectedDataSpec(schema = schema))
+        val target = RoutineStepDraft("send", "Send", unknownConfigFields = mapOf("other" to JsonPrimitive(true)))
+        val path = RoutineValidator.listSources(source).single()
+        assertEquals("start.options", path)
+        val bound = RoutineValidator.withIteration(target, path)
+        assertEquals(listOf("start"), bound.dependencies)
+        assertEquals(JsonPrimitive(path), bound.unknownConfigFields["for_each"])
+        assertEquals(target, RoutineValidator.withIteration(bound, ""))
+        val joined = bound.copy(inputs = mapOf("reply" to "start.result"))
+        assertEquals(listOf("start"), RoutineValidator.withIteration(joined, "").dependencies)
+    }
+
     private val agentA = "npub10xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vqpkge6d"
     private val agentB = "npub1ccz8l9zpa47k6vz9gphftsrumpw80rjt3nhnefat4symjhrsnmjs38mnyd"
     private val workspaceId = "0f000000-0000-4000-8000-000000000001"

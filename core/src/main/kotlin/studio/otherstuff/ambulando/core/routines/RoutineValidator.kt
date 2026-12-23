@@ -1,5 +1,7 @@
 package studio.otherstuff.ambulando.core.routines
 
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import studio.otherstuff.ambulando.core.nostr.NostrKeys
 import studio.otherstuff.ambulando.core.transport.isUUID
 import java.time.ZoneId
@@ -135,6 +137,12 @@ object RoutineValidator {
                 }
             }
             val depSet = step.dependencies.toSet()
+            if ("for_each" in step.unknownConfigFields && draft.steps.none {
+                    it.key in depSet && iterationSource(step) in listSources(it)
+                }) {
+                issues += RoutineValidationIssue("invalid_iteration_source",
+                    "Choose an upstream list for '${step.title.ifBlank { step.key }}' or turn off per-item runs.", step.key)
+            }
             for ((varName, ref) in step.inputs) {
                 if (!STEP_KEY_PATTERN.matches(varName)) {
                     issues += RoutineValidationIssue("invalid_input_key", "Step '${step.key}' has invalid input name '$varName'.", step.key)
@@ -308,7 +316,8 @@ object RoutineValidator {
                 val removedRef = step.inputs[varName] ?: return@map step
                 val updatedInputs = LinkedHashMap(step.inputs).apply { remove(varName) }
                 val removedUpstream = removedRef.substringBefore('.', "")
-                val stillReferenced = updatedInputs.values.any { it.substringBefore('.', "") == removedUpstream }
+                val stillReferenced = iterationSource(step).substringBefore('.') == removedUpstream ||
+                    updatedInputs.values.any { it.substringBefore('.', "") == removedUpstream }
                 val updatedDeps = if (stillReferenced) step.dependencies else step.dependencies.filterNot { it == removedUpstream }
                 step.copy(dependencies = updatedDeps, inputs = updatedInputs)
             },
@@ -354,11 +363,38 @@ object RoutineValidator {
         return draft.copy(steps = draft.steps + newStep)
     }
 
+    fun listSources(step: RoutineStepDraft): List<String> {
+        val schema = step.expectedData?.schema ?: return emptyList()
+        if (schema["type"] == JsonPrimitive("array")) return listOf(step.key)
+        val properties = schema["properties"] as? JsonObject ?: return emptyList()
+        return properties.filterValues { (it as? JsonObject)?.get("type") == JsonPrimitive("array") }
+            .keys.sorted().map { "${step.key}.$it" }
+    }
+
+    fun iterationSource(step: RoutineStepDraft): String =
+        (step.unknownConfigFields["for_each"] as? JsonPrimitive)?.takeIf { it.isString }?.content.orEmpty()
+
+    fun withIteration(step: RoutineStepDraft, source: String): RoutineStepDraft {
+        val previous = iterationSource(step).substringBefore('.')
+        val dependencies = step.dependencies.toMutableList()
+        if (step.inputs.values.none { it.startsWith("$previous.") }) dependencies.remove(previous)
+        val config = step.unknownConfigFields.toMutableMap()
+        if (source.isEmpty()) {
+            config.remove("for_each")
+        } else {
+            config["for_each"] = JsonPrimitive(source)
+            val upstream = source.substringBefore('.')
+            if (upstream !in dependencies) dependencies.add(upstream)
+        }
+        return step.copy(dependencies = dependencies, unknownConfigFields = config)
+    }
+
     fun removeStep(draft: RoutineDraft, stepKey: String): RoutineDraft {
         val remaining = draft.steps.filterNot { it.key == stepKey }.map { step ->
             val cleanedInputs = step.inputs.filterValues { it.substringBefore('.', "") != stepKey }
             val cleanedDeps = step.dependencies.filterNot { it == stepKey }
-            step.copy(dependencies = cleanedDeps, inputs = cleanedInputs)
+            val cleaned = step.copy(dependencies = cleanedDeps, inputs = cleanedInputs)
+            if (iterationSource(step).substringBefore('.') == stepKey) withIteration(cleaned, "") else cleaned
         }
         val cleanedOutputs = draft.outputs.filterValues { it.substringBefore('.', "") != stepKey }
         return draft.copy(steps = remaining, outputs = cleanedOutputs)

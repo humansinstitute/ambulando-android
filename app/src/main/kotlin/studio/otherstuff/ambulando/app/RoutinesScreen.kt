@@ -749,7 +749,10 @@ internal fun RoutineDetail(
         ReadinessChecklist(readiness)
         draft?.schedule?.let { Text("Schedule: ${it.summaryLabel()}", style = MaterialTheme.typography.bodyMedium) }
         val deviceName = readiness.deviceName
-        Text(if (readiness.assigned) "To start a real test, open this Routine on ${deviceName ?: "the assigned Mac"} and choose Test Run. Posting to chat is optional. Refresh here to see the run."
+        Button(onClick = onAgain, enabled = enabled && readiness.assigned && routine.isEnabled,
+            modifier = Modifier.testTag("routines.testRun")) { Text("Test run") }
+        Text(if (!routine.isEnabled) "Enable this Routine before testing."
+            else if (readiness.assigned) "Android can request a run with an authorised API trigger. For host-only tests, choose Test Run on ${deviceName ?: "the assigned Mac"}."
             else "Assign a saved version to an enrolled Mac before testing.", modifier = Modifier.testTag("routines.testGuide"))
         Text("Routine device: ${deviceName ?: "Not available"}", style = MaterialTheme.typography.bodyMedium)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1144,8 +1147,25 @@ private fun StepCard(
                 step = step,
                 onUpdate = { nextExpected -> update { it.copy(expectedData = nextExpected) } },
             )
+            val upstream = RoutineValidator.availableUpstreamSteps(draft, step.key)
+            val lists = upstream.flatMap { RoutineValidator.listSources(it) }
+            val iteration = RoutineValidator.iterationSource(step)
+            Picker(
+                label = "Run once per list item",
+                value = iteration.ifEmpty { "Off" },
+                options = listOf("" to "Off") + lists.map { it to it },
+                enabled = lists.isNotEmpty() || "for_each" in step.unknownConfigFields,
+                tag = "routines.step.${step.key}.iteration",
+            ) { source -> update { RoutineValidator.withIteration(it, source) } }
+            if (iteration.isNotEmpty()) {
+                Text("Use {{item}} in instructions. Sessions run in parallel and return replies in list order.",
+                    style = MaterialTheme.typography.bodySmall)
+            } else if (lists.isEmpty()) {
+                Text("Add a list field to an earlier step’s expected data to run once per option.",
+                    style = MaterialTheme.typography.bodySmall)
+            }
             Text("Uses", style = MaterialTheme.typography.labelLarge)
-            if (step.inputs.isEmpty()) Text("Nothing from earlier steps. Runs as soon as the Routine starts.", style = MaterialTheme.typography.bodySmall, color = amb.mutedForeground)
+            if (step.inputs.isEmpty() && step.dependencies.isEmpty()) Text("Nothing from earlier steps. Runs as soon as the Routine starts.", style = MaterialTheme.typography.bodySmall, color = amb.mutedForeground)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 preview?.resolvedInputs.orEmpty().forEach { input ->
                     Row(
@@ -1158,7 +1178,7 @@ private fun StepCard(
                 }
             }
             val upstreamOptions = buildList {
-                RoutineValidator.availableUpstreamSteps(draft, step.key).forEach { up ->
+                upstream.forEach { up ->
                     val name = up.title.ifBlank { up.key }
                     val who = agentLabel(agents, up.agentNpub)
                     if (step.inputs.values.none { it == "${up.key}.result" }) {
