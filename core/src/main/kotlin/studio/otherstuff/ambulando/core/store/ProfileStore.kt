@@ -4,6 +4,7 @@ import studio.otherstuff.ambulando.core.nostr.NostrKeys
 import studio.otherstuff.ambulando.core.profiles.DirectoryMember
 import studio.otherstuff.ambulando.core.profiles.PeopleDirectory
 import studio.otherstuff.ambulando.core.profiles.PersonDisplay
+import studio.otherstuff.ambulando.core.profiles.PersonNamePolicy
 import studio.otherstuff.ambulando.core.profiles.ProfileRecord
 import studio.otherstuff.ambulando.core.transport.MemberRecord
 import studio.otherstuff.ambulando.core.transport.string
@@ -138,17 +139,29 @@ suspend fun StoreReader.profileCandidates(connectionId: String, workspaceId: Str
     ) { it.text(0) }.filterNotNull().filter { NostrKeys.isValidNpub(it) }
 }
 
+internal fun SqlConnection.appliedAgentNames(workspaceId: String): Map<String, String> {
+    val boundary = query("""SELECT c.origin, c.signer_npub, w.app_npub FROM workspaces w
+        JOIN connections c ON c.id=w.connection_id WHERE w.workspace_id=? AND w.access_removed=0""", workspaceId) {
+        studio.otherstuff.ambulando.core.workspaces.WorkspaceBoundary(
+            runCatching { studio.otherstuff.ambulando.core.transport.TowerOrigin(it.text(0)!!).url }.getOrNull() ?: return@query null, it.text(1)!!, it.text(2)!!, workspaceId)
+    }.singleOrNull() ?: return emptyMap()
+    val key = studio.otherstuff.ambulando.core.agentconfig.AgentConfigStore.key(boundary)
+    val names = parseRaw(textValue("SELECT value FROM app_state WHERE key = ?", "$key:applied-names"))
+    return names.keys.mapNotNull { npub -> names.string(npub)?.let { npub to it } }.toMap()
+}
+
 private fun SqlConnection.peopleOf(connectionId: String?, workspaceId: String): PeopleDirectory {
     val members = memberRows(workspaceId)
+    val applied = appliedAgentNames(workspaceId)
     val agents = LinkedHashMap<String, PeopleDirectory.AgentInfo>()
     query("SELECT agent_npub, display_name, raw FROM workspace_agents WHERE workspace_id = ? ORDER BY sort_order LIMIT 500", workspaceId) {
         Triple(it.text(0), it.text(1), it.text(2))
     }.forEach { (npub, name, raw) ->
         if (npub == null || npub in agents) return@forEach
-        agents[npub] = PeopleDirectory.AgentInfo(name ?: "", parseRaw(raw).string("avatar_url"))
+        agents[npub] = PeopleDirectory.AgentInfo(PersonNamePolicy.usable(name) ?: applied[npub].orEmpty(), parseRaw(raw).string("avatar_url"))
     }
     val profiles = connectionId?.let { profileRows(it, ProfileLimits.MAX_ROWS) } ?: emptyList()
-    return PeopleDirectory(members.map { DirectoryMember(it.npub, it.displayName) }, agents, profiles)
+    return PeopleDirectory(members.map { DirectoryMember(it.npub, if (it.isAgent && PersonNamePolicy.usable(it.displayName) == null) applied[it.npub] else it.displayName) }, agents, profiles)
 }
 
 /**

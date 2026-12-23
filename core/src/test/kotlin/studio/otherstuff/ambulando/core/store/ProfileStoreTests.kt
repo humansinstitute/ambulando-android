@@ -64,6 +64,17 @@ class ProfileStoreTests {
         }
     }
 
+    @Test fun initialAgentNameIsSearchableWithoutAnyRelayProfile() = runBlocking {
+        val (store, c) = connectedStore()
+        store.use {
+            val boundary = studio.otherstuff.ambulando.core.workspaces.WorkspaceBoundary.of(c, StoreFixtures.workspace(W, "Studio"))
+            store.writer.replaceMembers(W, listOf(MemberRecord(W, "agent", ana, "agent", null)))
+            store.writer.setState("agent-config:${boundary.id}:applied-names", """{"$ana":"Scout"}""")
+            assertEquals("Scout", store.reader.people(c.id, W).name(ana))
+            assertEquals(ana, store.reader.mentionCandidates(W, "agent:Scout").single().mention.npub)
+        }
+    }
+
     @Test fun enrolledAgentUsesTheCurrentKindZeroNameAndBioWithoutChangingItsAddress() = runBlocking {
         val (store, c) = connectedStore()
         store.use {

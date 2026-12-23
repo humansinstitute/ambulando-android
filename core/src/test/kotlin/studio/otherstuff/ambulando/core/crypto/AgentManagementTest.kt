@@ -256,6 +256,13 @@ class AgentManagementTest {
         assertTrue(add.reflectedBy(before))
         assertFalse(add.allowed(before, target))
         assertFalse(AgentControl("addAuthor", NostrKeys.npub(target.agent)!!).allowed(before, target))
+        val directory = AgentControl("defaultDirectory", subject = "/safe")
+        val current = before.copy(defaultDirectory = "/old")
+        assertFalse(directory.allowed(before, target))
+        assertFalse(directory.allowed(current.copy(folders = mapOf("/safe" to "read_only")), target))
+        assertTrue(directory.allowed(current, target))
+        assertFalse(directory.reflectedBy(current))
+        assertTrue(directory.reflectedBy(current.copy(defaultDirectory = "/safe")))
         assertTrue(AgentControl("folder", "read_write", "/Users/fixture/Project").allowed(before, target))
         listOf("/Users/fixture/.keys", "/Users/fixture/Library/Apps", "/etc").forEach {
             assertFalse(AgentControl("folder", "read_write", it).allowed(before, target))

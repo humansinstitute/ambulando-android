@@ -76,6 +76,7 @@ suspend fun StoreReader.mentionCandidates(workspaceId: String, query: String, na
 
     // People and agents: workspace members plus the workspace's agents (agents can be addressed in every channel).
     if (wants(MentionType.PERSON) || wants(MentionType.AGENT)) {
+        val applied = appliedAgentNames(workspaceId)
         val profileNames = query(
             """SELECT p.npub, p.display_name, p.name FROM profiles p
                JOIN workspaces w ON w.connection_id = p.connection_id
@@ -89,12 +90,13 @@ suspend fun StoreReader.mentionCandidates(workspaceId: String, query: String, na
         for (member in memberRows(workspaceId)) {
             val type = if (member.isAgent) MentionType.AGENT else MentionType.PERSON
             val label = profileNames[member.npub]?.takeIf { member.isAgent }
-                ?: member.displayName?.takeIf { it.isNotBlank() } ?: names[member.npub] ?: member.label
+                ?: (if (member.isAgent) PersonNamePolicy.usable(member.displayName) else member.displayName?.takeIf { it.isNotBlank() })
+                ?: applied[member.npub]?.takeIf { member.isAgent } ?: names[member.npub] ?: member.label
             actors[member.npub] = MentionCandidate(Mention(type, member.npub, label), if (member.isAgent) "Agent" else "Person")
         }
         query("SELECT agent_npub, display_name FROM workspace_agents WHERE workspace_id = ? AND visible = 1 ORDER BY sort_order, display_name", workspaceId) {
             it.text(0)!! to it.text(1)!!
-        }.forEach { (npub, name) -> actors[npub] = MentionCandidate(Mention(MentionType.AGENT, npub, profileNames[npub] ?: name), "Agent") }
+        }.forEach { (npub, name) -> actors[npub] = MentionCandidate(Mention(MentionType.AGENT, npub, profileNames[npub] ?: PersonNamePolicy.usable(name) ?: actors[npub]?.mention?.label ?: applied[npub] ?: npub), "Agent") }
         val matching = actors.values.filter { c ->
             (only == null || only == MentionType.PERSON || c.mention.type == only) &&
                 (needle.isEmpty() || c.mention.label.lowercase().contains(needle) || c.mention.npub.lowercase().startsWith(needle))

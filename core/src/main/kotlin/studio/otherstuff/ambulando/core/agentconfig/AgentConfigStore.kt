@@ -41,6 +41,15 @@ data class AgentConfigSnapshot(
     val parsedStatuses get() = statuses.mapNotNull { runCatching { AgentStatus.parse(it) }.getOrNull() }
     val offered get() = AgentConfigProjection.offeredBindings(offers.mapNotNull { runCatching { AgentMachineOffer.parse(it) }.getOrNull() }, authority)
     fun agents(): List<RemoteAgent> = AgentConfigProjection.project(parsedEditions, parsedStatuses, authority, pending)
+    // Use completed provisioning or an applied edition. Drafts never rename a member.
+    internal fun appliedNames(workspaceId: String): Map<String, String> =
+        reviews().filter { it.action == "provisioned" && studio.otherstuff.ambulando.core.nostr.NostrKeys.isValidNpub(it.reason) }
+            .mapNotNull { review -> review.spec.text("name")?.let { review.reason to it } }.toMap() +
+        agents().mapNotNull { agent ->
+            val applied = agent.applied()?.takeIf { it.homeWorkspaceId == workspaceId } ?: return@mapNotNull null
+            agent.agentNpub?.let { it to applied.settings.name }
+        }.toMap()
+
     val isOwner get() = selfActorId != null && selfActorId == ownerActorId
     /** Machines this signer may choose: the owner's directory, or (for a delegate) the owner's offers only. */
     val choosableMachines: List<AgentMachine> get() = if (isOwner) machines
@@ -133,6 +142,9 @@ object AgentConfigStore {
             val current = AgentConfigSnapshot.decode(db.textValue("SELECT value FROM app_state WHERE key = ?", key))
             result = change(current)
             db.run("INSERT INTO app_state(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", key, result.encode())
+            val names = JsonObject(result.appliedNames(workspaceId).mapValues { JsonPrimitive(it.value) })
+            db.run("INSERT INTO app_state(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                "$key:applied-names", names.toString())
             emit(StoreTable.AGENTS, workspaceId)
         }
         return result

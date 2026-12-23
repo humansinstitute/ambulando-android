@@ -103,6 +103,13 @@ internal fun AgentRuntimeControls(account: AccountAgents?, owned: OwnedAgent?, s
         }
         if (section == AgentSection.ACTIVITY) state.activity.forEach { Text(it) }
         if (section == AgentSection.ADVANCED) {
+            Text("Default agent directory", style = MaterialTheme.typography.titleMedium)
+            Text(state.defaultDirectory ?: "Update the host to view and change this directory.")
+            if (state.defaultDirectory != null) {
+                Text("New jobs use this folder and its AGENTS.md. Grant read and write access in Access to add a choice.")
+                state.folders.filter { (path, mode) -> mode == "read_write" && path != state.defaultDirectory }
+                    .keys.sorted().forEach { option("Use $it", "defaultDirectory", subject = it) }
+            }
             Text("Router available · ${state.routerAvailable}   Claude · ${state.claudeAvailable}   Pi · ${state.piAvailable}")
             Text("Manage credentials, operating system permissions and helper installation on the host.")
             if (state.automatic) option("Require approval", "ask") else Text("Approval required")
@@ -115,6 +122,7 @@ internal fun AgentRuntimeControls(account: AccountAgents?, owned: OwnedAgent?, s
         AlertDialog(onDismissRequest = { pending = null }, title = { Text("Sign host change?") },
             text = { Text(listOf(row.agent, row.hosts.single().host, "Via ${row.managementWorkspace.orEmpty()}",
                 when (action.action) {
+                    "defaultDirectory" -> "Change the default agent directory for new jobs"
                     "enrolWorkspace" -> "Enrol in $label and enable notifications"
                     "revokeWorkspace" -> "Stop notifications in $label and keep membership"
                     else -> action.action

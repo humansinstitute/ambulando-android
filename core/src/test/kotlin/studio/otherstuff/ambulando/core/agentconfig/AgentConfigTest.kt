@@ -86,6 +86,24 @@ class AgentConfigTest {
         AgentStatus.parse(statusRow(idN, by, id(requested), requested, applied?.let { id(it) }, applied ?: 0, state, ownerId, created))
 
 
+    @Test fun onlyAppliedWorkspaceNamesArePublishedToTheDirectory() {
+        val snapshot = AgentConfigSnapshot(ownerActorId = owner, members = members,
+            editions = listOf(row(edition(1, owner)), row(edition(2, owner, settings.copy(name = "Draft")))),
+            statuses = listOf(statusRow(1, owner, id(2), 2, id(1), 1, "awaiting_local_approval")))
+        assertEquals(mapOf(TestKeys.NPUB to "Researcher"), snapshot.appliedNames(ws))
+        assertTrue(snapshot.appliedNames(id(999)).isEmpty())
+        assertTrue(snapshot.copy(statuses = emptyList()).appliedNames(ws).isEmpty())
+    }
+
+    @Test fun onlyCompletedChiefProvisioningProvidesAnInitialName() {
+        val chain = listOf(event(1, "", 1, "propose"), event(2, id(1), 1, "approve"), event(3, id(2), 1, "claim"))
+        val claimed = AgentConfigSnapshot(ownerActorId = owner, selfActorId = owner, events = chain, availability = "ready")
+        assertTrue(claimed.appliedNames(ws).isEmpty())
+        val done = JsonObject(event(4, id(3), 1, "provisioned") + ("reason" to JsonPrimitive(TestKeys.NPUB)))
+        assertEquals(mapOf(TestKeys.NPUB to "Scout"), claimed.copy(events = chain + done).appliedNames(ws))
+        assertTrue(claimed.copy(events = chain + done + done).appliedNames(ws).isEmpty())
+    }
+
     private fun offerRow(binding: String, offered: Boolean = true, by: String = owner, n: Int = 300, created: String = at(n), ids: List<String>? = models) =
         JsonObject(mapOf("id" to JsonPrimitive(id(n)), "owner_id" to JsonPrimitive(owner), "binding_id" to JsonPrimitive(binding),
             "created_by_actor_id" to JsonPrimitive(by), "created_at" to JsonPrimitive(created),

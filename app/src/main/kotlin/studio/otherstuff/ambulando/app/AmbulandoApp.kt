@@ -159,6 +159,10 @@ import studio.otherstuff.ambulando.core.docs.DocumentRender
     ObserveSites(model)
     val activeScheduler = model.engine
     val syncStatus by activeScheduler.status.collectAsState()
+    val directoryHost = rememberRemoteAgents(model)
+    LaunchedEffect(directoryHost) {
+        if (directoryHost?.localOwner == true) directoryHost.sync.refresh()
+    }
     LaunchedEffect(activeScheduler, syncStatus) { activeScheduler.observeActiveFailures(syncStatus) }
     val profilesEnabled by remember(model) { model.catalog.liveQuery({ it.table == StoreTable.APP_STATE }) { studio.otherstuff.ambulando.core.profiles.ProfileSync.isEnabled(model.catalog) } }.collectAsState(false)
     LaunchedEffect(profilesEnabled) { avatars.setEnabled(profilesEnabled && !model.environment.isSample) }
