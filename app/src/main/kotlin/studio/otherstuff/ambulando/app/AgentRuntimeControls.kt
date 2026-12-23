@@ -9,10 +9,11 @@ import kotlinx.coroutines.*
 import studio.otherstuff.ambulando.core.crypto.*
 import studio.otherstuff.ambulando.core.surfaces.AgentSection
 import java.time.Instant
+import studio.otherstuff.ambulando.core.management.*
 
 @Composable
 internal fun AgentRuntimeControls(account: AccountAgents?, owned: OwnedAgent?, section: AgentSection, members: List<RemoteAgentPerson> = emptyList(),
-                                  workspace: String? = null, label: String? = null, labels: Map<String, String> = emptyMap()) {
+                                  workspace: String? = null, label: String? = null, labels: Map<String, String> = emptyMap(), model: AppModel? = null) {
     val state = owned?.runtime ?: return
     if (account == null) return
     val scope = rememberCoroutineScope()
@@ -80,6 +81,12 @@ internal fun AgentRuntimeControls(account: AccountAgents?, owned: OwnedAgent?, s
                     studio.otherstuff.ambulando.core.nostr.NostrKeys.publicKeyHex(it.npub) != owned.agent &&
                     (it.label.contains(candidate, true) || it.npub == candidate)
             }.take(8).toList().forEach { option("Trust ${it.label} · ${it.npub.take(14)}", "addAuthor", it.npub) }
+            if (model != null && workspace == owned.managementWorkspace && members.any { it.agent }) {
+                AgentTrustGroups(model, members.filter {
+                    it.agent && it.npub !in state.trusted && it.npub != account.ownerNpub &&
+                        studio.otherstuff.ambulando.core.nostr.NostrKeys.publicKeyHex(it.npub)?.let { key -> key != owned.agent } == true
+                }) { option("Trust ${it.label} · ${it.npub}", "addAuthor", it.npub) }
+            }
             var folder by remember(account, owned.agent, owned.managementWorkspace) { mutableStateOf("") }
             OutlinedTextField(folder, { folder = it }, enabled = enabled, label = { Text("Exact folder path on host") })
             if (folder.isNotBlank() && folder !in state.folders) {
@@ -122,6 +129,7 @@ internal fun AgentRuntimeControls(account: AccountAgents?, owned: OwnedAgent?, s
         AlertDialog(onDismissRequest = { pending = null }, title = { Text("Sign host change?") },
             text = { Text(listOf(row.agent, row.hosts.single().host, "Via ${row.managementWorkspace.orEmpty()}",
                 when (action.action) {
+                    "addAuthor" -> "Trusted authors can send instructions and assign tasks. This trust stays until removed, even if group membership changes."
                     "defaultDirectory" -> "Change the default agent directory for new jobs"
                     "enrolWorkspace" -> "Enrol in $label and enable notifications"
                     "revokeWorkspace" -> "Stop notifications in $label and keep membership"
@@ -130,5 +138,58 @@ internal fun AgentRuntimeControls(account: AccountAgents?, owned: OwnedAgent?, s
                 "This command expires after three minutes.").filter(String::isNotBlank).joinToString("\n")) },
             confirmButton = { TextButton(enabled = enabled && (action.action != "addAuthor" || members.any { it.npub == action.argument }), onClick = { pending = null; send(row, action) }) { Text("Sign and queue") } },
             dismissButton = { TextButton(onClick = { pending = null }) { Text("Cancel") } })
+    }
+}
+
+internal fun groupAgentKeys(id: String, groups: List<AdministrationRow>): Set<String> {
+    val directory = groups.associateBy { it.id }
+    val visited = mutableSetOf<String>()
+    val pending = ArrayDeque(listOf(id))
+    return buildSet {
+        while (pending.isNotEmpty()) {
+            val next = pending.removeLast()
+            if (!visited.add(next)) continue
+            val group = directory[next] ?: continue
+            group.children.mapNotNullTo(this) { it.fields["npub"] }
+            pending.addAll(group.childGroupIds)
+        }
+    }
+}
+
+@Composable
+private fun AgentTrustGroups(model: AppModel, candidates: List<RemoteAgentPerson>, offer: @Composable (RemoteAgentPerson) -> Unit) {
+    val runtime = model.active ?: return
+    val boundary = runtime.boundary.id
+    var attempt by remember(boundary) { mutableIntStateOf(0) }
+    var groups by remember(boundary, attempt) { mutableStateOf<List<AdministrationRow>?>(null) }
+    var failed by remember(boundary, attempt) { mutableStateOf(false) }
+    var selected by remember(boundary, attempt) { mutableStateOf<String?>(null) }
+    TextButton(onClick = { attempt++ }) { Text(if (attempt == 0) "Choose agents by group" else "Refresh groups") }
+    if (attempt == 0) return
+    LaunchedEffect(boundary, attempt) {
+        val admin = try { runtime.administrator { model.activeBoundaryId == boundary } }
+        catch (_: Exception) { failed = true; return@LaunchedEffect }
+        try {
+            val list = AdministrationList.GROUPS
+            if (admin.refresh(list) == ListRefresh.Fresh) groups = withContext(Dispatchers.IO) { admin.cached(list) }
+            else failed = true
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { failed = true }
+        finally { admin.close() }
+    }
+    val rows = groups
+    if (rows == null) {
+        Text(if (failed) "Groups unavailable. Check workspace permissions and connection." else "Loading groups…")
+        return
+    }
+    if (rows.isEmpty()) Text("No groups available.")
+    for (group in rows) {
+        TextButton(onClick = { selected = if (selected == group.id) null else group.id }) { Text(group.title) }
+        if (selected != group.id) continue
+        val keys = remember(rows, selected) { groupAgentKeys(group.id, rows) }
+        val available = candidates.filter { it.npub in keys }.distinctBy { it.npub }
+        Text("Trusted agents can send instructions and assign tasks. Review each current agent, including nested groups. Trust stays until removed.")
+        if (available.isEmpty()) Text("No additional eligible agents found.")
+        available.forEach { offer(it) }
     }
 }

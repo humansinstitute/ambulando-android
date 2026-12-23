@@ -228,7 +228,7 @@ private fun LazyListScope.agentSections(
                     it.enabled && !it.workspace.accessRemoved && it.connection.id == model.connection?.id &&
                         it.workspace.appNpub == entry.owned?.managementApp
                 }.associate { it.workspace.id to it.workspace.label }
-                AgentRuntimeControls(account, entry.owned, section, candidates, destination?.id, destination?.label, labels)
+                AgentRuntimeControls(account, entry.owned, section, candidates, destination?.id, destination?.label, labels, model)
             }
             if (entry.owned != null) GroupedRow(true, !entry.inWorkspace) {
                 Text("Owned by your account. Profile edits apply through its verified host.")

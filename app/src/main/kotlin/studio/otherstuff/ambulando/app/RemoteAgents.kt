@@ -59,7 +59,7 @@ import studio.otherstuff.ambulando.core.transport.TowerOrigin
 import studio.otherstuff.ambulando.core.workspaces.WorkspaceBoundary
 
 /** A person who can be named as an instructor. */
-internal data class RemoteAgentPerson(val actorId: String, val npub: String, val label: String)
+internal data class RemoteAgentPerson(val actorId: String, val npub: String, val label: String, val agent: Boolean = false)
 
 /**
  * The create/edit form. Pure state and rules so they are unit-tested apart from Compose. The machine re-checks
@@ -369,5 +369,5 @@ internal fun LazyListScope.remoteAgentsSection(
     val members by remember(store, workspaceId) {
         store.liveQuery(ScreenInvalidation.people(workspaceId)) { store.reader.members(workspaceId) }
     }.collectAsState(emptyList())
-    return members.filter { it.workspaceId == workspaceId }.map { RemoteAgentPerson(it.actorId, it.npub, if (it.isAgent) "${it.label} (agent)" else it.label) }
+    return members.filter { it.workspaceId == workspaceId }.map { RemoteAgentPerson(it.actorId, it.npub, if (it.isAgent) "${it.label} (agent)" else it.label, it.isAgent) }
 }
