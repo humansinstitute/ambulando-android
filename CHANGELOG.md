@@ -1,3 +1,7 @@
+## 0.9.210 (238)
+
+- Choose a previous step’s list, run items in parallel and request a test of saved steps on the assigned Mac.
+
 ## 0.9.209 (237)
 
 - Sign proposed routine definitions and see shared run history, including step errors and interrupted runs. Existing schedules are not migrated.
