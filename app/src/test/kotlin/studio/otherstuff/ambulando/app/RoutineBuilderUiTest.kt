@@ -12,6 +12,12 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
+import kotlinx.serialization.json.JsonObject
+import studio.otherstuff.ambulando.core.routines.RoutineDraftBase
+import studio.otherstuff.ambulando.core.routines.RoutineLibrary
+import studio.otherstuff.ambulando.core.routines.RoutineProposal
+import studio.otherstuff.ambulando.core.routines.RoutineRecord
+import studio.otherstuff.ambulando.core.routines.RoutineVersionRecord
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -33,6 +39,36 @@ class RoutineBuilderUiTest {
     private val socrates = RoutineAgentOption("npub10xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vqpkge6d", "Socrates")
     private val rick = RoutineAgentOption("npub1ccz8l9zpa47k6vz9gphftsrumpw80rjt3nhnefat4symjhrsnmjs38mnyd", "Rick")
     private val channel = "00000000-0000-4000-8000-000000000001"
+
+    @Test fun editorTestsSavedVersionWithoutChangingSwitch() {
+        val raw = JsonObject(emptyMap())
+        val draft = RoutineDraft(channelId = channel, deviceId = "mac")
+        val routine = RoutineRecord("r", channel, "Security Review", "", "paused", "mac", 1, "skip", 1, "", raw)
+        val version = RoutineVersionRecord("v", "r", channel, 1, null, "", "mac", "digest", "", 0, 0,
+            "proposed", "agent", "", raw)
+        val edition = RoutineProposal("r", "v", 1, channel, "digest", raw, draft, "agent", null, null, null)
+        val library = RoutineLibrary("workspace", "viewer", listOf(routine), mapOf("r" to listOf(version)),
+            mapOf("v" to edition), emptyMap(), emptyList(), emptyMap(), emptyList(), emptyMap(), mapOf("r" to null))
+        val device = studio.otherstuff.ambulando.core.routines.WorkspaceRoutineDevice("mac", "Mac", "", "", emptySet(), false)
+        val head = studio.otherstuff.ambulando.core.routines.RoutineAssignmentHead("event", "assign", java.util.UUID.randomUUID().toString(), "v", "mac", raw)
+        var state by mutableStateOf("paused")
+        val requests = mutableListOf<String>()
+        compose.setContent {
+            AmbulandoTheme {
+                val current = library.copy(routines = listOf(routine.copy(state = state)),
+                    devices = listOf(device), assignmentHeads = mapOf("r" to head))
+                RoutineBuilder(draft.copy(base = RoutineDraftBase("r", "v", 1, 1, channel)),
+                    emptyList(), current, listOf(channel to "Channel"), true, {}, {}, {},
+                    onTest = { _, saved, _ -> requests.add(saved.state) })
+            }
+        }
+        for (value in listOf("paused", "active")) {
+            compose.runOnIdle { state = value }
+            compose.onNodeWithTag("routines.testRun").performClick()
+            compose.onNodeWithText("Start test").performClick()
+        }
+        compose.runOnIdle { assertEquals(listOf("paused", "active"), requests) }
+    }
 
     private fun start(): RoutineDraft = RoutineValidator.addAgentStep(
         RoutineDraft(channelId = channel, deviceId = "00000000-0000-4000-8000-000000000002", schedule = RoutineSchedule(hour = 6, minute = 0, timezone = "Australia/Perth")),

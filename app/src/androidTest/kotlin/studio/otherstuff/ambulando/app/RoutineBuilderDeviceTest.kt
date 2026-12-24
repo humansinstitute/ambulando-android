@@ -144,6 +144,8 @@ class RoutineBuilderDeviceTest {
         }
         compose.onNodeWithTag("routines.approve").assertDoesNotExist()
         compose.onNodeWithTag("routines.enabled").assertIsOff()
+        compose.onNodeWithText("Off").assertExists()
+        compose.onNodeWithTag("routines.readinessSteps").assertDoesNotExist()
         compose.onNodeWithTag("routines.assign").performScrollTo().performClick()
         compose.runOnIdle { assertTrue(assigned) }
         compose.onNodeWithTag("routines.delete").performScrollTo().performClick()

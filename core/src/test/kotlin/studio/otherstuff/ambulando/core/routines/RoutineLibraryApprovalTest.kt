@@ -242,6 +242,18 @@ class RoutineLibraryApprovalTest {
         }
     }
 
+    @Test fun manualTestsReachTriggerSelectionEvenWhenOff() = runBlocking {
+        val server = Server()
+        val lib = RoutineLibrary.build(ws, tables(false), author, listOf(device),
+            emptyMap(), mapOf(routineId to head("assign")))
+        for (state in listOf("paused", "active")) {
+            val row = lib.routines.single().copy(state = state)
+            val current = lib.copy(routines = listOf(row))
+            assertTrue(server.client.requestTestRun(current, row, current.assignable(routineId))
+                is RoutineTestRunResult.RequiresEnrolledDevice)
+        }
+    }
+
     @Test fun pendingAssignmentUsesFreshPinsPauseDoesNotReassignAndArchiveLeavesAssignmentIntact() = runBlocking {
         val server = Server()
         val lib = RoutineLibrary.build(ws, tables(false), author)

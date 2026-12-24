@@ -443,6 +443,22 @@ internal fun RoutinesScreen(model: AppModel, screen: ScreenScope, routineId: Str
                 }
             }
         }
+        fun testSaved(library: RoutineLibrary, routine: RoutineRecord, values: Map<String, String>) {
+            run { _, client ->
+                val result = client.requestTestRun(library, routine, library.assignable(routine.id),
+                    inputs = kotlinx.serialization.json.JsonObject(values.mapValues { JsonPrimitive(it.value) }),
+                    manualSources = studio.otherstuff.ambulando.core.routines.ManualRunSources(contextForRuns.noBackupFilesDir))
+                if (model.activeBoundaryId != key) return@run
+                when (result) {
+                    is RoutineTestRunResult.Admitted -> {
+                        notice = NoticeTone.SUCCESS to "New run requested · ${result.occurrenceId}"
+                        refreshGeneration++
+                    }
+                    is RoutineTestRunResult.Blocked -> notice = NoticeTone.WARNING to result.reason
+                    is RoutineTestRunResult.RequiresEnrolledDevice -> notice = NoticeTone.WARNING to result.reason
+                }
+            }
+        }
         when (val m = mode) {
             RoutinesMode.List -> RoutineList(
                 library = library,
@@ -507,22 +523,7 @@ internal fun RoutinesScreen(model: AppModel, screen: ScreenScope, routineId: Str
                             }
                         },
                         onLoadStepData = loadStepData,
-                        onTest = { values ->
-                            run { _, client ->
-                                val result = client.requestTestRun(library, routine, library.assignable(routine.id),
-                                    inputs = kotlinx.serialization.json.JsonObject(values.mapValues { JsonPrimitive(it.value) }),
-                                    manualSources = studio.otherstuff.ambulando.core.routines.ManualRunSources(contextForRuns.noBackupFilesDir))
-                                if (model.activeBoundaryId != key) return@run
-                                when (result) {
-                                    is RoutineTestRunResult.Admitted -> {
-                                        notice = NoticeTone.SUCCESS to "New run requested · ${result.occurrenceId}"
-                                        refreshGeneration++
-                                    }
-                                    is RoutineTestRunResult.Blocked -> notice = NoticeTone.WARNING to result.reason
-                                    is RoutineTestRunResult.RequiresEnrolledDevice -> notice = NoticeTone.WARNING to result.reason
-                                }
-                            }
-                        },
+                        onTest = { testSaved(library, routine, it) },
                         library = library,
                         routine = routine,
                         agents = snapshot.agents,
@@ -557,6 +558,7 @@ internal fun RoutinesScreen(model: AppModel, screen: ScreenScope, routineId: Str
                 if (current == null) LaunchedEffect(Unit) { mode = RoutinesMode.List }
                 else RoutineBuilder(
                     draft = current,
+                    onTest = ::testSaved,
                     agents = snapshot.agents,
                     library = library,
                     requireScope = true,
@@ -580,7 +582,7 @@ internal fun RoutinesScreen(model: AppModel, screen: ScreenScope, routineId: Str
                             reload(b, c)
                             clearDraft()
                             mode = RoutinesMode.Detail(batch.routineId)
-                            notice = NoticeTone.SUCCESS to if (toSave.base?.originalChannel?.let { it != toSave.channelId } == true) "Moved and paused. Assign this version before enabling." else if (proposed) "Saved version ${batch.versionNo}. Device assignment is unchanged." else "Saved draft version ${batch.versionNo}."
+                            notice = NoticeTone.SUCCESS to if (toSave.base?.originalChannel?.let { it != toSave.channelId } == true) "Moved and turned off. Assign this version before enabling." else if (proposed) "Saved version ${batch.versionNo}. Device assignment is unchanged." else "Saved draft version ${batch.versionNo}."
                         }
                     },
                 )
@@ -652,8 +654,7 @@ internal fun RoutineList(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(routine.name, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    val readiness = library?.let { RoutineReadiness.of(it, routine) }
-                    StateBadge(readiness?.let { readinessBadge(it) } ?: routine.state.replaceFirstChar { it.uppercase() }, readiness?.let { it.active && it.isArmed } == true)
+                    StateBadge(routineStatus(routine.isEnabled), routine.isEnabled)
                 }
                 draft?.schedule?.let { Text(it.summaryLabel(), style = MaterialTheme.typography.bodySmall, color = amb.mutedForeground) }
                 draft?.steps?.let { steps ->
@@ -729,29 +730,7 @@ internal fun RoutineDetail(
     var testing by remember(partition, routine.id, edition?.digest, library.assignmentHeads[routine.id]?.decisionId) {
         mutableStateOf(false)
     }
-    if (testing && edition != null) {
-        val names = edition.draft.inputs
-        var values by remember { mutableStateOf(emptyMap<String, String>()) }
-        AlertDialog(
-            onDismissRequest = { testing = false },
-            title = { Text("Test run") },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    Text("This runs the saved steps on the assigned host. Results won’t be posted to chat.")
-                    names.forEach { name ->
-                        OutlinedTextField(value = values[name].orEmpty(),
-                            onValueChange = { values = values + (name to it) },
-                            label = { Text(name) }, modifier = Modifier.fillMaxWidth())
-                    }
-                }
-            },
-            confirmButton = {
-                Button(onClick = { testing = false; onTest(values) },
-                    enabled = enabled && names.all { !values[it].isNullOrBlank() }) { Text("Start test") }
-            },
-            dismissButton = { TextButton(onClick = { testing = false }) { Text("Cancel") } },
-        )
-    }
+    if (testing) TestRunDialog(edition, enabled, { testing = false }, onTest)
     var confirmReplace by remember(routine.id, library.assignmentHeads[routine.id]?.eventId) { mutableStateOf<RoutineProposal?>(null) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -759,9 +738,12 @@ internal fun RoutineDetail(
                 Text(routine.name, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.semantics { heading() })
                 if (routine.description.isNotBlank()) Text(routine.description, style = MaterialTheme.typography.bodySmall, color = amb.mutedForeground)
             }
-            Text(if (routine.isEnabled) "Active" else "Paused", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(end = 8.dp))
+            Text(routineStatus(routine.isEnabled), style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(end = 8.dp))
             Switch(checked = routine.isEnabled, onCheckedChange = onToggle, enabled = enabled && routine.state != "archived", modifier = Modifier.testTag("routines.enabled"))
         }
+        val readiness = RoutineReadiness.of(library, routine)
+        Button(onClick = { testing = true }, enabled = enabled && readiness.assigned,
+            modifier = Modifier.testTag("routines.testRun")) { Text("Test Run") }
         var history by remember(partition, routine.id) { mutableStateOf(false) }
         Row {
             TextButton(onClick = { history = false }, enabled = history) { Text("Overview") }
@@ -774,15 +756,9 @@ internal fun RoutineDetail(
             }
             return@Column
         }
-        val readiness = RoutineReadiness.of(library, routine)
-        Text(readinessHeadline(readiness), style = MaterialTheme.typography.labelMedium, color = amb.mutedForeground, modifier = Modifier.testTag("routines.readiness"))
-        ReadinessChecklist(readiness)
         draft?.schedule?.let { Text("Schedule: ${it.summaryLabel()}", style = MaterialTheme.typography.bodyMedium) }
         val deviceName = readiness.deviceName
-        Button(onClick = { testing = true }, enabled = enabled && readiness.assigned && routine.isEnabled,
-            modifier = Modifier.testTag("routines.testRun")) { Text("Test run") }
-        Text(if (!routine.isEnabled) "Enable this Routine before testing."
-            else if (readiness.assigned) "Test runs use ${deviceName ?: "the assigned Mac"} and do not post to chat. Check Runs for results."
+        Text(if (readiness.assigned) "Test runs use ${deviceName ?: "the assigned Mac"} and do not post to chat. Check Runs for results."
             else "Assign a saved version to an enrolled Mac before testing.", modifier = Modifier.testTag("routines.testGuide"))
         Text("Routine device: ${deviceName ?: "Not available"}", style = MaterialTheme.typography.bodyMedium)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -942,6 +918,7 @@ internal fun RoutineBuilder(
     scopes: List<Pair<String, String>> = emptyList(),
     channelScopes: Map<String, String?> = emptyMap(),
     requireScope: Boolean = false,
+    onTest: ((RoutineLibrary, RoutineRecord, Map<String, String>) -> Unit)? = null,
     onUnassign: ((RoutineRecord, String) -> Unit)? = null,
 ) {
     val amb = Amb.colors
@@ -955,6 +932,15 @@ internal fun RoutineBuilder(
     val devices = library?.devices.orEmpty().filter { !it.revoked }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp).testTag("routines.builder"), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(draft.base?.let { "Edit Routine · version ${it.versionNo + 1}" } ?: "New Routine", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.semantics { heading() })
+        val saved = library?.routines?.singleOrNull { it.id == draft.base?.routineId && it.channelId == draft.base?.originalChannel }
+        if (saved != null && library != null && onTest != null) {
+            val edition = library.assignable(saved.id)
+            val assigned = RoutineReadiness.of(library, saved).assigned
+            var testing by remember(saved.id, edition?.digest, library.assignmentHeads[saved.id]?.decisionId) { mutableStateOf(false) }
+            Button(onClick = { testing = true }, enabled = enabled && assigned, modifier = Modifier.testTag("routines.testRun")) { Text("Test Run") }
+            if (!assigned) Text("Assign a saved version to an enrolled Mac before testing.")
+            if (testing && assigned) TestRunDialog(edition, enabled, { testing = false }) { onTest(library, saved, it) }
+        }
         OutlinedTextField(draft.name, { onChange(draft.copy(name = it.take(200))) }, label = { Text("Name") }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("routines.name"))
         var selectedScope by remember(draft.base) { mutableStateOf<String?>(null) }
         val scope = selectedScope ?: (draft.manualTriggerConfig["scope_id"] as? JsonPrimitive)?.content ?: channelScopes[draft.channelId]
@@ -1069,7 +1055,7 @@ internal fun RoutineBuilder(
         val inspected = parent != null && library.assignmentHeads.containsKey(parent.id)
         var confirmCancel by remember(parent?.id, head?.eventId, draft.channelId) { mutableStateOf(false) }
         if (moving) {
-            Notice(NoticeTone.WARNING, "Moving shares this definition with the destination channel. It stays paused until reassigned and enabled. Previous runs stay in the original channel.")
+            Notice(NoticeTone.WARNING, "Moving shares this definition with the destination channel. It stays off until reassigned and enabled. Previous runs stay in the original channel.")
             if (!inspected) Text("Return to Routines and refresh to check the device assignment.")
             if (head != null && !head.isCancelled && parent != null && onUnassign != null) {
                 OutlinedButton(onClick = { confirmCancel = true }, enabled = enabled && draft.channelId.isNotBlank(),
@@ -1096,7 +1082,7 @@ internal fun RoutineBuilder(
             validation is RoutinePlanResult.Invalid && issues.isEmpty() ->
                 Notice(NoticeTone.WARNING, "Fix the highlighted steps before saving.")
         }
-        Text("New scheduled Routines start paused. Saving leaves existing assignments and schedules unchanged.", style = MaterialTheme.typography.bodySmall, color = amb.mutedForeground)
+        Text("New scheduled Routines start off. Saving leaves existing assignments and schedules unchanged.", style = MaterialTheme.typography.bodySmall, color = amb.mutedForeground)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = { onSave(false) }, enabled = enabled && valid && !moving, modifier = Modifier.testTag("routines.saveDraft")) { Text("Save draft") }
             Button(onClick = { onSave(true) }, enabled = enabled && valid, modifier = Modifier.testTag("routines.saveAndPropose")) { Text("Save version") }
@@ -1263,93 +1249,34 @@ private fun Picker(label: String, value: String, options: List<Pair<String, Stri
     }
 }
 
-internal fun toggleNotice(active: Boolean): String =
-    if (active) "Routine active. Scheduled runs resume from the next due time where the schedule is turned on on the Routine Mac."
-    else "Routine paused. The Routine Mac skips scheduled runs while paused and does not catch them up."
+internal fun routineStatus(on: Boolean) = if (on) "On" else "Off"
 
-private fun macName(r: RoutineReadiness) = r.deviceName ?: "the Routine Mac"
-
-internal fun readinessBadge(r: RoutineReadiness): String = when {
-    !r.active -> "Paused"
-    r.stage == RoutineReadiness.Stage.ARMED -> "Armed"
-    r.stage == RoutineReadiness.Stage.ON_DEMAND -> "On demand"
-    else -> "Not armed"
-}
-
-/** One line that never lets "active" read as "will run": active/paused is this Routine's switch, armed is the Mac. */
-internal fun readinessHeadline(r: RoutineReadiness): String {
-    val armed = when (r.stage) {
-        RoutineReadiness.Stage.NO_EDITION -> "not armed: save a version first"
-        RoutineReadiness.Stage.AWAITING_ASSIGNMENT, RoutineReadiness.Stage.OLDER_VERSION_ASSIGNED -> "not armed: version not assigned to ${macName(r)}"
-        RoutineReadiness.Stage.ASSIGNMENT_UNKNOWN -> "not confirmed armed: assignment not checked yet"
-        RoutineReadiness.Stage.AWAITING_MAC_SCHEDULE -> "not confirmed armed: no scheduled run recorded yet"
-        RoutineReadiness.Stage.ARMED -> "armed on ${macName(r)}"
-        RoutineReadiness.Stage.ON_DEMAND -> "assigned to ${macName(r)}, runs on demand"
-    }
-    return when {
-        r.active -> "Active · $armed"
-        r.stage == RoutineReadiness.Stage.ARMED -> "Paused · armed on ${macName(r)}, scheduled runs are skipped"
-        else -> "Paused · $armed"
-    }
-}
-
-internal data class ReadinessStep(val title: String, val done: Boolean?, val detail: String)
-
-/** The order of hands a scheduled Routine passes through before it runs. `done == null` means Android cannot tell yet. */
-internal fun readinessSteps(r: RoutineReadiness): List<ReadinessStep> {
-    val stage = r.stage
-    val editionNo = r.edition?.versionNo
-    val assigned = r.assigned
-    val steps = mutableListOf(
-        ReadinessStep(
-            "1. Version saved",
-            editionNo != null,
-            if (editionNo != null) "Version $editionNo saved." else "Save a version to make it available for assignment.",
-        ),
-        ReadinessStep(
-            "2. Assigned to ${macName(r)} by a channel custodian",
-            if (stage == RoutineReadiness.Stage.ASSIGNMENT_UNKNOWN) null else assigned,
-            when (stage) {
-                RoutineReadiness.Stage.NO_EDITION -> "Save a version before assigning a device."
-                RoutineReadiness.Stage.ASSIGNMENT_UNKNOWN -> "Could not check the assignment. Refresh when online."
-                RoutineReadiness.Stage.OLDER_VERSION_ASSIGNED -> "${macName(r)} holds ${r.assignedVersionNo?.let { "version $it" } ?: "an earlier version"}. Assign version $editionNo to replace it."
-                RoutineReadiness.Stage.AWAITING_ASSIGNMENT -> "A channel custodian assigns version $editionNo to the Routine Mac (Assign to device here, or on the Mac)."
-                else -> "Version $editionNo is assigned."
-            },
-        ),
-    )
-    if (r.scheduled) steps += ReadinessStep(
-        "3. Schedule turned on on ${macName(r)}",
-        stage == RoutineReadiness.Stage.ARMED,
-        if (stage == RoutineReadiness.Stage.ARMED) "Armed. Last scheduled run recorded ${r.lastScheduledRunAt.orEmpty().take(16).replace('T', ' ')}."
-        else "On ${macName(r)}, open this Routine, then Run on this Mac › Enable Agent Host schedule. The Mac keeps this setting itself, so Android shows the schedule as armed only after its first scheduled run of this version. Check schedule activation after changing the assignment.",
-    )
-    steps += ReadinessStep(
-        "${if (r.scheduled) 4 else 3}. Active or paused here",
-        null,
-        "Use the switch above to pause or resume. Paused: the Mac skips scheduled runs and does not catch them up. Active does not arm the schedule by itself.",
-    )
-    return steps
-}
+internal fun toggleNotice(active: Boolean) = "Routine ${routineStatus(active)}"
 
 @Composable
-private fun ReadinessChecklist(r: RoutineReadiness) {
-    val amb = Amb.colors
-    Column(Modifier.fillMaxWidth().ambCard(amb).testTag("routines.readinessSteps"), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(if (r.scheduled) "Before daily runs start" else "Before it can run", style = MaterialTheme.typography.titleSmall)
-        readinessSteps(r).forEach { step ->
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    when (step.done) { true -> "✓"; false -> "○"; null -> "·" },
-                    color = if (step.done == true) amb.success else amb.mutedForeground,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Column {
-                    Text(step.title, style = MaterialTheme.typography.bodyMedium)
-                    Text(step.detail, style = MaterialTheme.typography.bodySmall, color = amb.mutedForeground)
+private fun TestRunDialog(edition: RoutineProposal?, enabled: Boolean, dismiss: () -> Unit, onTest: (Map<String, String>) -> Unit) {
+    if (edition != null) {
+        val names = edition.draft.inputs
+        var values by remember { mutableStateOf(emptyMap<String, String>()) }
+        AlertDialog(
+            onDismissRequest = { dismiss() },
+            title = { Text("Test Run") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text("This runs saved version ${edition.versionNo}, excluding unsaved changes, on the assigned host. Results won’t be posted to chat.")
+                    names.forEach { name ->
+                        OutlinedTextField(value = values[name].orEmpty(),
+                            onValueChange = { values = values + (name to it) },
+                            label = { Text(name) }, modifier = Modifier.fillMaxWidth())
+                    }
                 }
-            }
-        }
+            },
+            confirmButton = {
+                Button(onClick = { dismiss(); onTest(values) },
+                    enabled = enabled && names.all { !values[it].isNullOrBlank() }) { Text("Start test") }
+            },
+            dismissButton = { TextButton(onClick = { dismiss() }) { Text("Cancel") } },
+        )
     }
 }
 
@@ -1443,7 +1370,7 @@ private fun RunHistory(
         if (undo.isNotEmpty()) TextButton(onClick = { persist(hidden - undo); undo = emptySet() }) { Text("Undo") }
     }
     val current = library.assignable(routine.id)
-    if (current != null) OutlinedButton(onClick = onAgain, enabled = enabled && routine.isEnabled) {
+    if (current != null) OutlinedButton(onClick = onAgain, enabled = enabled && RoutineReadiness.of(library, routine).assigned) {
         Text("Run again · new run on v${current.versionNo}")
     }
     Text("Only confirmed outcomes can be dismissed here. Manage saved answers and delivery retries on the execution device.", style = MaterialTheme.typography.bodySmall)

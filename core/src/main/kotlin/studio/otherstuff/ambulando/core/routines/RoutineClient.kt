@@ -437,11 +437,8 @@ class RoutineClient(
                 it.rowVersion == routine.rowVersion && it.state == routine.state && it.state != "archived" }) {
             return RoutineTestRunResult.Blocked("This Routine changed or was deleted. Refresh before running.")
         }
-        if (!routine.isEnabled) {
-            return RoutineTestRunResult.Blocked("Routine is paused. Enable it before running.")
-        }
         if (proposal == null || library.assignable(routine.id) != proposal ||
-            library.routines.none { it.id == routine.id && it.isEnabled && it.channelId == proposal.channelId }
+            library.routines.none { it.id == routine.id && it.state in setOf("active", "paused") && it.channelId == proposal.channelId }
         ) return RoutineTestRunResult.Blocked("Save a version before running.")
         val readiness = RoutineReadiness.of(library, routine)
         if (!readiness.assigned) return RoutineTestRunResult.Blocked("Assign this version to its enrolled device first.")
@@ -450,7 +447,7 @@ class RoutineClient(
             val current = fetchLibrary(includeHistory = false)
             val decision = library.assignmentHeads[routine.id]?.decisionId
             val active = current.routines.singleOrNull { it.id == routine.id }
-            if (active == null || active.rowVersion != routine.rowVersion || !active.isEnabled || current.viewerActorId != viewerId ||
+            if (active == null || active.rowVersion != routine.rowVersion || active.state != routine.state || current.viewerActorId != viewerId ||
                 current.assignable(routine.id)?.digest != proposal.digest ||
                 current.assignable(routine.id)?.versionId != proposal.versionId ||
                 decision == null || current.assignmentHeads[routine.id]?.decisionId != decision ||
