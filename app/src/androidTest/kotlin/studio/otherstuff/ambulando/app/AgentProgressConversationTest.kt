@@ -96,12 +96,12 @@ class AgentProgressConversationTest {
             }
             openThread()
             compose.onNodeWithTag("chat.agent.current.$id", useUnmergedTree = true).assertTextContains("Working", substring = true)
-            compose.onNodeWithTag("chat.agent.latest.$id").assertTextContains("Latest public update")
+            compose.onNodeWithTag("chat.agent.latest.$id", useUnmergedTree = true).assertTextContains("Latest public update")
             capture("working")
             tower.seedActivityRecords(listOf(activity("working", 4, "New public update while working")))
             refresh()
             compose.waitUntil(10_000) { compose.onAllNodesWithText("New public update while working").fetchSemanticsNodes().isNotEmpty() }
-            compose.onNodeWithTag("chat.agent.latest.$id").assertIsDisplayed()
+            compose.onNodeWithTag("chat.agent.latest.$id", useUnmergedTree = true).assertIsDisplayed()
             capture("updated")
             compose.onNodeWithTag("chat.composer").performTextReplacement("Keep my draft")
             compose.onNodeWithTag("chat.messages").performScrollToNode(hasTestTag("chat.agent.history.$id"))
@@ -115,7 +115,7 @@ class AgentProgressConversationTest {
             runBlocking { org.junit.Assert.assertEquals("completed", model.store.reader.conversationAgentActivities(SampleIds.STUDIO, SampleIds.GENERAL, SampleIds.thread(39)).single { it.id == id }.state) }
             compose.waitUntil(10_000) { compose.onAllNodesWithText("Earlier activity · completed", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithTag("chat.agent.current.$id", useUnmergedTree = true).assertTextContains("Earlier activity · completed")
-            compose.onNodeWithTag("chat.agent.latest.$id").assertDoesNotExist()
+            compose.onNodeWithTag("chat.agent.latest.$id", useUnmergedTree = true).assertDoesNotExist()
             compose.onNodeWithTag("chat.agent.update.$id.1").assertDoesNotExist()
             compose.onNodeWithText("Working in Sample Studio").assertDoesNotExist()
             compose.onNodeWithText("Workspace: Sample Studio").assertExists()
@@ -128,7 +128,7 @@ class AgentProgressConversationTest {
             compose.waitUntil(30_000) { compose.onAllNodesWithTag("chat.composer").fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithTag("chat.composer").assertTextEquals("Keep my draft")
             compose.onNodeWithTag("chat.agent.update.$id.1").assertDoesNotExist()
-            compose.onNodeWithTag("chat.agent.latest.$id").assertDoesNotExist()
+            compose.onNodeWithTag("chat.agent.latest.$id", useUnmergedTree = true).assertDoesNotExist()
             compose.onNodeWithTag("chat.messages").performScrollToNode(hasTestTag("chat.agent.history.$id"))
             capture("reopened-collapsed")
             compose.onNodeWithTag("chat.agent.history.$id").performClick()

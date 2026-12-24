@@ -24,7 +24,7 @@ class AgentProgressUiTest {
         "activity_id":"activity","turn_id":"turn","visibility":"user_visible","sequence":4,"state":"$state",
         "lease_expires_at":"2026-10-01T00:03:00Z","commentary_next_before_sequence":2,
         "commentary_history":[
-            {"turn_id":"turn","activity_id":"activity","sequence":2,"body":"First public update"},
+            {"turn_id":"turn","activity_id":"activity","sequence":2,"body":"Run command · started"},
             {"turn_id":"turn","activity_id":"activity","sequence":4,"body":"Latest public update"},
             {"turn_id":"foreign","activity_id":"activity","sequence":5,"body":"Unrelated update"}
         ]
@@ -55,7 +55,7 @@ class AgentProgressUiTest {
         } }
         compose.onNodeWithText("Working").assertIsDisplayed()
         compose.onNodeWithText("Latest public update").assertIsDisplayed()
-        compose.onNodeWithText("First public update").assertDoesNotExist()
+        compose.onNodeWithText("Run command · started").assertDoesNotExist()
         compose.onNodeWithText("Unrelated update").assertDoesNotExist()
         compose.onNodeWithTag("chat.agent.history.$id").performClick()
         compose.onNodeWithTag("chat.agent.update.$id.2").assertIsDisplayed()
@@ -88,7 +88,8 @@ class AgentProgressUiTest {
             }
         }
         compose.onNodeWithText("View session").performClick()
-        compose.onNodeWithText("First public update").assertIsDisplayed()
+        compose.onNodeWithText("Tool call", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Run command · started").assertIsDisplayed()
         compose.onNodeWithText("Unrelated update").assertDoesNotExist()
         compose.onNodeWithText("Load earlier updates").performClick()
         compose.runOnIdle { assertEquals(1, loads); activity.value = row("failed") }

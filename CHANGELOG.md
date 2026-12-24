@@ -1,3 +1,7 @@
+## 0.9.213 (241)
+
+- Collapse agent activity to one line and open the session timeline from a linked reply’s menu.
+
 ## 0.9.212 (240)
 
 - Open View session from chat to revisit available public agent updates, timing and the linked reply.

@@ -1,6 +1,7 @@
 package studio.otherstuff.ambulando.app
 
 import androidx.compose.foundation.clickable
+import studio.otherstuff.ambulando.core.transport.string
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import studio.otherstuff.ambulando.app.ui.chat.ChatTime
@@ -64,8 +65,12 @@ internal class AgentProgressDisclosure {
                 Text(agentName, fontSize = AmbType.caption, fontWeight = FontWeight.SemiBold, color = amb.foreground, maxLines = 1,
                     overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 110.dp))
                 Text(label, fontSize = AmbType.caption, color = tint, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f).testTag("chat.agent.current.${activity.id}"))
-                if (openSession != null) Text("View session", fontSize = AmbType.caption, color = amb.primaryText,
+                    modifier = Modifier.weight(1f, fill = false).testTag("chat.agent.current.${activity.id}"))
+                if (!expanded && live && !latest.isNullOrBlank()) {
+                    Text(latest, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = AmbType.caption,
+                        color = amb.foreground, modifier = Modifier.weight(2f).testTag("chat.agent.latest.${activity.id}"))
+                } else Spacer(Modifier.weight(0.1f))
+                if (openSession != null) Text("View session", maxLines = 1, fontSize = AmbType.caption, color = amb.primaryText,
                     modifier = Modifier.clickable(role = Role.Button, onClick = openSession).padding(6.dp))
                 Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null, Modifier.size(14.dp), tint = amb.mutedForeground)
             }
@@ -82,13 +87,14 @@ internal class AgentProgressDisclosure {
                     if (activity.historyBefore != null) Text("Earlier updates", fontSize = AmbType.caption, color = amb.primaryText,
                         modifier = Modifier.clickable(role = Role.Button, onClick = loadEarlier).padding(vertical = 4.dp))
                 }
-            } else if (live) latest?.takeIf { it.isNotBlank() }?.let {
-                Text(it, fontSize = AmbType.caption, color = amb.foreground, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(start = 20.dp).testTag("chat.agent.latest.${activity.id}"))
             }
         }
     }
 }
+
+private val toolUpdate = Regex(
+    """(Read file|Write file|Edit file|Search files|Run command|Fetch web page|Search the web|Check workspace|Tool) · (started|completed|failed)"""
+)
 
 @Composable internal fun AgentSessionDialog(
     activity: AgentActivityRecord,
@@ -120,10 +126,19 @@ internal class AgentProgressDisclosure {
                         TextButton(onClick = loadEarlier) { Text("Load earlier updates") }
                     }
                     items(history, key = { it.sequence }) { entry ->
-                        SessionEntry("Update", entry.createdAt, entry.body)
+                        val kind = entry.raw.string("event_type") ?: entry.raw.string("kind")
+                        val summary = entry.raw.string("summary")?.trim()?.takeIf { it.isNotEmpty() && it != entry.body }
+                        val tool = kind in setOf("tool_call", "tool_use", "tool_result", "command_execution") ||
+                            toolUpdate.matches(entry.body) || (summary != null && toolUpdate.matches(summary))
+                        val label = when {
+                            kind == "tool_result" -> "Tool result"
+                            tool -> "Tool call"
+                            else -> agent
+                        }
+                        SessionEntry(label, entry.createdAt, listOfNotNull(summary, entry.body).joinToString("\n"), tool)
                     }
                     val latest = (activity.body ?: activity.summary)?.takeIf { it.isNotBlank() && it != history.lastOrNull()?.body }
-                    if (latest != null && (history.isEmpty() || activity.state in setOf("failed", "cancelled"))) {
+                    if (latest != null) {
                         item("status") { SessionEntry(activity.progressStatus(now), activity.updatedAt, latest) }
                     } else if (history.isEmpty()) item("empty") { Text("No progress updates available.") }
                     if (reply != null) item("reply") { SessionEntry("Response", reply.createdAt, reply.body) }
@@ -134,10 +149,12 @@ internal class AgentProgressDisclosure {
     }
 }
 
-@Composable private fun SessionEntry(label: String, timestamp: String, body: String) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(listOf(label, ChatTime.label(timestamp)).filter { it.isNotBlank() }.joinToString(" · "),
-            color = Amb.colors.primaryText, fontSize = AmbType.caption, fontWeight = FontWeight.SemiBold)
-        Text(body.ifBlank { "No message text" })
+@Composable private fun SessionEntry(label: String, timestamp: String, body: String, tool: Boolean = false) {
+    Surface(shape = RoundedCornerShape(12.dp), color = if (tool) Amb.colors.muted else Amb.colors.muted.copy(alpha = 0.35f)) {
+        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(listOf(label, ChatTime.label(timestamp)).filter { it.isNotBlank() }.joinToString(" · "),
+                color = Amb.colors.primaryText, fontSize = AmbType.caption, fontWeight = FontWeight.SemiBold)
+            Text(body.ifBlank { "No message text" }, fontFamily = if (tool) androidx.compose.ui.text.font.FontFamily.Monospace else null)
+        }
     }
 }

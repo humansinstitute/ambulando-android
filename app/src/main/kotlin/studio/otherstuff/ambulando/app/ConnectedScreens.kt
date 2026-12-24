@@ -459,6 +459,7 @@ internal class ComposeOnly(val channelId: String, val unsent: String, val consum
             }
             items(posts, key = { it.id }) { post ->
                 val message = post.message
+                val replyRun = if (removed) null else replies[message.senderNpub]?.singleOrNull { it.matchesReply(message) }
                 val sender = people?.person(message.senderNpub, message.senderLabel)
                     ?: studio.otherstuff.ambulando.core.profiles.PersonDisplay.unknown(message.senderNpub ?: "")
                 Column(Modifier.fillMaxWidth(), horizontalAlignment = if (message.senderNpub == c.signerNpub) androidx.compose.ui.Alignment.End else androidx.compose.ui.Alignment.Start) {
@@ -528,11 +529,15 @@ internal class ComposeOnly(val channelId: String, val unsent: String, val consum
                             stored = reactionsByPost?.get(message.id) ?: emptyList())
                     }
                     if (!family) ChatMessageControls(model, message, !removed, onEdit = { beginEdit(it); composerFocus.requestFocus(); keyboard?.show() }, onDelete = { deleting = it },
+                        extraItems = if (replyRun == null) null else { dismiss ->
+                            DropdownMenuItem(text = { Text("View session") },
+                                modifier = Modifier.testTag("chat.session.menu.${message.id}"),
+                                onClick = { dismiss(); selectedSession = replyRun.id to replyRun.turnId })
+                        },
                         stored = writesByTarget?.get(message.id) ?: emptyList(),
                         modifier = Modifier.align(if (threadId != null && message.senderNpub == c.signerNpub) androidx.compose.ui.Alignment.TopStart else androidx.compose.ui.Alignment.TopEnd).padding(horizontal = 4.dp))
                 }
                 if (!removed && !message.inherited && !message.accessRemoved && !message.deleted) {
-                    val replyRun = replies[message.senderNpub]?.singleOrNull { it.matchesReply(message) }
                     val runs = sessions[message.id].orEmpty() + listOfNotNull(replyRun)
                     runs.forEach { run ->
                         TextButton(onClick = { selectedSession = run.id to run.turnId },
