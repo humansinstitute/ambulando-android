@@ -53,3 +53,12 @@ process recreation without growing the checkpoint with history length. No fixed 
 and sweeps after five minutes recover late changes beyond the head without rewriting the last completion time.
 Commentary delivery recovery is separately keyed to the exact lifecycle and turn, with one page per background job;
 its existing recovered cursor advances only with persisted content. New head content can remain visible during a gap.
+
+## Session viewer
+
+Select **View session** on an activity card, its prompt or an exact matching reply. The viewer observes local chat
+and activity records while background sync continues. It orders public updates by sequence, offers earlier pages
+when available and shows the linked chat response even outside the visible message window. The response must
+belong to the same workspace, channel, thread and agent and carry a local agent job ID matching the turn.
+Missing history and unlinked answers are never reconstructed from nearby messages. A terminal or stale run
+stops counting elapsed time. Closing the viewer returns to the existing conversation.

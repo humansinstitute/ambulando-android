@@ -1,3 +1,7 @@
+## 0.9.212 (240)
+
+- Open View session from chat to revisit available public agent updates, timing and the linked reply.
+
 ## 0.9.210 (238)
 
 - Choose a previous step’s list, run items in parallel and request a test of saved steps on the assigned Mac.

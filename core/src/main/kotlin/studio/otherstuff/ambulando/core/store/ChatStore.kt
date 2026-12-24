@@ -20,6 +20,7 @@ import studio.otherstuff.ambulando.core.transport.MessageRecord
 import studio.otherstuff.ambulando.core.transport.ThreadRecord
 import studio.otherstuff.ambulando.core.transport.string
 import java.time.Instant
+import studio.otherstuff.ambulando.core.surfaces.matchesReply
 import java.util.UUID
 
 // Chat: drafts, the durable outbox and its state machine, threads, the member directory and per-channel catch-up
@@ -705,4 +706,14 @@ internal suspend fun StoreWriter.retryAsPlainMention(id: String, request: ByteAr
         db.outboxWorkspace(id)?.let { emit(StoreTable.OUTBOX, it) }
     }
     changed
+}
+
+/** Read only when a session is open, including replies outside the visible chat window. */
+suspend fun StoreReader.sessionReply(activity: studio.otherstuff.ambulando.core.surfaces.AgentActivityRecord): MessageRecord? = read {
+    query(
+        """SELECT ${Rows.MESSAGE_COLUMNS} FROM messages WHERE workspace_id = ? AND channel_id = ?
+           AND thread_id = ? AND sender_npub = ? AND deleted = 0 AND access_removed = 0
+           AND instr(raw, 'ambulando_local_agent_job_id') > 0""",
+        activity.workspaceId, activity.channelId, activity.threadId, activity.agentNpub,
+    ) { Rows.message(it, activity.workspaceId) }.singleOrNull { activity.matchesReply(it) }
 }

@@ -74,4 +74,26 @@ class AgentProgressUiTest {
         compose.onNodeWithTag("chat.agent.history.$id").performClick()
         compose.onNodeWithTag("chat.agent.update.$id.2").assertIsDisplayed()
     }
+
+    @Test fun sessionFiltersForeignUpdatesAndKeepsTerminalHistoryOpen() {
+        val activity = mutableStateOf(row("working"))
+        val open = mutableStateOf(false)
+        var loads = 0
+        compose.setContent {
+            MaterialTheme {
+                val now = Instant.parse("2026-10-01T00:00:00Z").toEpochMilli()
+                AgentProgressCard(activity.value, now, true, openSession = { open.value = true }) {}
+                if (open.value) AgentSessionDialog(activity.value, "Agent", now, null, null,
+                    onDismiss = { open.value = false }, loadEarlier = { loads++ })
+            }
+        }
+        compose.onNodeWithText("View session").performClick()
+        compose.onNodeWithText("First public update").assertIsDisplayed()
+        compose.onNodeWithText("Unrelated update").assertDoesNotExist()
+        compose.onNodeWithText("Load earlier updates").performClick()
+        compose.runOnIdle { assertEquals(1, loads); activity.value = row("failed") }
+        compose.onNodeWithText("Latest public update").assertIsDisplayed()
+        compose.onNodeWithText("Close").performClick()
+        compose.onNodeWithTag("chat.session.viewer").assertDoesNotExist()
+    }
 }

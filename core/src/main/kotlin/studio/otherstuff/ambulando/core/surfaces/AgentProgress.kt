@@ -134,3 +134,25 @@ fun compactAgentProgress(rows: List<AgentActivityRecord>, now: Long): List<Agent
             else false
         }.take(3)
 }
+
+/** The host uses its job ID as the turn ID. Never infer a reply by proximity. */
+fun AgentActivityRecord.matchesReply(message: studio.otherstuff.ambulando.core.transport.MessageRecord): Boolean {
+    val metadata = message.raw["metadata"] as? JsonObject ?: return false
+    return !message.deleted && !message.inherited && !message.accessRemoved &&
+        workspaceId == message.workspaceId && channelId == message.channelId &&
+        threadId != null && threadId == message.threadId &&
+        agentNpub.isNotBlank() && message.senderNpub == agentNpub &&
+        turnId != null && turnId == metadata.string("ambulando_local_agent_job_id")
+}
+
+fun AgentActivityRecord.sessionDuration(now: Long): String? {
+    val start = instant(createdAt) ?: return null
+    val end = when {
+        isTerminal -> instant(terminalAt) ?: instant(updatedAt)
+        progressStatus(now) == "Stopped responding" -> instant(updatedAt)
+        else -> now
+    } ?: return null
+    if (end < start) return null
+    val seconds = (end - start) / 1000
+    return "${seconds / 60}m ${seconds % 60}s"
+}

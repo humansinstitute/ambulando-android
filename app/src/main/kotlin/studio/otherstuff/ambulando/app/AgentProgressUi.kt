@@ -1,6 +1,10 @@
 package studio.otherstuff.ambulando.app
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import studio.otherstuff.ambulando.app.ui.chat.ChatTime
+import studio.otherstuff.ambulando.core.transport.MessageRecord
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -31,7 +35,7 @@ internal class AgentProgressDisclosure {
 }
 
 /** Public updates at the conversation tail. Finishing or expiring a turn resets its disclosure. */
-@Composable internal fun AgentProgressCard(activity: AgentActivityRecord, now: Long, current: Boolean, agentName: String = "Agent", onDisclosure: () -> Unit = {}, disclosure: AgentProgressDisclosure? = null, loadEarlier: () -> Unit) {
+@Composable internal fun AgentProgressCard(activity: AgentActivityRecord, now: Long, current: Boolean, agentName: String = "Agent", onDisclosure: () -> Unit = {}, disclosure: AgentProgressDisclosure? = null, openSession: (() -> Unit)? = null, loadEarlier: () -> Unit) {
     val status = activity.progressStatus(now)
     val live = current && !activity.isTerminal && status != "Stopped responding"
     val state = disclosure ?: remember(activity.activityId, activity.turnId) { AgentProgressDisclosure() }
@@ -61,6 +65,8 @@ internal class AgentProgressDisclosure {
                     overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 110.dp))
                 Text(label, fontSize = AmbType.caption, color = tint, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f).testTag("chat.agent.current.${activity.id}"))
+                if (openSession != null) Text("View session", fontSize = AmbType.caption, color = amb.primaryText,
+                    modifier = Modifier.clickable(role = Role.Button, onClick = openSession).padding(6.dp))
                 Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null, Modifier.size(14.dp), tint = amb.mutedForeground)
             }
             if (expanded) {
@@ -81,5 +87,57 @@ internal class AgentProgressDisclosure {
                     modifier = Modifier.padding(start = 20.dp).testTag("chat.agent.latest.${activity.id}"))
             }
         }
+    }
+}
+
+@Composable internal fun AgentSessionDialog(
+    activity: AgentActivityRecord,
+    agent: String,
+    now: Long,
+    prompt: MessageRecord?,
+    reply: MessageRecord?,
+    onDismiss: () -> Unit,
+    loadEarlier: () -> Unit,
+) {
+    val history = remember(activity) { activity.commentary }
+    val colors = Amb.colors
+    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss,
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(Modifier.fillMaxSize().testTag("chat.session.viewer")) {
+            Column(Modifier.safeDrawingPadding().padding(horizontal = 18.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Agent session", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                    TextButton(onClick = onDismiss) { Text("Close") }
+                }
+                Text(listOfNotNull(agent, activity.progressStatus(now), activity.sessionDuration(now)).joinToString(" · "),
+                    color = if (activity.state == "failed") colors.destructive else colors.mutedForeground)
+                Text("Started ${ChatTime.label(activity.createdAt)} · Available updates only",
+                    fontSize = AmbType.caption, color = colors.mutedForeground, modifier = Modifier.padding(vertical = 8.dp))
+                HorizontalDivider()
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(vertical = 16.dp)) {
+                    prompt?.let { item("request") { SessionEntry("Request", it.createdAt, it.body) } }
+                    if (activity.historyBefore != null) item("older") {
+                        TextButton(onClick = loadEarlier) { Text("Load earlier updates") }
+                    }
+                    items(history, key = { it.sequence }) { entry ->
+                        SessionEntry("Update", entry.createdAt, entry.body)
+                    }
+                    val latest = (activity.body ?: activity.summary)?.takeIf { it.isNotBlank() && it != history.lastOrNull()?.body }
+                    if (latest != null && (history.isEmpty() || activity.state in setOf("failed", "cancelled"))) {
+                        item("status") { SessionEntry(activity.progressStatus(now), activity.updatedAt, latest) }
+                    } else if (history.isEmpty()) item("empty") { Text("No progress updates available.") }
+                    if (reply != null) item("reply") { SessionEntry("Response", reply.createdAt, reply.body) }
+                    else if (activity.isTerminal) item("missing") { Text("No linked response available on this device.", color = colors.mutedForeground) }
+                }
+            }
+        }
+    }
+}
+
+@Composable private fun SessionEntry(label: String, timestamp: String, body: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(listOf(label, ChatTime.label(timestamp)).filter { it.isNotBlank() }.joinToString(" · "),
+            color = Amb.colors.primaryText, fontSize = AmbType.caption, fontWeight = FontWeight.SemiBold)
+        Text(body.ifBlank { "No message text" })
     }
 }
