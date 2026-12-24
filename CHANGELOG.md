@@ -1,3 +1,7 @@
+## 0.9.214 (242)
+
+- Centre View session alongside message reactions when space permits.
+
 ## 0.9.213 (241)
 
 - Collapse agent activity to one line and open the session timeline from a linked reply’s menu.

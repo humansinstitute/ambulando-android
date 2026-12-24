@@ -525,8 +525,23 @@ internal class ComposeOnly(val channelId: String, val unsent: String, val consum
                     }
                         }
                         if (threadId == null && message.threadId != null && post.replyCount > 0) RepliesBar(post.replyCount, post.lastReplyAt, Modifier.testTag("chat.thread.${message.threadId}"))
-                        if (!family && !message.deleted) ChatMessageReactions(model, message, !removed, Modifier.padding(start = if (threadId != null && message.senderNpub == c.signerNpub) 16.dp else studio.otherstuff.ambulando.app.ui.chat.MessageTextInset, end = 16.dp), showActions = threadId == null,
-                            stored = reactionsByPost?.get(message.id) ?: emptyList())
+                        val runs = if (!removed && !message.inherited && !message.accessRemoved && !message.deleted)
+                            sessions[message.id].orEmpty() + listOfNotNull(replyRun) else emptyList()
+                        val reactions: @Composable () -> Unit = {
+                            if (!family && !message.deleted) ChatMessageReactions(model, message, !removed,
+                                if (runs.isNotEmpty()) Modifier.padding(horizontal = 4.dp)
+                                else Modifier.padding(start = if (threadId != null && message.senderNpub == c.signerNpub) 16.dp else studio.otherstuff.ambulando.app.ui.chat.MessageTextInset, end = 16.dp),
+                                showActions = threadId == null,
+                                stored = reactionsByPost?.get(message.id) ?: emptyList())
+                        }
+                        if (runs.isEmpty()) reactions() else MessageSessionRow(reactions) {
+                            runs.forEach { run ->
+                                TextButton(onClick = { selectedSession = run.id to run.turnId },
+                                    modifier = Modifier.testTag("chat.session.${message.id}.${run.id}")) {
+                                    Text(if (runs.size == 1) "View session" else "View session · ${progressAgentName(run.agentNpub)} · ${studio.otherstuff.ambulando.app.ui.chat.ChatTime.label(run.createdAt)}")
+                                }
+                            }
+                        }
                     }
                     if (!family) ChatMessageControls(model, message, !removed, onEdit = { beginEdit(it); composerFocus.requestFocus(); keyboard?.show() }, onDelete = { deleting = it },
                         extraItems = if (replyRun == null) null else { dismiss ->
@@ -536,15 +551,6 @@ internal class ComposeOnly(val channelId: String, val unsent: String, val consum
                         },
                         stored = writesByTarget?.get(message.id) ?: emptyList(),
                         modifier = Modifier.align(if (threadId != null && message.senderNpub == c.signerNpub) androidx.compose.ui.Alignment.TopStart else androidx.compose.ui.Alignment.TopEnd).padding(horizontal = 4.dp))
-                }
-                if (!removed && !message.inherited && !message.accessRemoved && !message.deleted) {
-                    val runs = sessions[message.id].orEmpty() + listOfNotNull(replyRun)
-                    runs.forEach { run ->
-                        TextButton(onClick = { selectedSession = run.id to run.turnId },
-                            modifier = Modifier.testTag("chat.session.${message.id}.${run.id}")) {
-                            Text(if (runs.size == 1) "View session" else "View session · ${progressAgentName(run.agentNpub)} · ${studio.otherstuff.ambulando.app.ui.chat.ChatTime.label(run.createdAt)}")
-                        }
-                    }
                 }
                 ChatMessageEditStatus(model, message, writesByTarget?.get(message.id) ?: emptyList())
                 }
@@ -951,4 +957,33 @@ internal fun uploadPhase(phase: ComposerUpload.Phase): String = when (phase) {
                 inner()
             }
         }, modifier = Modifier.fillMaxWidth().then(modifier).testTag("chat.composer"))
+}
+
+/** Keep the button centred across the whole message. Crowded reaction bars wrap above it. */
+@Composable
+private fun MessageSessionRow(reactions: @Composable () -> Unit, sessions: @Composable () -> Unit) {
+    androidx.compose.ui.layout.Layout(
+        modifier = Modifier.fillMaxWidth(),
+        content = {
+            Box { reactions() }
+            Column(horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally) { sessions() }
+        },
+    ) { children, constraints ->
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val bar = children[0].measure(loose)
+        val links = children[1].measure(loose)
+        val width = constraints.maxWidth
+        val (start, stacked) = sessionPlacement(width, bar.width, links.width)
+        val height = if (stacked) bar.height + links.height else maxOf(bar.height, links.height)
+        layout(width, height) {
+            bar.placeRelative(0, if (stacked) 0 else (height - bar.height) / 2)
+            links.placeRelative(start,
+                if (stacked) bar.height else (height - links.height) / 2)
+        }
+    }
+}
+
+internal fun sessionPlacement(width: Int, reactions: Int, links: Int): Pair<Int, Boolean> {
+    val centre = (width - links) / 2
+    return if (reactions + links > width) centre to true else maxOf(centre, reactions) to false
 }
