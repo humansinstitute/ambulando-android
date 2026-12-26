@@ -144,7 +144,16 @@ fun BrowserScreen(browser: BrowserModel) {
                 tab == null || tab.isBlank && !tab.loading -> BrowserStartPage(browser)
                 else -> key(tab.id) {
                     AndroidView(
-                        factory = { (tab.webView.parent as? ViewGroup)?.removeView(tab.webView); tab.webView },
+                        // Chromium needs a window for native controls such as <select>.
+                        // Tabs outlive the Activity, so lend them its context only while hosted.
+                        factory = { host ->
+                            (tab.webView.parent as? ViewGroup)?.removeView(tab.webView)
+                            (tab.webView.context as android.content.MutableContextWrapper).baseContext = host
+                            tab.webView
+                        },
+                        onRelease = { view ->
+                            (view.context as android.content.MutableContextWrapper).baseContext = view.context.applicationContext
+                        },
                         modifier = Modifier.fillMaxSize().testTag("browser.page"),
                     )
                 }

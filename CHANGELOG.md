@@ -1,3 +1,8 @@
+## 0.9.212 (240)
+
+- Open and change native dropdowns in browser tabs, including mobile settings menus.
+- See whether a Routine is on or off and test the assigned saved version from the editor.
+
 ## 0.9.210 (238)
 
 - Choose a previous step’s list, run items in parallel and request a test of saved steps on the assigned Mac.

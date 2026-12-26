@@ -37,6 +37,70 @@ class BrowserViewportTest {
         assertEquals(expected, evaluate(browser, script))
     }
 
+    @Test fun repeatedDropdownsAndScroll() {
+        val fixture = BrowserHttpsFixture()
+        fixture.respond = { BrowserHttpsFixture.Response("""
+            <!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
+            <style>body{margin:0;height:250vh}select,button{display:block;width:100%;height:60px}</style>
+            <title>Menus</title>
+            <select id="pick"><option>Alpha</option><option>Bravo</option></select>
+            <button onclick="choices.hidden=false">Sections</button>
+            <div id="choices" hidden><button onclick="choices.hidden=true;count++">Settings</button></div>
+            <script>var count=0;document.body.addEventListener('click',e=>{
+              if(e.target===document.body)choices.hidden=true
+            })</script>
+        """.trimIndent()) }
+        lateinit var browser: BrowserModel
+        compose.runOnUiThread { browser = BrowserModel(instrumentation.targetContext); browser.open(fixture.base + "/") }
+        compose.setContent { AmbulandoTheme { BrowserScreen(browser) } }
+        try {
+            compose.waitUntil(15000) { browser.selected?.title == "Menus" && !browser.selected!!.loading }
+            val xy = IntArray(2)
+            compose.runOnIdle { browser.selected!!.webView.getLocationOnScreen(xy) }
+            val scale = evaluate(browser, "devicePixelRatio").toDouble()
+            fun input(action: String) {
+                instrumentation.uiAutomation.executeShellCommand("input $action").use {
+                    android.os.ParcelFileDescriptor.AutoCloseInputStream(it).readBytes()
+                }
+            }
+            val x = xy[0] + (100 * scale).toInt()
+            fun y(css: Int) = xy[1] + (css * scale).toInt()
+            fun tap(css: Int) = input("tap $x ${y(css)}")
+            fun popup(label: String): android.graphics.Rect {
+                val bounds = android.graphics.Rect()
+                compose.waitUntil(5000) {
+                    instrumentation.uiAutomation.rootInActiveWindow?.findAccessibilityNodeInfosByText(label)
+                        ?.firstOrNull { it.isVisibleToUser }?.also { it.getBoundsInScreen(bounds) } != null
+                }
+                return bounds
+            }
+            repeat(2) {
+                tap(90)
+                awaitValue(browser, "!choices.hidden")
+                tap(230)
+                awaitValue(browser, "choices.hidden")
+                tap(90)
+                awaitValue(browser, "!choices.hidden")
+                tap(150)
+                awaitValue(browser, "choices.hidden && count===${it+1}")
+                val label = if (it == 0) "Bravo" else "Alpha"
+                tap(30)
+                popup(label)
+                input("keyevent BACK")
+                compose.waitForIdle()
+                tap(30)
+                val bounds = popup(label)
+                input("tap ${bounds.centerX()} ${bounds.centerY()}")
+                awaitValue(browser, "pick.value==='$label'")
+            }
+            input("swipe $x ${y(240)} $x ${y(50)} 400")
+            awaitValue(browser, "scrollY>0")
+        } finally {
+            compose.runOnUiThread { browser.closeAll() }
+            fixture.close()
+        }
+    }
+
     @Test fun privateNestedFramesFillViewportAfterResizeTabSwitchAndHistory() {
         val fixture = BrowserHttpsFixture()
         fixture.respond = { request ->
