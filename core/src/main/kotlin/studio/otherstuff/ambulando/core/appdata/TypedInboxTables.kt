@@ -33,6 +33,14 @@ class TypedInboxTables(private val client: TowerClient, workspaceId: String, app
     private val base = "/api/v5/workspaces/${workspaceId.lowercase()}/apps/$appNpub"
     private val headers get() = mapOf(TypedInboxInstaller.PROFILE_HEADER to profileVersion.toString())
 
+    suspend fun verifyQuickDataProfile() {
+        require(profileVersion == 11L)
+        val reply = client.exchange("GET", "$base/capabilities", null, null, extraHeaders = headers)
+        require(reply.status == 200 && parseJsonObjectOrNull(reply.body)?.matchesTypedProfile(
+            11, RoutinesSchema.QUICK_SHA, 11, RoutinesSchema.QUICK_SHA,
+            listOf("quick_data_values", "quick_data_responses")) == true)
+    }
+
     private fun safe(value: String) { require(AppDataKeys.SAFE_ID.matches(value)) { "unsafe id" } }
 
     private fun rowBody(op: TypedRowOp, mutationId: String): JsonObject {
@@ -103,7 +111,15 @@ class TypedInboxTables(private val client: TowerClient, workspaceId: String, app
             val r = client.exchange("POST", "$base/tables/$table/query", null, jsonBody(JsonObject(body)), extraHeaders = headers)
             val o = parseJsonObjectOrNull(r.body)
             if (r.status !in 200..299 || o == null) throw TypedInboxTablesException(r.status, o?.string("code"))
-            out += o.objects("rows").orEmpty().filter { it.string("deleted_at") == null }
+            val items = o.objects("rows")
+            if (profileVersion == 11L && table in setOf("quick_data_values", "quick_data_responses")) {
+                if (items == null || items.size > limit || o.bool("has_more") == null ||
+                    o.bool("reset_required") == true || o.bool("access_changed") == true ||
+                    (o.bool("has_more") == true && (items.isEmpty() || o.string("after") == after))) {
+                    throw TypedInboxTablesException(0, "quick_data_refresh_required")
+                }
+            }
+            out += items.orEmpty().filter { it.string("deleted_at") == null }
             if (o.bool("has_more") != true) return out
             after = o.string("after") ?: throw TypedInboxTablesException(r.status, "malformed_cursor")
         }

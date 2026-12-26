@@ -11,6 +11,34 @@ import org.junit.runner.RunWith
 class SandboxedHtmlTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
 
+    @Test fun quickDataUsesDocumentPort() {
+        val context = instrumentation.targetContext
+        val store = java.lang.reflect.Proxy.newProxyInstance(javaClass.classLoader,
+            arrayOf(QuickDataBridge.Store::class.java)) { _, method, args ->
+            check(method.name == "get" && args.single() == "title")
+            org.json.JSONObject().put("version", 1).put("data", "Cover")
+        } as QuickDataBridge.Store
+        fun script(name: String) = context.assets.open(name).bufferedReader().use { it.readText() }
+        val executor = java.util.concurrent.Executors.newSingleThreadExecutor()
+        val port = QuickDataPort(QuickDataBridge(store, "alice"), executor, { executor.shutdownNow() },
+            script("quick-data-bootstrap.js"), script("quick-data.js"))
+        val html = """<script>window.ambulando.data.get("title").then(v => document.title = v)
+            .catch(e => document.title = e.message)</script>"""
+        lateinit var view: WebView
+        instrumentation.runOnMainSync { view = createSandboxedHtmlView(context, html, quickData = port).getOrThrow() }
+        try {
+            var title = ""
+            val end = System.currentTimeMillis() + 17000
+            while (System.currentTimeMillis() < end && title != "Cover") {
+                instrumentation.runOnMainSync { title = view.title.orEmpty() }
+                Thread.sleep(100)
+            }
+            assertEquals("Cover", title)
+        } finally {
+            instrumentation.runOnMainSync { port.close(); view.destroy() }
+        }
+    }
+
     @Test fun artefactScriptRunsButCannotFetchOrSign() {
         val html = """
             <p id="x">artefact</p>

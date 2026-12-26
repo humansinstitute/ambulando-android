@@ -320,6 +320,7 @@ fun createSandboxedHtmlView(
     onNavigation: () -> Unit = {},
     onStopped: () -> Unit = {},
     reviewBridge: HtmlReviewBridge? = null,
+    quickData: QuickDataPort? = null,
     onPageReady: (WebView) -> Unit = {},
 ): Result<WebView> = runCatching {
     if (!WebProfiles.supported) throw WebSurfaceUnavailable(WebProfiles.UNSUPPORTED_MESSAGE)
@@ -346,8 +347,10 @@ fun createSandboxedHtmlView(
         view.addJavascriptInterface(reviewBridge, "__ambReview")
     }
     var loaded = false
+    var started = false
     view.webViewClient = object : WebViewClient() {
         override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
+            quickData?.close()
             (view.parent as? android.view.ViewGroup)?.removeView(view)
             view.destroy()
             onStopped()
@@ -359,14 +362,16 @@ fun createSandboxedHtmlView(
             return WebResourceResponse("text/plain", "utf-8", 403, "Forbidden", emptyMap(), ByteArrayInputStream(ByteArray(0)))
         }
 
-        override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean { onNavigation(); return true }
+        override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean { quickData?.close(); onNavigation(); return true }
 
         override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
-            if (loaded) { view.stopLoading(); onNavigation() }
+            if (loaded || (started && quickData != null)) { quickData?.close(); view.stopLoading(); onNavigation() }
+            started = true
         }
 
         override fun onPageFinished(view: WebView, url: String?) {
             loaded = true
+            quickData?.connect(view)
             onPageReady(view)
         }
     }
@@ -376,7 +381,7 @@ fun createSandboxedHtmlView(
     }
     view.setDownloadListener { _, _, _, _, _ -> }
     beforeLoad(view)
-    view.loadDataWithBaseURL(null, HtmlArtefactDocument.build(html, enableReviewOverlay = reviewBridge != null), "text/html", "utf-8", null)
+    view.loadDataWithBaseURL(null, HtmlArtefactDocument.build(quickData?.script().orEmpty() + html, enableReviewOverlay = reviewBridge != null), "text/html", "utf-8", null)
     view
 }
 
@@ -401,6 +406,7 @@ fun SandboxedHtmlScreen(
     label: String,
     modifier: Modifier = Modifier,
     showLabel: Boolean = true,
+    quickData: QuickDataPort? = null,
     commentMode: Boolean = false,
     allowLongPress: Boolean = false,
     anchorSpecs: List<HtmlAnchorTargetSpec> = emptyList(),
@@ -414,7 +420,7 @@ fun SandboxedHtmlScreen(
     val amb = Amb.colors
     val context = LocalContext.current
     val stopped = remember(html) { androidx.compose.runtime.mutableStateOf(false) }
-    val pageReady = remember(html) { androidx.compose.runtime.mutableStateOf(false) }
+    val pageReady = remember(html, quickData) { androidx.compose.runtime.mutableStateOf(false) }
     val commentModeRef = remember { androidx.compose.runtime.mutableStateOf(commentMode) }
     commentModeRef.value = commentMode
     val activeRef = remember(html) { androidx.compose.runtime.mutableStateOf(true) }
@@ -432,12 +438,13 @@ fun SandboxedHtmlScreen(
             onBadgeTapped = { onBadgeTapped?.invoke(it) },
         )
     }
-    val view = remember(html, reviewBridge != null) {
+    val view = remember(html, reviewBridge != null, quickData) {
         createSandboxedHtmlView(
             context = context,
             html = html,
             onStopped = { stopped.value = true },
             reviewBridge = reviewBridge,
+            quickData = quickData,
             onPageReady = { pageReady.value = true },
         )
     }
@@ -503,7 +510,7 @@ fun SandboxedHtmlScreen(
             view.getOrNull()?.evaluateJavascript("window.__ambFocusThread&&window.__ambFocusThread($escaped);", null)
         }
     }
-    DisposableEffect(view) { onDispose { view.getOrNull()?.destroy() } }
+    DisposableEffect(view) { onDispose { quickData?.close(); view.getOrNull()?.destroy() } }
     Column(modifier.fillMaxSize()) {
         if (showLabel) Row(
             Modifier.fillMaxWidth().background(amb.warningBackground).padding(horizontal = 12.dp, vertical = 6.dp).testTag("web.label"),
@@ -514,7 +521,9 @@ fun SandboxedHtmlScreen(
         }
         if (stopped.value) { Notice(NoticeTone.WARNING, "The HTML viewer stopped. Reopen the artefact to retry."); return@Column }
         view.fold(
-            onSuccess = { webView -> AndroidView(factory = { webView }, modifier = Modifier.fillMaxSize().testTag("naplet.html")) },
+            onSuccess = { webView -> androidx.compose.runtime.key(webView) {
+                AndroidView(factory = { webView }, modifier = Modifier.fillMaxSize().testTag("naplet.html"))
+            } },
             onFailure = { Notice(NoticeTone.WARNING, it.message ?: WebProfiles.UNSUPPORTED_MESSAGE, Modifier.padding(16.dp)) },
         )
     }

@@ -6,6 +6,7 @@ that an emulator is an authenticated live member session.
 
 | Area | Android implementation | Evidence / qualification |
 | --- | --- | --- |
+| Quick Data | Current channel HTML Files use one document port for shared values and contributor responses. The host checks the File, current revision, actor and standard workspace before sending online commands. The owner can approve the pinned v11 update over v10 in Settings. | Requires an active v11 profile. No offline save or temporary substitute. Live cross-client and two-contributor verification remains pending. |
 | AI Usage & Billing | Settings reads the unlocked personal ledger on demand. Spend by UTC day or month, agent and model comes from all settled calls. History pages contain signed changes to credit. Refresh replaces the snapshot. Leaving the screen discards it. | Signed request and owner checks in core, Compose fixtures for switching accounts, failures, refresh and pagination. Requires the managed AI usage route and a network connection. |
 | Identity/PIN/Keystore | Import, trusted-session resume, unlock/lock, unavailable-vault retention, explicit removal | Core and dedicated-device identity tests |
 | HTTPS/Tower | Descriptor, exact-body NIP-98, workspace app binding, redirects refused; bundled/shared peer-scoped FIPS HTTP/SSE | Core transport tests; broker-read live scopes/channels/task parsed by Kotlin |

@@ -152,15 +152,20 @@ class AgentConfigClient(
         if (discovery.status == 404 && d?.string("code") == "not_installed") return AgentConfigAvailability.NeedsSchemaUpdate
         if (discovery.status !in 200..299 || d == null) return AgentConfigAvailability.Unavailable(d?.string("code") ?: "http_${discovery.status}")
         if (stored == null || stored < p.version) return AgentConfigAvailability.NeedsSchemaUpdate
-        val reviewed = if (stored == 9L) approvalProfile else null
-        if (reviewed != null && stored == reviewed.version) {
+        val reviewed = if (stored in 9L..11L) approvalProfile else null
+        if (reviewed != null) {
+            val storageDigest = when (stored) {
+                10L -> RoutinesSchema.LOCAL_SHA
+                11L -> RoutinesSchema.QUICK_SHA
+                else -> reviewed.sha256
+            }
             val response = client.exchange("GET", "$base/capabilities", null, null,
-                extraHeaders = mapOf(TypedInboxInstaller.PROFILE_HEADER to stored.toString()))
+                extraHeaders = mapOf(TypedInboxInstaller.PROFILE_HEADER to reviewed.version.toString()))
             val profileCaps = parseJsonObjectOrNull(response.body)
-            if (response.status !in 200..299 || profileCaps?.matchesTypedProfile(stored, reviewed.sha256,
-                    stored, reviewed.sha256, AgentConfigProfile.TABLES + EVENTS) != true)
+            if (response.status !in 200..299 || profileCaps?.matchesTypedProfile(reviewed.version, reviewed.sha256,
+                    stored, storageDigest, AgentConfigProfile.TABLES + EVENTS) != true)
                 return AgentConfigAvailability.Unavailable("agent_profile_unavailable")
-            eventTables = TypedInboxTables(client, workspaceId, appNpub, stored)
+            eventTables = TypedInboxTables(client, workspaceId, appNpub, reviewed.version)
             return AgentConfigAvailability.Ready
         }
         val pinned = client.exchange("GET", "$base/capabilities", null, null, extraHeaders = mapOf(TypedInboxInstaller.PROFILE_HEADER to p.version.toString()))

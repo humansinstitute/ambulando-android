@@ -712,6 +712,8 @@ private data class HtmlArtefactRead(
             key(file.id, capturedVersionId, renderedHtml) {
                 studio.otherstuff.ambulando.app.web.SandboxedHtmlScreen(
                     html = renderedHtml,
+                    quickData = if (isViewingLatest && capturedVersionId != null && effectivePermissions.canRead &&
+                        renderedHtml.contains("ambulando")) studio.otherstuff.ambulando.app.web.quickDataPort(model, file, capturedVersionId) else null,
                     label = file.displayName,
                     showLabel = false,
                     commentMode = commentMode,

@@ -41,6 +41,8 @@ object InboxProfiles {
     ) + listOfNotNull(agentsStorage7?.let { Pair(profile2, it) },
         RoutinesSchema.stepData?.review?.let { Pair(profile2, Identity(it.version.toString(), it.sha256)) },
         RoutinesSchema.approvals?.review?.let { Pair(profile2, Identity(it.version.toString(), it.sha256)) }) + listOf(
+        Pair(profile2, Identity("10", RoutinesSchema.LOCAL_SHA)),
+        Pair(profile2, Identity("11", RoutinesSchema.QUICK_SHA)),
         Pair(profile2, profile2),
     )
     private fun fail(): Nothing = throw AppDataFormatError("inbox_profile_mismatch")

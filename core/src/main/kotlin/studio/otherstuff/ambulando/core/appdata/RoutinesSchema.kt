@@ -48,6 +48,28 @@ class RoutinesSchema private constructor(
             RoutinesSchema(review, source, previous.toString())
         }
 
+        const val QUICK_SHA = "ccc7be8e9782ec933a4e047f4276626a487ac36366bdb63eec60b44a1e974597"
+        const val LOCAL_SHA = "71223ccae120e5396ac7a42fcb0f9c9d863a4805621a41bad23ea9c0d0dc775a"
+
+        val quickData: RoutinesSchema? by lazy {
+            val release = RoutinesSchema::class.java.classLoader!!
+                .getResourceAsStream("app-schema/release-11.json")?.bufferedReader()?.use {
+                    TowerJson.parseToJsonElement(it.readText()).jsonObject
+                } ?: return@lazy null
+            val target = release.getValue("manifest").jsonObject
+            require(AppSchemaManifestDigest.of(target.toString()) == QUICK_SHA)
+            val adds = listOf("quick_data_values", "quick_data_responses")
+            val kept = JsonObject(target.getValue("tables").jsonObject - adds)
+            val verbs = JsonObject(target.getValue("verbs").jsonObject -
+                listOf("ambulando.quick_data_read", "ambulando.quick_data_write"))
+            val previous = JsonObject(target + mapOf("version" to JsonPrimitive(10), "tables" to kept, "verbs" to verbs))
+            require(AppSchemaManifestDigest.of(previous.toString()) == LOCAL_SHA)
+            val review = NStackSchemaReview(NStackSchemaKind.QUICK_DATA, 11, QUICK_SHA, 10, LOCAL_SHA,
+                adds, kept.keys.sorted(), emptySet(), emptySet(),
+                channelPermissions = "Channel readers can see responses. Writers can edit shared values and their own responses. Update older clients before approval to preserve access to Routines.")
+            RoutinesSchema(review, target.toString(), previous.toString())
+        }
+
         val approvals: RoutinesSchema? by lazy {
             val base = stepData ?: return@lazy null
             val release = RoutinesSchema::class.java.classLoader!!

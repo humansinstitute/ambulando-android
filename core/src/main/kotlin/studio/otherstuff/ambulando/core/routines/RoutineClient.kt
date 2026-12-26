@@ -89,11 +89,12 @@ class RoutineClient(
         if (storageVer != null && storageVer < RoutinesSchema.VERSION) {
             return RoutineProfileStatus.NeedsSchemaUpgrade
         }
-        if (storageVer == LOCAL_VERSION) {
+        if (storageVer == LOCAL_VERSION || storageVer == 11L) {
             val response = client.exchange("GET", "$base/capabilities", null, null,
                 extraHeaders = mapOf(TypedInboxInstaller.PROFILE_HEADER to LOCAL_VERSION.toString()))
             if (response.status !in 200..299 || parseJsonObjectOrNull(response.body)?.matchesTypedProfile(
-                    LOCAL_VERSION, LOCAL_SHA, LOCAL_VERSION, LOCAL_SHA,
+                    LOCAL_VERSION, RoutinesSchema.LOCAL_SHA, storageVer!!,
+                    if (storageVer == 11L) RoutinesSchema.QUICK_SHA else RoutinesSchema.LOCAL_SHA,
                     RoutineLibrary.TABLE_NAMES + listOf("routine_declarations", "routine_history")
                 ) != true
             ) return RoutineProfileStatus.Unavailable("routine_profile_unavailable")
@@ -533,9 +534,10 @@ class RoutineClient(
         val profile = RoutinesSchema.stepData?.review ?: throw RoutineClientException("step_data_unavailable")
         val caps = client.exchange("GET", "$base/capabilities", null, null,
             extraHeaders = mapOf(TypedInboxInstaller.PROFILE_HEADER to profile.version.toString()))
-        if (caps.status !in 200..299 || listOfNotNull(profile, RoutinesSchema.approvals?.review).none {
+        if (caps.status !in 200..299 || (listOfNotNull(profile, RoutinesSchema.approvals?.review).map { it.version to it.sha256 } +
+                listOf(10L to RoutinesSchema.LOCAL_SHA, 11L to RoutinesSchema.QUICK_SHA)).none {
                 parseJsonObjectOrNull(caps.body)?.matchesTypedProfile(
-                    profile.version, profile.sha256, it.version, it.sha256, profile.adds) == true
+                    profile.version, profile.sha256, it.first, it.second, profile.adds) == true
             })
             throw RoutineClientException("step_data_schema_required")
         val filters = linkedMapOf("container_id" to channelId, "occurrence_id" to occurrenceId, "step_key" to stepKey)
@@ -644,7 +646,6 @@ class RoutineClient(
 }
 
 private const val LOCAL_VERSION = 10L
-private const val LOCAL_SHA = "71223ccae120e5396ac7a42fcb0f9c9d863a4805621a41bad23ea9c0d0dc775a"
 
 /** Persist only opaque source IDs in app-private no-backup storage across ambiguous responses. */
 class ManualRunSources(private val directory: java.io.File) {

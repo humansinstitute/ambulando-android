@@ -1,3 +1,8 @@
+## 0.9.213 (241)
+
+- Open Quick Data forms in channel HTML Files on workspaces with the approved schema.
+- Keep Routine history available after the Quick Data update.
+
 ## 0.9.212 (240)
 
 - Open and change native dropdowns in browser tabs, including mobile settings menus.

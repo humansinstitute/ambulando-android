@@ -80,6 +80,8 @@ class TypedChiefOfStaffPackage private constructor(
             val throughEight = seven.withSuccessor(TypedChiefOfStaffState.Ready(v5.version, v5.sha256, eight.version, eight.sha256))
             val nine = RoutinesSchema.approvals?.review ?: return throughEight
             return throughEight.withSuccessor(TypedChiefOfStaffState.Ready(v5.version, v5.sha256, nine.version, nine.sha256))
+                .withSuccessor(TypedChiefOfStaffState.Ready(v5.version, v5.sha256, 10, RoutinesSchema.LOCAL_SHA))
+                .withSuccessor(TypedChiefOfStaffState.Ready(v5.version, v5.sha256, 11, RoutinesSchema.QUICK_SHA))
         }
 
         fun parse(source: String): TypedChiefOfStaffPackage {

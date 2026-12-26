@@ -11,7 +11,7 @@ import studio.otherstuff.ambulando.core.transport.parseJsonObjectOrNull
 import studio.otherstuff.ambulando.core.transport.string
 
 /** The reviewed schema updates this build can apply to a typed workspace's NStack App Data. */
-enum class NStackSchemaKind(val title: String) { INBOX("Personal Inbox tables"), CHIEF_OF_STAFF("Chief of Staff topic index tables"), ROUTINES("Routines channel tables"), STEP_DATA("Optional Routine step data"), APPROVALS("Agent proposal review"), AGENTS("Agent settings tables") }
+enum class NStackSchemaKind(val title: String) { INBOX("Personal Inbox tables"), CHIEF_OF_STAFF("Chief of Staff topic index tables"), ROUTINES("Routines channel tables"), STEP_DATA("Optional Routine step data"), APPROVALS("Agent proposal review"), AGENTS("Agent settings tables"), QUICK_DATA("Quick Data") }
 
 enum class NStackSchemaStatus {
     /** The workspace's installed manifest is exactly this one (version and checksum read from NStack). */
@@ -123,6 +123,9 @@ class NStackSchemaReader(
                 chain += Link(it.version, it.sha256, it.baseVersion, it.baseSha256, it.kind, it.adds, emptyList(), it)
             }
         }
+        if (version >= 10) RoutinesSchema.quickData?.review?.let {
+            chain += Link(it.version, it.sha256, it.baseVersion, it.baseSha256, it.kind, it.adds, emptyList(), it)
+        }
         chain.sortBy { it.version }
         val onChain = chain.any { (it.version == version && it.sha == sha) || (it.baseVersion == version && it.baseSha == sha) }
         if (!onChain) return NStackSchemaState.Unsupported(version, sha, outdated = version >= (chain.maxOfOrNull { it.version } ?: 0))
@@ -130,6 +133,10 @@ class NStackSchemaReader(
         // The base the first link extends is the installed Deck manifest; it is not one of this build's updates.
         chain.firstOrNull { l -> chain.none { it.version == l.baseVersion && it.sha == l.baseSha } }?.let {
             entries += NStackSchemaEntry(it.baseVersion, it.baseSha, null, if (it.baseVersion == version && it.baseSha == sha) NStackSchemaStatus.APPLIED_CURRENT else NStackSchemaStatus.APPLIED_EARLIER)
+        }
+        if (version >= 10 && chain.any { it.kind == NStackSchemaKind.QUICK_DATA }) {
+            entries += NStackSchemaEntry(10, RoutinesSchema.LOCAL_SHA, null,
+                if (version == 10L) NStackSchemaStatus.APPLIED_CURRENT else NStackSchemaStatus.APPLIED_EARLIER)
         }
         var pending: NStackSchemaReview? = null
         for (l in chain) {
@@ -141,7 +148,7 @@ class NStackSchemaReader(
             }
             entries += NStackSchemaEntry(l.version, l.sha, l.kind, status, l.tables, l.columns)
         }
-        return NStackSchemaState.Known(version, sha, entries, pending)
+        return NStackSchemaState.Known(version, sha, entries.sortedBy { it.version }, pending)
     }
 }
 
@@ -158,8 +165,8 @@ class NStackSchemaApproval(
 ) {
     suspend fun approve(review: NStackSchemaReview): NStackSchemaState {
         val reader = NStackSchemaReader(TowerClient(origin, transport, signer), workspaceId, appNpub, inbox, cos, routines)
-        if (review.kind == NStackSchemaKind.APPROVALS || review.kind == NStackSchemaKind.ROUTINES || review.kind == NStackSchemaKind.STEP_DATA) {
-            val selected = if (review.kind == NStackSchemaKind.APPROVALS) RoutinesSchema.approvals else if (review.kind == NStackSchemaKind.STEP_DATA) RoutinesSchema.stepData else routines
+        if (review.kind == NStackSchemaKind.QUICK_DATA || review.kind == NStackSchemaKind.APPROVALS || review.kind == NStackSchemaKind.ROUTINES || review.kind == NStackSchemaKind.STEP_DATA) {
+            val selected = if (review.kind == NStackSchemaKind.QUICK_DATA) RoutinesSchema.quickData else if (review.kind == NStackSchemaKind.APPROVALS) RoutinesSchema.approvals else if (review.kind == NStackSchemaKind.STEP_DATA) RoutinesSchema.stepData else routines
             if (selected == null || selected.review != review || signer == null) throw NStackSchemaException("base_mismatch")
             val base = "/api/v5/workspaces/${workspaceId.lowercase()}/apps/$appNpub"
             val guarded = object : HttpTransport {
@@ -181,7 +188,7 @@ class NStackSchemaApproval(
             when (review.kind) {
                 NStackSchemaKind.APPROVALS, NStackSchemaKind.ROUTINES, NStackSchemaKind.STEP_DATA -> throw NStackSchemaException("base_mismatch")
                 // Never staged from Android: the owner activates Agents storage 7 on the Mac once every machine reports models.
-                NStackSchemaKind.AGENTS -> throw NStackSchemaException("base_mismatch")
+                NStackSchemaKind.QUICK_DATA, NStackSchemaKind.AGENTS -> throw NStackSchemaException("base_mismatch")
                 NStackSchemaKind.INBOX -> {
                     val profile = inbox.profiles.single { it.version == review.version && it.sha256 == review.sha256 }
                     TypedInboxApproval(origin, transport, signer, workspaceId, appNpub, inbox).let { it.approve(it.stage(profile)) }

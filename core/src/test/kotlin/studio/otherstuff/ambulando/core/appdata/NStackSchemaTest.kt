@@ -253,8 +253,8 @@ class NStackSchemaTest {
         assertEquals(NStackSchemaStatus.APPLIED_CURRENT, atV6.entries.last().status)
     }
 
-    @Test fun eachOfSevenToEightAndEightToNineNeedsSeparateExactConfirmation() = runBlocking {
-        for (review in listOf(RoutinesSchema.stepData!!.review, RoutinesSchema.approvals!!.review)) {
+    @Test fun eachOfferedSuccessorNeedsSeparateExactConfirmation() = runBlocking {
+        for (review in listOf(RoutinesSchema.stepData!!.review, RoutinesSchema.approvals!!.review, RoutinesSchema.quickData!!.review)) {
             var staged = false
             var drift = false
             var done = false
