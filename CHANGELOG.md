@@ -1,3 +1,7 @@
+## 0.9.215 (243)
+
+- Installed NSites now ask each time they encrypt or decrypt a message with another person using NIP-44. Your self-encryption permissions stay separate.
+
 ## 0.9.214 (242)
 
 - Keep Quick Data and Routines available when a workspace enables Quick Data revision history.
