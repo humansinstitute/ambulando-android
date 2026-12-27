@@ -9,7 +9,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /** Single use. Created by the file host only after binding the store to an authorised file.
  * Pass an ordered background executor and the two bundled scripts loaded off the UI thread.
- * Closing must also invalidate the store lease before pending writes can commit. */
+ * Close detaches replies immediately. Accepted work retains live access checks. */
 public final class QuickDataPort implements AutoCloseable {
     private final QuickDataBridge bridge;
     private final Executor worker;
@@ -41,8 +41,8 @@ public final class QuickDataPort implements AutoCloseable {
                 try {
                     worker.execute(() -> {
                         try {
-                            if (closed) return;
                             String reply = bridge.handle(message.getData());
+                            if (closed) return;
                             new android.os.Handler(view.getWebViewLooper()).post(() -> {
                                 if (!closed) source.postMessage(new WebMessage(reply));
                             });
@@ -62,7 +62,7 @@ public final class QuickDataPort implements AutoCloseable {
     @Override public void close() {
         if (closed) return;
         closed = true;
-        invalidate.run();
+        worker.execute(invalidate);
         if (port != null) port.close();
     }
 }
