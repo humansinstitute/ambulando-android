@@ -516,6 +516,10 @@ class NIP07Broker(
             finish(prompt.id, null)
             throw e
         } ?: return failure(if (locked) NIP07Error.Locked else if (isCurrent()) NIP07Error.Closed else NIP07Error.PageChanged)
+        // Enforce one-time peer consent even when resolve is called outside the UI.
+        if (installedPeer && decision != NIP07Decision.Allow(remember = false)) {
+            return failure(NIP07Error.Denied)
+        }
         if (decision is NIP07Decision.Allow && grant != null && (decision.remember || decision.window != null)) {
             if (publicKey() != key || !isCurrent()) return failure(NIP07Error.Denied)
             val ready = synchronized(lock) {

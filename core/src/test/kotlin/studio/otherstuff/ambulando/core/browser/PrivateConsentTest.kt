@@ -10,6 +10,30 @@ import studio.otherstuff.ambulando.core.nostr.Hex
 import studio.otherstuff.ambulando.core.nostr.NostrKeys
 
 class PrivateConsentTest {
+    @Test fun installedPeerRejectsReusableDecisionsOutsideUi() = runBlocking {
+        val own = NostrKeys.publicKeyHex(ByteArray(32) { 3 })
+        val peer = NostrKeys.publicKeyHex(ByteArray(32) { 4 })
+        val manifest = SiteManifest(1, "Garden", "garden.ambulando", listOf("https://api.example.org"))
+        val ctx = NIP07Context(UUID.randomUUID(), 1, "https://garden.ambulando", manifest, "a".repeat(64))
+        var calls = 0
+        val broker = NIP07Broker(false, publicKey = { own }, signer = { error("unexpected signing") },
+            cipher = { _, _, _, _ -> calls++; "unexpected" })
+        val payload = Nip44Self.encrypt(ByteArray(32) { 4 }, "private", requireNotNull(Hex.decode(own)))
+        val params = buildJsonObject { put("pubkey", peer); put("text", payload) }
+        val decisions = NIP07Decision.Window.entries.map { NIP07Decision.Allow(false, it) } +
+            listOf(NIP07Decision.Allow(true), NIP07Decision.Allow(false, until = Long.MAX_VALUE - 1))
+        for (method in listOf("nip44.encrypt", "nip44.decrypt")) {
+            for (decision in decisions) {
+                val reply = async(start = CoroutineStart.UNDISPATCHED) {
+                    broker.handle(method, params, ctx) { true }
+                }
+                broker.resolve(requireNotNull(broker.current).id, decision)
+                assertEquals("$method $decision", NIP07Result.Failure(NIP07Error.Denied), reply.await())
+                assertEquals(0, calls)
+            }
+        }
+    }
+
     @Test fun installedPeerRequiresFreshConsentInBothDirections() = runBlocking {
         val a = ByteArray(32) { 3 }
         val b = ByteArray(32) { 4 }
