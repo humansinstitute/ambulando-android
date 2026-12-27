@@ -182,6 +182,7 @@ data class NIP07Prompt(
     val kind: Kind,
     /** The user's own key, as shown in the sheet. */
     val npub: String?,
+    val installedPeer: Boolean = false,
 ) {
     sealed interface Kind {
         data class Cipher(val peer: String, val decrypt: Boolean) : Kind
@@ -342,7 +343,6 @@ class NIP07Broker(
             invalid()?.let { return failure(it) }
             val own = publicKey()
             invalid()?.let { return failure(it) }
-            if (context.installation != null && call.peer != own) return failure(NIP07Error.Denied)
             val grant = NIP07Grant(context.origin, own, if (call.decrypt) "decrypt" else "encrypt")
             var remember = false
             if (context.installation != null || grant !in grants) {
@@ -488,8 +488,9 @@ class NIP07Broker(
         // The key read above suspends; the page or lock may have changed meanwhile.
         if (locked) return failure(NIP07Error.Locked)
         if (!isCurrent() || pageRevision != documentRevision(context)) return failure(NIP07Error.PageChanged)
-        val prompt = NIP07Prompt(UUID.randomUUID(), context, kind, npub)
-        val grant = context.scope?.takeIf { context.installation != null }?.let {
+        val installedPeer = context.installation != null && kind is NIP07Prompt.Kind.Cipher && kind.peer != key
+        val prompt = NIP07Prompt(UUID.randomUUID(), context, kind, npub, installedPeer)
+        val grant = context.scope?.takeIf { context.installation != null && !installedPeer }?.let {
             val operation = when (kind) {
                 NIP07Prompt.Kind.Connect -> "connect"
                 is NIP07Prompt.Kind.Sign -> "sign:${kind.event.kind}"

@@ -37,6 +37,8 @@ For imports, check the alias and destinations before choosing **Choose files onc
 
 ## Key approvals
 
+For sharing, any installed NSite can call `window.nostr.nip44.encrypt(peerHex, plaintext)` or `window.nostr.nip44.decrypt(peerHex, payload)` with a 32-byte hex public key. For another account, verify the app, direction and peer key each time. **Allow once** authorizes only that request. **Deny** rejects it before encryption or decryption. Remembered self permissions and timed approvals never cover peers.
+
 Review the alias and request before choosing **Deny** or **Allow once**. Two broader choices apply only to this installed version in the current account and workspace.
 
 - **Remember** saves one type until revoked, including across restarts. Signing covers every event of the displayed kind, including different content. Kind 27235 can authorize reads and writes across the app’s approved destinations. Public key access, self-encryption and self-decryption are separate types.

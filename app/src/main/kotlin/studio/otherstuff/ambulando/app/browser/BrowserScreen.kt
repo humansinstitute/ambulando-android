@@ -436,6 +436,7 @@ fun NostrApprovalSheet(prompt: NIP07Prompt, decide: (NIP07Decision) -> Unit) {
                 }
                 if (prompt.context.installation == null && event.tags.size > 20) Text("and ${event.tags.size - 20} more", style = MaterialTheme.typography.labelSmall, color = amb.mutedForeground)
             }
+            if (prompt.installedPeer) Text("This request uses another account’s key. Approval applies only to this request.")
             if (cipher != null) Labeled("Peer key", cipher.peer)
             prompt.npub?.let { Labeled("Your key", shortNpub(it)) }
             if (prompt.context.installation == null) Text(if (connect) "Allow once shares your public key for this request. Always allow remembers this exact site and account until revoked in the browser menu."
@@ -446,7 +447,7 @@ fun NostrApprovalSheet(prompt: NIP07Prompt, decide: (NIP07Decision) -> Unit) {
             if (prompt.context.installation == null) OutlinedButton(onClick = { decide(NIP07Decision.Allow(true)) }, modifier = Modifier.fillMaxWidth().testTag("nostr.always")) {
                 Text("Always allow for this site")
             }
-            if (prompt.context.installation != null && prompt.context.scope != null) {
+            if (prompt.context.installation != null && prompt.context.scope != null && !prompt.installedPeer) {
                 val type = when (kind) {
                     NIP07Prompt.Kind.Connect -> "public key access"
                     is NIP07Prompt.Kind.Sign -> "signing kind ${kind.event.kind}"
