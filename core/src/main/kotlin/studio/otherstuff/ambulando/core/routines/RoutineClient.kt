@@ -89,12 +89,16 @@ class RoutineClient(
         if (storageVer != null && storageVer < RoutinesSchema.VERSION) {
             return RoutineProfileStatus.NeedsSchemaUpgrade
         }
-        if (storageVer == LOCAL_VERSION || storageVer == 11L) {
+        if (storageVer in LOCAL_VERSION..12L) {
             val response = client.exchange("GET", "$base/capabilities", null, null,
                 extraHeaders = mapOf(TypedInboxInstaller.PROFILE_HEADER to LOCAL_VERSION.toString()))
             if (response.status !in 200..299 || parseJsonObjectOrNull(response.body)?.matchesTypedProfile(
                     LOCAL_VERSION, RoutinesSchema.LOCAL_SHA, storageVer!!,
-                    if (storageVer == 11L) RoutinesSchema.QUICK_SHA else RoutinesSchema.LOCAL_SHA,
+                    when (storageVer) {
+                        12L -> RoutinesSchema.HISTORY_SHA
+                        11L -> RoutinesSchema.QUICK_SHA
+                        else -> RoutinesSchema.LOCAL_SHA
+                    },
                     RoutineLibrary.TABLE_NAMES + listOf("routine_declarations", "routine_history")
                 ) != true
             ) return RoutineProfileStatus.Unavailable("routine_profile_unavailable")
@@ -535,7 +539,7 @@ class RoutineClient(
         val caps = client.exchange("GET", "$base/capabilities", null, null,
             extraHeaders = mapOf(TypedInboxInstaller.PROFILE_HEADER to profile.version.toString()))
         if (caps.status !in 200..299 || (listOfNotNull(profile, RoutinesSchema.approvals?.review).map { it.version to it.sha256 } +
-                listOf(10L to RoutinesSchema.LOCAL_SHA, 11L to RoutinesSchema.QUICK_SHA)).none {
+                listOf(10L to RoutinesSchema.LOCAL_SHA, 11L to RoutinesSchema.QUICK_SHA, 12L to RoutinesSchema.HISTORY_SHA)).none {
                 parseJsonObjectOrNull(caps.body)?.matchesTypedProfile(
                     profile.version, profile.sha256, it.first, it.second, profile.adds) == true
             })

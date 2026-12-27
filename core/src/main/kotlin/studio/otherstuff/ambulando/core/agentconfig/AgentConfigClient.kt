@@ -152,11 +152,12 @@ class AgentConfigClient(
         if (discovery.status == 404 && d?.string("code") == "not_installed") return AgentConfigAvailability.NeedsSchemaUpdate
         if (discovery.status !in 200..299 || d == null) return AgentConfigAvailability.Unavailable(d?.string("code") ?: "http_${discovery.status}")
         if (stored == null || stored < p.version) return AgentConfigAvailability.NeedsSchemaUpdate
-        val reviewed = if (stored in 9L..11L) approvalProfile else null
+        val reviewed = if (stored in 9L..12L) approvalProfile else null
         if (reviewed != null) {
             val storageDigest = when (stored) {
                 10L -> RoutinesSchema.LOCAL_SHA
                 11L -> RoutinesSchema.QUICK_SHA
+                12L -> RoutinesSchema.HISTORY_SHA
                 else -> reviewed.sha256
             }
             val response = client.exchange("GET", "$base/capabilities", null, null,

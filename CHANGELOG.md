@@ -1,3 +1,7 @@
+## 0.9.214 (242)
+
+- Keep Quick Data and Routines available when a workspace enables Quick Data revision history.
+
 ## 0.9.213 (241)
 
 - Open Quick Data forms in channel HTML Files on workspaces with the approved schema.

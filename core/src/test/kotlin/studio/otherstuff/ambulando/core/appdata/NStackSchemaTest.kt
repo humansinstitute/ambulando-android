@@ -254,7 +254,7 @@ class NStackSchemaTest {
     }
 
     @Test fun eachOfferedSuccessorNeedsSeparateExactConfirmation() = runBlocking {
-        for (review in listOf(RoutinesSchema.stepData!!.review, RoutinesSchema.approvals!!.review, RoutinesSchema.quickData!!.review)) {
+        for (review in listOf(RoutinesSchema.stepData!!.review, RoutinesSchema.approvals!!.review, RoutinesSchema.quickData!!.review, RoutinesSchema.quickHistory!!.review)) {
             var staged = false
             var drift = false
             var done = false
@@ -308,7 +308,11 @@ class NStackSchemaTest {
             assertTrue(runCatching { approval.approve(review) }.exceptionOrNull() is NStackSchemaException)
             assertTrue(writes.isEmpty())
             drift = false
-            val next = if (review.version == 8L) RoutinesSchema.approvals!!.review else null
+            val next = when (review.version) {
+                8L -> RoutinesSchema.approvals!!.review
+                11L -> RoutinesSchema.quickHistory!!.review
+                else -> null
+            }
             repeat(2) { assertEquals(next, (approval.approve(review) as NStackSchemaState.Known).pending) }
             assertEquals(listOf("PUT", "POST"), writes)
         }

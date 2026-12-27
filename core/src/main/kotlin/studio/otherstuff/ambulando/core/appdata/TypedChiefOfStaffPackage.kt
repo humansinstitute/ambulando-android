@@ -82,6 +82,7 @@ class TypedChiefOfStaffPackage private constructor(
             return throughEight.withSuccessor(TypedChiefOfStaffState.Ready(v5.version, v5.sha256, nine.version, nine.sha256))
                 .withSuccessor(TypedChiefOfStaffState.Ready(v5.version, v5.sha256, 10, RoutinesSchema.LOCAL_SHA))
                 .withSuccessor(TypedChiefOfStaffState.Ready(v5.version, v5.sha256, 11, RoutinesSchema.QUICK_SHA))
+                .withSuccessor(TypedChiefOfStaffState.Ready(v5.version, v5.sha256, 12, RoutinesSchema.HISTORY_SHA))
         }
 
         fun parse(source: String): TypedChiefOfStaffPackage {

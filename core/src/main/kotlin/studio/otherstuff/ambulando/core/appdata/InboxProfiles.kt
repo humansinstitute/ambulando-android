@@ -42,6 +42,7 @@ object InboxProfiles {
         RoutinesSchema.stepData?.review?.let { Pair(profile2, Identity(it.version.toString(), it.sha256)) },
         RoutinesSchema.approvals?.review?.let { Pair(profile2, Identity(it.version.toString(), it.sha256)) }) + listOf(
         Pair(profile2, Identity("10", RoutinesSchema.LOCAL_SHA)),
+        Pair(profile2, Identity("12", RoutinesSchema.HISTORY_SHA)),
         Pair(profile2, Identity("11", RoutinesSchema.QUICK_SHA)),
         Pair(profile2, profile2),
     )

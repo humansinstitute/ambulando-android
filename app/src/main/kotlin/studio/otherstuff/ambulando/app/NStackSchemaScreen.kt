@@ -68,7 +68,7 @@ private fun reason(code: String) = when (code) {
 internal fun NStackSchemaContent(ui: NStackSchemaUi, actions: NStackSchemaActions) {
     Column(Modifier.fillMaxWidth().testTag("nstackSchema.content"), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(
-            "Ambulando keeps its data in tables on your workspace's NStack. A schema update adds tables; it never changes or removes existing data. Updates are reviewed in the app and applied only when the owner or a manager approves.",
+            "Ambulando keeps its data in tables on your workspace's NStack. Updates can add tables, fields or revision history while preserving existing data. Updates are reviewed in the app and applied only when the owner or a manager approves.",
             style = MaterialTheme.typography.bodySmall,
         )
         when (val view = ui.view) {
@@ -136,7 +136,9 @@ private fun ReviewDialog(p: NStackSchemaReview, ui: NStackSchemaUi, actions: NSt
         title = { Text("Approve version ${p.version}?") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(if (p.adds.isEmpty()) "Adds: ${p.addedColumns.size} fields for your $what to this workspace's Ambulando data (version ${p.baseVersion} to ${p.version}): ${p.addedColumns.joinToString(", ")}. No table is added. It cannot be removed afterwards." else "Adds: ${p.adds.size} tables for your $what to this workspace's Ambulando data (version ${p.baseVersion} to ${p.version}): ${p.adds.joinToString(", ")}. It cannot be removed afterwards.", style = MaterialTheme.typography.bodySmall)
+                Text(if (p.kind == NStackSchemaKind.QUICK_DATA && p.version == 12L)
+                    "Version 12 enables revision history without adding tables or fields. This change cannot be undone."
+                else if (p.adds.isEmpty()) "Adds: ${p.addedColumns.size} fields for your $what to this workspace's Ambulando data (version ${p.baseVersion} to ${p.version}): ${p.addedColumns.joinToString(", ")}. No table is added. It cannot be removed afterwards." else "Adds: ${p.adds.size} tables for your $what to this workspace's Ambulando data (version ${p.baseVersion} to ${p.version}): ${p.adds.joinToString(", ")}. It cannot be removed afterwards.", style = MaterialTheme.typography.bodySmall)
                 Text("Keeps: existing data is unchanged (${p.keeps.joinToString(", ")}).", style = MaterialTheme.typography.bodySmall)
                 if (p.kind == NStackSchemaKind.QUICK_DATA || p.kind == NStackSchemaKind.APPROVALS) Text(p.channelPermissions.orEmpty())
                 else if (p.kind == NStackSchemaKind.ROUTINES || p.kind == NStackSchemaKind.STEP_DATA) {

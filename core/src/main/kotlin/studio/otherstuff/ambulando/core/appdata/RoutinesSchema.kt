@@ -70,6 +70,28 @@ class RoutinesSchema private constructor(
             RoutinesSchema(review, target.toString(), previous.toString())
         }
 
+        const val HISTORY_SHA = "5ff384cad77cb3b36f48e786c79576457493bc6c93c8e97f73e742b4abac41eb"
+
+        val quickHistory: RoutinesSchema? by lazy {
+            val base = quickData ?: return@lazy null
+            val release = RoutinesSchema::class.java.classLoader!!
+                .getResourceAsStream("app-schema/release-12.json")?.bufferedReader()?.use {
+                    TowerJson.parseToJsonElement(it.readText()).jsonObject
+                } ?: return@lazy null
+            val target = release.getValue("manifest").jsonObject
+            require(AppSchemaManifestDigest.of(target.toString()) == HISTORY_SHA)
+            val previous = TowerJson.parseToJsonElement(base.manifest).jsonObject
+            val tables = previous.getValue("tables").jsonObject.mapValues { (name, table) ->
+                if (name in base.review.adds) JsonObject(table.jsonObject + ("revision_history" to JsonPrimitive(true)))
+                else table
+            }
+            require(target == JsonObject(previous + mapOf("version" to JsonPrimitive(12), "tables" to JsonObject(tables))))
+            val review = NStackSchemaReview(NStackSchemaKind.QUICK_DATA, 12, HISTORY_SHA, 11, QUICK_SHA,
+                emptyList(), tables.keys.sorted(), emptySet(), emptySet(),
+                channelPermissions = "Keep revision history for shared Quick Data values and participant responses. Channel permissions stay unchanged. Update older clients before approval.")
+            RoutinesSchema(review, target.toString(), base.manifest)
+        }
+
         val approvals: RoutinesSchema? by lazy {
             val base = stepData ?: return@lazy null
             val release = RoutinesSchema::class.java.classLoader!!

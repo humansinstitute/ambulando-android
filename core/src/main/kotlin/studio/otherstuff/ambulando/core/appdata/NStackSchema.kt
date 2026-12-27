@@ -126,6 +126,9 @@ class NStackSchemaReader(
         if (version >= 10) RoutinesSchema.quickData?.review?.let {
             chain += Link(it.version, it.sha256, it.baseVersion, it.baseSha256, it.kind, it.adds, emptyList(), it)
         }
+        if (version >= 11) RoutinesSchema.quickHistory?.review?.let {
+            chain += Link(it.version, it.sha256, it.baseVersion, it.baseSha256, it.kind, it.adds, emptyList(), it)
+        }
         chain.sortBy { it.version }
         val onChain = chain.any { (it.version == version && it.sha == sha) || (it.baseVersion == version && it.baseSha == sha) }
         if (!onChain) return NStackSchemaState.Unsupported(version, sha, outdated = version >= (chain.maxOfOrNull { it.version } ?: 0))
@@ -166,7 +169,8 @@ class NStackSchemaApproval(
     suspend fun approve(review: NStackSchemaReview): NStackSchemaState {
         val reader = NStackSchemaReader(TowerClient(origin, transport, signer), workspaceId, appNpub, inbox, cos, routines)
         if (review.kind == NStackSchemaKind.QUICK_DATA || review.kind == NStackSchemaKind.APPROVALS || review.kind == NStackSchemaKind.ROUTINES || review.kind == NStackSchemaKind.STEP_DATA) {
-            val selected = if (review.kind == NStackSchemaKind.QUICK_DATA) RoutinesSchema.quickData else if (review.kind == NStackSchemaKind.APPROVALS) RoutinesSchema.approvals else if (review.kind == NStackSchemaKind.STEP_DATA) RoutinesSchema.stepData else routines
+            val selected = if (review.kind == NStackSchemaKind.QUICK_DATA && review.version == 12L) RoutinesSchema.quickHistory
+            else if (review.kind == NStackSchemaKind.QUICK_DATA) RoutinesSchema.quickData else if (review.kind == NStackSchemaKind.APPROVALS) RoutinesSchema.approvals else if (review.kind == NStackSchemaKind.STEP_DATA) RoutinesSchema.stepData else routines
             if (selected == null || selected.review != review || signer == null) throw NStackSchemaException("base_mismatch")
             val base = "/api/v5/workspaces/${workspaceId.lowercase()}/apps/$appNpub"
             val guarded = object : HttpTransport {

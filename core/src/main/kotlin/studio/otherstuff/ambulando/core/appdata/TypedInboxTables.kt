@@ -36,9 +36,11 @@ class TypedInboxTables(private val client: TowerClient, workspaceId: String, app
     suspend fun verifyQuickDataProfile() {
         require(profileVersion == 11L)
         val reply = client.exchange("GET", "$base/capabilities", null, null, extraHeaders = headers)
-        require(reply.status == 200 && parseJsonObjectOrNull(reply.body)?.matchesTypedProfile(
-            11, RoutinesSchema.QUICK_SHA, 11, RoutinesSchema.QUICK_SHA,
-            listOf("quick_data_values", "quick_data_responses")) == true)
+        require(reply.status == 200)
+        val capabilities = requireNotNull(parseJsonObjectOrNull(reply.body))
+        val tables = listOf("quick_data_values", "quick_data_responses")
+        require(capabilities.matchesTypedProfile(11, RoutinesSchema.QUICK_SHA, 11, RoutinesSchema.QUICK_SHA, tables) ||
+            capabilities.matchesTypedProfile(11, RoutinesSchema.QUICK_SHA, 12, RoutinesSchema.HISTORY_SHA, tables))
     }
 
     private fun safe(value: String) { require(AppDataKeys.SAFE_ID.matches(value)) { "unsafe id" } }

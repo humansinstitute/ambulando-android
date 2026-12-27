@@ -99,8 +99,12 @@ class AgentsStorage7CapabilitiesTest {
 
     @Test fun routineReadTenOnAdditiveQuickDataStorageRequiresBothDigests() = runBlocking {
         val names = studio.otherstuff.ambulando.core.routines.RoutineLibrary.TABLE_NAMES + listOf("routine_history", "routine_declarations")
-        for (version in listOf(10, 11)) for (correctRead in listOf(true, false)) for (correctStorage in listOf(true, false)) {
-            val storage = if (version == 10) RoutinesSchema.LOCAL_SHA else RoutinesSchema.QUICK_SHA
+        for (version in listOf(10, 11, 12)) for (correctRead in listOf(true, false)) for (correctStorage in listOf(true, false)) {
+            val storage = when (version) {
+                10 -> RoutinesSchema.LOCAL_SHA
+                11 -> RoutinesSchema.QUICK_SHA
+                else -> RoutinesSchema.HISTORY_SHA
+            }
             val client = TowerClient(TowerOrigin("https://nstack.example"), StubTransport { request ->
                 if (request.url.endsWith("/encryption/state")) 200 to mapOf("workspace_id" to ws, "mode" to "standard")
                 else {
@@ -114,6 +118,31 @@ class AgentsStorage7CapabilitiesTest {
                 }
             }, signer)
             assertEquals(correctRead && correctStorage, RoutineClient(client, ws, app, TestKeys.NPUB).verifyProfile() == RoutineProfileStatus.Ready)
+        }
+    }
+
+    @Test fun quickDataReadElevenRequiresBothDigests() = runBlocking {
+        val names = listOf("quick_data_values", "quick_data_responses")
+        for (version in listOf(11, 12)) for (correctRead in listOf(true, false)) for (correctStorage in listOf(true, false)) {
+            val storage = when (version) {
+                11 -> RoutinesSchema.QUICK_SHA
+                else -> RoutinesSchema.HISTORY_SHA
+            }
+            val client = TowerClient(TowerOrigin("https://nstack.example"), StubTransport { request ->
+                if (request.url.endsWith("/encryption/state")) 200 to mapOf("workspace_id" to ws, "mode" to "standard")
+                else {
+                    request.header(TypedInboxInstaller.PROFILE_HEADER)?.let { assertEquals("11", it) }
+                    200 to mapOf("contract" to "app-data-v5", "app_slug" to "ambulando", "ready" to true,
+                        "storage_manifest_version" to version.toString(),
+                        "storage_manifest_sha256" to if (correctStorage) storage else void,
+                        "manifest_version" to "11", "manifest_sha256" to if (correctRead) RoutinesSchema.QUICK_SHA else void,
+                        "read_profile" to mapOf("verified" to true, "version" to "11"),
+                        "tables" to names.map { mapOf("name" to it, "binding" to mapOf("state" to "active", "verified" to true)) })
+                }
+            }, signer)
+            assertEquals(correctRead && correctStorage, runCatching {
+                TypedInboxTables(client, ws, app, 11).verifyQuickDataProfile()
+            }.isSuccess)
         }
     }
 
