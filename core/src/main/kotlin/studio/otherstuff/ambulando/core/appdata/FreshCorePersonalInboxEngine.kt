@@ -25,35 +25,45 @@ class FreshCorePersonalInboxEngine(
 ) {
     val boundary = messaging.boundary
 
+    private val enrollment = FreshCoreSqliteIntentStore(store)
+    private val pendingKey = "agent-enrollment:pending"
+
+    private suspend fun pendingReview(): JsonObject? = enrollment.load(boundary, pendingKey)?.let {
+        parseJsonObject(it.toByteArray(), "pending enrollment")
+    }?.takeIf { it.bool("completed") != true && it.string("channel_id") == keys.channelId }
+
     suspend fun disconnectExisting() {
+        val pending = pendingReview()
         val row = rowOrNullOn404("inbox_bindings", keys.bindingId)
-        if (row == null || row.string("deleted_at") != null || row.string("assigned_cos_npub") == null) {
-            // Enrollment can commit channel access before the host or binding finishes.
-            val channel = messaging.graph().objects("resources")?.singleOrNull { it.string("id") == keys.channelId }
-                ?: return
+        if (row != null && row.string("deleted_at") == null && row.string("assigned_cos_npub") != null) {
+            check(reassignChiefOfStaff(null, expectedBinding = row).assignedCosNpub == null)
+        } else {
+            // Enrollment may have committed channel access before creating a binding.
+            if (messaging.graph().objects("resources")?.none { it.string("id") == keys.channelId } == true) return
+            val (channel, grants) = requireOwnInbox(row, removing = true)
             val revision = channel.getValue("revision")
-            requireOwnInbox(row, removingPartial = true)
-            val owner = channel.string("owner_actor_id")
-            val grants = messaging.grants(keys.channelId)
-            if (grants.isEmpty()) return
-            val agents = messaging.authority().members.filter { it.kind == "agent" || it.role == "agent" }.map { it.actorId }
-            check(grants.all { it.string("principal_type") == "actor" &&
-                (it.string("principal_id") == owner || (it.string("principal_id") in agents && it.bool("manage") == false)) })
-            if (grants.all { it.string("principal_id") == owner }) return
-            check(row == rowOrNullOn404("inbox_bindings", keys.bindingId))
-            verifyChoice(null)
-            messaging.transaction("inbox-disconnect:${keys.channelId}:$revision", jsonObjectOf("revision" to revision)) {
-                listOf(jsonObjectOf("kind" to "resource_grants", "resource_id" to keys.channelId,
-                    "expected_revision" to revision, "grants" to emptyList<JsonObject>()))
+            if (grants.any { it.string("principal_id") != channel.string("owner_actor_id") }) {
+                check(row == rowOrNullOn404("inbox_bindings", keys.bindingId))
+                verifyChoice(null)
+                messaging.transaction("inbox-disconnect:${keys.channelId}:$revision", jsonObjectOf("revision" to revision)) {
+                    listOf(jsonObjectOf("kind" to "resource_grants", "resource_id" to keys.channelId,
+                        "expected_revision" to revision, "grants" to emptyList<JsonObject>()))
+                }
             }
-            return
+            if (row != null) store.writer.upsertPersonalInboxRow(boundary.workspaceId, "inbox_bindings", row)
         }
-        requireOwnInbox(row)
-        verifyChoice(null)
-        check(reassignChiefOfStaff(null, expectedBinding = row).assignedCosNpub == null)
+        // A failed remote write must leave the review available for retry. Never retire a newer review.
+        if (pending != null && pending.string("operation_id") != null &&
+            pending.string("manager_actor") == messaging.authority().members.single { it.npub == boundary.signerNpub }.actorId) {
+            verifyChoice(null)
+            enrollment.compareAndSet(boundary, pendingKey, pending.toString(),
+                jsonObjectOf("completed" to true, "superseded" to pending.string("operation_id")).toString())
+        }
     }
 
     private val keys = PersonalInboxKeys.of(boundary.workspaceId, boundary.appNpub, boundary.signerNpub)
+
+    private data class VerifiedChannel(val resource: JsonObject, val grants: List<JsonObject>)
 
     /**
      * Server-stamped proof that the canonical Inbox is the viewer's own private child before it is adopted, reassigned
@@ -61,7 +71,7 @@ class FreshCorePersonalInboxEngine(
      * inherits nothing; the binding was created by this actor in that channel. Row metadata such as owner_npub is never
      * authority on its own. Fails closed; queued local captures stay queued.
      */
-    private suspend fun requireOwnInbox(bindingRow: JsonObject?, assigningCosNpub: String? = null, forSend: Boolean = false, removingPartial: Boolean = false) {
+    private suspend fun requireOwnInbox(bindingRow: JsonObject?, assigningCosNpub: String? = null, forSend: Boolean = false, removing: Boolean = false): VerifiedChannel {
         val members = messaging.authority().members
         val me = members.singleOrNull { it.npub == boundary.signerNpub }
             ?: throw TowerError.Http(403, "fresh_actor_unavailable", null)
@@ -79,31 +89,52 @@ class FreshCorePersonalInboxEngine(
                 throw PersonalInboxValidationException("inbox_scope_unexpected")
             }
         }
-        if (bindingRow == null) return
-        if (bindingRow.string("id") != keys.bindingId ||
+        if (bindingRow != null && (bindingRow.string("id") != keys.bindingId ||
             bindingRow.string("container_id") != keys.channelId ||
             bindingRow.string("created_by_actor_id") != me.actorId ||
             bindingRow.string("owner_actor_id") != me.actorId ||
             bindingRow.string("owner_npub") != boundary.signerNpub
-        ) throw PersonalInboxValidationException("inbox_binding_foreign")
-        if (removingPartial) return
-        // Only the owner and the assigned Chief of Staff (contributor, never manage) may hold direct grants. During an
-        // explicit (re)assignment the agent being assigned may already hold one (agent enrollment grants it first); the
-        // reassignment then replaces the whole list.
-        val cosActors = setOfNotNull(
-            bindingRow.string("assigned_cos_actor_id"),
-            assigningCosNpub?.let { npub -> members.singleOrNull { it.npub == npub && it.kind == "agent" }?.actorId },
-        )
+        )) throw PersonalInboxValidationException("inbox_binding_foreign")
+        val bound = bindingRow?.string("assigned_cos_actor_id")
+        fun agent(npub: String?) = members.singleOrNull { it.npub == npub && it.kind == "agent" }?.actorId
         val grants = messaging.grants(keys.channelId)
+        fun unexpected(): Nothing = throw PersonalInboxValidationException("inbox_channel_unexpected_grants")
+        val cosActors = setOfNotNull(bound, agent(assigningCosNpub)).toMutableSet()
+        if (removing || (bound != null && assigningCosNpub != null)) {
+            val boundNpub = bindingRow?.string("assigned_cos_npub")
+            if ((bound == null) != (boundNpub == null) || bound != agent(boundNpub)) unexpected()
+            val extras = grants.filter { it.string("principal_id") !in setOf(me.actorId, bound) }
+            if (extras.isNotEmpty()) {
+                val review = pendingReview() ?: unexpected()
+                val resource = review.obj("channel_resource") ?: unexpected()
+                val replacement = agent(review.string("bot_npub")) ?: unexpected()
+                // Enrollment replaces the reviewed grant list once, preserving every other principal.
+                val before = review.objects("channel_grants") ?: unexpected()
+                fun permissions(rows: List<JsonObject>) = rows.map { row ->
+                    listOf("principal_type", "principal_id", "read", "write", "manage").map { row[it] }
+                }.sortedBy { it[1].toString() }
+                if ((!removing && review.string("bot_npub") != assigningCosNpub) ||
+                    permissions(before.filterNot { it.string("principal_id") == replacement }) !=
+                        permissions(grants.filterNot { it.string("principal_id") == replacement }) ||
+                    review.string("operation_id").isNullOrBlank() || review.string("manager_actor") != me.actorId ||
+                    review.bool("source_write") != true || resource.string("id") != keys.channelId ||
+                    resource.string("owner_actor_id") != me.actorId || resource.string("parent_resource_id") != scopeId ||
+                    flexibleLong(channel["revision"]) != (flexibleLong(resource["revision"]) ?: unexpected()) + 1 ||
+                    extras.singleOrNull()?.string("principal_id") != replacement) unexpected()
+                if (!removing) verifyChoice(assigningCosNpub)
+                cosActors += replacement
+            }
+        }
         if (forSend && cosActors.isNotEmpty() && grants.none {
                 it.string("principal_id") in cosActors && it.bool("read") == true && it.bool("write") == true
             }) throw PersonalInboxValidationException("inbox_channel_unverified")
-        val unexpected = grants.any { grant ->
+        if (grants.distinctBy { it.string("principal_id") }.size != grants.size || grants.any { grant ->
             val actor = grant.string("principal_id")
-            grant.string("principal_type") != "actor" ||
-                (actor != me.actorId && (actor == null || actor !in cosActors || grant.bool("manage") == true))
-        }
-        if (unexpected) throw PersonalInboxValidationException("inbox_channel_unexpected_grants")
+            grant.string("principal_type") != "actor" || (actor != me.actorId &&
+                (actor !in cosActors || grant["read"] != JsonPrimitive(true) ||
+                    grant["write"] != JsonPrimitive(true) || grant["manage"] != JsonPrimitive(false)))
+        }) unexpected()
+        return VerifiedChannel(channel, grants)
     }
 
     private fun stable(kind: String, key: String): String =
@@ -279,19 +310,18 @@ class FreshCorePersonalInboxEngine(
         val channelId = FreshCoreCanonicalIds.personalInboxChannel(boundary.workspaceId, boundary.appNpub, boundary.signerNpub)
         val currentBinding = messaging.row("inbox_bindings", bindingId)
         check(expectedBinding == null || expectedBinding == currentBinding) { "Inbox assignment changed" }
-        requireOwnInbox(currentBinding, assigningCosNpub = newCosNpub)
+        val removing = expectedBinding != null && newCosNpub == null
+        val channelRes = requireOwnInbox(currentBinding, assigningCosNpub = newCosNpub, removing = removing).resource
         val currentVersion = currentBinding["row_version"]?.jsonPrimitive?.content ?: "1"
         val nextAssignmentRev = ((flexibleLong(currentBinding["assignment_revision"]) ?: 0L) + 1L).toString()
-        val graph = messaging.graph()
-        val channelRes = graph.objects("resources")?.singleOrNull { it.string("id") == channelId }
-            ?: throw TowerError.Http(404, "inbox_channel_unavailable", null)
-        val resourceRev = channelRes["revision"]?.jsonPrimitive?.content ?: "1"
+        val resourceRev = channelRes.getValue("revision").jsonPrimitive.content
         val newCos = newCosNpub?.let { npub ->
             messaging.authority().members.singleOrNull { it.npub == npub && it.kind == "agent" }
                 ?: throw TowerError.Http(422, "fresh_cos_unavailable", null)
         }
+        if (removing) verifyChoice(null)
         val result = messaging.transaction(
-            "inbox-reassign:$bindingId:$nextAssignmentRev",
+            "inbox-reassign:$bindingId:$nextAssignmentRev:$resourceRev:${newCos?.actorId ?: "remove"}",
             jsonObjectOf("binding_id" to bindingId, "assignment_revision" to nextAssignmentRev, "cos_npub" to newCosNpub),
         ) {
             listOf(

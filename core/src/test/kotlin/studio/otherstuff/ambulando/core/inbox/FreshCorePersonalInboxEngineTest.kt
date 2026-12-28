@@ -919,6 +919,101 @@ class FreshCorePersonalInboxEngineTest {
         } finally { store.close() }
     }
 
+    private suspend fun pregrant(server: SyntheticServer, store: LocalStore, actor: String, npub: String,
+        change: (JsonObject) -> JsonObject = { it }) {
+        val channel = inboxKeys.channelId
+        val resource = server.resources.getValue(channel)
+        val grants = server.grants[channel].orEmpty()
+        val review = jsonObjectOf("channel_id" to channel, "operation_id" to "switch", "manager_actor" to humanActorId,
+            "bot_npub" to npub, "channel_resource" to resource, "source_write" to true, "channel_grants" to grants)
+        assertTrue(FreshCoreSqliteIntentStore(store).compareAndSet(boundary, "agent-enrollment:pending", null, change(review).toString()))
+        server.resources[channel] = JsonObject(resource + ("revision" to JsonPrimitive((resource.string("revision")!!.toLong() + 1).toString())))
+        server.grants[channel] = grants + listOf(jsonObjectOf("principal_type" to "actor", "principal_id" to actor,
+            "read" to true, "write" to true, "manage" to false))
+    }
+
+    @Test fun interruptedReplacementResumesOrRemovesBothEvenAfterFailedSwitch() = runBlocking {
+        for (finish in listOf(false, true)) for (failedSwitch in listOf(false, true)) {
+            var choice: String? = intruderNpub
+            val (server, store, engine) = fixture { check(choice == it) }
+            try {
+                engine.ensureProvisioned(cosNpub, "Rick", "autopilot")
+                val channel = inboxKeys.channelId
+                pregrant(server, store, intruderActorId, intruderNpub)
+                suspend fun switch() = engine.ensureProvisioned(intruderNpub, "Atlas", "autopilot")
+                assertTrue(runCatching { engine.disconnectExisting() }.isFailure)
+                if (failedSwitch) {
+                    server.forceRowConflictOnNextTx = true
+                    assertTrue(runCatching { switch() }.isFailure)
+                }
+                assertEquals(2, server.grants.getValue(channel).size)
+                if (finish) {
+                    repeat(2) { assertEquals(intruderNpub, switch().assignedCosNpub) }
+                    assertEquals(listOf(intruderActorId), server.grants.getValue(channel).map { it.string("principal_id") })
+                }
+                choice = null
+                server.forceRowConflictOnNextTx = true
+                assertTrue(runCatching { engine.disconnectExisting() }.isFailure)
+                val before = server.transactions.size
+                repeat(2) { engine.disconnectExisting() }
+                assertEquals(before + 1, server.transactions.size)
+                assertTrue(server.grants.getValue(channel).isEmpty())
+                assertNull(store.reader.personalInboxBinding(inboxKeys)!!.assignedCosNpub)
+                assertTrue(FreshCoreSqliteIntentStore(store).load(boundary, "agent-enrollment:pending")!!.contains("superseded"))
+            } finally { store.close() }
+        }
+    }
+
+    @Test fun lostReplacementRemovalReplyReprojectsUnassignedWithoutAnotherWrite() = runBlocking {
+        val (server, store, engine) = fixture { }
+        try {
+            engine.ensureProvisioned(cosNpub, "Rick", "autopilot")
+            pregrant(server, store, intruderActorId, intruderNpub)
+            server.loseNextTxResponse = true
+            assertTrue(runCatching { engine.disconnectExisting() }.isFailure)
+            val before = server.transactions.size
+            engine.disconnectExisting()
+            assertEquals(before, server.transactions.size)
+            assertNull(store.reader.personalInboxBinding(inboxKeys)!!.assignedCosNpub)
+            assertTrue(server.grants.getValue(inboxKeys.channelId).isEmpty())
+        } finally { store.close() }
+    }
+
+    @Test fun removalRejectsUnprovenReplacementAndUnexpectedGrantsWithoutWriting() = runBlocking {
+        for (fault in listOf("completed", "channel_id", "manager_actor", "bot_npub", "source_write", "revision",
+            "read", "write", "manage", "principal_type", "duplicate", "extra", "missing", "snapshot")) {
+            val (server, store, engine) = fixture { }
+            try {
+                engine.ensureProvisioned(cosNpub, "Rick", "autopilot")
+                val channel = inboxKeys.channelId
+                pregrant(server, store, intruderActorId, intruderNpub) { review ->
+                    when (fault) {
+                        "completed" -> JsonObject(review + (fault to JsonPrimitive(true)))
+                        "source_write" -> JsonObject(review + (fault to JsonPrimitive(false)))
+                        "channel_id", "manager_actor", "bot_npub" -> JsonObject(review + (fault to JsonPrimitive("foreign")))
+                        "missing" -> jsonObjectOf()
+                        "snapshot" -> JsonObject(review + ("channel_grants" to JsonArray(emptyList())))
+                        else -> review
+                    }
+                }
+                val grants = server.grants[channel].orEmpty()
+                val b = grants.last()
+                when (fault) {
+                    "revision" -> server.resources[channel] = JsonObject(server.resources.getValue(channel) + ("revision" to JsonPrimitive("99")))
+                    "duplicate" -> server.grants[channel] = grants + listOf(b)
+                    "extra" -> server.grants[channel] = grants + listOf(JsonObject(b + ("principal_id" to JsonPrimitive("third"))))
+                    "read", "write", "manage", "principal_type" -> server.grants[channel] = grants.dropLast(1) +
+                        listOf(JsonObject(b + (fault to JsonPrimitive(fault == "manage"))))
+                }
+                val before = server.transactions.size
+                assertTrue(fault, runCatching { engine.ensureProvisioned(intruderNpub, "Atlas", "autopilot") }.isFailure)
+                val failure = runCatching { engine.disconnectExisting() }.exceptionOrNull()
+                assertEquals(fault, "inbox_channel_unexpected_grants", (failure as? PersonalInboxValidationException)?.code)
+                assertEquals(before, server.transactions.size)
+            } finally { store.close() }
+        }
+    }
+
     @Test fun removeRetriesInterruptedEnrollmentWithUnassignedOrMissingBinding() = runBlocking {
         for (missing in listOf(false, true)) {
             var confirmed = false
@@ -927,8 +1022,7 @@ class FreshCorePersonalInboxEngineTest {
                 engine.ensureProvisioned(null, null, null)
                 if (missing) server.rows.remove("inbox_bindings" to inboxKeys.bindingId)
                 val channel = inboxKeys.channelId
-                server.grants[channel] = listOf(jsonObjectOf("principal_type" to "actor",
-                    "principal_id" to cosActorId, "read" to true, "write" to true, "manage" to false))
+                pregrant(server, store, cosActorId, cosNpub)
                 val before = server.transactions.size
                 assertTrue(runCatching { engine.disconnectExisting() }.isFailure)
                 assertEquals(before, server.transactions.size)
