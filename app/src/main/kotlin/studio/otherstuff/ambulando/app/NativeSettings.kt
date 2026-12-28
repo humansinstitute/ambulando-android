@@ -1,7 +1,7 @@
 package studio.otherstuff.ambulando.app
 
 import studio.otherstuff.ambulando.app.ui.theme.GeistMono
-import studio.otherstuff.ambulando.core.sync.attentionPreference
+import studio.otherstuff.ambulando.core.sync.*
 import studio.otherstuff.ambulando.core.sync.refreshAttentionPreference
 import studio.otherstuff.ambulando.core.sync.setAttentionType
 import androidx.compose.foundation.background
@@ -68,7 +68,7 @@ import studio.otherstuff.ambulando.core.sync.setNotificationInbox
     val available = PreferencePage.entries.filter {
         when (it) {
             PreferencePage.Manage -> onManage != null && w != null && c != null
-            PreferencePage.Attention -> w != null && c != null
+            PreferencePage.Chief, PreferencePage.Attention -> w != null && c != null
             PreferencePage.Connection -> c != null
             PreferencePage.Hosted -> !BuildConfig.GRANDPARENT_CHAT
             PreferencePage.Credit -> !BuildConfig.GRANDPARENT_CHAT && model.identityState is IdentityState.Unlocked && npub != null
@@ -222,6 +222,7 @@ import studio.otherstuff.ambulando.core.sync.setNotificationInbox
                             } }
                         }
                     }
+                    if (selected == PreferencePage.Chief) PersonalChiefSettings(model)
                     if (selected == PreferencePage.Attention) {
                         NativeAttentionSettings(model)
                     }
@@ -412,5 +413,58 @@ internal fun connectionTransportLabel(origin: String): String = try {
             },
             modifier = Modifier.padding(horizontal = 4.dp).testTag("settings.managedAi.check"),
         ) { Text(if (loading) "Checking credit…" else "Check credit") }
+    }
+}
+
+@Composable internal fun rememberPersonalChief(model: AppModel): studio.otherstuff.ambulando.core.transport.MemberRecord? {
+    val runtime = model.active ?: return null
+    val c = runtime.connection
+    val w = runtime.workspace
+    return key(runtime.boundary.id) {
+        val agent by remember(runtime) {
+            runtime.store.liveQuery({ it.table == StoreTable.APP_STATE || it.workspaceId == w.id }) {
+                runtime.store.reader.personalAgent(c, w)
+            }
+        }.collectAsState(null)
+        LaunchedEffect(runtime) { runtime.sync.refreshPersonalChief(c, w) }
+        agent.takeIf { !w.accessRemoved && model.identityState?.npub == c.signerNpub }
+    }
+}
+
+@Composable internal fun PersonalChiefSettings(model: AppModel) {
+    val runtime = model.active ?: return
+    val c = runtime.connection
+    val w = runtime.workspace
+    key(runtime.boundary.id) {
+        val snapshot by remember(runtime) {
+            runtime.store.liveQuery({ it.table == StoreTable.APP_STATE || it.workspaceId == w.id }) {
+                runtime.store.reader.personalChief(c, w) to runtime.store.reader.members(w.id).filter { it.isAgent }
+            }
+        }.collectAsState(AttentionPreferenceState() to emptyList())
+        val (state, agents) = snapshot
+        val current = agents.singleOrNull { it.npub == state.selectedChief() }
+        LaunchedEffect(runtime) { runtime.sync.refreshPersonalChief(c, w, force = true) }
+        FormGroup("Your Chief of Staff", "Only for you in ${w.label}. Connect the agent separately in Inbox.") {
+            Column(Modifier.padding(16.dp)) {
+                Text(state.message ?: when {
+                    !state.ready -> "Loading your choice…"
+                    current != null -> current.label
+                    state.selectedChief() != null -> "Agent unavailable"
+                    else -> "No Chief of Staff selected"
+                })
+                if (state.ready && state.pending == null && !w.accessRemoved) {
+                    fun choose(npub: String?) = model.act {
+                        check(model.active === runtime)
+                        runtime.sync.setPersonalChief(c, w, npub, state.version)
+                    }
+                    agents.sortedBy { it.label }.filter { it != current }.forEach { agent ->
+                        TextButton(onClick = { choose(agent.npub) }) { Text("Choose ${agent.label} · ${shortNpub(agent.npub)}") }
+                    }
+                    if (state.row != null) TextButton(onClick = { choose(null) }) { Text("Remove Chief of Staff") }
+                    if (agents.isEmpty()) Text("No eligible agents available.")
+                }
+                TextButton(onClick = { model.act { runtime.sync.refreshPersonalChief(c, w, force = true) } }) { Text("Refresh") }
+            }
+        }
     }
 }

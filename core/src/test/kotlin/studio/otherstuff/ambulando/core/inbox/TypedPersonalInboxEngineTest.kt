@@ -158,10 +158,10 @@ class TypedPersonalInboxEngineTest {
             TypedInboxTables(TowerClient(TowerOrigin(boundary.origin), tower, signer), ws, app, 3), chat, { port.members() }, signer, target,
         )
         val channelId get() = port.channels.single().id
-        suspend fun queueCapture(op: String, text: String = "Draft Q3 partner comparison") = store.writer.enqueuePersonalInboxCapture(
+        suspend fun queueCapture(op: String, text: String = "Draft Q3 partner comparison", recipient: String = rick.npub) = store.writer.enqueuePersonalInboxCapture(
             workspaceId = ws, channelId = keys.channelId, captureId = uuid("capture-item", op), messageId = uuid("capture-message", op), threadId = uuid("capture-thread", op),
             operationId = op, body = text, attachmentsJson = "[]",
-            payloadJson = jsonObjectOf("raw_text" to text, "operation_id" to op, "captured_at" to "2026-12-01T08:00:00Z").toString(), capturedAt = "2026-12-01T08:00:00Z",
+            payloadJson = jsonObjectOf("personal_recipient" to recipient, "raw_text" to text, "operation_id" to op, "captured_at" to "2026-12-01T08:00:00Z").toString(), capturedAt = "2026-12-01T08:00:00Z",
         )
         suspend fun provision() = engine.ensureProvisioned(rick.npub, "Rick", "autopilot", false)
         suspend fun drain() = engine.drainOutbox(rick.npub, "Rick", "autopilot", false, null)
@@ -386,7 +386,7 @@ class TypedPersonalInboxEngineTest {
 
     @Test fun aCaptureSentBeforeAnyAssignmentKeepsItsOriginalBodyAndLaterAssignmentWritesNoMessage() = runBlocking {
         val w = World(); w.engine.ensureProvisioned(null, null, null, true)
-        w.queueCapture("op-pre", "Think about the partner brief")
+        w.queueCapture("op-pre", "Think about the partner brief", recipient = "")
         w.engine.drainOutbox(null, null, null, false, null)
         assertEquals(1, w.chat.sent.size); assertEquals("Think about the partner brief", w.chat.sent.single().second)   // no mention, nothing added
         val rowsBefore = w.tower.rows.keys.count { it.first == "capture_items" }

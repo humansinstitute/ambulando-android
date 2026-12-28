@@ -1057,11 +1057,12 @@ class FreshCorePersonalInboxEngine(
 
         var flushed = 0
         var lastError: String? = null
-        ensureProvisioned(assignedCosNpub, assignedCosDisplayName, runtimeKind)
+        ensureProvisioned(assignedCosNpub, assignedCosDisplayName, runtimeKind, reconcileUnassigned = assignedCosNpub == null)
 
         for (item in pending) {
             store.writer.updatePersonalInboxOutboxState(boundary.workspaceId, item.operationId, "submitting")
             try {
+                PersonalInboxProtocol.verifyRecipient(item.payloadJson, assignedCosNpub)
                 when (item.kind) {
                     "capture" -> {
                         val payload = parseJsonObject(item.payloadJson.toByteArray(), "inbox capture outbox")

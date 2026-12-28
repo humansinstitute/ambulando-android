@@ -10,6 +10,7 @@ import studio.otherstuff.ambulando.core.chiefofstaff.ChiefOfStaffRowCache
 import studio.otherstuff.ambulando.core.chiefofstaff.ChiefOfStaffStore
 import studio.otherstuff.ambulando.core.chiefofstaff.CohortLoadResult
 import studio.otherstuff.ambulando.core.chiefofstaff.readChiefOfStaffAssignment
+import studio.otherstuff.ambulando.core.sync.personalAgent
 import studio.otherstuff.ambulando.core.chiefofstaff.readChiefOfStaffCohort
 import studio.otherstuff.ambulando.core.crypto.IdentityState
 import studio.otherstuff.ambulando.core.management.ScopeChannelManager
@@ -180,34 +181,36 @@ internal suspend fun AppModel.openChiefOfStaffDirectMessage(entry: WorkspaceEntr
     val viewerNpub = c.signerNpub
 
     // Revalidate active assignment before routing (never trust a stale in-memory shortcut).
-    val refreshed = refreshChiefOfStaffAssignment(runtime, w, priority = SyncPriority.USER)
-    checkCurrent()
-    val currentAssignment = (refreshed as? AssignmentLoadResult.Ready)?.assignment
-    val agentNpub = currentAssignment?.assignedNpub
-        ?: error("No Chief of Staff is currently assigned in this workspace.")
+    val agentNpub = runtime.store.reader.personalAgent(c, w)?.npub
+        ?: error("Choose your Chief of Staff in Settings.")
+    suspend fun checkRecipient() {
+        check(runtime.store.reader.personalAgent(c, w)?.npub == agentNpub) { "Your Chief of Staff changed." }
+        checkCurrent()
+    }
+    checkRecipient()
     check(agentNpub != viewerNpub) { "You cannot open a Chief of Staff direct message with yourself." }
 
     // 1. Check local scopes & channels for an existing 2-party viewer+agent DM.
     val localScopes = runtime.store.reader.scopes(w.id)
     val localChannels = runtime.store.reader.channels(w.id)
     ChiefOfStaffOntologyLogic.findViewerDirectMessage(localScopes, localChannels, viewerNpub, agentNpub)?.let { existing ->
-        checkCurrent()
+        checkRecipient()
         return existing
     }
 
     // 2. Refresh scopes & DM channels from Tower before creating so we never create a duplicate DM.
     val api = towerAPI(c)
     val remoteScopes = withContext(Dispatchers.IO) { api.scopes(w.id, w.appNpub) }
-    checkCurrent()
+    checkRecipient()
     runtime.store.writer.upsertScopes(w.id, remoteScopes, complete = true)
     val dmScope = ChiefOfStaffOntologyLogic.directMessageScope(remoteScopes)
         ?: error("Direct messages are not available in this workspace.")
     val remoteDmChannels = withContext(Dispatchers.IO) { api.channels(w.id, dmScope.id, w.appNpub) }
-    checkCurrent()
+    checkRecipient()
     runtime.store.writer.upsertChannels(w.id, dmScope.id, remoteDmChannels, complete = true)
 
     ChiefOfStaffOntologyLogic.findViewerDirectMessage(remoteScopes, remoteDmChannels, viewerNpub, agentNpub)?.let { existing ->
-        checkCurrent()
+        checkRecipient()
         return existing
     }
 
@@ -218,7 +221,7 @@ internal suspend fun AppModel.openChiefOfStaffDirectMessage(entry: WorkspaceEntr
     } catch (e: CancellationException) {
         throw e
     }
-    checkCurrent()
+    checkRecipient()
     return created
 }
 
@@ -234,15 +237,12 @@ internal suspend fun AppModel.existingChiefOfStaffDeck(entry: WorkspaceEntry): C
     val runtime = requireNotNull(entry.runtime)
     val w = entry.workspace
     val c = entry.connection
-    var assignment = ChiefOfStaffStore.loadAssignment(runtime.store, c.id, w.id, w.ownerNpub, w.appNpub)
-    if (assignment == null) {
-        assignment = (refreshChiefOfStaffAssignment(runtime, w, SyncPriority.USER) as? AssignmentLoadResult.Ready)?.assignment
-    }
+    val assignment = runtime.store.reader.personalAgent(c, w)
     checkCurrent()
-    val agent = assignment?.assignedNpub ?: error("No Chief of Staff is assigned in this workspace.")
+    val agent = assignment?.npub ?: error("Choose your Chief of Staff in Settings.")
     suspend fun checkAssignment() {
         checkCurrent()
-        val latest = ChiefOfStaffStore.loadAssignment(runtime.store, c.id, w.id, w.ownerNpub, w.appNpub)
+        val latest = runtime.store.reader.personalAgent(c, w)
         check(latest == assignment) { "Chief of Staff changed. Open the current agent’s Deck again." }
         checkCurrent()
     }

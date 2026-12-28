@@ -131,7 +131,7 @@ class PersonalInboxEnrollmentLiveBackendTest {
             fun stable(kind: String) = java.util.UUID.nameUUIDFromBytes("${boundary.id}|personal-inbox|$kind|$op".toByteArray()).toString()
             memberStore.writer.enqueuePersonalInboxCapture(workspace.workspaceId, keys.channelId, stable("capture-item"), stable("capture-message"),
                 stable("capture-thread"), op, "Live member thought", "[]",
-                jsonObjectOf("raw_text" to "Live member thought", "operation_id" to op, "captured_at" to java.time.Instant.now().toString()).toString(), java.time.Instant.now().toString())
+                jsonObjectOf("personal_recipient" to bot, "raw_text" to "Live member thought", "operation_id" to op, "captured_at" to java.time.Instant.now().toString()).toString(), java.time.Instant.now().toString())
             val drain = inbox.drainOutbox(bot, review.profileLabel, "autopilot")
             assertEquals(drain.lastError, 1, drain.flushedCount)
             val capture = engine.read("capture_items", stable("capture-item"))

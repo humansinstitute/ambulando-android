@@ -19,6 +19,7 @@ internal enum class PreferencePage(val group: String, val title: String, val hin
     Documents("Personal", "Documents", "Open in View or Edit"),
     Identity("Personal", "Identity", "Public key, lock or remove identity"),
     Manage("Workspace", "Manage Workspace", "Members, permissions and administration"),
+    Chief("Personal", "Chief of Staff", "Choose or remove your agent for this workspace"),
     Attention("Workspace", "Unread and Mentions", "Badges for chats, tasks, documents and files"),
     Hosted("Workspace", "Hosted workspace", "Invitation and hosted account credit"),
     Credit("Personal", "Managed Tinfoil", "AI usage, billing and available credit"),
@@ -36,6 +37,7 @@ internal enum class PreferencePage(val group: String, val title: String, val hin
         Documents -> Icons.Outlined.Description
         Identity -> Icons.Outlined.Lock
         Manage -> Icons.Outlined.Group
+        Chief -> Icons.Outlined.Person
         Attention -> Icons.Outlined.AlternateEmail
         Hosted -> Icons.Outlined.Email
         Credit -> Icons.Outlined.Payments

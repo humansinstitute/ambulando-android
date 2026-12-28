@@ -562,6 +562,15 @@ object PersonalInboxProtocol {
         captureReferences(body).filter { it.type == "agent" && it.npub != cosNpub }
 
     /** The durable outbox payload: canonical wire text plus the references derived from it, so a retry sends exactly what was saved. */
+    /** Keep the intended recipient with the original operation, even when a retry runs on a later session. */
+    fun pinRecipient(payload: String, npub: String?): String =
+        JsonObject(Json.parseToJsonElement(payload).jsonObject + ("personal_recipient" to JsonPrimitive(npub.orEmpty()))).toString()
+
+    fun verifyRecipient(payload: String, npub: String?) {
+        val pinned = Json.parseToJsonElement(payload).jsonObject["personal_recipient"] as? JsonPrimitive
+        if (pinned?.contentOrNull.orEmpty() != npub.orEmpty()) throw PersonalInboxValidationException("personal_recipient_changed")
+    }
+
     fun captureOutboxPayload(canonicalText: String, operationId: String, capturedAt: String): String = buildJsonObject {
         put("raw_text", canonicalText)
         put("operation_id", operationId)

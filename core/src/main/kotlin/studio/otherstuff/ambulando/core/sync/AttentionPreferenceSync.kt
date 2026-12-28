@@ -46,9 +46,52 @@ suspend fun WorkspaceSync.refreshAttentionPreference(c: ConnectionRecord, w: Wor
 }
 
 internal suspend fun WorkspaceSync.runAttentionPreference(c: ConnectionRecord, w: WorkspaceRecord, readOnly: Boolean = false) {
+    syncPreference(c, w, readOnly, AttentionTypes.KEY)
+}
+
+private const val PERSONAL_CHIEF = "ambulando.chief-of-staff.v1"
+private fun personalKey(c: ConnectionRecord, w: WorkspaceRecord) =
+    "$PERSONAL_CHIEF:${c.id}:${c.signerNpub}:${w.appNpub}:${w.id}"
+
+suspend fun StoreReader.personalChief(c: ConnectionRecord, w: WorkspaceRecord) =
+    AttentionPreferenceState.decode(state(personalKey(c, w)))
+
+fun AttentionPreferenceState.selectedChief(): String? =
+    if (ready && pending == null && message == null) (row?.get("value") as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } else null
+
+suspend fun StoreReader.personalAgent(c: ConnectionRecord, w: WorkspaceRecord): MemberRecord? {
+    if (w.accessRemoved) return null
+    val selected = personalChief(c, w).selectedChief() ?: return null
+    return members(w.id).singleOrNull { it.workspaceId == w.id && it.isAgent && it.npub == selected }
+}
+
+suspend fun WorkspaceSync.setPersonalChief(c: ConnectionRecord, w: WorkspaceRecord, npub: String?, version: Long) {
+    identity.requireSigner(c.signerNpub)
+    attentionLock.withLock {
+        val state = store.reader.personalChief(c, w)
+        check(state.ready && state.version == version && state.pending == null && !w.accessRemoved)
+        check(npub == null || store.reader.members(w.id).any { it.isAgent && it.npub == npub })
+        val body = buildJsonObject {
+            put("value", npub.orEmpty())
+            put("expected_row_version", version)
+            put("mutation_id", UUID.randomUUID().toString())
+        }
+        store.writer.setState(personalKey(c, w), state.copy(pending = body, message = "Waiting to sync your choice.").encode())
+    }
+    refreshPersonalChief(c, w, SyncPriority.USER, true)
+}
+
+suspend fun WorkspaceSync.refreshPersonalChief(c: ConnectionRecord, w: WorkspaceRecord, priority: SyncPriority = SyncPriority.VISIBLE, force: Boolean = false) {
+    if (!w.accessRemoved) engine.enqueueRead(personalKey(c, w), priority, force) {
+        syncPreference(c, w, false, PERSONAL_CHIEF)
+    }
+}
+
+private suspend fun WorkspaceSync.syncPreference(c: ConnectionRecord, w: WorkspaceRecord, readOnly: Boolean, preferenceKey: String) {
+    val personal = preferenceKey == PERSONAL_CHIEF
     identity.requireReader(c.signerNpub)
-    val key = AttentionPreferenceState.key(c.id, w.id)
-    val path = "/api/v4/flightdeck-pg/workspaces/${w.id}/me/preferences/${AttentionTypes.KEY}"
+    val key = if (personal) personalKey(c, w) else AttentionPreferenceState.key(c.id, w.id)
+    val path = "/api/v4/flightdeck-pg/workspaces/${w.id}/me/preferences/${preferenceKey}"
     suspend fun request(body: JsonObject? = null): JsonObject? {
         val reply = Json.parseToJsonElement(api(c).client.request(if (body == null) "GET" else "PUT", path, appNpub = w.appNpub, jsonBody = body?.toString()?.toByteArray()).decodeToString()).jsonObject
         checkCancelled()
@@ -56,13 +99,14 @@ internal suspend fun WorkspaceSync.runAttentionPreference(c: ConnectionRecord, w
         if (identity?.get("workspace_id")?.jsonPrimitive?.content != w.id || !reply.containsKey("preference")) throw TowerError.Malformed("private preference identity")
         val row = reply["preference"] as? JsonObject ?: if (reply["preference"] == JsonNull && body == null) return null else throw TowerError.Malformed("private preference")
         val actor = store.reader.members(w.id).firstOrNull { it.npub == c.signerNpub }?.actorId
-        if (row["workspace_id"]?.jsonPrimitive?.content != w.id || row["preference_key"]?.jsonPrimitive?.content != AttentionTypes.KEY ||
+        if (personal && actor.isNullOrBlank()) throw TowerError.Malformed("missing personal preference actor")
+        if (row["workspace_id"]?.jsonPrimitive?.content != w.id || row["preference_key"]?.jsonPrimitive?.content != preferenceKey ||
             row["actor_id"]?.jsonPrimitive?.content.isNullOrEmpty() || (actor != null && row["actor_id"]?.jsonPrimitive?.content != actor) ||
             (row["row_version"]?.jsonPrimitive?.longOrNull ?: 0) < 1 || (row["value"] as? JsonPrimitive)?.isString != true) throw TowerError.Malformed("private preference row")
         return row
     }
     suspend fun materialize(row: JsonObject?, clearPending: String? = null, message: String? = null, authoritativeRead: Boolean = false) = attentionLock.withLock {
-        val state = store.reader.attentionPreference(c.id, w.id)
+        val state = AttentionPreferenceState.decode(store.reader.state(key))
         val newer = if (authoritativeRead && row == null) null else row?.takeIf { (it["row_version"]?.jsonPrimitive?.longOrNull ?: 0) >= state.version } ?: state.row
         val cleared = clearPending != null && state.pending?.get("mutation_id")?.jsonPrimitive?.content == clearPending
         var pending = if (cleared) null else state.pending
@@ -78,13 +122,13 @@ internal suspend fun WorkspaceSync.runAttentionPreference(c: ConnectionRecord, w
     try {
         materialize(request(), authoritativeRead = true)
         if (readOnly) return // Explicit proof recovery retries the GET, never a retained mutation.
-        val pending = store.reader.attentionPreference(c.id, w.id).pending ?: return
+        val pending = AttentionPreferenceState.decode(store.reader.state(key)).pending ?: return
         // Background credentials are GET-only; the durable intent waits for unlock.
         if (identity.state() !is studio.otherstuff.ambulando.core.crypto.IdentityState.Unlocked) return
         identity.requireSigner(c.signerNpub)
         try {
             materialize(request(pending), pending["mutation_id"]!!.jsonPrimitive.content)
-            if (store.reader.attentionPreference(c.id, w.id).pending != null) refreshAttentionPreference(c, w, SyncPriority.USER, force = true)
+            if (AttentionPreferenceState.decode(store.reader.state(key)).pending != null) if (personal) refreshPersonalChief(c, w, SyncPriority.USER, true) else refreshAttentionPreference(c, w, SyncPriority.USER, force = true)
         } catch (e: TowerError.Http) {
             if (e.status !in listOf(400, 403, 404, 409)) throw e
             val row = request()
@@ -92,7 +136,7 @@ internal suspend fun WorkspaceSync.runAttentionPreference(c: ConnectionRecord, w
         }
     } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) {
         attentionLock.withLock {
-            val state = store.reader.attentionPreference(c.id, w.id)
+            val state = AttentionPreferenceState.decode(store.reader.state(key))
             store.writer.setState(key, state.copy(message = if (state.pending != null) "Saved on this device; waiting to sync." else "Could not refresh settings. The last saved choice is shown.").encode())
         }
         // Older Towers have no private preferences. Preserve cached choices without putting all content sync in error.

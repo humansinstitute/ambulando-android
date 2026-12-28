@@ -446,9 +446,10 @@ import studio.otherstuff.ambulando.core.docs.DocumentRender
                 SidebarWorkspace(e.id, e.workspace.label, e.connection.origin.removePrefix("https://"), e.colour, e.collapsed, e.id == model.activeBoundaryId,
                     e.workspace.accessRemoved, e.nav.groups, e.nav.collapsed, e.nav.unread, e.nav.labels, e.nav.loaded)
             } else emptyList()
-            val cosLabel = model.chiefOfStaffAssignment?.takeIf { it.isAssigned && it.workspaceId == w?.id && it.appNpub == w.appNpub }?.let { a ->
-                val npub = a.assignedNpub!!
-                a.assignedDisplayName?.takeIf { it.isNotBlank() }
+            val personalAgent = rememberPersonalChief(model)
+            val cosLabel = personalAgent?.let { a ->
+                val npub = a.npub
+                a.displayName?.takeIf { it.isNotBlank() }
                     ?: people?.name(npub)
                     ?: studio.otherstuff.ambulando.core.transport.shortLabel(npub)
             }
@@ -464,7 +465,7 @@ import studio.otherstuff.ambulando.core.docs.DocumentRender
                 // The permanent tablet sidebar already renders chrome.sections.
                 showAgentsShortcut = model.showAgents && androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp < TabletMinWidth,
                 conversationActivity = model.activeEntry?.nav?.conversationActivity ?: emptyMap(),
-                chiefOfStaffUnread = model.chiefOfStaffAssignment?.takeIf { it.isAssigned && it.workspaceId == w?.id && it.appNpub == w.appNpub && !w.accessRemoved }?.assignedNpub?.let { agent ->
+                chiefOfStaffUnread = personalAgent?.npub?.let { agent ->
                     studio.otherstuff.ambulando.core.chiefofstaff.ChiefOfStaffOntologyLogic.hasUnreadDeckChannel(
                         w!!.id, model.scopes, model.channels, c.signerNpub, agent, unread)
                 } ?: false,
@@ -481,6 +482,11 @@ import studio.otherstuff.ambulando.core.docs.DocumentRender
                 }
                 override fun openChiefOfStaffDm() {
                     if (model.viewLocked) return
+                    if (personalAgent == null) {
+                        sidebar = false
+                        w?.let { services.open(WorkRoute.ChiefOfStaff(it.id, setup = true)) }
+                        return
+                    }
                     val entry = model.activeEntry ?: return
                     model.act {
                         val channel = model.existingChiefOfStaffDeck(entry)
@@ -565,7 +571,7 @@ import studio.otherstuff.ambulando.core.docs.DocumentRender
                 is WorkRoute.Loops -> RoutinesScreen(model, screen, route.routineId, route.link, route.action)
                 is WorkRoute.Goals -> GoalsScreen(model)
                 is WorkRoute.Goal -> GoalScreen(model, route.fileId)
-                is WorkRoute.ChiefOfStaff -> ConnectedChiefOfStaffScreen(model)
+                is WorkRoute.ChiefOfStaff -> if (route.setup) { androidx.compose.foundation.lazy.LazyColumn { item { PersonalChiefSettings(model) } } } else ConnectedChiefOfStaffScreen(model)
                 is WorkRoute.File -> NativeFiles(model, route.fileId)
                 is WorkRoute.Doc -> ConnectedDocuments(model, route.docId)
                 is WorkRoute.Thread -> ConnectedChat(model, route.threadId, channelOverride = route.channelId, hitMessageId = route.messageId)

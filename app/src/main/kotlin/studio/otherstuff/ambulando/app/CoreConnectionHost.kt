@@ -1,5 +1,6 @@
 package studio.otherstuff.ambulando.app
 
+import studio.otherstuff.ambulando.core.sync.personalAgent
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.ensureActive
@@ -96,7 +97,7 @@ internal suspend fun AppModel.coreApplicationRuntime(connection:ConnectionRecord
         pendingWrites={ store.reader.retryablePersonalInboxOutbox(boundary.workspaceId, includeFailed = false).isNotEmpty() },
         drainWrites={
             val binding = store.reader.personalInboxBinding(studio.otherstuff.ambulando.core.inbox.PersonalInboxKeys.of(boundary.workspaceId, boundary.appNpub, boundary.signerNpub))
-            val cos = derivedPersonalInboxChiefOfStaff(store, connection.id, workspace, binding)
+            val cos = derivedPersonalInboxChiefOfStaff(store, connection, workspace, binding)
             personalInboxEngine.drainOutbox(
                 assignedCosNpub = cos.npub,
                 assignedCosDisplayName = cos.displayName,
@@ -333,17 +334,18 @@ internal suspend fun AppModel.personalInboxAvailability(
     )
 }
 
-/** The Inbox's Chief of Staff from the cached workspace assignment (offline-safe); see [PersonalInboxChiefOfStaff.derive]. */
-internal suspend fun derivedPersonalInboxChiefOfStaff(
+// Selecting an agent never grants access to Inbox history. Only explicit Connect may establish that binding.
+private suspend fun derivedPersonalInboxChiefOfStaff(
     store: LocalStore,
-    connectionId: String,
+    connection: ConnectionRecord,
     workspace: WorkspaceRecord,
     binding: studio.otherstuff.ambulando.core.inbox.PersonalInboxBinding?,
 ): studio.otherstuff.ambulando.core.inbox.PersonalInboxChiefOfStaff {
-    val assignment = studio.otherstuff.ambulando.core.chiefofstaff.ChiefOfStaffStore.loadAssignment(
-        store, connectionId, workspace.id, workspace.ownerNpub, workspace.appNpub,
-    )
-    return studio.otherstuff.ambulando.core.inbox.PersonalInboxChiefOfStaff.derive(workspace.id, assignment, binding)
+    val agent = store.reader.personalAgent(connection, workspace)
+    return studio.otherstuff.ambulando.core.inbox.PersonalInboxChiefOfStaff.derive(workspace.id, agent?.takeIf {
+        binding?.ownerNpub == connection.signerNpub && binding.workspaceId == workspace.id &&
+            binding.assignedCosNpub == it.npub && binding.assignedCosActorId == it.actorId
+    }, binding)
 }
 
 internal suspend fun AppModel.syncAndDrainPersonalInboxFor(
@@ -369,7 +371,7 @@ internal suspend fun AppModel.syncAndDrainPersonalInboxFor(
     // Fresh Inbox uses authoritative generic `inbox_bindings` (never old typed `/v4/` CoS files or hardcoded agents).
     val existingBinding = targetStore.reader.personalInboxBinding(studio.otherstuff.ambulando.core.inbox.PersonalInboxKeys.of(boundary.workspaceId, boundary.appNpub, boundary.signerNpub))
     // The Settings assignment is the only Chief of Staff; the binding is brought in line with it, never the reverse.
-    val cos = derivedPersonalInboxChiefOfStaff(targetStore, connection.id, workspace, existingBinding)
+    val cos = derivedPersonalInboxChiefOfStaff(targetStore, connection, workspace, existingBinding)
     if (background) {
         val hasPending = targetStore.reader.retryablePersonalInboxOutbox(
             workspace.id,
@@ -435,6 +437,9 @@ internal suspend fun AppModel.assignPersonalInboxChiefOfStaffFor(
         ?: error("This workspace cannot hold the Inbox yet")
     val normalizedRuntime = runtimeKind?.trim()?.lowercase()?.takeIf { it == "autopilot" || it == "cloud" }
     return scheduler.perform("personal-inbox:assign:${boundary.id}", studio.otherstuff.ambulando.core.sync.SyncPriority.VISIBLE) {
+        check(agentNpub == null || targetStore.reader.personalAgent(connection, workspace)?.npub == agentNpub) {
+            "Your Chief of Staff changed. Reopen Inbox."
+        }
         inboxEngine.ensureProvisioned(
             assignedCosNpub = agentNpub,
             assignedCosDisplayName = displayName,

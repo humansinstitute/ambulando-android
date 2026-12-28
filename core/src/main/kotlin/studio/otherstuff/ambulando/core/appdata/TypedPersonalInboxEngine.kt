@@ -371,10 +371,11 @@ class TypedPersonalInboxEngine(
         val pending = store.reader.retryablePersonalInboxOutbox(workspaceId = workspaceId, includeFailed = includeFailed, captureItemId = onlyCaptureItemId)
         if (pending.isEmpty()) return@withLock PersonalInboxEngine.Drain(0, 0, null)
         var flushed = 0; var lastError: String? = null
-        ensureProvisioned(assignedCosNpub, assignedCosDisplayName, runtimeKind, false)
+        ensureProvisioned(assignedCosNpub, assignedCosDisplayName, runtimeKind, assignedCosNpub == null)
         for (item in pending) {
             store.writer.updatePersonalInboxOutboxState(workspaceId, item.operationId, "submitting")
             try {
+                PersonalInboxProtocol.verifyRecipient(item.payloadJson, assignedCosNpub)
                 when (item.kind) {
                     "capture" -> {
                         val payload = parseJsonObject(item.payloadJson.toByteArray(), "inbox capture outbox")

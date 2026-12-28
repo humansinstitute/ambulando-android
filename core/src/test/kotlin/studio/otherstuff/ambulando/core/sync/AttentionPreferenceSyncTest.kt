@@ -114,4 +114,40 @@ class AttentionPreferenceSyncTest {
         } finally { engine.cancelAll(); engine.close(); store.close() }
     }
 
+    @Test fun personalChiefIsActorScopedAndClearPersists() = runBlocking {
+        val store = LocalStore(tempDir())
+        val engine = SyncEngine(retryDelay = { 60_000 })
+        val c = ConnectionRecord.create(TowerOrigin(Fixtures.ORIGIN), TestKeys.NPUB, null)
+        val workspace = WorkspaceRecord(w, TestKeys.NPUB, "Synthetic", null, null, null, null, JsonObject(emptyMap()))
+        val me = MemberRecord(w, NotificationFixtures.RECIPIENT, TestKeys.NPUB, "person", "Member")
+        val agent = MemberRecord(w, "11111111-1111-4111-8111-111111111111", "chosen", "agent", "Agent")
+        var server: JsonObject? = null
+        var version = 0
+        val transport = StubTransport { req ->
+            if (req.method == "PUT") {
+                val body = Json.parseToJsonElement(req.body!!.decodeToString()).jsonObject
+                assertEquals(version, body.getValue("expected_row_version").jsonPrimitive.int)
+                server = Fixtures.obj(mapOf("workspace_id" to w, "actor_id" to me.actorId,
+                    "preference_key" to "ambulando.chief-of-staff.v1", "row_version" to ++version,
+                    "value" to body.getValue("value").jsonPrimitive.content))
+            }
+            200 to mapOf("identity" to mapOf("workspace_id" to w), "preference" to server)
+        }
+        try {
+            store.writer.replaceMembers(w, listOf(me, agent))
+            val sync = WorkspaceSync(store, engine, makeIdentity(), transport)
+            sync.refreshPersonalChief(c, workspace)
+            withTimeout(5000) { engine.waitUntilIdle() }
+            assertNull(store.reader.personalAgent(c, workspace))
+            sync.setPersonalChief(c, workspace, agent.npub, 0)
+            withTimeout(5000) { engine.waitUntilIdle() }
+            assertEquals(agent.npub, store.reader.personalAgent(c, workspace)?.npub)
+            assertNull(store.reader.personalAgent(c.copy(signerNpub = "other"), workspace))
+            assertNull(store.reader.personalAgent(c, workspace.copy(id = Fixtures.WORKSPACE_ID_2)))
+            sync.setPersonalChief(c, workspace, null, 1)
+            withTimeout(5000) { engine.waitUntilIdle() }
+            assertNull(store.reader.personalAgent(c, workspace))
+            assertEquals("", server?.get("value")?.jsonPrimitive?.content)
+        } finally { engine.cancelAll(); engine.close(); store.close() }
+    }
 }

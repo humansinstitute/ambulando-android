@@ -1,6 +1,7 @@
 package studio.otherstuff.ambulando.core.inbox
 
 import kotlinx.coroutines.runBlocking
+import studio.otherstuff.ambulando.core.sync.selectedChief
 import org.junit.Assert.*
 import org.junit.Test
 import studio.otherstuff.ambulando.core.chiefofstaff.ChiefOfStaffAssignment
@@ -31,66 +32,37 @@ class PersonalInboxChiefOfStaffTest {
         "processing-inbox.v1", 1, if (cos != null) "active" else "unassigned", 1L,
     )
 
-    private val autopilot = ChiefOfStaffRuntimeBinding("https://autopilot.invalid", "pipe", ownerNpub, wsA, "sub")
 
-    // Pete's report: Settings shows Rick assigned; Inbox had no binding at all and asked to assign.
-    @Test fun preexistingSettingsAssignmentAppearsInInboxWithoutBindingOrSelection() {
-        val cos = PersonalInboxChiefOfStaff.derive(wsA, assignment(), binding = null)
-        assertTrue(cos.isAssigned)
-        assertEquals(rickNpub, cos.npub)
-        assertEquals("Rick", cos.displayName)
-        assertTrue("must provision/reconcile the binding from the assignment", cos.reconcile)
-        assertTrue(cos.fromWorkspaceAssignment)
-        assertNull("no runtime chosen yet: a connection problem, not an assignment", cos.runtimeKind)
+    private val selected = studio.otherstuff.ambulando.core.transport.MemberRecord(wsA, "a-cos", brickNpub, "agent", "Brick")
+
+    @Test fun queuedCaptureCannotFollowAReplacement() {
+        val pinned = PersonalInboxProtocol.pinRecipient("{}", brickNpub)
+        PersonalInboxProtocol.verifyRecipient(pinned, brickNpub)
+        assertThrows(PersonalInboxValidationException::class.java) { PersonalInboxProtocol.verifyRecipient(pinned, null) }
+        assertThrows(PersonalInboxValidationException::class.java) { PersonalInboxProtocol.verifyRecipient(pinned, rickNpub) }
+        assertThrows(PersonalInboxValidationException::class.java) { PersonalInboxProtocol.verifyRecipient("{}", rickNpub) }
     }
 
-    @Test fun assignmentWithAutopilotBindingDerivesAutopilotAndNeverInventsARuntime() {
-        assertEquals("autopilot", PersonalInboxChiefOfStaff.derive(wsA, assignment(runtime = autopilot), null).runtimeKind)
-        assertNull(PersonalInboxChiefOfStaff.derive(wsA, assignment(runtime = null), null).runtimeKind)
-        // An existing runtime for the same agent is preserved.
-        assertEquals("cloud", PersonalInboxChiefOfStaff.derive(wsA, assignment(), binding(rickNpub, "Rick", "cloud")).runtimeKind)
+    @Test fun legacyMirrorNeverSelectsAnAgent() {
+        assertFalse(PersonalInboxChiefOfStaff.derive(wsA, null, binding(rickNpub)).isAssigned)
+        assertFalse(PersonalInboxChiefOfStaff.derive(wsB, selected, binding(rickNpub)).isAssigned)
+        assertFalse(PersonalInboxChiefOfStaff.derive(wsA, selected.copy(kind = "person"), null).isAssigned)
     }
 
-    @Test fun legacyConflictingBindingIsReconciledToTheWorkspaceAssignment() {
-        val legacy = binding(brickNpub, "Brick", "cloud")
-        val cos = PersonalInboxChiefOfStaff.derive(wsA, assignment(), legacy)
-        assertEquals(rickNpub, cos.npub)
-        assertEquals("Rick", cos.displayName)
-        assertTrue(cos.reconcile)
-        assertNull("another agent's runtime must not carry over", cos.runtimeKind)
+    @Test fun onlyMatchingAgentInheritsConnection() {
+        val choice = PersonalInboxChiefOfStaff.derive(wsA, selected, binding(rickNpub, runtime = "cloud"))
+        assertEquals(brickNpub, choice.npub)
+        assertNull(choice.runtimeKind)
+        assertEquals("cloud", PersonalInboxChiefOfStaff.derive(wsA, selected, binding(brickNpub, runtime = "cloud")).runtimeKind)
     }
 
-    @Test fun unknownAssignmentLeavesExistingInboxStateAloneAndNeverUnassigns() {
-        val existing = binding(rickNpub, "Rick", "autopilot")
-        val cos = PersonalInboxChiefOfStaff.derive(wsA, null, existing)
-        assertEquals(rickNpub, cos.npub)
-        assertEquals("autopilot", cos.runtimeKind)
-        assertFalse("a cache miss must not rewrite or unassign anything", cos.reconcile)
-        assertFalse(PersonalInboxChiefOfStaff.derive(wsA, null, null).isAssigned)
-    }
-
-    @Test fun anotherWorkspacesAssignmentIsIgnored() {
-        val stale = assignment(ws = wsB, agent = brickNpub, name = "Brick")
-        val cos = PersonalInboxChiefOfStaff.derive(wsA, stale, binding(rickNpub, "Rick", "autopilot"))
-        assertEquals(rickNpub, cos.npub)
-        assertFalse(cos.fromWorkspaceAssignment)
-        assertFalse(cos.reconcile)
-    }
-
-    @Test fun explicitUnassignmentInSettingsUnassignsTheInbox() {
-        val cos = PersonalInboxChiefOfStaff.derive(wsA, assignment(agent = null, name = null), binding(rickNpub, "Rick", "autopilot"))
-        assertFalse(cos.isAssigned)
-        assertTrue(cos.reconcile)
-    }
-
-    @Test fun reassignmentSwitchesTheInboxToTheNewAgentAndDropsTheOldRuntime() {
-        val before = PersonalInboxChiefOfStaff.derive(wsA, assignment(runtime = autopilot), binding(rickNpub, "Rick", "autopilot"))
-        assertEquals("autopilot", before.runtimeKind)
-        val after = PersonalInboxChiefOfStaff.derive(wsA, assignment(agent = brickNpub, name = "Brick", revision = 3), binding(rickNpub, "Rick", "autopilot"))
-        assertEquals(brickNpub, after.npub)
-        assertEquals("Brick", after.displayName)
-        assertNull(after.runtimeKind)
-        assertTrue(after.reconcile)
+    @Test fun clearPendingAndFailedSyncDisableRouting() {
+        fun state(value: String) = studio.otherstuff.ambulando.core.sync.AttentionPreferenceState(
+            kotlinx.serialization.json.buildJsonObject { put("value", kotlinx.serialization.json.JsonPrimitive(value)) }, ready = true)
+        assertEquals(brickNpub, state(brickNpub).selectedChief())
+        assertNull(state("").selectedChief())
+        assertNull(state(brickNpub).copy(pending = state("").row).selectedChief())
+        assertNull(state(brickNpub).copy(message = "offline").selectedChief())
     }
 
     // Offline + cold start: the assignment cache alone (no network, no binding) is enough.
@@ -104,21 +76,18 @@ class PersonalInboxChiefOfStaffTest {
 
             val reopened = LocalStore(db)
             val cached = ChiefOfStaffStore.loadAssignment(reopened, "conn1", wsA, ownerNpub, appNpub)
-            assertEquals(rickNpub, PersonalInboxChiefOfStaff.derive(wsA, cached, null).npub)
+            assertEquals(rickNpub, cached?.assignedNpub)
 
             // Switching workspace or connection never reads Rick's assignment.
             assertNull(ChiefOfStaffStore.loadAssignment(reopened, "conn1", wsB, ownerNpub, appNpub))
             assertNull(ChiefOfStaffStore.loadAssignment(reopened, "conn2", wsA, ownerNpub, appNpub))
-            assertFalse(PersonalInboxChiefOfStaff.derive(wsB, ChiefOfStaffStore.loadAssignment(reopened, "conn1", wsB, ownerNpub, appNpub), null).isAssigned)
 
-            // Reassignment rewrites the cache; the Inbox follows it on the next derivation.
+            // Reassignment rewrites the cache for workspace topics.
             ChiefOfStaffStore.saveAssignment(reopened, "conn1", wsA, appNpub, assignment(agent = brickNpub, name = "Brick", revision = 3))
-            assertEquals(brickNpub, PersonalInboxChiefOfStaff.derive(wsA, ChiefOfStaffStore.loadAssignment(reopened, "conn1", wsA, ownerNpub, appNpub), null).npub)
 
             // Access loss clears it: unknown, so existing Inbox state is kept rather than unassigned.
             ChiefOfStaffStore.clearAssignment(reopened, "conn1", wsA, appNpub)
-            val afterClear = PersonalInboxChiefOfStaff.derive(wsA, ChiefOfStaffStore.loadAssignment(reopened, "conn1", wsA, ownerNpub, appNpub), null)
-            assertFalse(afterClear.reconcile)
+            assertNull(ChiefOfStaffStore.loadAssignment(reopened, "conn1", wsA, ownerNpub, appNpub))
             reopened.close()
         } finally {
             dir.deleteRecursively()

@@ -40,7 +40,7 @@ import studio.otherstuff.ambulando.core.workspaces.featureEnabled
 import studio.otherstuff.ambulando.core.workspaces.metadata
 
 internal enum class AdminSection(val title: String) {
-    WORKSPACE("Workspace"), CHIEF_OF_STAFF("Chief of Staff"), SCOPES("Scopes & Channels"), MEMBERS("Members"), GROUPS("Groups"), PERMISSIONS("Permissions"), NSTACK_SCHEMA("NStack Schema"), APPS("Apps & Integrations");
+    WORKSPACE("Workspace"), CHIEF_OF_STAFF("Workspace topic agent"), SCOPES("Scopes & Channels"), MEMBERS("Members"), GROUPS("Groups"), PERMISSIONS("Permissions"), NSTACK_SCHEMA("NStack Schema"), APPS("Apps & Integrations");
     val tag: String get() = "admin.section.${name.lowercase()}"
 }
 

@@ -47,7 +47,7 @@ sealed interface WorkRoute {
     data class Goals(override val workspaceId: String) : WorkRoute
     data class Goal(override val workspaceId: String, val fileId: String) : WorkRoute
     /** Workspace Chief of Staff searchable topic reference and durable corrections. */
-    data class ChiefOfStaff(override val workspaceId: String) : WorkRoute
+    data class ChiefOfStaff(override val workspaceId: String, val setup: Boolean = false) : WorkRoute
     data class Task(override val workspaceId: String, val taskId: String) : WorkRoute
     data class Doc(override val workspaceId: String, val docId: String) : WorkRoute
     data class File(override val workspaceId: String, val fileId: String) : WorkRoute

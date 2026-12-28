@@ -358,9 +358,9 @@ internal fun ChiefOfStaffAdminPage(
         }
     }
 
-    AdminPage("Chief of Staff", session, back, "admin.chiefOfStaffPage") {
+    AdminPage("Workspace topic agent", session, back, "admin.chiefOfStaffPage") {
         Text(
-            "Select an existing workspace agent as Chief of Staff. Assignment grants no new source permissions and mentions stay normal.",
+            "This role manages workspace topics and delegated administration. Choose your personal Chief of Staff separately in Settings.",
             style = MaterialTheme.typography.bodySmall,
             color = Amb.colors.mutedForeground,
         )
@@ -828,12 +828,14 @@ internal fun ConnectedChiefOfStaffScreen(model: AppModel) {
         }
     }
 
+    val chosen = rememberPersonalChief(model)
+    val matching = assignment?.takeIf { chosen != null && it.assignedNpub == chosen.npub }
     ChiefOfStaffTopicsContent(
         workspaceLabel = w.label,
         unlocked = unlocked,
         loading = loading,
-        assignment = assignment,
-        cohort = cohort,
+        assignment = matching,
+        cohort = cohort.takeIf { matching != null },
         error = error,
         searchQuery = searchQuery,
         showArchived = showArchived,

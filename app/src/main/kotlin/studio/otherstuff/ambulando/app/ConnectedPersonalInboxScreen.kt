@@ -102,8 +102,7 @@ fun ConnectedPersonalInboxScreen(
     val binding = snapshot.binding?.takeIf { it.workspaceId == screen.workspaceId }
     // The one Chief of Staff is assigned in Settings (cached locally, so it is present offline and after relaunch). The binding
     // only mirrors it; a stale value from another workspace or a conflicting legacy binding never wins over it.
-    val workspaceAssignment = model.chiefOfStaffAssignment
-    val derivedCos = PersonalInboxChiefOfStaff.derive(screen.workspaceId, workspaceAssignment, binding)
+    val derivedCos = PersonalInboxChiefOfStaff.derive(screen.workspaceId, rememberPersonalChief(model), binding)
     val cos = derivedCos.copy(displayName = derivedCos.displayName ?: snapshot.agents.firstOrNull { it.npub == derivedCos.npub }?.displayName)
     val cosName = cos.displayName
 
@@ -139,6 +138,7 @@ fun ConnectedPersonalInboxScreen(
         }
     }.collectAsState(null)
 
+    val recipient = cos.npub?.takeIf { it == binding?.assignedCosNpub }
     val actions = remember(screen, captured, binding, cos) {
         object : PersonalInboxActions {
             // Suggestions are this Inbox's own workspace only: nothing is offered once another workspace/boundary is selected.
@@ -172,7 +172,7 @@ fun ConnectedPersonalInboxScreen(
                         operationId = operationId,
                         body = trimmed,
                         attachmentsJson = "[]",
-                        payloadJson = payload,
+                        payloadJson = PersonalInboxProtocol.pinRecipient(payload, recipient),
                         capturedAt = capturedAt,
                     ) } catch (e: CancellationException) {
                         onLocalSave("Capture was not saved; try again.")
@@ -220,7 +220,7 @@ fun ConnectedPersonalInboxScreen(
                         captureItemId = card.capture.id,
                         processingGeneration = card.capture.processingGeneration,
                         operationId = operationId,
-                        payloadJson = payload,
+                        payloadJson = PersonalInboxProtocol.pinRecipient(payload, recipient),
                     )
                     if (!fenced) {
                         // Reconcile the existing persisted operationId rather than creating a second one!
@@ -341,7 +341,7 @@ fun ConnectedPersonalInboxScreen(
                             captureItemId = card.capture.id,
                             processingGeneration = card.capture.processingGeneration,
                             operationId = retryOp,
-                            payloadJson = jsonObjectOf("capture_item_id" to card.capture.id,
+                            payloadJson = jsonObjectOf("personal_recipient" to recipient.orEmpty(), "capture_item_id" to card.capture.id,
                                 "processing_generation" to card.capture.processingGeneration.toString()).toString(),
                         )
                     }
@@ -375,7 +375,7 @@ fun ConnectedPersonalInboxScreen(
 
             override fun openChiefOfStaffSettings() {
                 val ctx = captured ?: return
-                services.open(WorkRoute.ChiefOfStaff(ctx.workspace.id))
+                services.open(WorkRoute.ChiefOfStaff(ctx.workspace.id, setup = true))
             }
 
             override fun connectAutopilot(preferredAgentNpub: String?) {
@@ -460,7 +460,7 @@ fun ConnectedPersonalInboxScreen(
                     }
                 }
             } else if (model.activeBoundaryId == ctx.boundary.id) {
-                statusNotice = "That agent is not your workspace Chief of Staff. Connect ${cosName ?: "your Chief of Staff"}, or change the assignment once in Settings."
+                statusNotice = "That agent is not your personal Chief of Staff. Connect ${cosName ?: "your Chief of Staff"}, or change the assignment once in Settings."
             }
         }) { enrollment = null }
     }
@@ -475,7 +475,7 @@ fun ConnectedPersonalInboxScreen(
             refreshing = refreshing,
             canCapture = captured != null && !captured.workspace.accessRemoved && activeBoundaryId == captured.boundary.id,
             captureBoundaryId = captured?.boundary?.id,
-            runtimeConnected = binding != null && snapshot.runtimeConnected,
+            runtimeConnected = cos.isAssigned && binding?.assignedCosNpub == cos.npub && snapshot.runtimeConnected,
             syncAvailable = availability == null || availability == PersonalInboxAvailability.Available,
             // Core connects an agent to the Inbox channel; a typed workspace's agent is connected through its assignment, not a screen.
             canConnectRuntime = captured?.workspace?.raw?.get("ambulando_core") != null || (cos.isAssigned && cos.runtimeKind == null),

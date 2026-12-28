@@ -127,8 +127,8 @@ import studio.otherstuff.ambulando.core.transport.MessageRecord
     val branchRequestId = remember(message?.id) { "branch:${java.util.UUID.randomUUID()}" }
     var tagging by remember(c.id, w.id, message?.id) { mutableStateOf(false) }
     val people by remember(c.id, w.id) { model.store.liveQuery({ it.workspaceId == w.id || it.table == StoreTable.PROFILES }) { model.store.reader.people(c.id, w.id) } }.collectAsState(null)
-    val chief = model.chiefOfStaffAssignment?.takeIf { it.workspaceId == w.id && it.appNpub == w.appNpub && it.isAssigned }
-    val chiefName = chief?.assignedNpub?.let { chiefTagName(it, people?.person(it), chief.assignedDisplayName) }
+    val chief = rememberPersonalChief(model)?.takeIf { it.workspaceId == w.id }
+    val chiefName = chief?.npub?.let { chiefTagName(it, people?.person(it), chief.displayName) }
     val edits by remember(c.id, w.id, message?.id) { model.store.liveQuery({ it.table == StoreTable.WRITES }) {
         message?.let { model.store.reader.workspaceWrites(c.id, w.id, it.id).any { write -> write.kind == WriteKind.MESSAGE_EDIT } } ?: false
     } }.collectAsState(false)
@@ -174,7 +174,7 @@ import studio.otherstuff.ambulando.core.transport.MessageRecord
                 { Text(if (tagging) "Saving tag…" else "Tag: $chiefName") }, enabled = canMutate && !w.accessRemoved && !tagging && !edits,
                 onClick = {
                     expanded = false; tagging = true
-                    model.tagChiefOfStaff(message) { error -> tagging = false; if (error != null) failure = error }
+                    model.tagChiefOfStaff(message, requireNotNull(chief).npub) { error -> tagging = false; if (error != null) failure = error }
                 }, modifier = Modifier.testTag("$prefix.menu.tagChiefOfStaff"))
             if (onEdit != null && message?.readOnly != true) DropdownMenuItem({ Text("Edit message") }, enabled = canMutate,
                 onClick = { expanded = false; onEdit() }, modifier = Modifier.testTag("$prefix.menu.edit"))

@@ -658,7 +658,7 @@ class FreshCorePersonalInboxEngineTest {
             workspaceId = workspaceId, channelId = inboxChannelId,
             captureId = cap1Id, messageId = msg1Id, threadId = thr1Id, operationId = op1,
             body = "First online thought", attachmentsJson = "[]",
-            payloadJson = jsonObjectOf("raw_text" to "First online thought", "operation_id" to op1, "captured_at" to "2026-12-01T08:00:00Z").toString(),
+            payloadJson = jsonObjectOf("personal_recipient" to cosNpub, "raw_text" to "First online thought", "operation_id" to op1, "captured_at" to "2026-12-01T08:00:00Z").toString(),
             capturedAt = "2026-12-01T08:00:00Z",
         )
         val drain1 = engine1.drainOutbox(cosNpub, "Rick", "autopilot")
@@ -678,7 +678,7 @@ class FreshCorePersonalInboxEngineTest {
             workspaceId = workspaceId, channelId = inboxChannelId,
             captureId = cap2Id, messageId = msg2Id, threadId = thr2Id, operationId = op2,
             body = "Offline thought while on plane", attachmentsJson = "[]",
-            payloadJson = jsonObjectOf("raw_text" to "Offline thought while on plane", "operation_id" to op2, "captured_at" to "2026-12-01T09:00:00Z").toString(),
+            payloadJson = jsonObjectOf("personal_recipient" to cosNpub, "raw_text" to "Offline thought while on plane", "operation_id" to op2, "captured_at" to "2026-12-01T09:00:00Z").toString(),
             capturedAt = "2026-12-01T09:00:00Z",
         )
         val offlineDrain = runCatching { engine1.drainOutbox(cosNpub, "Rick", "autopilot") }.getOrNull()
@@ -712,7 +712,7 @@ class FreshCorePersonalInboxEngineTest {
         // 4. Selection fails mid-flight (network drop after server commit) -> close/reopen -> drain replays EXACT operationId
         val chosenOption = readyCard.proposal!!.options.first()
         val selOpId = "22222222-2222-4222-8222-000000000001"
-        val selPayload = PersonalInboxProtocol.encodeSelectionOutboxPayload(readyCard.capture, readyCard.proposal, chosenOption)
+        val selPayload = PersonalInboxProtocol.pinRecipient(PersonalInboxProtocol.encodeSelectionOutboxPayload(readyCard.capture, readyCard.proposal, chosenOption), cosNpub)
         assertTrue(store2.writer.enqueuePersonalInboxSelection(workspaceId, cap2Id, 1L, selOpId, selPayload))
         val txCountBeforeSelect = server.transactions.size
         server.loseNextTxResponse = true
@@ -761,7 +761,7 @@ class FreshCorePersonalInboxEngineTest {
             messageId = java.util.UUID.nameUUIDFromBytes("${boundary.id}|personal-inbox|capture-message|$op".toByteArray()).toString(),
             threadId = java.util.UUID.nameUUIDFromBytes("${boundary.id}|personal-inbox|capture-thread|$op".toByteArray()).toString(),
             operationId = op, body = "Private thought", attachmentsJson = "[]",
-            payloadJson = jsonObjectOf("raw_text" to "Private thought", "operation_id" to op, "captured_at" to "2026-12-01T08:00:00Z").toString(),
+            payloadJson = jsonObjectOf("personal_recipient" to cosNpub, "raw_text" to "Private thought", "operation_id" to op, "captured_at" to "2026-12-01T08:00:00Z").toString(),
             capturedAt = "2026-12-01T08:00:00Z",
         )
 
@@ -861,7 +861,7 @@ class FreshCorePersonalInboxEngineTest {
         suspend fun capture(op: String) {
             store.writer.enqueuePersonalInboxCapture(workspaceId, channelId, stable("capture-item", op), stable("capture-message", op),
                 stable("capture-thread", op), op, "Thought $op", "[]",
-                jsonObjectOf("raw_text" to "Thought $op", "operation_id" to op, "captured_at" to "2026-12-01T08:00:00Z").toString(), "2026-12-01T08:00:00Z")
+                jsonObjectOf("personal_recipient" to cosNpub, "raw_text" to "Thought $op", "operation_id" to op, "captured_at" to "2026-12-01T08:00:00Z").toString(), "2026-12-01T08:00:00Z")
             assertEquals(1, engine.drainOutbox(cosNpub, "Rick", "autopilot").flushedCount)
         }
         fun prep(captureId: String, generation: Long, status: String, lease: String = "2026-01-01T00:00:00Z") = server.seedRow(
@@ -871,7 +871,7 @@ class FreshCorePersonalInboxEngineTest {
         fun serverCapture(id: String) = server.rows["capture_items" to id]!!
         suspend fun retry(captureId: String, generation: Long, op: String = java.util.UUID.randomUUID().toString()) =
             store.writer.enqueuePersonalInboxRetry(workspaceId, captureId, generation, op,
-                jsonObjectOf("capture_item_id" to captureId, "processing_generation" to generation.toString()).toString())
+                jsonObjectOf("personal_recipient" to cosNpub, "capture_item_id" to captureId, "processing_generation" to generation.toString()).toString())
 
         val opA = "77777777-7777-4777-8777-000000000001"; capture(opA); val cap = stable("capture-item", opA)
         val before = serverCapture(cap)
@@ -921,7 +921,7 @@ class FreshCorePersonalInboxEngineTest {
         server.offline = true
         val opD = "77777777-7777-4777-8777-0000000000d0"
         store.writer.enqueuePersonalInboxCapture(workspaceId, channelId, stable("capture-item", opD), stable("capture-message", opD),
-            stable("capture-thread", opD), opD, "Offline", "[]", jsonObjectOf("raw_text" to "Offline", "operation_id" to opD).toString(), "2026-12-01T09:00:00Z")
+            stable("capture-thread", opD), opD, "Offline", "[]", jsonObjectOf("personal_recipient" to cosNpub, "raw_text" to "Offline", "operation_id" to opD).toString(), "2026-12-01T09:00:00Z")
         assertFalse(retry(stable("capture-item", opD), 1))
         store.close()
     }
@@ -1070,7 +1070,7 @@ class FreshCorePersonalInboxEngineTest {
             val ready = store.reader.personalInboxActiveCards(inboxKeys, memberMap).first { it.capture.id == cap3.id }
             val selectionOp = "44444444-4444-4444-8444-000000000001"
             assertTrue(store.writer.enqueuePersonalInboxSelection(workspaceId, cap3.id, ready.capture.processingGeneration, selectionOp,
-                PersonalInboxProtocol.encodeSelectionOutboxPayload(ready.capture, ready.proposal, ready.proposal!!.options.first())))
+                PersonalInboxProtocol.pinRecipient(PersonalInboxProtocol.encodeSelectionOutboxPayload(ready.capture, ready.proposal, ready.proposal!!.options.first()), cosNpub)))
             val txBeforeSelect = inbox.transactions.size
             inbox.loseNextTxResponse = true
             runtime.kickSenders()

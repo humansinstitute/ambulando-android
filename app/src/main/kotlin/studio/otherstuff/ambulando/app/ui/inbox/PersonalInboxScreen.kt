@@ -177,7 +177,7 @@ fun PersonalInboxScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        "No Chief of Staff is assigned in this workspace. Captures stay safely preserved here; the assignment is made once in Settings.",
+                        "Choose your Chief of Staff in Settings. You can keep capturing items without one.",
                         style = MaterialTheme.typography.bodySmall,
                         color = amb.mutedForeground,
                         modifier = Modifier.weight(1f),

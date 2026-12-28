@@ -54,6 +54,7 @@ suspend fun WorkspaceSync.refreshNotifications(
 ) {
     if (workspace.accessRemoved) return
     if (!recoveryReadOnly) refreshAttentionPreference(connection, workspace, priority, force)
+    if (!recoveryReadOnly) refreshPersonalChief(connection, workspace, priority, force)
     engine.enqueueRead(WorkspaceSync.notificationsKey(workspace.id), priority, force) { runNotifications(connection, workspace, recoveryReadOnly) }
 }
 

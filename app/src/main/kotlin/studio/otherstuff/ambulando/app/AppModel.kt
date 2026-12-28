@@ -453,7 +453,7 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
      * Resolves the fresh assignment and message remotely (outside any composer lane, so a slow read holds no draft or
      * send), then re-checks and makes the append-only edit on the message's lane, ordered with its composer edits.
      */
-    internal fun tagChiefOfStaff(message: MessageRecord, done: (String?) -> Unit) {
+    internal fun tagChiefOfStaff(message: MessageRecord, npub: String, done: (String?) -> Unit) {
         val entry = activeEntry ?: return done("Workspace is not open.")
         val runtime = entry.runtime ?: return done("Workspace is not open.")
         val c = entry.connection; val w = entry.workspace
@@ -468,15 +468,15 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
         viewModelScope.launch {
             try {
                 inLane(lane) { checkAccess(message); noQueuedEdit() }
-                val loaded = refreshChiefOfStaffAssignment(runtime, w, priority = SyncPriority.USER)
-                val assignment = (loaded as? studio.otherstuff.ambulando.core.chiefofstaff.AssignmentLoadResult.Ready)?.assignment
-                val npub = assignment?.assignedNpub ?: error("No Chief of Staff is currently assigned in this workspace.")
+                val assignment = runtime.store.reader.personalAgent(c, w)
+                check(assignment != null && assignment.npub == npub) { "Your Chief of Staff changed. Reopen the message menu." }
                 val current = withContext(Dispatchers.IO) { towerAPI(c).message(w.id, w.appNpub, message.id) } ?: error("This message is no longer available.")
                 inLane(lane) {
                     // Identity, access and the edit queue may have changed during the remote reads.
                     checkAccess(current); noQueuedEdit()
-                    val label = chiefTagName(npub, runtime.store.reader.people(c.id, w.id).person(npub), assignment.assignedDisplayName)
+                    val label = chiefTagName(npub, runtime.store.reader.people(c.id, w.id).person(npub), assignment.displayName)
                     runtime.store.writer.upsertMessages(listOf(current))
+                    check(runtime.store.reader.personalAgent(c, w)?.npub == npub) { "Your Chief of Staff changed. Reopen the message menu." }
                     chiefTagIntent(current, Mention(MentionType.AGENT, npub, label))?.let { runtime.writes.submit(it, c, w) }
                 }
                 done(null)
