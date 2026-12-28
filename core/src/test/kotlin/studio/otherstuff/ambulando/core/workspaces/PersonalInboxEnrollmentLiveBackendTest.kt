@@ -19,7 +19,7 @@ import java.security.SecureRandom
 
 /**
  * A workspace member who is NOT the workspace owner connects an agent to their own private Inbox through the real
- * native enrollment (only the Autopilot host's HTTP routes are simulated), then assigns it as Chief of Staff and
+ * native enrollment (the personal choice and Autopilot host routes are simulated), then assigns it as Chief of Staff and
  * captures. Asserts the server rows Autopilot's runtime authority checks. Requires an explicitly provided, independently
  * owned disposable fixture (PERSONAL_INBOX_LIVE_FIXTURE_SCRIPT); nothing here is evidence of a production backend.
  */

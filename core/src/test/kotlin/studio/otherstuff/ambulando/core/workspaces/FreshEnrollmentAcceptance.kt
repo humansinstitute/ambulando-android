@@ -11,8 +11,7 @@ import java.io.IOException
 import java.time.Instant
 import java.util.UUID
 
-/** Native enrollment against actual NStack; only the separately tested owner
- * host route is simulated. No subprocess, model or real watcher is started. */
+/** Native enrollment against actual NStack; the owner host route and personal choice are simulated. No subprocess, model or real watcher is started. */
 internal suspend fun checkNativeEnrollment(raw:TowerClient,boundary:WorkspaceBoundary,backend:CoreBackendApi,schema:String,channel:String,bot:String,service:String,directory:File,
     sourceWrite:Boolean=false,workspaceOwnerNpub:String=boundary.signerNpub):FreshCoreAgentEnrollment.Review {
     val hostOrigin=TowerOrigin("https://enrollment-fixture.invalid")
@@ -52,6 +51,10 @@ internal suspend fun checkNativeEnrollment(raw:TowerClient,boundary:WorkspaceBou
     }}
     val client=TowerClient(raw.origin,transport,raw.signer)
     val storeDir=File(directory,"enrollment-intents")
+    fun controllerFor(store: LocalStore) =
+        FreshCoreAgentEnrollment(client, boundary, backend, schema, { boundary }, FreshCoreSqliteIntentStore(store)) {
+            assertEquals(bot, it)
+        }
     var writesAfterUnknown=0
     var snapshot:List<JsonObject> = emptyList()
     var approvedReview:FreshCoreAgentEnrollment.Review?=null
@@ -61,19 +64,19 @@ internal suspend fun checkNativeEnrollment(raw:TowerClient,boundary:WorkspaceBou
             engine.graph().objects("resources")!!.single {it.string("id")==review.value.string("producer_id")})
     }
     LocalStore(storeDir).use {store->
-        val controller=FreshCoreAgentEnrollment(client,boundary,backend,schema,{boundary},FreshCoreSqliteIntentStore(store))
+        val controller=controllerFor(store)
         val host=controller.host(hostOrigin);val profile=host.targets().profiles.single()
         val before=coreWrites;val review=controller.review(host,channel,profile,sourceWrite)
         assertEquals("Review never grants authority",before,coreWrites)
-        try {controller.approve(review);fail("Unknown approval must remain pending")} catch(_:IOException) {}
+        try {controller.approve(review, bindInbox = { fail("Watcher has not confirmed enrollment") });fail("Unknown approval must remain pending")} catch(_:IOException) {}
         assertNotNull(controller.pending());writesAfterUnknown=coreWrites
         snapshot=state(controller.pending()!!,store)
     }
     LocalStore(storeDir).use {store->
-        val controller=FreshCoreAgentEnrollment(client,boundary,backend,schema,{boundary},FreshCoreSqliteIntentStore(store))
+        val controller=controllerFor(store)
         val review=controller.pending()!!
         approvedReview=review
-        try { controller.approve(review); fail("Disabled watcher must stay pending") }
+        try { controller.approve(review, bindInbox = { fail("Watcher has not confirmed enrollment") }); fail("Disabled watcher must stay pending") }
         catch (error: TowerError.Http) { assertEquals("watcher_disabled", error.code) }
         assertEquals("Confirmed profile must not be written again", writesAfterUnknown, coreWrites)
         assertEquals("Replay must not change actual binding/resource revisions or state",snapshot,state(review,store))
