@@ -78,7 +78,11 @@ suspend fun WorkspaceSync.setPersonalChief(c: ConnectionRecord, w: WorkspaceReco
         }
         store.writer.setState(personalKey(c, w), state.copy(pending = body, message = "Waiting to sync your choice.").encode())
     }
-    refreshPersonalChief(c, w, SyncPriority.USER, true)
+    if (npub == null) {
+        engine.perform(personalKey(c, w) + ":remove", SyncPriority.USER) {
+            syncPreference(c, w, false, PERSONAL_CHIEF)
+        }
+    } else refreshPersonalChief(c, w, SyncPriority.USER, true)
 }
 
 suspend fun WorkspaceSync.refreshPersonalChief(c: ConnectionRecord, w: WorkspaceRecord, priority: SyncPriority = SyncPriority.VISIBLE, force: Boolean = false, readOnly: Boolean = false) {
@@ -95,15 +99,7 @@ private suspend fun WorkspaceSync.syncPreference(c: ConnectionRecord, w: Workspa
     suspend fun request(body: JsonObject? = null): JsonObject? {
         val reply = Json.parseToJsonElement(api(c).client.request(if (body == null) "GET" else "PUT", path, appNpub = w.appNpub, jsonBody = body?.toString()?.toByteArray()).decodeToString()).jsonObject
         checkCancelled()
-        val identity = reply["identity"] as? JsonObject
-        if (identity?.get("workspace_id")?.jsonPrimitive?.content != w.id || !reply.containsKey("preference")) throw TowerError.Malformed("private preference identity")
-        val row = reply["preference"] as? JsonObject ?: if (reply["preference"] == JsonNull && body == null) return null else throw TowerError.Malformed("private preference")
-        val actor = store.reader.members(w.id).firstOrNull { it.npub == c.signerNpub }?.actorId
-        if (personal && actor.isNullOrBlank()) throw TowerError.Malformed("missing personal preference actor")
-        if (row["workspace_id"]?.jsonPrimitive?.content != w.id || row["preference_key"]?.jsonPrimitive?.content != preferenceKey ||
-            row["actor_id"]?.jsonPrimitive?.content.isNullOrEmpty() || (actor != null && row["actor_id"]?.jsonPrimitive?.content != actor) ||
-            (row["row_version"]?.jsonPrimitive?.longOrNull ?: 0) < 1 || (row["value"] as? JsonPrimitive)?.isString != true) throw TowerError.Malformed("private preference row")
-        return row
+        return store.reader.validatePreference(reply, c, w, preferenceKey, body == null)
     }
     suspend fun materialize(row: JsonObject?, clearPending: String? = null, message: String? = null, authoritativeRead: Boolean = false) = attentionLock.withLock {
         val state = AttentionPreferenceState.decode(store.reader.state(key))
@@ -142,5 +138,33 @@ private suspend fun WorkspaceSync.syncPreference(c: ConnectionRecord, w: Workspa
         // Older Towers have no private preferences. Preserve cached choices without putting all content sync in error.
         if (!readOnly && e is TowerError.Http && e.status in listOf(403, 404, 405, 501)) return
         throw e
+    }
+}
+
+private suspend fun StoreReader.validatePreference(
+    reply: JsonObject, c: ConnectionRecord, w: WorkspaceRecord, preferenceKey: String, reading: Boolean,
+): JsonObject? {
+    val identity = reply["identity"] as? JsonObject
+    if (identity?.get("workspace_id")?.jsonPrimitive?.content != w.id || !reply.containsKey("preference")) throw TowerError.Malformed("private preference identity")
+    val row = reply["preference"] as? JsonObject ?: if (reply["preference"] == JsonNull && reading) return null else throw TowerError.Malformed("private preference")
+    val actor = members(w.id).firstOrNull { it.npub == c.signerNpub }?.actorId
+    if (preferenceKey == PERSONAL_CHIEF && actor.isNullOrBlank()) throw TowerError.Malformed("missing personal preference actor")
+    if (row["workspace_id"]?.jsonPrimitive?.content != w.id || row["preference_key"]?.jsonPrimitive?.content != preferenceKey ||
+        row["actor_id"]?.jsonPrimitive?.content.isNullOrEmpty() || (actor != null && row["actor_id"]?.jsonPrimitive?.content != actor) ||
+        (row["row_version"]?.jsonPrimitive?.longOrNull ?: 0) < 1 || (row["value"] as? JsonPrimitive)?.isString != true) throw TowerError.Malformed("private preference row")
+    return row
+}
+
+/** A direct GET cannot be coalesced with a pending Settings PUT or satisfied from cache. */
+suspend fun StoreReader.verifyPersonalChoice(client: TowerClient, c: ConnectionRecord, w: WorkspaceRecord, expected: String?) {
+    val saved = personalChief(c, w)
+    check(!w.accessRemoved && saved.ready && saved.pending == null && saved.message == null && saved.version > 0)
+    val path = "/api/v4/flightdeck-pg/workspaces/${w.id}/me/preferences/$PERSONAL_CHIEF"
+    val reply = Json.parseToJsonElement(client.request("GET", path, appNpub = w.appNpub).decodeToString()).jsonObject
+    val live = validatePreference(reply, c, w, PERSONAL_CHIEF, true)
+    check(live != null && live["row_version"]?.jsonPrimitive?.longOrNull == saved.version &&
+        live["value"] == saved.row?.get("value") && live["value"]?.jsonPrimitive?.content == expected.orEmpty() &&
+        (expected == null || personalAgent(c, w)?.npub == expected) && saved == personalChief(c, w)) {
+        "Your Chief of Staff changed. Refresh Settings."
     }
 }

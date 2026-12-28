@@ -60,6 +60,7 @@ class TypedPersonalInboxEngine(
     private val members: suspend () -> List<MemberRecord>,
     private val signer: EventSigner,
     private val store: LocalStore,
+    private val verifyChoice: suspend (String?) -> Unit = { error("Personal choice unavailable") },
 ) : PersonalInboxEngine {
     private val bindingId = FreshCoreCanonicalIds.personalInboxBinding(workspaceId, appNpub, signerNpub)
 
@@ -99,12 +100,29 @@ class TypedPersonalInboxEngine(
         "provisioning_state" to if (cos == null) "unassigned" else "active",
     )
 
-    override suspend fun ensureProvisioned(assignedCosNpub: String?, assignedCosDisplayName: String?, runtimeKind: String?, reconcileUnassigned: Boolean): PersonalInboxBinding {
+    override suspend fun disconnectExisting() {
+        val row = tables.read("inbox_bindings", bindingId) ?: return
+        if (row.string("deleted_at") != null || row.string("assigned_cos_npub") == null) return
+        check(row.string("owner_npub") == signerNpub && row.string("container_id") == verifiedChannel())
+        verifyChoice(null)
+        check(applyAssignment(null, null, null, true, row).assignedCosNpub == null)
+    }
+
+    override suspend fun ensureProvisioned(assignedCosNpub: String?, assignedCosDisplayName: String?, runtimeKind: String?, reconcileUnassigned: Boolean): PersonalInboxBinding =
+        applyAssignment(assignedCosNpub, assignedCosDisplayName, runtimeKind, reconcileUnassigned, null)
+
+    private suspend fun applyAssignment(
+        assignedCosNpub: String?, assignedCosDisplayName: String?, runtimeKind: String?,
+        reconcileUnassigned: Boolean, disconnectRow: JsonObject?,
+    ): PersonalInboxBinding {
         val existing = tables.read("inbox_bindings", bindingId)?.takeIf { it.string("deleted_at") == null }
         val currentCos = existing?.string("assigned_cos_npub")
         // An absent assignment never unassigns on its own; only an explicit reconcile does.
         val wantedCos = if (assignedCosNpub != null) assignedCosNpub else if (reconcileUnassigned) null else currentCos
-        val ready = readyChannel(wantedCos)
+        val ready = if (disconnectRow != null) {
+            check(existing == disconnectRow) { "Inbox assignment changed" }
+            space.disconnect(checkNotNull(disconnectRow.string("container_id")), checkNotNull(disconnectRow.string("assigned_cos_actor_id")))
+        } else readyChannel(wantedCos)
         val directory = members()
         val me = directory.singleOrNull { it.npub == signerNpub } ?: throw TowerError.Http(403, "fresh_actor_unavailable", null)
         val cos = wantedCos?.let { npub -> directory.singleOrNull { it.npub == npub && it.isAgent } ?: throw TowerError.Http(422, "fresh_cos_unavailable", null) }
@@ -139,9 +157,9 @@ class TypedPersonalInboxEngine(
 
     // ---- capture -------------------------------------------------------------------------------------------------
 
-    suspend fun submitCapture(rawText: String, operationId: String, capturedAt: String) {
+    suspend fun submitCapture(rawText: String, operationId: String, capturedAt: String, verified: PersonalInboxBinding? = null) {
         val channelId = verifiedChannel()
-        val binding = store.reader.personalInboxBinding(keys)
+        val binding = verified ?: store.reader.personalInboxBinding(keys)
         val (body, mentions) = PersonalInboxProtocol.buildCaptureMessagePayload(rawText, binding?.assignedCosNpub, binding?.assignedCosDisplayName)
         val signed = MessageInstructionSignature.sign(body, workspaceId, channelId, null, signer = signer)
         val sent = messages.send(channelId, body, null, operationId, signed.requestObject, mentions.map { jsonObjectOf("type" to it.type, "npub" to it.npub, "label" to it.label) })
@@ -191,7 +209,7 @@ class TypedPersonalInboxEngine(
         return proposal to options
     }
 
-    suspend fun executeOptionSelection(capture: PersonalInboxCapture, proposal: PersonalInboxProposal?, option: PersonalInboxOption, operationId: String) {
+    suspend fun executeOptionSelection(capture: PersonalInboxCapture, proposal: PersonalInboxProposal?, option: PersonalInboxOption, operationId: String, expectedBinding: JsonObject? = null) {
         if (!option.isSupportedPayload) throw PersonalInboxValidationException(if (option.payloadVersion != 1) "unsupported_payload_version" else "unsupported_action_kind")
         val channelId = verifiedChannel()
         if (capture.channelId != localChannelId) throw PersonalInboxValidationException("capture_channel_mismatch")
@@ -204,6 +222,7 @@ class TypedPersonalInboxEngine(
         val nowIso = Instant.now().toString()
         val liveBindingRow = tables.read("inbox_bindings", bindingId)?.takeIf { it.string("deleted_at") == null && it.string("container_id") == channelId && it.string("owner_npub") == signerNpub }
             ?: throw PersonalInboxValidationException("inbox_binding_invalid")
+        check(expectedBinding == null || expectedBinding == liveBindingRow) { "Inbox assignment changed" }
         val liveBinding = PersonalInboxBinding(
             id = bindingId, workspaceId = workspaceId, channelId = channelId, ownerActorId = liveBindingRow.string("owner_actor_id") ?: throw PersonalInboxValidationException("inbox_binding_invalid"),
             ownerNpub = signerNpub, inboxScopeId = liveBindingRow.string("inbox_scope_id"), assignedCosActorId = liveBindingRow.string("assigned_cos_actor_id"),
@@ -327,9 +346,10 @@ class TypedPersonalInboxEngine(
 
     // ---- retry ---------------------------------------------------------------------------------------------------
 
-    suspend fun retryPreparation(captureItemId: String, fromGeneration: Long, operationId: String) {
+    suspend fun retryPreparation(captureItemId: String, fromGeneration: Long, operationId: String, expectedBinding: JsonObject? = null) {
         val channelId = verifiedChannel()
         val bindingRow = tables.read("inbox_bindings", bindingId) ?: throw PersonalInboxValidationException("inbox_binding_invalid")
+        check(expectedBinding == null || expectedBinding == bindingRow) { "Inbox assignment changed" }
         val live = tables.read("capture_items", captureItemId)?.takeIf { it.string("deleted_at") == null && it.string("container_id") == channelId } ?: throw TowerError.Http(409, "capture_unavailable", null)
         val generation = flexibleLong(live["processing_generation"]) ?: -1L
         if (live.string("disposition") != "active" || live.string("active_selection_id") != null || live.string("active_handoff_id") != null || generation != fromGeneration) throw PersonalInboxValidationException("retry_not_needed")
@@ -348,17 +368,12 @@ class TypedPersonalInboxEngine(
     // ---- sync and drain ------------------------------------------------------------------------------------------
 
     override suspend fun syncInbox(assignedCosNpub: String?, assignedCosDisplayName: String?, runtimeKind: String?, provisionIfMissing: Boolean, reconcileUnassigned: Boolean) {
-        val known = store.reader.state(channelStateKey())
-        if (known == null && !provisionIfMissing) {
-            // A new local partition says nothing about the remote Inbox. Discover and verify it without creating
-            // a replacement channel, changing grants or replaying an assignment just to read existing captures.
-            when (val remote = space.resolve()) {
-                is TypedInboxSpaceState.Ready -> realChannelId = remote.channel.id
-                is TypedInboxSpaceState.NeedsProvision -> return
-                is TypedInboxSpaceState.Unsafe -> throw PersonalInboxValidationException("inbox_channel_unexpected_grants", remote.reason)
-            }
-        } else ensureProvisioned(assignedCosNpub, assignedCosDisplayName, runtimeKind, reconcileUnassigned)
-        val channelId = realChannelId ?: store.reader.state(channelStateKey()) ?: return
+        // Refresh always discovers the remote channel without creating or repairing it.
+        val channelId = when (val remote = space.resolve()) {
+            is TypedInboxSpaceState.Ready -> remote.channel.id
+            is TypedInboxSpaceState.NeedsProvision -> return
+            is TypedInboxSpaceState.Unsafe -> throw PersonalInboxValidationException("inbox_channel_unexpected_grants", remote.reason)
+        }
         realChannelId = channelId
         for (table in listOf("inbox_bindings", "capture_items", "capture_preparations", "capture_proposals", "proposal_options", "capture_selections", "capture_handoffs")) {
             project(tables.rows(table).filter { it.string("container_id") == channelId }, table)
@@ -367,28 +382,51 @@ class TypedPersonalInboxEngine(
         store.writer.setState(channelStateKey(), channelId)
     }
 
-    override suspend fun drainOutbox(assignedCosNpub: String?, assignedCosDisplayName: String?, runtimeKind: String?, includeFailed: Boolean, onlyCaptureItemId: String?): PersonalInboxEngine.Drain = drainLock(workspaceId + signerNpub).withLock {
+    override suspend fun drainOutbox(assignedCosNpub: String?, assignedCosDisplayName: String?, runtimeKind: String?, includeFailed: Boolean, onlyCaptureItemId: String?): PersonalInboxEngine.Drain = drainLock(boundaryId).withLock {
         val pending = store.reader.retryablePersonalInboxOutbox(workspaceId = workspaceId, includeFailed = includeFailed, captureItemId = onlyCaptureItemId)
         if (pending.isEmpty()) return@withLock PersonalInboxEngine.Drain(0, 0, null)
         var flushed = 0; var lastError: String? = null
-        ensureProvisioned(assignedCosNpub, assignedCosDisplayName, runtimeKind, assignedCosNpub == null)
         for (item in pending) {
-            store.writer.updatePersonalInboxOutboxState(workspaceId, item.operationId, "submitting")
+            // Leave stale and legacy operations untouched, including across reconnects.
             try {
                 PersonalInboxProtocol.verifyRecipient(item.payloadJson, assignedCosNpub)
+            } catch (e: Exception) {
+                lastError = "Queued Inbox recipient needs review"
+                continue
+            }
+            val ready = when (val state = space.resolve()) {
+                is TypedInboxSpaceState.Ready -> state
+                is TypedInboxSpaceState.Unsafe -> throw PersonalInboxValidationException("inbox_channel_unexpected_grants", state.reason)
+                else -> throw PersonalInboxValidationException("inbox_channel_unverified")
+            }
+            val channel = ready.channel.id
+            realChannelId = channel
+            val row = tables.read("inbox_bindings", bindingId) ?: error("Inbox unavailable")
+            val directory = members()
+            check(row.string("container_id") == channel && row.string("owner_npub") == signerNpub &&
+                row.string("owner_actor_id") == directory.single { it.npub == signerNpub }.actorId)
+            val actor = assignedCosNpub?.let { n -> directory.single { it.npub == n && it.isAgent }.actorId }
+            check(row.string("deleted_at") == null && row.string("assigned_cos_npub") == assignedCosNpub &&
+                row.string("assigned_cos_actor_id") == actor && ready.cosActorId == actor) { "Inbox assignment changed" }
+            verifyChoice(assignedCosNpub)
+            project(listOf(row), "inbox_bindings")
+            val verified = checkNotNull(store.reader.personalInboxBinding(keys))
+            check(verified.assignedCosNpub == assignedCosNpub && verified.assignedCosActorId == actor)
+            store.writer.updatePersonalInboxOutboxState(workspaceId, item.operationId, "submitting")
+            try {
                 when (item.kind) {
                     "capture" -> {
                         val payload = parseJsonObject(item.payloadJson.toByteArray(), "inbox capture outbox")
-                        submitCapture(payload.string("raw_text") ?: throw PersonalInboxValidationException("invalid_outbox_capture_payload"), item.operationId, payload.string("captured_at") ?: item.createdAt)
+                        submitCapture(payload.string("raw_text") ?: throw PersonalInboxValidationException("invalid_outbox_capture_payload"), item.operationId, payload.string("captured_at") ?: item.createdAt, verified)
                         flushed++
                     }
                     "selection" -> {
                         val envelope = PersonalInboxProtocol.decodeSelectionOutboxPayload(item.payloadJson) ?: throw PersonalInboxValidationException("invalid_outbox_selection_payload")
-                        executeOptionSelection(envelope.capture, envelope.proposal, envelope.option, item.operationId); flushed++
+                        executeOptionSelection(envelope.capture, envelope.proposal, envelope.option, item.operationId, row); flushed++
                     }
                     "retry" -> {
                         val payload = parseJsonObject(item.payloadJson.toByteArray(), "inbox retry outbox")
-                        retryPreparation(payload.string("capture_item_id") ?: item.captureItemId, flexibleLong(payload["processing_generation"]) ?: item.processingGeneration, item.operationId); flushed++
+                        retryPreparation(payload.string("capture_item_id") ?: item.captureItemId, flexibleLong(payload["processing_generation"]) ?: item.processingGeneration, item.operationId, row); flushed++
                     }
                     else -> store.writer.updatePersonalInboxOutboxState(workspaceId, item.operationId, "failed", "unknown_outbox_kind", "Unsupported outbox kind: ${item.kind}")
                 }

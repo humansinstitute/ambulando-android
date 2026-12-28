@@ -398,7 +398,7 @@ fun ConnectedPersonalInboxScreen(
                     val ready = try {
                         if (binding == null) model.assignPersonalInboxChiefOfStaffFor(
                             ctx.connection, ctx.workspace, ctx.boundary, ctx.store, ctx.scheduler,
-                            agentNpub = null, displayName = null, runtimeKind = null,
+                            agentNpub = null, displayName = null, runtimeKind = null, expectedChoice = cos.npub,
                         )
                         true
                     } catch (e: CancellationException) {

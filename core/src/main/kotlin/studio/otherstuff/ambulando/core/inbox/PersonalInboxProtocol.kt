@@ -568,7 +568,7 @@ object PersonalInboxProtocol {
 
     fun verifyRecipient(payload: String, npub: String?) {
         val pinned = Json.parseToJsonElement(payload).jsonObject["personal_recipient"] as? JsonPrimitive
-        if (pinned?.contentOrNull.orEmpty() != npub.orEmpty()) throw PersonalInboxValidationException("personal_recipient_changed")
+        if (pinned?.isString != true || pinned.content != npub.orEmpty()) throw PersonalInboxValidationException("personal_recipient_changed")
     }
 
     fun captureOutboxPayload(canonicalText: String, operationId: String, capturedAt: String): String = buildJsonObject {

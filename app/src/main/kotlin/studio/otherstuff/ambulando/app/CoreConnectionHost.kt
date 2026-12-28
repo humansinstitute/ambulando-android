@@ -1,6 +1,7 @@
 package studio.otherstuff.ambulando.app
 
 import studio.otherstuff.ambulando.core.sync.personalAgent
+import studio.otherstuff.ambulando.core.sync.verifyPersonalChoice
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.ensureActive
@@ -87,7 +88,7 @@ internal suspend fun AppModel.coreApplicationRuntime(connection:ConnectionRecord
     val composition=FreshCoreComposition(client,boundary,backend,schema,{current()},intents)
     val adapter=composition.journal
     val documents=composition.documents
-    val personalInboxEngine=FreshCorePersonalInboxEngine(composition.messaging.messaging,store)
+    val personalInboxEngine=FreshCorePersonalInboxEngine(composition.messaging.messaging,store) { store.reader.verifyPersonalChoice(client, connection, workspace, it) }
     var personalBootstrapReady=false
     return studio.otherstuff.ambulando.core.workspaces.CoreApplicationRuntime(adapter,store,boundary,
         guard={check(current()==boundary){"Workspace boundary changed"}}, transport=composition.transport, connectionId=connection.id,
@@ -244,7 +245,7 @@ internal suspend fun AppModel.freshPersonalInboxEngineFor(
     val schema = AmbulandoCorePackage.verified(flexibleLong(mode["manifest_version"]), mode.string("manifest_sha256"))?.schemaJson ?: return null
     val intents = FreshCoreSqliteIntentStore(targetStore)
     val messaging = FreshCoreMessagingClient(client, boundary, backend, schema, { current() }, intents)
-    return FreshCorePersonalInboxEngine(messaging, targetStore)
+    return FreshCorePersonalInboxEngine(messaging, targetStore) { targetStore.reader.verifyPersonalChoice(client, connection, workspace, it) }
 }
 
 private val typedInboxPackage by lazy { TypedInboxPackage.bundled() }
@@ -296,6 +297,7 @@ internal suspend fun AppModel.personalInboxEngineFor(
         studio.otherstuff.ambulando.core.inbox.TypedInboxSpace(port, boundary.signerNpub, typedInboxPackage.ownerPermissions, typedInboxPackage.chiefOfStaffPermissions),
         TypedInboxTables(client, boundary.workspaceId, boundary.appNpub, profile), TowerTypedInboxMessages(api, boundary.workspaceId, boundary.appNpub, boundary.signerNpub),
         { port.members() }, identity, targetStore,
+        { targetStore.reader.verifyPersonalChoice(client, connection, workspace, it) },
     )
 }
 
@@ -370,7 +372,7 @@ internal suspend fun AppModel.syncAndDrainPersonalInboxFor(
     }
     // Fresh Inbox uses authoritative generic `inbox_bindings` (never old typed `/v4/` CoS files or hardcoded agents).
     val existingBinding = targetStore.reader.personalInboxBinding(studio.otherstuff.ambulando.core.inbox.PersonalInboxKeys.of(boundary.workspaceId, boundary.appNpub, boundary.signerNpub))
-    // The Settings assignment is the only Chief of Staff; the binding is brought in line with it, never the reverse.
+    // Cached agreement only selects a candidate. Each queued operation checks both live records.
     val cos = derivedPersonalInboxChiefOfStaff(targetStore, connection, workspace, existingBinding)
     if (background) {
         val hasPending = targetStore.reader.retryablePersonalInboxOutbox(
@@ -407,7 +409,7 @@ internal suspend fun AppModel.syncAndDrainPersonalInboxFor(
                 assignedCosDisplayName = cos.displayName,
                 runtimeKind = cos.runtimeKind,
                 provisionIfMissing = provisionIfMissing,
-                reconcileUnassigned = cos.reconcile && !cos.isAssigned,
+                reconcileUnassigned = false,
             )
             null
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -432,19 +434,23 @@ internal suspend fun AppModel.assignPersonalInboxChiefOfStaffFor(
     agentNpub: String?,
     displayName: String?,
     runtimeKind: String? = null,
+    expectedChoice: String? = agentNpub,
 ): studio.otherstuff.ambulando.core.inbox.PersonalInboxBinding {
     val inboxEngine = personalInboxEngineFor(connection, workspace, boundary, targetStore)
         ?: error("This workspace cannot hold the Inbox yet")
     val normalizedRuntime = runtimeKind?.trim()?.lowercase()?.takeIf { it == "autopilot" || it == "cloud" }
     return scheduler.perform("personal-inbox:assign:${boundary.id}", studio.otherstuff.ambulando.core.sync.SyncPriority.VISIBLE) {
-        check(agentNpub == null || targetStore.reader.personalAgent(connection, workspace)?.npub == agentNpub) {
+        check(expectedChoice != null && (agentNpub == null || agentNpub == expectedChoice)) {
             "Your Chief of Staff changed. Reopen Inbox."
         }
+        targetStore.reader.verifyPersonalChoice(
+            TowerClient(TowerOrigin(boundary.origin), coreSetupTransport(), identity), connection, workspace, expectedChoice
+        )
         inboxEngine.ensureProvisioned(
             assignedCosNpub = agentNpub,
             assignedCosDisplayName = displayName,
             runtimeKind = if (agentNpub != null) normalizedRuntime else null,
-            reconcileUnassigned = agentNpub == null,
+            reconcileUnassigned = false,
         )
     }
 }

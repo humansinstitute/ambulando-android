@@ -39,6 +39,7 @@ class MemoryTypedInboxPort(val members: List<MemberRecord>, val creator: MemberR
         channels[channels.indexOfFirst { it.id == channel.id }] = saved
         return saved
     }
-    override suspend fun removeGrant(channelId: String, actorId: String) { writes += "remove:$actorId"; grants.getValue(channelId).remove(actorId) }
+    var rejectRemoval = false
+    override suspend fun removeGrant(channelId: String, actorId: String) { check(!rejectRemoval); writes += "remove:$actorId"; grants.getValue(channelId).remove(actorId) }
 }
 

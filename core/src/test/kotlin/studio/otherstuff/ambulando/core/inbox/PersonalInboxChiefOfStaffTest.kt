@@ -36,6 +36,7 @@ class PersonalInboxChiefOfStaffTest {
     private val selected = studio.otherstuff.ambulando.core.transport.MemberRecord(wsA, "a-cos", brickNpub, "agent", "Brick")
 
     @Test fun queuedCaptureCannotFollowAReplacement() {
+        assertThrows(PersonalInboxValidationException::class.java) { PersonalInboxProtocol.verifyRecipient("{}", null) }
         val pinned = PersonalInboxProtocol.pinRecipient("{}", brickNpub)
         PersonalInboxProtocol.verifyRecipient(pinned, brickNpub)
         assertThrows(PersonalInboxValidationException::class.java) { PersonalInboxProtocol.verifyRecipient(pinned, null) }

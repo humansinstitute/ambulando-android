@@ -19,7 +19,7 @@ data class PersonalInboxChiefOfStaff(
                 chosen != null && it.workspaceId == workspaceId && it.assignedCosNpub == chosen.npub &&
                     it.assignedCosActorId == chosen.actorId
             }?.runtimeKind
-            return PersonalInboxChiefOfStaff(chosen?.npub, chosen?.label, runtime, reconcile = true, fromWorkspaceAssignment = false)
+            return PersonalInboxChiefOfStaff(chosen?.npub, chosen?.label, runtime, reconcile = false, fromWorkspaceAssignment = false)
         }
     }
 }

@@ -153,15 +153,16 @@ class TypedPersonalInboxEngineTest {
         val port = MemoryTypedInboxPort(listOf(me, rick, bob), me)
         val store = LocalStore(Files.createTempDirectory("typed-inbox").toFile().let { java.io.File(it, "p.sqlite").also { f -> f.deleteOnExit() } })
         val engine = engineFor(store)
+        var verify: (String?) -> Unit = {}
         fun engineFor(target: LocalStore) = TypedPersonalInboxEngine(
             boundary.id, ws, app, TestKeys.NPUB, TypedInboxSpace(port, TestKeys.NPUB, pkg.ownerPermissions, pkg.chiefOfStaffPermissions),
-            TypedInboxTables(TowerClient(TowerOrigin(boundary.origin), tower, signer), ws, app, 3), chat, { port.members() }, signer, target,
+            TypedInboxTables(TowerClient(TowerOrigin(boundary.origin), tower, signer), ws, app, 3), chat, { port.members() }, signer, target, { verify(it) },
         )
         val channelId get() = port.channels.single().id
-        suspend fun queueCapture(op: String, text: String = "Draft Q3 partner comparison", recipient: String = rick.npub) = store.writer.enqueuePersonalInboxCapture(
+        suspend fun queueCapture(op: String, text: String = "Draft Q3 partner comparison", recipient: String? = rick.npub) = store.writer.enqueuePersonalInboxCapture(
             workspaceId = ws, channelId = keys.channelId, captureId = uuid("capture-item", op), messageId = uuid("capture-message", op), threadId = uuid("capture-thread", op),
             operationId = op, body = text, attachmentsJson = "[]",
-            payloadJson = jsonObjectOf("personal_recipient" to recipient, "raw_text" to text, "operation_id" to op, "captured_at" to "2026-12-01T08:00:00Z").toString(), capturedAt = "2026-12-01T08:00:00Z",
+            payloadJson = if (recipient == null) """{"raw_text":"legacy"}""" else jsonObjectOf("personal_recipient" to recipient, "raw_text" to text, "operation_id" to op, "captured_at" to "2026-12-01T08:00:00Z").toString(), capturedAt = "2026-12-01T08:00:00Z",
         )
         suspend fun provision() = engine.ensureProvisioned(rick.npub, "Rick", "autopilot", false)
         suspend fun drain() = engine.drainOutbox(rick.npub, "Rick", "autopilot", false, null)
@@ -240,6 +241,40 @@ class TypedPersonalInboxEngineTest {
         val card = w.activeCards().single(); assertEquals(uuid("capture-item", "op-1"), card.capture.id); assertEquals(keys.channelId, card.capture.channelId)
         assertTrue(w.chat.sent.single().second.contains("mention:agent:${rick.npub}"))
         assertTrue(w.tower.forbidden.isEmpty())
+        w.store.close()
+    }
+
+    @Test fun unpinnedLegacyCaptureStaysQueuedEvenIfUnassigned() = runBlocking {
+        val w = World()
+        w.queueCapture("legacy", recipient = null)
+        assertEquals(1, w.engine.drainOutbox(null, null, null, false, null).remaining)
+        assertTrue(w.port.channels.isEmpty())
+        w.provision()
+        assertEquals(1, w.drain().remaining)
+        assertTrue(w.chat.sent.isEmpty())
+        w.store.close()
+    }
+
+    @Test fun eachSendRequiresFreshChoiceAndOnlyExplicitClearRetries() = runBlocking {
+        val w = World()
+        w.provision()
+        w.queueCapture("one")
+        w.queueCapture("two")
+        var reads = 0
+        w.verify = { check(++reads == 1) }
+        assertTrue(runCatching { w.drain() }.isFailure)
+        assertEquals(1, w.chat.sent.size)
+        assertTrue(runCatching { w.engine.disconnectExisting() }.isFailure)
+        w.engine.syncInbox(null, null, null, true, true)
+        assertEquals(rick.npub, w.store.reader.personalInboxBinding(keys)?.assignedCosNpub)
+        w.verify = { check(it == null) }
+        w.port.rejectRemoval = true
+        assertTrue(runCatching { w.engine.disconnectExisting() }.isFailure)
+        w.port.rejectRemoval = false
+        w.engine.disconnectExisting()
+        assertNull(w.store.reader.personalInboxBinding(keys)?.assignedCosNpub)
+        assertTrue(runCatching { w.drain() }.isFailure)
+        assertEquals(1, w.chat.sent.size)
         w.store.close()
     }
 

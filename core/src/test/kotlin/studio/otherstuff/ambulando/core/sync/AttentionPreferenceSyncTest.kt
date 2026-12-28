@@ -146,6 +146,16 @@ class AttentionPreferenceSyncTest {
             assertEquals(agent.npub, store.reader.personalAgent(c, workspace)?.npub)
             assertNull(store.reader.personalAgent(c.copy(signerNpub = "other"), workspace))
             assertNull(store.reader.personalAgent(c, workspace.copy(id = Fixtures.WORKSPACE_ID_2)))
+            val client = TowerClient(TowerOrigin(Fixtures.ORIGIN), transport, makeIdentity())
+            store.reader.verifyPersonalChoice(client, c, workspace, agent.npub)
+            val saved = server!!
+            for (stale in listOf(null, JsonObject(saved + ("actor_id" to JsonPrimitive("foreign"))),
+                JsonObject(saved + ("value" to JsonPrimitive(second.npub))),
+                JsonObject(saved + ("row_version" to JsonPrimitive(2))))) {
+                server = stale
+                assertTrue(runCatching { store.reader.verifyPersonalChoice(client, c, workspace, agent.npub) }.isFailure)
+            }
+            server = saved
             sync.setPersonalChief(c, workspace, second.npub, 1)
             withTimeout(5000) { engine.waitUntilIdle() }
             store.close()

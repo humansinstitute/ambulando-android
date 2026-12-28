@@ -6,6 +6,7 @@ import studio.otherstuff.ambulando.core.appdata.FreshCorePersonalInboxEngine
 interface PersonalInboxEngine {
     data class Drain(val flushed: Int, val remaining: Int, val lastError: String?)
 
+    suspend fun disconnectExisting()
     suspend fun ensureProvisioned(assignedCosNpub: String?, assignedCosDisplayName: String?, runtimeKind: String?, reconcileUnassigned: Boolean): PersonalInboxBinding
 
     suspend fun syncInbox(assignedCosNpub: String?, assignedCosDisplayName: String?, runtimeKind: String?, provisionIfMissing: Boolean, reconcileUnassigned: Boolean)
@@ -15,6 +16,7 @@ interface PersonalInboxEngine {
 
 /** The core (fresh NStack) engine behind the shared interface. */
 class CorePersonalInboxEngine(private val engine: FreshCorePersonalInboxEngine) : PersonalInboxEngine {
+    override suspend fun disconnectExisting() = engine.disconnectExisting()
     override suspend fun ensureProvisioned(assignedCosNpub: String?, assignedCosDisplayName: String?, runtimeKind: String?, reconcileUnassigned: Boolean) =
         engine.ensureProvisioned(assignedCosNpub, assignedCosDisplayName, runtimeKind, reconcileUnassigned)
 

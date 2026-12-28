@@ -452,14 +452,25 @@ internal fun connectionTransportLabel(origin: String): String = try {
                     else -> "No Chief of Staff selected"
                 })
                 if (state.ready && state.pending == null && !w.accessRemoved) {
+                    suspend fun disconnect() {
+                        check(model.active === runtime)
+                        runtime.engine.perform("personal-inbox:assign:${runtime.boundary.id}", SyncPriority.USER) {
+                            val inbox = model.personalInboxEngineFor(c, w, runtime.boundary, runtime.store)
+                                ?: error("Inbox unavailable. Retry disconnect in Settings.")
+                            inbox.disconnectExisting()
+                        }
+                    }
                     fun choose(npub: String?) = model.act {
                         check(model.active === runtime)
                         runtime.sync.setPersonalChief(c, w, npub, state.version)
+                        if (npub == null) disconnect()
                     }
                     agents.sortedBy { it.label }.filter { it != current }.forEach { agent ->
                         TextButton(onClick = { choose(agent.npub) }) { Text("Choose ${agent.label} · ${shortNpub(agent.npub)}") }
                     }
-                    if (state.row != null) TextButton(onClick = { choose(null) }) { Text("Remove Chief of Staff") }
+                    if (state.row?.get("value") == kotlinx.serialization.json.JsonPrimitive("")) {
+                        TextButton(onClick = { model.act { disconnect() } }) { Text("Retry Inbox disconnect") }
+                    } else if (state.row != null) TextButton(onClick = { choose(null) }) { Text("Remove Chief of Staff") }
                     if (agents.isEmpty()) Text("No eligible agents available.")
                 }
                 TextButton(onClick = { model.act { runtime.sync.refreshPersonalChief(c, w, force = true) } }) { Text("Refresh") }

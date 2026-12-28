@@ -88,6 +88,19 @@ class TypedInboxSpace(
         return verify(channel)
     }
 
+    /** Settings removal may retry after the grant was removed but the binding write failed. */
+    suspend fun disconnect(channelId: String, actorId: String): TypedInboxSpaceState.Ready {
+        val ready = resolve() as? TypedInboxSpaceState.Ready ?: error("Inbox unavailable")
+        check(ready.channel.id == channelId)
+        if (ready.cosActorId != null) {
+            check(ready.cosActorId == actorId) { "Inbox assignment changed" }
+            port.removeGrant(channelId, actorId)
+        }
+        val result = verify(ready.channel) as? TypedInboxSpaceState.Ready ?: error("Inbox unavailable")
+        check(result.cosActorId == null)
+        return result
+    }
+
     private suspend fun verify(channel: ChannelRecord): TypedInboxSpaceState {
         val me = port.members().firstOrNull { it.npub == viewerNpub }
         val agents = port.members().filter { it.isAgent }.associateBy { it.actorId }

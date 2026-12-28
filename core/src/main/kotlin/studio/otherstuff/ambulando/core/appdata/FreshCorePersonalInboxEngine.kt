@@ -21,8 +21,18 @@ import kotlinx.coroutines.sync.withLock
 class FreshCorePersonalInboxEngine(
     private val messaging: FreshCoreMessagingClient,
     private val store: LocalStore,
+    private val verifyChoice: suspend (String?) -> Unit = { error("Personal choice unavailable") },
 ) {
     val boundary = messaging.boundary
+
+    suspend fun disconnectExisting() {
+        val row = rowOrNullOn404("inbox_bindings", keys.bindingId) ?: return
+        if (row.string("deleted_at") != null || row.string("assigned_cos_npub") == null) return
+        requireOwnInbox(row)
+        verifyChoice(null)
+        check(reassignChiefOfStaff(null, expectedBinding = row).assignedCosNpub == null)
+    }
+
     private val keys = PersonalInboxKeys.of(boundary.workspaceId, boundary.appNpub, boundary.signerNpub)
 
     /**
@@ -31,7 +41,7 @@ class FreshCorePersonalInboxEngine(
      * inherits nothing; the binding was created by this actor in that channel. Row metadata such as owner_npub is never
      * authority on its own. Fails closed; queued local captures stay queued.
      */
-    private suspend fun requireOwnInbox(bindingRow: JsonObject?, assigningCosNpub: String? = null) {
+    private suspend fun requireOwnInbox(bindingRow: JsonObject?, assigningCosNpub: String? = null, forSend: Boolean = false) {
         val members = messaging.authority().members
         val me = members.singleOrNull { it.npub == boundary.signerNpub }
             ?: throw TowerError.Http(403, "fresh_actor_unavailable", null)
@@ -63,7 +73,11 @@ class FreshCorePersonalInboxEngine(
             bindingRow.string("assigned_cos_actor_id"),
             assigningCosNpub?.let { npub -> members.singleOrNull { it.npub == npub && it.kind == "agent" }?.actorId },
         )
-        val unexpected = messaging.grants(keys.channelId).any { grant ->
+        val grants = messaging.grants(keys.channelId)
+        if (forSend && cosActors.isNotEmpty() && grants.none {
+                it.string("principal_id") in cosActors && it.bool("read") == true && it.bool("write") == true
+            }) throw PersonalInboxValidationException("inbox_channel_unverified")
+        val unexpected = grants.any { grant ->
             val actor = grant.string("principal_id")
             grant.string("principal_type") != "actor" ||
                 (actor != me.actorId && (actor == null || actor !in cosActors || grant.bool("manage") == true))
@@ -238,10 +252,12 @@ class FreshCorePersonalInboxEngine(
         newCosNpub: String?,
         newCosDisplayName: String? = null,
         runtimeKind: String? = null,
+        expectedBinding: JsonObject? = null,
     ): PersonalInboxBinding {
         val bindingId = FreshCoreCanonicalIds.personalInboxBinding(boundary.workspaceId, boundary.appNpub, boundary.signerNpub)
         val channelId = FreshCoreCanonicalIds.personalInboxChannel(boundary.workspaceId, boundary.appNpub, boundary.signerNpub)
         val currentBinding = messaging.row("inbox_bindings", bindingId)
+        check(expectedBinding == null || expectedBinding == currentBinding) { "Inbox assignment changed" }
         requireOwnInbox(currentBinding, assigningCosNpub = newCosNpub)
         val currentVersion = currentBinding["row_version"]?.jsonPrimitive?.content ?: "1"
         val nextAssignmentRev = ((flexibleLong(currentBinding["assignment_revision"]) ?: 0L) + 1L).toString()
@@ -300,9 +316,10 @@ class FreshCorePersonalInboxEngine(
         operationId: String,
         attachments: List<JsonObject> = emptyList(),
         capturedAt: String = Instant.now().toString(),
+        verified: PersonalInboxBinding? = null,
     ): JsonObject {
         val channelId = FreshCoreCanonicalIds.personalInboxChannel(boundary.workspaceId, boundary.appNpub, boundary.signerNpub)
-        val binding = store.reader.personalInboxBinding(keys)
+        val binding = verified ?: store.reader.personalInboxBinding(keys)
         val (body, mentions) = PersonalInboxProtocol.buildCaptureMessagePayload(
             rawText,
             binding?.assignedCosNpub,
@@ -410,6 +427,7 @@ class FreshCorePersonalInboxEngine(
         proposal: PersonalInboxProposal?,
         option: PersonalInboxOption,
         operationId: String,
+        expectedBinding: JsonObject? = null,
     ): JsonObject {
         if (!option.isSupportedPayload) {
             throw PersonalInboxValidationException(
@@ -453,6 +471,7 @@ class FreshCorePersonalInboxEngine(
             ) {
                 throw PersonalInboxValidationException("inbox_binding_invalid")
             }
+            check(expectedBinding == null || expectedBinding == liveBindingRow) { "Inbox assignment changed" }
             val liveBinding = PersonalInboxBinding(
                 id = bindingId,
                 workspaceId = boundary.workspaceId,
@@ -878,12 +897,13 @@ class FreshCorePersonalInboxEngine(
      * is reconciled by refreshing ([PersonalInboxValidationException] `retry_not_needed`) instead of a second attempt.
      * The exact operation is frozen, so a lost answer replays it and two devices advance once.
      */
-    suspend fun retryPreparation(captureItemId: String, fromGeneration: Long, operationId: String): JsonObject {
+    suspend fun retryPreparation(captureItemId: String, fromGeneration: Long, operationId: String, expectedBinding: JsonObject? = null): JsonObject {
         val result = messaging.transaction(
             "inbox-retry:$operationId",
             jsonObjectOf("operation_id" to operationId, "capture_item_id" to captureItemId, "processing_generation" to fromGeneration.toString()),
         ) {
             val bindingRow = messaging.row("inbox_bindings", keys.bindingId)
+            check(expectedBinding == null || expectedBinding == bindingRow) { "Inbox assignment changed" }
             requireOwnInbox(bindingRow)
             val live = messaging.row("capture_items", captureItemId)
             if (live.string("deleted_at") != null || live.string("container_id") != keys.channelId) {
@@ -989,15 +1009,10 @@ class FreshCorePersonalInboxEngine(
     ): SyncResult {
         val channelId = FreshCoreCanonicalIds.personalInboxChannel(boundary.workspaceId, boundary.appNpub, boundary.signerNpub)
         val bindingId = FreshCoreCanonicalIds.personalInboxBinding(boundary.workspaceId, boundary.appNpub, boundary.signerNpub)
-        val liveBinding = if (provisionIfMissing) {
-            ensureProvisioned(assignedCosNpub, assignedCosDisplayName, runtimeKind, reconcileUnassigned)
-        } else {
-            val existing = rowOrNullOn404("inbox_bindings", bindingId)
-            if (existing != null && existing.string("deleted_at") == null) {
-                ensureProvisioned(assignedCosNpub, assignedCosDisplayName, runtimeKind, reconcileUnassigned)
-            } else {
-                null
-            }
+        val liveBinding = rowOrNullOn404("inbox_bindings", bindingId)?.takeIf { it.string("deleted_at") == null }?.let {
+            requireOwnInbox(it)
+            store.writer.upsertPersonalInboxRow(boundary.workspaceId, "inbox_bindings", it)
+            store.reader.personalInboxBinding(keys)
         }
         if (liveBinding == null) {
             return SyncResult(binding = null, captureCount = 0, proposalCount = 0)
@@ -1037,7 +1052,7 @@ class FreshCorePersonalInboxEngine(
     /**
      * Durably drains persisted Personal Inbox outbox entries in FIFO order using their EXACT persisted `operationId`
      * and payload (never generating new operation IDs on retry/reconnect).
-     * Automatically provisions the viewer's private Inbox before the first capture/selection flush.
+     * Only explicit setup may provision. Every queued operation needs fresh read-only proof.
      */
     suspend fun drainOutbox(
         assignedCosNpub: String? = null,
@@ -1057,12 +1072,25 @@ class FreshCorePersonalInboxEngine(
 
         var flushed = 0
         var lastError: String? = null
-        ensureProvisioned(assignedCosNpub, assignedCosDisplayName, runtimeKind, reconcileUnassigned = assignedCosNpub == null)
-
         for (item in pending) {
-            store.writer.updatePersonalInboxOutboxState(boundary.workspaceId, item.operationId, "submitting")
+            // Leave stale and legacy operations untouched, including across reconnects.
             try {
                 PersonalInboxProtocol.verifyRecipient(item.payloadJson, assignedCosNpub)
+            } catch (e: Exception) {
+                lastError = "Queued Inbox recipient needs review"
+                continue
+            }
+            val row = messaging.row("inbox_bindings", keys.bindingId)
+            requireOwnInbox(row, forSend = true)
+            val actor = assignedCosNpub?.let { n -> messaging.authority().members.single { it.npub == n && it.kind == "agent" }.actorId }
+            check(row.string("deleted_at") == null && row.string("assigned_cos_npub") == assignedCosNpub &&
+                row.string("assigned_cos_actor_id") == actor) { "Inbox assignment changed" }
+            verifyChoice(assignedCosNpub)
+            store.writer.upsertPersonalInboxRow(boundary.workspaceId, "inbox_bindings", row)
+            val verified = checkNotNull(store.reader.personalInboxBinding(keys))
+            check(verified.assignedCosNpub == assignedCosNpub && verified.assignedCosActorId == actor)
+            store.writer.updatePersonalInboxOutboxState(boundary.workspaceId, item.operationId, "submitting")
+            try {
                 when (item.kind) {
                     "capture" -> {
                         val payload = parseJsonObject(item.payloadJson.toByteArray(), "inbox capture outbox")
@@ -1070,7 +1098,7 @@ class FreshCorePersonalInboxEngine(
                             ?: throw PersonalInboxValidationException("invalid_outbox_capture_payload")
                         val capturedAt = payload.string("captured_at") ?: item.createdAt
                         val attachments = payload.objects("attachments").orEmpty()
-                        submitCapture(rawText, item.operationId, attachments, capturedAt)
+                        submitCapture(rawText, item.operationId, attachments, capturedAt, verified)
                         flushed++
                     }
                     "selection" -> {
@@ -1081,6 +1109,7 @@ class FreshCorePersonalInboxEngine(
                             proposal = envelope.proposal,
                             option = envelope.option,
                             operationId = item.operationId,
+                            expectedBinding = row,
                         )
                         flushed++
                     }
@@ -1089,7 +1118,7 @@ class FreshCorePersonalInboxEngine(
                         retryPreparation(
                             payload.string("capture_item_id") ?: item.captureItemId,
                             flexibleLong(payload["processing_generation"]) ?: item.processingGeneration,
-                            item.operationId,
+                            item.operationId, row,
                         )
                         flushed++
                     }

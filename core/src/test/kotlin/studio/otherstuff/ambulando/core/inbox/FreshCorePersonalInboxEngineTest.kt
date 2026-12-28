@@ -308,7 +308,7 @@ class FreshCorePersonalInboxEngineTest {
         }
     }
 
-    private fun fixture(): Triple<SyntheticServer, LocalStore, FreshCorePersonalInboxEngine> {
+    private fun fixture(verify: (String?) -> Unit = { check(it == cosNpub) }): Triple<SyntheticServer, LocalStore, FreshCorePersonalInboxEngine> {
         val server = SyntheticServer()
         val towerClient = TowerClient(TowerOrigin(boundary.origin), server, signer)
         val backend = CoreBackendApi(
@@ -321,7 +321,7 @@ class FreshCorePersonalInboxEngineTest {
         val dir = Files.createTempDirectory("personal-inbox-engine-test").toFile().also { it.deleteOnExit() }
         val dbFile = java.io.File(dir, "partition.sqlite").also { it.deleteOnExit() }
         val store = LocalStore(dbFile)
-        val engine = FreshCorePersonalInboxEngine(messaging, store)
+        val engine = FreshCorePersonalInboxEngine(messaging, store) { verify(it) }
         return Triple(server, store, engine)
     }
 
@@ -642,13 +642,13 @@ class FreshCorePersonalInboxEngineTest {
             ) { CoreBackendBoundary(boundary.origin, boundary.signerNpub) }
             val intents = FreshCoreSqliteIntentStore(store)
             val messaging = FreshCoreMessagingClient(towerClient, boundary, backend, schema, { boundary }, intents)
-            return store to FreshCorePersonalInboxEngine(messaging, store)
+            return store to FreshCorePersonalInboxEngine(messaging, store) { check(it == cosNpub) }
         }
 
         val inboxChannelId = FreshCoreCanonicalIds.personalInboxChannel(workspaceId, appNpub, TestKeys.NPUB)
         val inboxScopeId = FreshCoreCanonicalIds.personalInboxScope(workspaceId, appNpub)
 
-        // 1. Online first capture: ZERO prior scope/channel/binding on server; drainOutbox auto-provisions everything!
+        // 1. Online first capture: missing binding holds until explicit setup.
         val (store1, engine1) = openSession()
         val op1 = "11111111-1111-4111-8111-000000000001"
         val cap1Id = java.util.UUID.nameUUIDFromBytes("${boundary.id}|personal-inbox|capture-item|$op1".toByteArray()).toString()
@@ -661,6 +661,8 @@ class FreshCorePersonalInboxEngineTest {
             payloadJson = jsonObjectOf("personal_recipient" to cosNpub, "raw_text" to "First online thought", "operation_id" to op1, "captured_at" to "2026-12-01T08:00:00Z").toString(),
             capturedAt = "2026-12-01T08:00:00Z",
         )
+        assertTrue(runCatching { engine1.drainOutbox(cosNpub, "Rick", "autopilot") }.isFailure)
+        engine1.ensureProvisioned(cosNpub, "Rick", "autopilot")
         val drain1 = engine1.drainOutbox(cosNpub, "Rick", "autopilot")
         assertEquals(1, drain1.flushedCount)
         assertEquals(0, drain1.remainingCount)
@@ -735,7 +737,7 @@ class FreshCorePersonalInboxEngineTest {
         assertEquals(strategyChannelId, processed.handoff?.destinationChannelId)
 
         // 5. CoS reassignment reconciles binding & bumps assignment_revision to 2
-        engine3.syncInbox(intruderNpub, "Atlas", "cloud")
+        engine3.ensureProvisioned(intruderNpub, "Atlas", "cloud")
         val reassigned = store3.reader.personalInboxBinding(inboxKeys)!!
         assertEquals(intruderNpub, reassigned.assignedCosNpub)
         assertEquals("cloud", reassigned.runtimeKind)
@@ -854,10 +856,49 @@ class FreshCorePersonalInboxEngineTest {
         }
     }
 
+    @Test fun legacyAndStaleCapturesNeverRepairLiveBinding() = runBlocking {
+        var checks = 0
+        val (server, store, engine) = fixture { check(++checks == 1) }
+        engine.ensureProvisioned(cosNpub, "Rick", "autopilot")
+        fun stable(kind: String, op: String) = java.util.UUID.nameUUIDFromBytes("${boundary.id}|personal-inbox|$kind|$op".toByteArray()).toString()
+        for (op in listOf("legacy", "one", "two")) {
+            val payload = jsonObjectOf("raw_text" to op).toString()
+            store.writer.enqueuePersonalInboxCapture(workspaceId, inboxKeys.channelId, stable("capture-item", op),
+                stable("capture-message", op), stable("capture-thread", op), op, op, "[]",
+                if (op == "legacy") payload else PersonalInboxProtocol.pinRecipient(payload, cosNpub), "2026-12-01T08:00:00Z")
+        }
+        assertTrue(runCatching { engine.drainOutbox(cosNpub) }.isFailure)
+        assertEquals(2, checks)
+        assertEquals(2, store.reader.retryablePersonalInboxOutbox(workspaceId, true).size)
+        engine.reassignChiefOfStaff(intruderNpub, "Atlas")
+        val before = server.transactions.size
+        assertTrue(runCatching { engine.drainOutbox(cosNpub) }.isFailure)
+        engine.syncInbox(cosNpub, "Rick", "autopilot", true)
+        assertEquals(before, server.transactions.size)
+        assertEquals(intruderNpub, store.reader.personalInboxBinding(inboxKeys)?.assignedCosNpub)
+        store.close()
+    }
+
+    @Test fun clearFailureDoesNotAuthorizeBackgroundReconciliation() = runBlocking {
+        var confirmed = false
+        val (server, store, engine) = fixture { check(confirmed && it == null) }
+        engine.ensureProvisioned(cosNpub, "Rick", "autopilot")
+        val before = server.transactions.size
+        assertTrue(runCatching { engine.disconnectExisting() }.isFailure)
+        engine.syncInbox(null, null, null, true, true)
+        assertEquals(before, server.transactions.size)
+        assertEquals(cosNpub, store.reader.personalInboxBinding(inboxKeys)?.assignedCosNpub)
+        confirmed = true
+        engine.disconnectExisting()
+        assertNull(store.reader.personalInboxBinding(inboxKeys)?.assignedCosNpub)
+        store.close()
+    }
+
     @Test fun ownerRetryPreparesAFailedPreparationAgainExactlyOnceAndNeverBumpsPendingOperations() = runBlocking {
         val (server, store, engine) = fixture()
         val channelId = inboxKeys.channelId
         fun stable(kind: String, op: String) = java.util.UUID.nameUUIDFromBytes("${boundary.id}|personal-inbox|$kind|$op".toByteArray()).toString()
+        engine.ensureProvisioned(cosNpub, "Rick", "autopilot")
         suspend fun capture(op: String) {
             store.writer.enqueuePersonalInboxCapture(workspaceId, channelId, stable("capture-item", op), stable("capture-message", op),
                 stable("capture-thread", op), op, "Thought $op", "[]",
@@ -976,7 +1017,7 @@ class FreshCorePersonalInboxEngineTest {
                 CoreBackendBoundary(boundary.origin, boundary.signerNpub)
             }
             val messaging = FreshCoreMessagingClient(towerClient, boundary, backend, schema, { boundary }, FreshCoreSqliteIntentStore(store))
-            val engine = FreshCorePersonalInboxEngine(messaging, store).also { engines += it }
+            val engine = FreshCorePersonalInboxEngine(messaging, store) { check(it == cosNpub) }.also { engines += it }
             return object : studio.otherstuff.ambulando.core.workspaces.WorkspaceApplicationRuntime {
                 override val transport: HttpTransport = http
                 override suspend fun catchUp() {
@@ -1016,13 +1057,14 @@ class FreshCorePersonalInboxEngineTest {
                 workspaceId = workspaceId, channelId = inboxChannelId,
                 captureId = stableId("capture-item", op), messageId = stableId("capture-message", op), threadId = stableId("capture-thread", op),
                 operationId = op, body = text, attachmentsJson = "[]",
-                payloadJson = jsonObjectOf("raw_text" to text, "operation_id" to op, "captured_at" to "2026-12-01T08:00:00Z").toString(),
+                payloadJson = jsonObjectOf("personal_recipient" to cosNpub, "raw_text" to text, "operation_id" to op, "captured_at" to "2026-12-01T08:00:00Z").toString(),
                 capturedAt = "2026-12-01T08:00:00Z",
             )
             suspend fun pending() = store.reader.retryablePersonalInboxOutbox(workspaceId, includeFailed = true)
             fun capturesOnServer() = inbox.rows.keys.filter { it.first == "capture_items" }.map { it.second }.toSet()
 
-            // 1. Online: the runtime's own sender kick (as every refresh does) provisions and sends; no screen involved.
+            // 1. Online: explicit Connect precedes background sending.
+            engines.last().ensureProvisioned(cosNpub, "Rick", "autopilot")
             val op1 = "33333333-3333-4333-8333-000000000001"
             queueCapture(op1, "Thought while online")
             runtime.kickSenders()
