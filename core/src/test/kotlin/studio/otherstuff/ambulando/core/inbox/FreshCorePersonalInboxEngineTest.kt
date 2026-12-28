@@ -879,6 +879,69 @@ class FreshCorePersonalInboxEngineTest {
         store.close()
     }
 
+    @Test fun wrongInboxProfileBlockedBeforeApprovalAndSavedRetry() = runBlocking {
+        val server = SyntheticServer()
+        val client = TowerClient(TowerOrigin(boundary.origin), server, signer)
+        val backend = CoreBackendApi(client, CoreBackendBoundary(boundary.origin, boundary.signerNpub), serviceNpub) {
+            CoreBackendBoundary(boundary.origin, boundary.signerNpub)
+        }
+        val intents = MemoryIntents()
+        val checked = mutableListOf<String>()
+        val controller = FreshCoreAgentEnrollment(client, boundary, backend, schema, { boundary }, intents) {
+            checked += it
+            check(it == cosNpub) { "wrong profile" }
+        }
+        val review = FreshCoreAgentEnrollment.Review(jsonObjectOf("channel_id" to inboxKeys.channelId, "bot_npub" to intruderNpub))
+        suspend fun reject(candidate: FreshCoreAgentEnrollment.Review) {
+            assertEquals("wrong profile", runCatching { controller.approve(candidate) }.exceptionOrNull()?.message)
+        }
+        reject(review)
+        assertNull(controller.pending())
+        assertTrue(intents.compareAndSet(boundary, "agent-enrollment:pending", null, review.value.toString()))
+        reject(checkNotNull(controller.pending()))
+        assertEquals(listOf(intruderNpub, intruderNpub), checked)
+        assertTrue(server.transactions.isEmpty())
+    }
+
+    @Test fun failedBindingCompletionCanResumeWithTheGrantedAgent() = runBlocking {
+        val (server, store, engine) = fixture()
+        try {
+            engine.ensureProvisioned(null, null, null)
+            server.grants[inboxKeys.channelId] = listOf(jsonObjectOf("principal_type" to "actor",
+                "principal_id" to cosActorId, "read" to true, "write" to true, "manage" to false))
+            server.forceRowConflictOnNextTx = true
+            assertTrue(runCatching { engine.ensureProvisioned(cosNpub, "Rick", "autopilot") }.isFailure)
+            assertNull(store.reader.personalInboxBinding(inboxKeys)?.assignedCosNpub)
+            val resumed = engine.ensureProvisioned(cosNpub, "Rick", "autopilot")
+            assertEquals(cosNpub, resumed.assignedCosNpub)
+            assertEquals("autopilot", resumed.runtimeKind)
+            assertEquals(listOf(cosActorId), server.grants.getValue(inboxKeys.channelId).map { it.string("principal_id") })
+        } finally { store.close() }
+    }
+
+    @Test fun removeRetriesInterruptedEnrollmentWithUnassignedOrMissingBinding() = runBlocking {
+        for (missing in listOf(false, true)) {
+            var confirmed = false
+            val (server, store, engine) = fixture { check(confirmed && it == null) }
+            try {
+                engine.ensureProvisioned(null, null, null)
+                if (missing) server.rows.remove("inbox_bindings" to inboxKeys.bindingId)
+                val channel = inboxKeys.channelId
+                server.grants[channel] = listOf(jsonObjectOf("principal_type" to "actor",
+                    "principal_id" to cosActorId, "read" to true, "write" to true, "manage" to false))
+                val before = server.transactions.size
+                assertTrue(runCatching { engine.disconnectExisting() }.isFailure)
+                assertEquals(before, server.transactions.size)
+                confirmed = true
+                engine.disconnectExisting()
+                engine.disconnectExisting()
+                assertEquals(before + 1, server.transactions.size)
+                assertTrue(server.grants.getValue(channel).isEmpty())
+                if (missing) assertNull(server.rows["inbox_bindings" to inboxKeys.bindingId])
+            } finally { store.close() }
+        }
+    }
+
     @Test fun clearFailureDoesNotAuthorizeBackgroundReconciliation() = runBlocking {
         var confirmed = false
         val (server, store, engine) = fixture { check(confirmed && it == null) }

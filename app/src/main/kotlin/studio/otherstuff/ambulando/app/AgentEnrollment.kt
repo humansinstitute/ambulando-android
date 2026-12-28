@@ -1,5 +1,6 @@
 package studio.otherstuff.ambulando.app
 
+import studio.otherstuff.ambulando.core.sync.verifyPersonalChoice
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -29,11 +30,11 @@ import studio.otherstuff.ambulando.core.transport.*
 /** The existing enrollment, fixed to the viewer's own Inbox channel with contribution access (proposals need it).
  * [onConnected] runs only after the host's receipt; the Inbox binds its Chief of Staff from that review. */
 @Composable internal fun InboxAgentEnrollment(model:AppModel,inboxChannelId:String,preferredAgentNpub:String?,
-    onConnected:(FreshCoreAgentEnrollment.Review,FreshCoreAgentEnrollment.Result)->Unit,close:()->Unit) =
+    onConnected:suspend (FreshCoreAgentEnrollment.Review)->Unit,close:()->Unit) =
     AgentEnrollmentDialog(model,close,fixedChannel=inboxChannelId,requireEditing=true,preferredAgentNpub=preferredAgentNpub,onConnected=onConnected)
 
 @Composable private fun AgentEnrollmentDialog(model:AppModel,close:()->Unit,fixedChannel:String?=null,requireEditing:Boolean=false,
-    preferredAgentNpub:String?=null,onConnected:((FreshCoreAgentEnrollment.Review,FreshCoreAgentEnrollment.Result)->Unit)?=null) {
+    preferredAgentNpub:String?=null,onConnected:(suspend (FreshCoreAgentEnrollment.Review)->Unit)?=null) {
     val runtime=model.active ?: return
     val boundary=runtime.boundary
     var dismissed by remember {mutableStateOf(false)}
@@ -47,7 +48,9 @@ import studio.otherstuff.ambulando.core.transport.*
         val raw=TowerClient(TowerOrigin(boundary.origin),model.coreSetupTransport(),model.identity)
         val backendBoundary=CoreBackendBoundary(boundary.origin,boundary.signerNpub)
         val backend=CoreBackendApi(raw,backendBoundary,checkNotNull(runtime.connection.towerNpub)) {if(current()) backendBoundary else null}
-        FreshCoreAgentEnrollment(raw,boundary,backend,schema,{if(current()) boundary else null},FreshCoreSqliteIntentStore(runtime.store))
+        FreshCoreAgentEnrollment(raw,boundary,backend,schema,{if(current()) boundary else null},FreshCoreSqliteIntentStore(runtime.store)) { bot ->
+            runtime.store.reader.verifyPersonalChoice(raw, runtime.connection, runtime.workspace, bot)
+        }
     }
     var endpoint by remember {mutableStateOf("")}
     var channels by remember {mutableStateOf<List<ChannelRecord>>(emptyList())}
@@ -64,6 +67,7 @@ import studio.otherstuff.ambulando.core.transport.*
     var profileMenu by remember {mutableStateOf(false)}
     var stage by remember { mutableStateOf("") }
     fun message(failure:Exception):String=when((failure as? TowerError.Http)?.code) {
+        "open_personal_inbox"->"Open your Inbox to connect your chosen Chief of Staff."
         "runtime_actor_unavailable"->"Confirm this key belongs to an agent member in Members, then retry."
         "agent_key_missing","key_state_unavailable"->"Ask a key holder to finish rotation and publish missing workspace keys, then retry."
         "agent_groups_pending"->"NStack has not confirmed both Workspace and Agents membership. Refresh Groups and retry without inviting again."
@@ -116,10 +120,11 @@ import studio.otherstuff.ambulando.core.transport.*
                 TextButton(enabled=!busy && endpoint.isNotBlank(),onClick={perform {
                     val host=controller.host(TowerOrigin(endpoint));val loaded=host.targets();val owned=controller.ownedChannels()
                     check(current());targets=loaded;channels=owned
-                    selectedProfile=loaded.profiles.firstOrNull {it.npub==preferredAgentNpub} ?: loaded.profiles.firstOrNull()
+                    selectedProfile=loaded.profiles.firstOrNull {fixedChannel == null || it.npub == preferredAgentNpub}
                     if(fixedChannel!=null) selectedChannel=fixedChannel.takeIf {id->owned.any {it.id==id}}
                     else if(owned.none {it.id==selectedChannel}) selectedChannel=owned.firstOrNull()?.id
                     if(loaded.profiles.isEmpty()) error="No enabled agent is available to this identity."
+                    else if(selectedProfile==null) error="Your chosen Chief of Staff is unavailable on this host."
                     else if(fixedChannel!=null && selectedChannel==null) error="Your Inbox is not ready for an agent yet. Open it again after it syncs."
                     else if(owned.isEmpty()) error="No channel owned by this identity is available."
                 }},modifier=Modifier.testTag("agents.enrollment.discover")) {Text("Load agents and owned channels")}
@@ -127,7 +132,7 @@ import studio.otherstuff.ambulando.core.transport.*
                     Text("2 · Choose an agent and access", style = MaterialTheme.typography.titleSmall)
                     Box {
                         OutlinedButton(enabled=!busy,onClick={profileMenu=true}) {Text(selectedProfile?.label ?: "Choose agent")}
-                        DropdownMenu(profileMenu,onDismissRequest={profileMenu=false}) {targets!!.profiles.forEach {profile->
+                        DropdownMenu(profileMenu,onDismissRequest={profileMenu=false}) {targets!!.profiles.filter {fixedChannel == null || it.npub == preferredAgentNpub}.forEach {profile->
                             DropdownMenuItem(text={Text(profile.label)},onClick={selectedProfile=profile;profileMenu=false})
                         }}
                     }
@@ -154,10 +159,10 @@ import studio.otherstuff.ambulando.core.transport.*
             } else perform {
                 retry=true
                 val approved=review!!
-                val saved=controller.approve(approved, studio.otherstuff.ambulando.core.wsenc.unlockedNip44(model.identity, boundary.signerNpub)) { stage=it }
+                check(fixedChannel == null || approved.botNpub == preferredAgentNpub)
+                val saved=controller.approve(approved, studio.otherstuff.ambulando.core.wsenc.unlockedNip44(model.identity, boundary.signerNpub), bindInbox = onConnected) { stage=it }
                 check(current());result=saved;retry=false
                 runtime.sync.refreshAgents(runtime.connection,runtime.workspace,channels.map {it.id},force=true)
-                if(saved.configured) onConnected?.invoke(approved,saved)
             }
         },modifier=Modifier.testTag("agents.enrollment.confirm")) {Text(if(busy) "Working…" else if(review==null) "Review connection" else if(retry) "Retry approved setup" else "Approve and connect")}
     },dismissButton={

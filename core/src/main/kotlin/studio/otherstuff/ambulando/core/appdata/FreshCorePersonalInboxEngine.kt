@@ -26,8 +26,28 @@ class FreshCorePersonalInboxEngine(
     val boundary = messaging.boundary
 
     suspend fun disconnectExisting() {
-        val row = rowOrNullOn404("inbox_bindings", keys.bindingId) ?: return
-        if (row.string("deleted_at") != null || row.string("assigned_cos_npub") == null) return
+        val row = rowOrNullOn404("inbox_bindings", keys.bindingId)
+        if (row == null || row.string("deleted_at") != null || row.string("assigned_cos_npub") == null) {
+            // Enrollment can commit channel access before the host or binding finishes.
+            val channel = messaging.graph().objects("resources")?.singleOrNull { it.string("id") == keys.channelId }
+                ?: return
+            val revision = channel.getValue("revision")
+            requireOwnInbox(row, removingPartial = true)
+            val owner = channel.string("owner_actor_id")
+            val grants = messaging.grants(keys.channelId)
+            if (grants.isEmpty()) return
+            val agents = messaging.authority().members.filter { it.kind == "agent" || it.role == "agent" }.map { it.actorId }
+            check(grants.all { it.string("principal_type") == "actor" &&
+                (it.string("principal_id") == owner || (it.string("principal_id") in agents && it.bool("manage") == false)) })
+            if (grants.all { it.string("principal_id") == owner }) return
+            check(row == rowOrNullOn404("inbox_bindings", keys.bindingId))
+            verifyChoice(null)
+            messaging.transaction("inbox-disconnect:${keys.channelId}:$revision", jsonObjectOf("revision" to revision)) {
+                listOf(jsonObjectOf("kind" to "resource_grants", "resource_id" to keys.channelId,
+                    "expected_revision" to revision, "grants" to emptyList<JsonObject>()))
+            }
+            return
+        }
         requireOwnInbox(row)
         verifyChoice(null)
         check(reassignChiefOfStaff(null, expectedBinding = row).assignedCosNpub == null)
@@ -41,7 +61,7 @@ class FreshCorePersonalInboxEngine(
      * inherits nothing; the binding was created by this actor in that channel. Row metadata such as owner_npub is never
      * authority on its own. Fails closed; queued local captures stay queued.
      */
-    private suspend fun requireOwnInbox(bindingRow: JsonObject?, assigningCosNpub: String? = null, forSend: Boolean = false) {
+    private suspend fun requireOwnInbox(bindingRow: JsonObject?, assigningCosNpub: String? = null, forSend: Boolean = false, removingPartial: Boolean = false) {
         val members = messaging.authority().members
         val me = members.singleOrNull { it.npub == boundary.signerNpub }
             ?: throw TowerError.Http(403, "fresh_actor_unavailable", null)
@@ -66,6 +86,7 @@ class FreshCorePersonalInboxEngine(
             bindingRow.string("owner_actor_id") != me.actorId ||
             bindingRow.string("owner_npub") != boundary.signerNpub
         ) throw PersonalInboxValidationException("inbox_binding_foreign")
+        if (removingPartial) return
         // Only the owner and the assigned Chief of Staff (contributor, never manage) may hold direct grants. During an
         // explicit (re)assignment the agent being assigned may already hold one (agent enrollment grants it first); the
         // reassignment then replaces the whole list.

@@ -444,24 +444,12 @@ fun ConnectedPersonalInboxScreen(
     enrollment?.let { (inboxChannelId, preferred) ->
         val ctx = captured
         if (ctx == null) { enrollment = null; return@let }
-        InboxAgentEnrollment(model, inboxChannelId, preferred, onConnected = { review, _ ->
-            // Enrollment is the connection, not an assignment: only the workspace's own Chief of Staff may be bound, pinned to Autopilot.
-            if (review.botNpub == cos.npub) {
-                model.act {
-                    try {
-                        model.assignPersonalInboxChiefOfStaffFor(
-                            ctx.connection, ctx.workspace, ctx.boundary, ctx.store, ctx.scheduler,
-                            agentNpub = cos.npub, displayName = cos.displayName ?: review.profileLabel, runtimeKind = "autopilot",
-                        )
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        if (model.activeBoundaryId == ctx.boundary.id) statusNotice = e.message ?: "Could not finish connecting your Chief of Staff to this Inbox."
-                    }
-                }
-            } else if (model.activeBoundaryId == ctx.boundary.id) {
-                statusNotice = "That agent is not your personal Chief of Staff. Connect ${cosName ?: "your Chief of Staff"}, or change the assignment once in Settings."
-            }
+        InboxAgentEnrollment(model, inboxChannelId, preferred, onConnected = { review ->
+            check(model.activeBoundaryId == ctx.boundary.id && review.botNpub == cos.npub)
+            // Already running inside the enrollment scheduler. Keep the review pending until binding succeeds.
+            val inbox = checkNotNull(model.personalInboxEngineFor(ctx.connection, ctx.workspace, ctx.boundary, ctx.store))
+            val binding = inbox.ensureProvisioned(review.botNpub, cos.displayName ?: review.profileLabel, "autopilot", false)
+            check(binding.assignedCosNpub == review.botNpub && binding.runtimeKind == "autopilot")
         }) { enrollment = null }
     }
 

@@ -12,6 +12,7 @@ import studio.otherstuff.ambulando.core.wsenc.*
 class FreshCoreAgentEnrollment(
     private val raw:TowerClient, val boundary:WorkspaceBoundary,private val backend:CoreBackendApi,private val schema:String,
     private val current:suspend ()->WorkspaceBoundary?,private val intents:FreshCoreIntentStore,
+    private val verifyChoice: suspend (String) -> Unit = { error("Personal choice unavailable") },
 ) {
     private val e=FreshCorePersonalEngine(raw,boundary,backend,schema,current,intents)
     private val app=CoreAppPackage.parse(schema)
@@ -94,7 +95,15 @@ class FreshCoreAgentEnrollment(
             "authority_intent" to authorityIntent?.let {jsonObjectOf("body" to it.body,"mutation_id" to it.mutationId,"expected_revision" to it.expectedRevision,"sha256" to it.bodySha256,"service" to it.serviceNpub)}))
     }
     suspend fun pending():Review? {e.guard();return intents.load(boundary,"agent-enrollment:pending")?.let {parseJsonObject(it.toByteArray(),"pending enrollment") }?.takeUnless {it.bool("completed")==true}?.let(::Review)}
-    suspend fun approve(review:Review, nip44:Nip44? = null, progress:(String)->Unit = {}):Result {
+    suspend fun approve(review:Review, nip44:Nip44? = null, bindInbox: (suspend (Review) -> Unit)? = null, progress:(String)->Unit = {}):Result {
+        val inbox = FreshCoreCanonicalIds.personalInboxChannel(boundary.workspaceId, boundary.appNpub, boundary.signerNpub)
+        suspend fun checkChoice() {
+            e.guard()
+            if (review.channelId == inbox) verifyChoice(review.botNpub)
+            e.guard()
+        }
+        checkChoice()
+        if (review.channelId == inbox && bindInbox == null) throw TowerError.Http(409, "open_personal_inbox", null)
         progress("Workspace membership")
         installed()
         val v=review.value;val (manager,_)=owned(review.channelId)
@@ -135,7 +144,7 @@ class FreshCoreAgentEnrollment(
         val checkpoint = "agent-enrollment:profile:${review.operationId}"
         val confirmed = "$fingerprint|$bot"
         if (intents.load(boundary, checkpoint) != confirmed) {
-            e.transact("agent-enrollment:${review.operationId}",jsonObjectOf("review_sha256" to fingerprint)) {
+            e.transact("agent-enrollment:${review.operationId}",jsonObjectOf("review_sha256" to fingerprint), beforeSend = { checkChoice() }) {
                 val (_,channel)=owned(review.channelId)
                 if(channel["revision"]!=v.obj("channel_resource")?.get("revision")) throw TowerError.Http(409,"enrollment_review_changed",null)
                 fun grants(rows:List<JsonObject>,write:Boolean,manage:Boolean):List<JsonObject> {
@@ -156,6 +165,7 @@ class FreshCoreAgentEnrollment(
             }
             intents.compareAndSet(boundary, checkpoint, null, confirmed)
         }
+        checkChoice()
         progress("Notification subscription")
         owned(review.channelId);installed()
         val existing = host.status(review.subscriptionId)
@@ -172,6 +182,11 @@ class FreshCoreAgentEnrollment(
         service.requireRunningSubscription(actualConfiguration)
         progress("Agent connectivity")
         if (!FreshCoreAgents(e).hasLiveActivity(review)) throw TowerError.Http(409, "agent_activity_pending", null)
+        if (review.channelId == inbox) {
+            progress("Inbox assignment")
+            checkChoice()
+            checkNotNull(bindInbox)(review)
+        }
         e.guard();if(!intents.compareAndSet(boundary,"agent-enrollment:pending",v.toString(),jsonObjectOf("completed" to true,"operation_id" to review.operationId).toString())) throw TowerError.Http(409,"enrollment_pending_changed",null)
         return Result(true,service.bool("enabled")==true,service.bool("running")==true,service.string("error"))
     }

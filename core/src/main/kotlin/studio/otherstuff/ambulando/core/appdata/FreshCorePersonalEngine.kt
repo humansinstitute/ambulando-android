@@ -179,7 +179,7 @@ internal class FreshCorePersonalEngine(
         guard();return envelope.obj("value") ?: throw TowerError.Malformed("fresh selection value")
     }
     /** Input and identity freeze before the network write. A reopened store replays exact operations, including CAS. */
-    suspend fun transact(key: String, input: JsonObject, batch: Boolean = false, prepare: suspend () -> List<JsonObject>): JsonObject {
+    suspend fun transact(key: String, input: JsonObject, batch: Boolean = false, beforeSend: suspend () -> Unit = {}, prepare: suspend () -> List<JsonObject>): JsonObject {
         guard(); val owner = actor(); val storageKey = "personal:"+(if(batch) "batch:" else "")+Sha256Hex.of(key)
         val fingerprint = Sha256Hex.of(input.toString())
         var saved = intents.load(boundary,storageKey); guard()
@@ -197,13 +197,14 @@ internal class FreshCorePersonalEngine(
         val intent = saved?.let { parseJsonObject(it.toByteArray(),"fresh personal intent") } ?: throw TowerError.Http(409,"fresh_intent_conflict",null)
         if(intent.string("actor") != owner || intent.string("fingerprint") != fingerprint) throw TowerError.Http(409,"fresh_intent_reused",null)
         var body = intent.obj("body") ?: throw TowerError.Malformed("fresh personal intent")
+        beforeSend()
         val result = try { generic("POST",if(batch) "/batch" else "/resources/transaction",body) } catch(e: TowerError.Http) {
             if(batch || e.status != 409 || e.code != "resource_access_conflict") throw e
             body = JsonObject(body + ("expected_access_revision" to graph().getValue("access_revision")))
             val encoded = JsonObject(intent + ("body" to body)).toString()
             guard(); if(actor() != owner) throw TowerError.Malformed("fresh actor changed")
             if(!intents.compareAndSet(boundary,storageKey,saved,encoded)) throw TowerError.Http(409,"fresh_intent_conflict",null)
-            guard(); generic("POST",if(batch) "/batch" else "/resources/transaction",body)
+            guard(); beforeSend(); generic("POST",if(batch) "/batch" else "/resources/transaction",body)
         }
         if(result.string("status") != "committed" || result.string("client_mutation_id") != stable("mutation",key)) throw TowerError.Malformed("fresh personal receipt")
         if(actor() != owner) throw TowerError.Malformed("fresh actor changed")
