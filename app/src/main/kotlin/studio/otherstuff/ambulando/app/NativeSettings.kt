@@ -426,7 +426,6 @@ internal fun connectionTransportLabel(origin: String): String = try {
                 runtime.store.reader.personalAgent(c, w)
             }
         }.collectAsState(null)
-        LaunchedEffect(runtime) { runtime.sync.refreshPersonalChief(c, w) }
         agent.takeIf { !w.accessRemoved && model.identityState?.npub == c.signerNpub }
     }
 }

@@ -1,4 +1,5 @@
 package studio.otherstuff.ambulando.app
+import studio.otherstuff.ambulando.core.store.*
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -79,7 +80,20 @@ class ChiefTagMenuTest {
                 Assert.assertTrue("message eligible", canTagChiefMessage(message, model.connection!!.signerNpub))
                 Assert.assertEquals("assignment app", model.workspace!!.appNpub, model.chiefOfStaffAssignment!!.appNpub)
             }
-            // SampleTower resolves candidate profiles to Orbit; the Nostr profile must beat the stale assignment name.
+            // Even a valid workspace nomination cannot opt a member in.
+            compose.onNodeWithTag("test.menu.tagChiefOfStaff").assertDoesNotExist()
+            compose.onNodeWithTag("test.menu.copy").performClick()
+            val runtime = model.active!!
+            val chosen = model.chiefOfStaffAssignment!!.assignedNpub!!
+            runBlocking {
+                val c = runtime.connection
+                runtime.store.writer.replaceMembers(w.id, listOf(studio.otherstuff.ambulando.core.transport.MemberRecord(
+                    w.id, "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2", chosen, "agent", "Orbit (sample agent)")))
+                val key = "ambulando.chief-of-staff.v1:${c.id}:${c.signerNpub}:${w.appNpub}:${w.id}"
+                runtime.store.writer.setState(key, """{"ready":true,"row":{"value":"$chosen","row_version":1}}""")
+            }
+            compose.onNodeWithTag("test.actions").performClick()
+            compose.waitUntil(5000) { compose.onAllNodesWithTag("test.menu.tagChiefOfStaff").fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithText("Tag: Orbit (sample agent)").assertIsDisplayed()
             compose.onNodeWithTag("test.menu.tagChiefOfStaff").assertHasClickAction()
             compose.onNodeWithTag("test.menu.ref").assertTextEquals("Copy reference")

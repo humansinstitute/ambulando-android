@@ -138,7 +138,7 @@ class RuntimeRaceTests {
         r.sync.refreshFiles(c, r.workspace, force = true)
         r.sync.refreshInbox(c, r.workspace, force = true)
         engine.waitUntilIdle()
-        assertEquals(setOf(WorkspaceSync.scopesKey(r.workspace.id), WorkspaceSync.pinsKey(r.workspace.id), "attention-types:${r.workspace.id}", WorkspaceSync.notificationsKey(r.workspace.id), WorkspaceSync.inboxKey(r.workspace.id)) +
+        assertEquals(setOf(WorkspaceSync.scopesKey(r.workspace.id), WorkspaceSync.pinsKey(r.workspace.id), "attention-types:${r.workspace.id}", studio.otherstuff.ambulando.core.sync.personalKey(c, r.workspace), WorkspaceSync.notificationsKey(r.workspace.id), WorkspaceSync.inboxKey(r.workspace.id)) +
             r.store.reader.syncableChannels(r.workspace.id).flatMap { listOf(WorkspaceSync.tasksKey(r.workspace.id, it.id), WorkspaceSync.docsKey(r.workspace.id, it.id), WorkspaceSync.filesKey(r.workspace.id, it.id)) }, r.engine.snapshot().errors.keys)
         return r
     }

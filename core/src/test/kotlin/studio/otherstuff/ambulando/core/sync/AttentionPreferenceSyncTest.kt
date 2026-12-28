@@ -115,7 +115,8 @@ class AttentionPreferenceSyncTest {
     }
 
     @Test fun personalChiefIsActorScopedAndClearPersists() = runBlocking {
-        val store = LocalStore(tempDir())
+        val dir = tempDir()
+        var store = LocalStore(dir)
         val engine = SyncEngine(retryDelay = { 60_000 })
         val c = ConnectionRecord.create(TowerOrigin(Fixtures.ORIGIN), TestKeys.NPUB, null)
         val workspace = WorkspaceRecord(w, TestKeys.NPUB, "Synthetic", null, null, null, null, JsonObject(emptyMap()))
@@ -134,7 +135,8 @@ class AttentionPreferenceSyncTest {
             200 to mapOf("identity" to mapOf("workspace_id" to w), "preference" to server)
         }
         try {
-            store.writer.replaceMembers(w, listOf(me, agent))
+            val second = MemberRecord(w, "22222222-2222-4222-8222-222222222222", "second", "agent", "Second")
+            store.writer.replaceMembers(w, listOf(me, agent, second))
             val sync = WorkspaceSync(store, engine, makeIdentity(), transport)
             sync.refreshPersonalChief(c, workspace)
             withTimeout(5000) { engine.waitUntilIdle() }
@@ -144,10 +146,20 @@ class AttentionPreferenceSyncTest {
             assertEquals(agent.npub, store.reader.personalAgent(c, workspace)?.npub)
             assertNull(store.reader.personalAgent(c.copy(signerNpub = "other"), workspace))
             assertNull(store.reader.personalAgent(c, workspace.copy(id = Fixtures.WORKSPACE_ID_2)))
-            sync.setPersonalChief(c, workspace, null, 1)
+            sync.setPersonalChief(c, workspace, second.npub, 1)
+            withTimeout(5000) { engine.waitUntilIdle() }
+            store.close()
+            store = LocalStore(dir)
+            assertEquals(second.npub, store.reader.personalAgent(c, workspace)?.npub)
+            val resumed = WorkspaceSync(store, engine, makeIdentity(), transport)
+            resumed.setPersonalChief(c, workspace, null, 2)
             withTimeout(5000) { engine.waitUntilIdle() }
             assertNull(store.reader.personalAgent(c, workspace))
             assertEquals("", server?.get("value")?.jsonPrimitive?.content)
+            store.close()
+            store = LocalStore(dir)
+            assertEquals(3L, store.reader.personalChief(c, workspace).version)
+            assertNull(store.reader.personalAgent(c, workspace))
         } finally { engine.cancelAll(); engine.close(); store.close() }
     }
 }

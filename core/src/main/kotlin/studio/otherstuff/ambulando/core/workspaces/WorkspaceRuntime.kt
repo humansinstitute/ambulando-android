@@ -51,6 +51,8 @@ import studio.otherstuff.ambulando.core.sync.catchUpInboxAfterResume
 import studio.otherstuff.ambulando.core.sync.WriteSender
 import studio.otherstuff.ambulando.core.sync.catchUpEventsAndWait
 import studio.otherstuff.ambulando.core.sync.refreshAttentionPreference
+import studio.otherstuff.ambulando.core.sync.personalKey
+import studio.otherstuff.ambulando.core.sync.refreshPersonalChief
 import studio.otherstuff.ambulando.core.sync.refreshTasks
 import studio.otherstuff.ambulando.core.sync.refreshDocs
 import studio.otherstuff.ambulando.core.sync.refreshFiles
@@ -476,6 +478,7 @@ class WorkspaceRuntime(
         reads.refreshFiles(connection, workspace, priority = SyncPriority.USER, force = true, failedJobKeys = failed, recoveryReadOnly = true)
         if (WorkspaceSync.inboxKey(workspace.id) in failed) reads.refreshInbox(connection, workspace, SyncPriority.USER, force = true)
         if (WorkspaceSync.pinsKey(workspace.id) in failed) reads.refreshPins(connection, workspace, SyncPriority.USER, force = true)
+        if (personalKey(connection, workspace) in failed) reads.refreshPersonalChief(connection, workspace, SyncPriority.USER, force = true, readOnly = true)
         if ("attention-types:${workspace.id}" in failed) reads.refreshAttentionPreference(connection, workspace, SyncPriority.USER, force = true, readOnly = true)
         if (WorkspaceSync.notificationsKey(workspace.id) in failed) reads.refreshNotifications(connection, workspace, SyncPriority.USER, force = true, recoveryReadOnly = true)
     }

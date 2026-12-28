@@ -144,7 +144,7 @@ class SidebarLayoutTest {
         scrollTo("sidebar.dmDirectory")
         compose.onNodeWithContentDescription("Expand all direct messages").assertExists()
         compose.onNodeWithTag("sidebar.recent.Person 0").assertDoesNotExist()
-        compose.onNodeWithTag("sidebar.chiefOfStaff.dm").assertIsNotEnabled()
+        compose.onNodeWithTag("sidebar.chiefOfStaff.dm").assertIsEnabled().assertHasClickAction()
     }
     @Test fun shortNarrowLargeTextRetainsFixedControlsAndScrollableDirectoryWith48dpTargets() {
         show(height = 480, fontScale = 2f)

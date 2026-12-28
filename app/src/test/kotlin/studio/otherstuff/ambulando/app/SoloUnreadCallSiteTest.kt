@@ -104,6 +104,14 @@ class SoloUnreadCallSiteTest {
                 }
             }
             compose.runOnIdle { model.chiefOfStaffAssignment = assignment }
+            val c = model.connection!!
+            fun choose(value: String, workspace: String = w, app: String = model.workspace!!.appNpub) = runBlocking {
+                model.store.writer.setState("ambulando.chief-of-staff.v1:${c.id}:${c.signerNpub}:$app:$workspace",
+                    """{"ready":true,"row":{"value":"$value","row_version":1}}""")
+            }
+            runBlocking { model.store.writer.replaceMembers(w, listOf(
+                studio.otherstuff.ambulando.core.transport.MemberRecord(w, scope, agent, "agent", "Rick"))) }
+            choose(agent)
             ready = true
             offline = true
             compose.onNodeWithTag("sidebar.open").performClick()
@@ -134,9 +142,9 @@ class SoloUnreadCallSiteTest {
             assertUnread(false)
             runBlocking { model.store.writer.setState(preferenceKey, studio.otherstuff.ambulando.core.sync.AttentionPreferenceState().encode()) }
             assertUnread(true)
-            compose.runOnIdle { model.chiefOfStaffAssignment = assignment.copy(assignedNpub = Bech32.encode("npub", ByteArray(32) { 32 })) }
+            choose("")
             assertUnread(false)
-            compose.runOnIdle { model.chiefOfStaffAssignment = assignment }
+            choose(agent)
             assertUnread(true)
             // Same channel label/ID cannot substitute another viewer's DM.
             runBlocking { model.store.writer.upsertChannels(w, scope, listOf(channel.copy(rowVersion = 2,
@@ -148,11 +156,12 @@ class SoloUnreadCallSiteTest {
             assertUnread(false)
             runBlocking { model.store.writer.upsertChannels(w, scope, listOf(channel.copy(rowVersion = 4)), complete = false) }
             assertUnread(true)
-            compose.runOnIdle { model.chiefOfStaffAssignment = assignment.copy(workspaceId = "other-workspace") }
+            choose("")
             assertUnread(false)
-            compose.runOnIdle { model.chiefOfStaffAssignment = assignment.copy(appNpub = Bech32.encode("npub", ByteArray(32) { 34 })) }
+            choose(agent, workspace = "other-workspace")
+            choose(agent, app = Bech32.encode("npub", ByteArray(32) { 34 }))
             assertUnread(false)
-            compose.runOnIdle { model.chiefOfStaffAssignment = assignment }
+            choose(agent)
             assertUnread(true)
             Assert.assertTrue("The fixture remained offline", offline)
         } finally {

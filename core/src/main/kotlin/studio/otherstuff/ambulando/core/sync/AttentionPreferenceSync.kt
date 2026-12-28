@@ -50,7 +50,7 @@ internal suspend fun WorkspaceSync.runAttentionPreference(c: ConnectionRecord, w
 }
 
 private const val PERSONAL_CHIEF = "ambulando.chief-of-staff.v1"
-private fun personalKey(c: ConnectionRecord, w: WorkspaceRecord) =
+internal fun personalKey(c: ConnectionRecord, w: WorkspaceRecord) =
     "$PERSONAL_CHIEF:${c.id}:${c.signerNpub}:${w.appNpub}:${w.id}"
 
 suspend fun StoreReader.personalChief(c: ConnectionRecord, w: WorkspaceRecord) =
@@ -81,9 +81,9 @@ suspend fun WorkspaceSync.setPersonalChief(c: ConnectionRecord, w: WorkspaceReco
     refreshPersonalChief(c, w, SyncPriority.USER, true)
 }
 
-suspend fun WorkspaceSync.refreshPersonalChief(c: ConnectionRecord, w: WorkspaceRecord, priority: SyncPriority = SyncPriority.VISIBLE, force: Boolean = false) {
+suspend fun WorkspaceSync.refreshPersonalChief(c: ConnectionRecord, w: WorkspaceRecord, priority: SyncPriority = SyncPriority.VISIBLE, force: Boolean = false, readOnly: Boolean = false) {
     if (!w.accessRemoved) engine.enqueueRead(personalKey(c, w), priority, force) {
-        syncPreference(c, w, false, PERSONAL_CHIEF)
+        syncPreference(c, w, readOnly, PERSONAL_CHIEF)
     }
 }
 
