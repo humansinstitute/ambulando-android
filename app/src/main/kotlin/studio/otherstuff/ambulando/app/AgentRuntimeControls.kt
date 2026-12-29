@@ -121,7 +121,7 @@ internal fun AgentRuntimeControls(account: AccountAgents?, owned: OwnedAgent?, s
             Text("Manage credentials, operating system permissions and helper installation on the host.")
             if (state.automatic) option("Require approval", "ask") else Text("Approval required")
             if (!state.automatic) state.installed.forEach { option("Use $it", "cli", it) }
-            if (state.provider == "managed_tinfoil") state.models.forEach { option("Use model $it", "model", it) }
+            state.selectableModels().forEach { option("Use model $it", "model", it) }
         }
         if (failure) Text("Couldn’t queue this change. Review the current host settings and try again.")
     }

@@ -18,6 +18,11 @@ data class AgentRuntime(
     val workspaces: List<String>? = null,
     val defaultDirectory: String? = null,
 ) {
+    fun selectableModels(): List<String> = when (provider) {
+        "managed_tinfoil", "byo_numes" -> models.filter { runCatching { AgentControl("model", it) }.isSuccess }
+        else -> emptyList()
+    }
+
     init {
         workspaces?.let { require(it.size <= 256 && it.distinct().size == it.size && it.all(::workspaceId)) }
         require(expires in 0..253402300799L && enrolled >= 0 && activity.size <= 100)
@@ -77,7 +82,7 @@ data class AgentControl(val action: String, val argument: String = "", val subje
             subject.split('/').drop(1).none { it.startsWith(".") || it.equals("Library", true) } &&
             subject.startsWith("/Users/") && subject.split('/').size >= 4)
         "cli" -> !runtime.automatic && argument in runtime.installed
-        "model" -> runtime.provider == "managed_tinfoil" && argument in runtime.models
+        "model" -> argument in runtime.selectableModels()
         else -> true
     }
 }

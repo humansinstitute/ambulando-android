@@ -236,6 +236,12 @@ class AgentManagementTest {
         val before = AgentRuntime("enabled", "online", "1", "42", "managed_tinfoil", "small", "pi", "off",
             0, 1, false, false, true, true, listOf("pi"), listOf(NostrKeys.npub(target.owner)!!, author),
             emptyList(), mapOf("/safe" to "read_write"), listOf("small", "large"))
+        val numes = before.copy(provider = "byo_numes", models = listOf("vendor/model:fast", "invalid model"))
+        assertEquals(listOf("vendor/model:fast"), numes.selectableModels())
+        val change = AgentControl("model", "vendor/model:fast")
+        assertTrue(change.allowed(numes, target))
+        assertFalse(change.allowed(numes.copy(provider = "unknown"), target))
+        assertFalse(change.allowed(numes.copy(models = emptyList()), target))
         listOf(
             AgentControl("ask") to before,
             AgentControl("start") to before,
