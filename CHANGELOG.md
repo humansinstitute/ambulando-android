@@ -1,3 +1,7 @@
+## 0.9.218 (246)
+
+- Choose a model for an existing Numes agent from the models its host offers.
+
 ## 0.9.215 (243)
 
 - Installed NSites now ask each time they encrypt or decrypt a message with another person using NIP-44. Your self-encryption permissions stay separate.
