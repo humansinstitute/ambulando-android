@@ -115,6 +115,11 @@ internal val agentFilters = AgentDirectory.filters(canHost = false)
     val remote = rememberRemoteAgents(model)
     val remoteSnapshot = rememberRemoteAgentSnapshot(model, remote)
     var remoteForm by remember(boundary, w.id) { mutableStateOf<Pair<RemoteAgent?, RemoteAgentForm>?>(null) }
+    var removal by remember(boundary, w.id) { mutableStateOf<String?>(null) }
+    val manage = services.unlocked && !w.accessRemoved && !model.environment.isSample && model.active?.canSend == true
+    if (manage) removal?.let { target ->
+        key(boundary, w.id, target) { AgentRemoval(model, target.ifEmpty { null }, ids, ::agentName) { removal = null } }
+    }
     val shown = AgentDirectory.visible(entries, filter, query)
     GroupedSurface(Modifier.fillMaxSize()) {
         PreferencePanes(selected != null, { selected = null }, index = {
@@ -124,6 +129,9 @@ internal val agentFilters = AgentDirectory.filters(canHost = false)
                         singleLine = true, label = { Text("Find agent") })
                 }
                 item(key = "filters") { AgentFilterChips(filter) { filterName = it.name } }
+                if (manage) item(key = "agent-removal") {
+                    androidx.compose.material3.TextButton(onClick = { removal = "" }) { Text("Remove workspace agents…") }
+                }
                 item(key = "account-notice") { AccountAgentsNotice(account) }
                 item(key = "h:agents") { GroupedHeader(filter.label + " agents") }
                 if (!w.accessRemoved) item(key = "agent-connect") { AgentEnrollment(model) }
@@ -182,6 +190,9 @@ internal val agentFilters = AgentDirectory.filters(canHost = false)
                                 Text(entry.badges(), color = amb.mutedForeground, fontSize = AmbType.footnote)
                             }
                         }
+                    }
+                    if (manage && entry.inWorkspace) item(key = "agent-remove") {
+                        androidx.compose.material3.TextButton(onClick = { removal = npub }) { Text("Remove from workspace…") }
                     }
                     agentSections(model, entry, launchers.firstOrNull { it.npub == entry.npub }?.safeURL?.toString(), account, ids, activity, live, stale, current, activityNow, ::agentName, channelNames, open)
                 }
