@@ -74,15 +74,14 @@ suspend fun StoreReader.mentionCandidates(workspaceId: String, query: String, na
     val out = mutableListOf<MentionCandidate>()
     val actors = LinkedHashMap<String, MentionCandidate>()
 
-    // People and agents: workspace members plus the workspace's agents (agents can be addressed in every channel).
+    // Installation records can outlive membership. Use them for labels only.
     if (wants(MentionType.PERSON) || wants(MentionType.AGENT)) {
         val applied = appliedAgentNames(workspaceId)
         val profileNames = query(
             """SELECT p.npub, p.display_name, p.name FROM profiles p
                JOIN workspaces w ON w.connection_id = p.connection_id
                WHERE w.workspace_id = ?1 AND p.status = 'found'
-                 AND p.npub IN (SELECT npub FROM members WHERE workspace_id = ?1 AND kind = 'agent'
-                     UNION SELECT agent_npub FROM workspace_agents WHERE workspace_id = ?1 AND visible = 1)""",
+                 AND p.npub IN (SELECT npub FROM members WHERE workspace_id = ?1 AND kind = 'agent')""",
             workspaceId,
         ) { Triple(it.text(0)!!, it.text(1), it.text(2)) }.mapNotNull { (npub, displayName, name) ->
             (PersonNamePolicy.usable(displayName) ?: PersonNamePolicy.usable(name))?.let { npub to it }
@@ -96,7 +95,9 @@ suspend fun StoreReader.mentionCandidates(workspaceId: String, query: String, na
         }
         query("SELECT agent_npub, display_name FROM workspace_agents WHERE workspace_id = ? AND visible = 1 ORDER BY sort_order, display_name", workspaceId) {
             it.text(0)!! to it.text(1)!!
-        }.forEach { (npub, name) -> actors[npub] = MentionCandidate(Mention(MentionType.AGENT, npub, profileNames[npub] ?: PersonNamePolicy.usable(name) ?: actors[npub]?.mention?.label ?: applied[npub] ?: npub), "Agent") }
+        }.forEach { (npub, name) ->
+            if (actors[npub]?.mention?.type != MentionType.AGENT) return@forEach
+            actors[npub] = MentionCandidate(Mention(MentionType.AGENT, npub, profileNames[npub] ?: PersonNamePolicy.usable(name) ?: actors[npub]?.mention?.label ?: applied[npub] ?: npub), "Agent") }
         val matching = actors.values.filter { c ->
             (only == null || only == MentionType.PERSON || c.mention.type == only) &&
                 (needle.isEmpty() || c.mention.label.lowercase().contains(needle) || c.mention.npub.lowercase().startsWith(needle))

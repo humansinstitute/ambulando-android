@@ -300,7 +300,8 @@ internal fun LazyListScope.remoteAgentsSection(
                     Text(if (owner) "Machine (permanent)" else "Machine the owner offers (permanent)")
                     ChoiceRow(machines, form.machine(machines), { it.name }, tag = "agents.remote.machine") { form = form.copy(machineId = it.bindingId, modelId = null) }
                 } else Text("Machine: ${form.machine(machines)?.name ?: "Unknown"} (permanent)")
-                Text("Harness")
+                Text("Runtime")
+                Text("Manage credentials and test the connection on the host machine. Model choices reflect its last report.")
                 ChoiceRow(AgentHarness.entries, form.harness, { it.label }, tag = "agents.remote.harness") { h ->
                     val keep = agent?.current?.settings?.takeIf { it.harness == h }?.modelId
                     form = form.copy(harness = h, modelId = keep ?: AgentModels.choices(form.machine(machines)?.modelIds, h).singleOrNull()?.first)

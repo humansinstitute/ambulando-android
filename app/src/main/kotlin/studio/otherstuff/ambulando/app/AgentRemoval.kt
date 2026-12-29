@@ -59,7 +59,7 @@ internal fun removableAgents(snapshot: CoreAuthoritySnapshot, signer: String): L
                                 requested.map { CoreAuthorityOperation.RemoveMember(it) }))
                             check(api.authority(workspace.id).members.none { it.npub in requested })
                             result = "Removed ${requested.size} from ${workspace.label}. Directory changes may take a moment."
-                            runtime.sync.refreshDirectory(runtime.connection, workspace)
+                            runtime.sync.refreshDirectory(runtime.connection, workspace, force = true)
                             runtime.sync.refreshAgents(runtime.connection, workspace, channels, force = true)
                         }
                     }
