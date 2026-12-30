@@ -76,13 +76,20 @@ class AgentProgressConversationTest {
                 AgentActivityRecord.parse(JsonObject(raw))
             }
             tower.seedActivityRecords(history + activity("working", 3))
-            fun refresh() = runBlocking {
+            fun refresh(sequence: Int) = runBlocking {
                 runtime.sync.refreshAgentActivity(runtime.connection, runtime.workspace, SampleIds.GENERAL, force = true)
-                withTimeout(30_000) { runtime.engine.waitUntilIdle() }
+                // Other workspace jobs can remain active while this conversation is already readable.
+                withTimeout(30_000) {
+                    while (true) {
+                        val rows = model.store.reader.conversationAgentActivities(SampleIds.STUDIO, SampleIds.GENERAL, SampleIds.thread(39))
+                        if (rows.size >= history.size + 1 && rows.any { it.id == id && it.sequence.toInt() == sequence }) break
+                        kotlinx.coroutines.delay(200)
+                    }
+                }
                 assertTrue(runtime.engine.status.value.errors.toString(), runtime.engine.status.value.errors.isEmpty())
                 assertTrue(runtime.engine.status.value.connectionFailures.isEmpty())
             }
-            refresh()
+            refresh(3)
             runBlocking {
                 val rows = model.store.reader.conversationAgentActivities(SampleIds.STUDIO, SampleIds.GENERAL, SampleIds.thread(39))
                 assertTrue(rows.map { it.id }.containsAll(history.map { it.id }))
@@ -99,7 +106,7 @@ class AgentProgressConversationTest {
             compose.onNodeWithTag("chat.agent.latest.$id", useUnmergedTree = true).assertTextContains("Latest public update")
             capture("working")
             tower.seedActivityRecords(listOf(activity("working", 4, "New public update while working")))
-            refresh()
+            refresh(4)
             compose.waitUntil(10_000) { compose.onAllNodesWithText("New public update while working").fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithTag("chat.agent.latest.$id", useUnmergedTree = true).assertIsDisplayed()
             capture("updated")
@@ -110,7 +117,7 @@ class AgentProgressConversationTest {
             compose.onNodeWithTag("chat.agent.update.$id.1").assertTextContains("Earlier public update")
             capture("history")
             tower.seedActivityRecords(listOf(activity("completed", 5)))
-            refresh()
+            refresh(5)
             compose.onNodeWithTag("chat.messages").performScrollToNode(hasTestTag("chat.agent.history.$id"))
             runBlocking { org.junit.Assert.assertEquals("completed", model.store.reader.conversationAgentActivities(SampleIds.STUDIO, SampleIds.GENERAL, SampleIds.thread(39)).single { it.id == id }.state) }
             compose.waitUntil(10_000) { compose.onAllNodesWithText("Earlier activity · completed", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
