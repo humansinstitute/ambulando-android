@@ -22,6 +22,14 @@ import java.util.UUID
 class BrowserConsentUiTest {
     @get:Rule val compose = createComposeRule()
 
+    private fun assertFixedChoices(saved: String) {
+        val once = compose.onNodeWithTag("nostr.allow").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val persistent = compose.onNodeWithTag("nostr.$saved").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertEquals(once.width, persistent.width, 1f)
+        assertEquals(once.height, persistent.height, 1f)
+        assertEquals(once.top, persistent.top, 1f)
+    }
+
     @Test fun largeTextKeepsOriginAndDecisionsReachable() {
         val origin = "https://long-subdomain.example.org:8443"
         val context = NIP07Context(UUID.randomUUID(), 1, origin)
@@ -32,6 +40,7 @@ class BrowserConsentUiTest {
                 AmbulandoTheme { NostrApprovalSheet(prompt) { decision = it } }
             }
         }
+        assertFixedChoices("always")
         compose.onNodeWithText(origin).performScrollTo().assertIsDisplayed()
         for (tag in listOf("allow", "always", "deny")) {
             compose.onNodeWithTag("nostr.$tag").assertIsDisplayed().assertHasClickAction()
@@ -48,6 +57,7 @@ class BrowserConsentUiTest {
         var decision: NIP07Decision? = null
         compose.setContent { AmbulandoTheme { NostrApprovalSheet(prompt) { decision = it } } }
         compose.onNodeWithText("Allow until revoked").assertExists()
+        assertFixedChoices("type")
         for (duration in listOf("60 minutes", "24 hours", "1 week")) {
             compose.onNodeWithText("Allow all key requests for this app · $duration").assertExists()
         }

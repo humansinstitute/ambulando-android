@@ -1,3 +1,9 @@
+## 0.9.219 (247)
+
+- Choose Allow once or Allow until revoked without scrolling. Keep saved permissions on verified same-author NSite updates with unchanged permissions, or clear them during review.
+- Review and remove one or several workspace agents. Removed agents drop out of mention suggestions.
+- Finish queued Quick Data saves before reopening the same file.
+
 ## 0.9.218 (246)
 
 - Choose a model for an existing Numes agent from the models its host offers.

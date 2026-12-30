@@ -10,6 +10,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -482,14 +484,16 @@ fun NostrApprovalSheet(prompt: NIP07Prompt, decide: (NIP07Decision) -> Unit) {
             if (prompt.context.authorVerified && !prompt.installedPeer) {
                 Text("Until revoked includes same-author updates with unchanged permissions.", style = MaterialTheme.typography.labelSmall)
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 val ready = !needsReview || details != null
-                PrimaryButton("Allow once", onClick = { decide(NIP07Decision.Allow(false)) },
-                    enabled = ready, modifier = Modifier.weight(1f).testTag("nostr.allow"))
+                OutlinedButton( onClick = { decide(NIP07Decision.Allow(false)) },
+                    enabled = ready, modifier = Modifier.weight(1f).fillMaxHeight().testTag("nostr.allow")) {
+                    Text("Allow once", textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                }
                 val installed = prompt.context.installation != null
                 if (!installed || (prompt.context.scope != null && !prompt.installedPeer)) {
                     OutlinedButton(onClick = { decide(NIP07Decision.Allow(true)) }, enabled = ready,
-                        modifier = Modifier.weight(1f).testTag(if (installed) "nostr.type" else "nostr.always")) {
+                        modifier = Modifier.weight(1f).fillMaxHeight().testTag(if (installed) "nostr.type" else "nostr.always")) {
                         Text("Allow until revoked", textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                     }
                 }
