@@ -117,4 +117,29 @@ class BrowserConsentRestartTest {
             assertEquals(setOf(other), store.load())
         } finally { store.save(emptySet()) }
     }
+
+    @Test fun renewOnlyVerifiedUpdateAndPersistRevocation() {
+        val context = instrumentation.targetContext
+        val name = "$account-update"
+        fun store() = BrowserConsentPersistence(context, name)
+        val manifest = SiteManifest(1, "Garden", "garden.ambulando", emptyList())
+        val old = studio.otherstuff.ambulando.core.workspaces.InstalledSite(
+            "b", "f", "c", "s", 1, "d", 10, manifest, "install", NostrKeys.npub(own))
+        val next = old.copy(revision = 2, digest = "updated")
+        val saved = NIP07Grant("https://garden.ambulando", own, "sign:1", old.approvalScope)
+        fun reopen() = NIP07Broker(false, publicKey = { own }, signer = { error("unexpected") },
+            grants = store().load(), persistGrants = store()::save)
+        store().save(setOf(saved))
+        try {
+            for (invalid in listOf(next.copy(versionAuthor = null), next.copy(versionAuthor = "other"),
+                next.copy(manifest = manifest.copy(origins = listOf("https://other.example"))))) {
+                assertTrue(runCatching { reopen().renewInstallation(old, invalid) }.exceptionOrNull() is IllegalArgumentException)
+                assertEquals(setOf(saved), reopen().grants)
+            }
+            reopen().renewInstallation(old, next)
+            assertEquals(setOf(saved.copy(scope = next.approvalScope)), reopen().grants)
+            reopen().revokeInstallation(next.approvalScope)
+            assertTrue(reopen().grants.isEmpty())
+        } finally { store().save(emptySet()) }
+    }
 }
