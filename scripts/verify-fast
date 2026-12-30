@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""Run affected Android JVM tests for local edits.
+
+Use --base github/main to include committed edits, --dry-run to inspect the
+Gradle filters, and --full before delivery. Device and release checks still apply.
+"""
+import argparse
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import time
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+FULL = [":core:test", ":app:testDebugUnitTest", ":grandparent:testDebugUnitTest",
+        ":garmin-ipc-fixture:testDebugUnitTest"]
+
+
+def doctor():
+    sdk = Path(os.getenv("ANDROID_HOME") or os.getenv("ANDROID_SDK_ROOT")
+               or Path.home() / "Library/Android/sdk")
+    checks = {
+        "Gradle wrapper": os.access("gradlew", os.X_OK),
+        "Android platform 37.2": any((sdk / "platforms").glob("android-37.2*/android.jar")),
+        "ADB": (sdk / "platform-tools/adb").is_file(),
+        "NDK": Path(os.getenv("ANDROID_NDK_HOME") or sdk / "ndk/28.2.13676358").is_dir(),
+        "Cargo": shutil.which("cargo"),
+        "cargo-ndk": shutil.which("cargo-ndk"),
+    }
+    if shutil.which("javac"):
+        version = subprocess.run(["javac", "-version"], capture_output=True, text=True)
+        checks["JDK 21"] = version.stdout.startswith("javac 21.")
+    else:
+        checks["JDK 21"] = False
+    for name, ok in checks.items():
+        print("OK" if ok else "MISSING", name)
+    return int(not all(checks.values()))
+
+
+# Reviewed package suites. Shared infrastructure outside these packages
+# remains on the full path. These filters never replace pre-delivery checks.
+FEATURES = {"docs", "goals", "routines", "garmin", "deck", "briefing", "agentconfig", "notifications"}
+
+
+def focused(base=None):
+    def files(*args):
+        return set(os.fsdecode(subprocess.check_output(["git", *args])).split("\0")) - {""}
+
+    start = "HEAD"
+    if base:
+        revision = subprocess.check_output(
+            ["git", "rev-parse", "--verify", "--end-of-options", base + "^{commit}"], text=True).strip()
+        start = subprocess.check_output(["git", "merge-base", revision, "HEAD"], text=True).strip()
+    changes = files("diff", "--no-renames", "--name-only", "-z", start, "--")
+    changes |= files("ls-files", "-z", "--others", "--exclude-standard")
+    selected = {}
+    for path in sorted(changes):
+        match = re.fullmatch(r"(app|core)/src/(main|test)/kotlin/([\w/]+)\.kt", path)
+        if not match or not Path(path).is_file():
+            return FULL
+        module, source, name = match.groups()
+        package = name.rpartition("/")[0]
+        if source == "main" and module == "core" and package in {
+            "studio/otherstuff/ambulando/core/" + feature for feature in FEATURES
+        }:
+            tests = Path("core/src/test/kotlin", package)
+            if not any(tests.glob("*Test*.kt")):
+                return FULL
+            selected.setdefault(":core:test", set()).add(package.replace("/", ".") + ".*")
+            continue
+        if source == "main" and name.startswith("studio/otherstuff/ambulando/app/garmin/"):
+            selected.setdefault(":app:testDebugUnitTest", set()).add("studio.otherstuff.ambulando.app.Garmin*Test")
+            selected.setdefault(":core:test", set()).add("studio.otherstuff.ambulando.core.garmin.*")
+            continue
+        test = name + ("Test" if source == "main" else "")
+        candidate = Path(module, "src/test/kotlin", test + ".kt")
+        if not candidate.is_file() or not test.endswith(("Test", "Tests")):
+            return FULL
+        task = ":core:test" if module == "core" else ":app:testDebugUnitTest"
+        selected.setdefault(task, set()).add(test.replace("/", "."))
+    result = []
+    for task, classes in selected.items():
+        result.append(task)
+        for name in sorted(classes):
+            result.extend(["--tests", name])
+    return result or FULL
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--doctor", action="store_true")
+    mode.add_argument("--full", action="store_true", help="All debug JVM suites, before delivery gates")
+    parser.add_argument("--dry-run", action="store_true", help="Print selection only")
+    parser.add_argument("--base", help="Include committed edits since the merge base with REF")
+    parser.add_argument("--workload", action="store_true", help="Print full or focused without running tests")
+    args = parser.parse_args()
+    os.chdir(ROOT)
+    jbr = Path("/Applications/Android Studio.app/Contents/jbr/Contents/Home")
+    if jbr.is_dir():
+        os.environ.setdefault("JAVA_HOME", str(jbr))
+    if "JAVA_HOME" in os.environ:
+        os.environ["PATH"] = os.environ["JAVA_HOME"] + "/bin:" + os.environ["PATH"]
+    os.environ["PATH"] += f":/opt/homebrew/opt/rustup/bin:{Path.home()}/.cargo/bin"
+    plan = FULL if args.full else [] if args.doctor else focused(args.base)
+    if args.workload:
+        print("full" if plan == FULL else "focused")
+        return 0
+    if args.doctor:
+        return doctor()
+    cmd = ["./gradlew", *plan]
+    print(*cmd, flush=True)
+    return 0 if args.dry_run else subprocess.call(cmd)
+
+
+if __name__ == "__main__":
+    start = time.monotonic()
+    try:
+        raise SystemExit(main())
+    finally:
+        print(f"Elapsed {time.monotonic() - start:.2f}s", file=sys.stderr)

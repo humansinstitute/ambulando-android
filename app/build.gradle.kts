@@ -190,4 +190,6 @@ val buildBundledFips = tasks.register<Exec>("buildBundledFips") {
         "build", "--locked", "--release")
 }
 android.sourceSets.getByName("main").jniLibs.srcDir(layout.buildDirectory.dir("generated/fipsJni").get().asFile)
-tasks.named("preBuild").configure { dependsOn(buildBundledFips) }
+// Only Android JNI consumers need the native build. Keep JVM verification Cargo-free.
+tasks.matching { it.name.startsWith("merge") && it.name.endsWith("JniLibFolders") }
+    .configureEach { dependsOn(buildBundledFips) }

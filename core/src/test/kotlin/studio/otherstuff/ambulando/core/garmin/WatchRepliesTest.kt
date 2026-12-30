@@ -1,8 +1,7 @@
-package studio.otherstuff.ambulando.app
+package studio.otherstuff.ambulando.core.garmin
 
 import org.junit.Assert.*
 import org.junit.Test
-import studio.otherstuff.ambulando.app.garmin.WatchReplies
 
 class WatchRepliesTest {
     private class Harness {

@@ -1,4 +1,5 @@
 package studio.otherstuff.ambulando.app.garmin
+import studio.otherstuff.ambulando.core.garmin.WatchReplies
 
 import android.app.*
 import android.content.*

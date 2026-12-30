@@ -1,9 +1,9 @@
-package studio.otherstuff.ambulando.app.garmin
+package studio.otherstuff.ambulando.core.garmin
 
 /** One application exchange at a time: SDK 2.2 has only one send callback slot per app/device.
  * A missing SDK callback freezes this lane until its callback drains or the process restarts, rather than relabelling a late callback.
  * Application receipts, never SDK success, prove that the wrist applied a reply. */
-internal class WatchReplies(
+class WatchReplies(
     private val now: () -> Long,
     private val nonce: () -> String,
     private val send: (Long, Map<String, Any>, (Boolean) -> Unit) -> Unit,

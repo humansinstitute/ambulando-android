@@ -78,18 +78,28 @@ def wait_for(predicate, description):
     deadline = time.monotonic() + 45
     while time.monotonic() < deadline:
         if predicate(): return
-        time.sleep(.3)
+        time.sleep(.1)
     raise AssertionError(description)
 
+def fixture_logs():
+    return adb('logcat', '-d', '-s', 'GarminIpcFixture:I', '*:S')
+
 def launch():
+    registration = 'Remote registration: 4EDBC3D41F924958B53A29734BA5A821'
+    previous = fixture_logs().count(registration)
     shell('am', 'start', '-n', package + '/studio.otherstuff.ambulando.app.MainActivity')
     wait_for(lambda: re.search(r'com.garmin.android.connectiq.INCOMING_MESSAGE:\s*\n[^\n]*' + re.escape(package), shell('dumpsys', 'activity', 'broadcasts')), 'SDK receiver not registered at startup')
-    time.sleep(1)
+    wait_for(lambda: fixture_logs().count(registration) > previous,
+             'Fixture did not receive a fresh remote registration')
 
 def send(session, *extra):
     shell('am', 'start', '-n', 'com.garmin.android.apps.connectmobile/studio.otherstuff.ambulando.garminfixture.SenderActivity', '--es', 'session', session, '--es', 'op', 'start', *extra)
-    time.sleep(1)
+    # Rejections and duplicates produce no new journal entry. Retain the
+    # observation window for those negative checks only.
+    if not args.expect_original_crash and 'verify' not in extra:
+        time.sleep(1)
 
+shell("am", "force-stop", package)
 launch()
 if args.check_receipts:
     snapshot = journal()
@@ -135,7 +145,9 @@ else:
     assert shell('pidof', package) == pid, 'Process crashed on rejected IPC'
     session = 'release_probe_' + str(int(time.time()))
     send(session, '--ez', 'verify', 'true')
-    wait_for(lambda: any(s['session'] == session for s in journal()['sessions']), 'Real SDK callback did not accept bound app/device')
+    wait_for(lambda: any(s['session'] == session and s['status'] == 'error' for s in journal()['sessions']), 'Real SDK callback did not accept bound app/device')
+    wait_for(lambda: 'session=' + session + ' state=error' in fixture_logs(),
+             'Missing terminal SDK reply for ' + session)
     after = journal()
     accepted = [s for s in after['sessions'] if s['session'] == session]
     assert len(accepted) == 1, 'Real SDK callback did not accept bound device/app'
