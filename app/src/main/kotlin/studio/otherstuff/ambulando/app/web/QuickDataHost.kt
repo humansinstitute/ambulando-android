@@ -9,7 +9,6 @@ import studio.otherstuff.ambulando.core.store.*
 import studio.otherstuff.ambulando.core.surfaces.*
 import studio.otherstuff.ambulando.core.transport.*
 import studio.otherstuff.ambulando.core.wsenc.EncryptedWorkspaceGuard
-import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 @Composable
@@ -58,10 +57,9 @@ internal fun quickDataPort(model: AppModel, file: FileRecord, version: String): 
                 val tables = TypedInboxTables(client, workspace.id, workspace.appNpub, 11)
                 val store = QuickDataStore(tables, file.channelId, file.id, actor)
                 fun script(name: String) = assets.open(name).bufferedReader().use { it.readText() }
-                val executor = Executors.newSingleThreadExecutor()
+                val executor = QuickDataQueue.forFile(workspace.id, file.id)
                 QuickDataPort(QuickDataBridge(store, actor), executor, {
                     closed.set(true)
-                    executor.shutdownNow()
                 }, script("quick-data-bootstrap.js"), script("quick-data.js"))
             }
         } catch (cancel: CancellationException) {
