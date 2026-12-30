@@ -34,7 +34,7 @@ class BrowserConsentUiTest {
         }
         compose.onNodeWithText(origin).performScrollTo().assertIsDisplayed()
         for (tag in listOf("allow", "always", "deny")) {
-            compose.onNodeWithTag("nostr.$tag").performScrollTo().assertIsDisplayed().assertHasClickAction()
+            compose.onNodeWithTag("nostr.$tag").assertIsDisplayed().assertHasClickAction()
         }
         compose.onNodeWithTag("nostr.deny").performClick()
         compose.runOnIdle { assertEquals(NIP07Decision.Deny(false), decision) }
@@ -47,7 +47,7 @@ class BrowserConsentUiTest {
         val prompt = NIP07Prompt(UUID.randomUUID(), context, kind, null)
         var decision: NIP07Decision? = null
         compose.setContent { AmbulandoTheme { NostrApprovalSheet(prompt) { decision = it } } }
-        compose.onNodeWithText("Remember signing kind 27235 until revoked").assertExists()
+        compose.onNodeWithText("Allow until revoked").assertExists()
         for (duration in listOf("60 minutes", "24 hours", "1 week")) {
             compose.onNodeWithText("Allow all key requests for this app · $duration").assertExists()
         }
@@ -55,7 +55,9 @@ class BrowserConsentUiTest {
             "hour" to NIP07Decision.Allow(false, NIP07Decision.Window.HOUR),
             "day" to NIP07Decision.Allow(false, NIP07Decision.Window.DAY),
             "week" to NIP07Decision.Allow(false, NIP07Decision.Window.WEEK), "deny" to NIP07Decision.Deny(false))) {
-            compose.onNodeWithTag("nostr.$tag").performScrollTo().performClick()
+            val node = compose.onNodeWithTag("nostr.$tag")
+            if (tag in listOf("hour", "day", "week")) node.performScrollTo()
+            node.assertIsDisplayed().performClick()
             compose.runOnIdle { assertEquals(expected, decision) }
         }
     }
@@ -72,7 +74,7 @@ class BrowserConsentUiTest {
             compose.runOnIdle { prompt.value = NIP07Prompt(UUID.randomUUID(), context, kind, NostrKeys.npub(own)); decision = null }
             compose.onNodeWithText(context.origin).assertExists()
             compose.onNodeWithText("Allow once").assertExists()
-            compose.onNodeWithText("Always allow for this site").assertExists()
+            compose.onNodeWithText("Allow until revoked").assertExists()
             compose.onNodeWithText("Deny").assertExists()
             if (index == 0) {
                 val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -80,11 +82,11 @@ class BrowserConsentUiTest {
                 File(instrumentation.targetContext.getExternalFilesDir(null), "browser-consent.png").outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
                 bitmap.recycle()
             }
-            compose.onNodeWithTag("nostr.allow").performScrollTo().performClick()
+            compose.onNodeWithTag("nostr.allow").assertIsDisplayed().performClick()
             compose.runOnIdle { assertEquals(NIP07Decision.Allow(false), decision); decision = null }
-            compose.onNodeWithTag("nostr.always").performScrollTo().performClick()
+            compose.onNodeWithTag("nostr.always").assertIsDisplayed().performClick()
             compose.runOnIdle { assertEquals(NIP07Decision.Allow(true), decision); decision = null }
-            compose.onNodeWithTag("nostr.deny").performScrollTo().performClick()
+            compose.onNodeWithTag("nostr.deny").assertIsDisplayed().performClick()
             compose.runOnIdle { assertEquals(NIP07Decision.Deny(false), decision) }
         }
     }

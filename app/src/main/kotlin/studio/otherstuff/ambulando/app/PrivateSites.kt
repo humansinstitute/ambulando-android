@@ -292,7 +292,8 @@ internal suspend fun uninstallSite(model: AppModel, runtime: WorkspaceRuntime, s
                 if (link != null && link.matches(file)) require(site.manifest.alias == link.alias)
                 InstalledSite(boundary,file.id,file.channelId,file.scopeId,file.rowVersion,
                     requireNotNull(file.sha256),requireNotNull(file.sizeBytes),site.manifest,
-                    old?.installation ?: java.util.UUID.randomUUID().toString()) to site.html
+                    old?.installation ?: java.util.UUID.randomUUID().toString(),
+                    if (old?.revision == file.rowVersion && old.versionAuthor == null) null else file.siteAuthor()) to site.html
             }
             // Refuse rollback, same-revision substitution, alias takeover or changed identity before asking for trust.
             siteChange(old,site,store.siteHighWater(boundary,site.file))
@@ -319,13 +320,22 @@ internal suspend fun uninstallSite(model: AppModel, runtime: WorkspaceRuntime, s
     val (site,bytes,html) = candidate ?: return
     val manifest = site.manifest
     val update = old != null && old.revision != site.revision
+    val canRenew = old != null && site.canRenewApprovalsFrom(old)
+    var renew by remember(old, site) { mutableStateOf(canRenew) }
     AlertDialog(onDismissRequest = { candidate = null; close() }, title = { Text("Trust ${manifest.alias}?") }, text = {
-        Text((if (update) "Update ${manifest.name} from revision ${old?.revision} to ${site.revision}. Its saved data on this device stays and the new version starts with it, so changes it makes to that data remain even if the update is not completed. " +
-                "Key approvals for the previous version end.\n\n" else "") +
-            "${manifest.name} can read its saved data and send it to these destinations after installation. Signing and encryption require separate approval.\n\n" +
-            manifest.origins.joinToString("\n").ifEmpty { "No network access" } +
-            "\n\n${c.origin}\n${w.label}\n${c.signerNpub}\nFile ${site.file} · Revision ${site.revision}\nSHA-256 ${site.digest}",
-            Modifier.verticalScroll(rememberScrollState()))
+        androidx.compose.foundation.layout.Column(Modifier.verticalScroll(rememberScrollState())) {
+            if (canRenew) {
+                androidx.compose.foundation.layout.Row {
+                    Checkbox(checked = renew, onCheckedChange = { renew = it })
+                    Text("Keep saved key permissions for this same-author update. Timed permissions end.")
+                }
+            }
+            Text((if (update) "Update ${manifest.name} from revision ${old?.revision} to ${site.revision}. Its saved data on this device stays and the new version starts with it, so changes it makes to that data remain even if the update is not completed. " +
+                    "Previous approvals expire unless renewed.\n\n" else "") +
+                "${manifest.name} can read its saved data and send it to these destinations after installation. Signing and encryption require separate approval.\n\n" +
+                manifest.origins.joinToString("\n").ifEmpty { "No network access" } +
+                "\n\n${c.origin}\n${w.label}\n${c.signerNpub}\nFile ${site.file} · Revision ${site.revision}\nSHA-256 ${site.digest}")
+        }
     }, dismissButton = { TextButton(onClick = { candidate = null; close() }) { Text("Cancel") } }, confirmButton = {
         Button(onClick = {
             candidate = null
@@ -338,8 +348,8 @@ internal suspend fun uninstallSite(model: AppModel, runtime: WorkspaceRuntime, s
                     val fresh = if (link != null) runtime.siteSource(link) else runtime.siteFile(file.id)
                     require(fresh.rowVersion == file.rowVersion && fresh.sha256 == file.sha256 &&
                         fresh.storageObjectId == file.storageObjectId && fresh.siteVersion() == file.siteVersion() &&
-                        fresh.scopeId == file.scopeId && fresh.channelId == file.channelId)
-                    val change = installSite(model,runtime,site,old,bytes,html,destination)
+                        fresh.siteAuthor() == file.siteAuthor() && fresh.scopeId == file.scopeId && fresh.channelId == file.channelId)
+                    val change = installSite(model,runtime,site,old,bytes,html,destination,canRenew && renew)
                     if (change == SiteChange.INSTALL) runCatching { addSiteCard(model,runtime,site) }
                     runtime.syncSiteLinks(force = true)
                     close()
@@ -363,7 +373,7 @@ internal class SiteFailure(message: String) : Exception(message)
  * previous archive, installation and tabs stay intact. Afterwards older viewers close and their approvals end.
  */
 private suspend fun installSite(model: AppModel, runtime: WorkspaceRuntime, site: InstalledSite, old: InstalledSite?,
-    bytes: ByteArray, html: String, destination: String?): SiteChange {
+    bytes: ByteArray, html: String, destination: String?, renew: Boolean): SiteChange {
     val store = runtime.store
     val w = runtime.workspace
     val browser = model.browser
@@ -383,7 +393,7 @@ private suspend fun installSite(model: AppModel, runtime: WorkspaceRuntime, site
         try {
             commitSiteArchive(model.environment.baseDir,site,previous,bytes, validate = {
                 val current = store.reader.file(w.id,site.file)
-                require(current?.rowVersion == site.revision && (current.sha256 == site.digest || current.sha256 == null && current.storageObjectId != null) &&
+                require(current?.rowVersion == site.revision && (site.versionAuthor == null || current.siteAuthor() == site.versionAuthor) && (current.sha256 == site.digest || current.sha256 == null && current.storageObjectId != null) &&
                     store.allowed(site,w.id))
                 check(model.active === runtime && !browser.locked && !model.viewLocked && !w.accessRemoved)
             }, commit = {
@@ -398,7 +408,10 @@ private suspend fun installSite(model: AppModel, runtime: WorkspaceRuntime, site
         } finally {
             tab?.let { browser.finishStage(site,it,committed) }
         }
-        if (previous != null && previous.approvalScope != site.approvalScope) browser.revokeInstallation(previous.approvalScope)
+        if (previous != null && previous.approvalScope != site.approvalScope) {
+            if (renew) browser.renewInstallation(previous, site)
+            else browser.revokeInstallation(previous.approvalScope)
+        }
         change
     }
 }

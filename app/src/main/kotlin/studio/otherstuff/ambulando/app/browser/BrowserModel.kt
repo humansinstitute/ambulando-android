@@ -855,6 +855,7 @@ class BrowserModel(private val context: Context) {
         private set
     internal fun revocationPending(scope: String) = broker?.unsavedRevocations?.contains(scope) == true
     internal fun remaining(scope: String) = broker?.remaining(scope) ?: 0L
+    internal fun renewInstallation(old: InstalledSite, updated: InstalledSite) = broker?.renewInstallation(old, updated)
     internal fun revokeInstallation(scope: String) = broker?.revokeInstallation(scope)
 
     fun answer(prompt: NIP07Prompt, decision: NIP07Decision) { broker?.resolve(prompt.id, decision) }
@@ -926,7 +927,7 @@ class BrowserModel(private val context: Context) {
         }
         val method = (request["method"] as? JsonPrimitive)?.content ?: ""
         val documentId = tab.documentId
-        val requestContext = NIP07Context(tab.id, documentId, origin, tab.site?.manifest, tab.site?.approvalScope)
+        val requestContext = NIP07Context(tab.id, documentId, origin, tab.site?.manifest, tab.site?.approvalScope, tab.site?.versionAuthor != null)
         if (tab.site != null && !privateApprovals.tryAcquire()) {
             reply.postMessage(answer(id, false, "Too many pending requests."))
             return

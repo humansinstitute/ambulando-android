@@ -1,5 +1,6 @@
 package studio.otherstuff.ambulando.core.browser
 
+import studio.otherstuff.ambulando.core.workspaces.InstalledSite
 import java.util.UUID
 import studio.otherstuff.ambulando.core.crypto.Nip44Self
 import kotlinx.coroutines.*
@@ -10,6 +11,25 @@ import studio.otherstuff.ambulando.core.nostr.Hex
 import studio.otherstuff.ambulando.core.nostr.NostrKeys
 
 class PrivateConsentTest {
+    @Test fun explicitRenewalPreservesOnlyTheSameInstallationAndAuthority() {
+        val manifest = SiteManifest(1, "Garden", "garden.ambulando", emptyList())
+        val key = NostrKeys.publicKeyHex(ByteArray(32) { 3 })
+        val old = InstalledSite("b","f","c","s",1,"d",10,manifest,"install", NostrKeys.npub(key))
+        val next = old.copy(revision = 2, digest = "new")
+        assertFalse(next.copy(versionAuthor = null).canRenewApprovalsFrom(old.copy(versionAuthor = null)))
+        assertFalse(next.copy(versionAuthor = "different").canRenewApprovalsFrom(old))
+        val grant = NIP07Grant("https://garden.ambulando", key, "sign:1", old.approvalScope)
+        val broker = NIP07Broker(false, publicKey = { key }, signer = { error("unexpected") }, grants = setOf(grant))
+        for (bad in listOf(old, next.copy(installation="other"), next.copy(boundary="other"),
+            next.copy(file="other"), next.copy(manifest=manifest.copy(origins=listOf("https://other.org"))))) {
+            assertFalse(bad.canRenewApprovalsFrom(old))
+        }
+        broker.renewInstallation(old, next)
+        assertEquals(setOf(grant.copy(scope = next.approvalScope)), broker.grants)
+        broker.revokeInstallation(next.approvalScope)
+        assertTrue(broker.grants.isEmpty())
+    }
+
     @Test fun installedPeerRejectsReusableDecisionsOutsideUi() = runBlocking {
         val own = NostrKeys.publicKeyHex(ByteArray(32) { 3 })
         val peer = NostrKeys.publicKeyHex(ByteArray(32) { 4 })

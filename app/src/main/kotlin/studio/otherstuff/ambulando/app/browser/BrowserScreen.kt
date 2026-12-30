@@ -363,7 +363,25 @@ fun NostrApprovalSheet(prompt: NIP07Prompt, decide: (NIP07Decision) -> Unit) {
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         modifier = Modifier.testTag("nostr.sheet"),
     ) {
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        val kind = prompt.kind
+        val needsReview = kind is NIP07Prompt.Kind.Sign && prompt.context.installation != null
+        val details = if (kind is NIP07Prompt.Kind.Sign && needsReview) {
+            val event = kind.event
+            val lines by androidx.compose.runtime.produceState<Pair<List<String>, List<String>>?>(null, event) {
+                value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                    val content = reviewChunks(event.content.ifEmpty { "No content" })
+                    content to buildList {
+                        event.tags.forEach { tag ->
+                            addAll(reviewChunks(kotlinx.serialization.json.JsonArray(tag.map {
+                                kotlinx.serialization.json.JsonPrimitive(it)
+                            }).toString()))
+                        }
+                    }
+                }
+            }
+            lines
+        } else null
+        Column(Modifier.weight(1f, fill = false).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(if (connect) "Connect to Nostr" else if (cipher != null) "$action with NIP-44" else "Sign with Nostr", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
             Row(
                 Modifier.fillMaxWidth().background(amb.muted, RoundedCornerShape(Amb.radiusControl)).padding(14.dp),
@@ -381,26 +399,12 @@ fun NostrApprovalSheet(prompt: NIP07Prompt, decide: (NIP07Decision) -> Unit) {
                 else "This site wants your signature on the event below.",
                 style = MaterialTheme.typography.bodyMedium,
             )
-            val kind = prompt.kind
             if (kind is NIP07Prompt.Kind.Sign) {
                 val event = kind.event
                 Text("What will be signed", style = MaterialTheme.typography.labelLarge, color = amb.mutedForeground)
                 Labeled("Kind", "${event.kind} · ${kindName(event.kind)}")
                 Labeled("Time", DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.MEDIUM).format(Date(event.createdAt * 1000)))
                 if (prompt.context.installation != null) {
-                    val lines by androidx.compose.runtime.produceState<Pair<List<String>, List<String>>?>(null, event) {
-                        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                            val content = reviewChunks(event.content.ifEmpty { "No content" })
-                            content to buildList {
-                                event.tags.forEach { tag ->
-                                    addAll(reviewChunks(kotlinx.serialization.json.JsonArray(tag.map {
-                                        kotlinx.serialization.json.JsonPrimitive(it)
-                                    }).toString()))
-                                }
-                            }
-                        }
-                    }
-                    val details = lines
                     if (details == null) {
                         Text("Preparing event…")
                         return@Column
@@ -439,14 +443,9 @@ fun NostrApprovalSheet(prompt: NIP07Prompt, decide: (NIP07Decision) -> Unit) {
             if (prompt.installedPeer) Text("This request uses another account’s key. Approval applies only to this request.")
             if (cipher != null) Labeled("Peer key", cipher.peer)
             prompt.npub?.let { Labeled("Your key", shortNpub(it)) }
-            if (prompt.context.installation == null) Text(if (connect) "Allow once shares your public key for this request. Always allow remembers this exact site and account until revoked in the browser menu."
-                else "Always allow remembers only ${if (cipher != null) (if (cipher.decrypt) "decryption" else "encryption") else "signing kind ${(kind as NIP07Prompt.Kind.Sign).event.kind}"} for this exact site and account. Revoke it in the browser menu.",
+            if (prompt.context.installation == null) Text(if (connect) "Allow once shares your public key for this request. Allow until revoked remembers this exact site and account. Revoke in the browser menu."
+                else "Allow until revoked remembers only ${if (cipher != null) (if (cipher.decrypt) "decryption" else "encryption") else "signing kind ${(kind as NIP07Prompt.Kind.Sign).event.kind}"} for this exact site and account. Revoke it in the browser menu.",
                 style = MaterialTheme.typography.bodyMedium, color = amb.secondaryForeground)
-            HorizontalDivider()
-            PrimaryButton("Allow once", onClick = { decide(NIP07Decision.Allow(false)) }, modifier = Modifier.fillMaxWidth().testTag("nostr.allow"))
-            if (prompt.context.installation == null) OutlinedButton(onClick = { decide(NIP07Decision.Allow(true)) }, modifier = Modifier.fillMaxWidth().testTag("nostr.always")) {
-                Text("Always allow for this site")
-            }
             if (prompt.context.installation != null && prompt.context.scope != null && !prompt.installedPeer) {
                 val type = when (kind) {
                     NIP07Prompt.Kind.Connect -> "public key access"
@@ -457,14 +456,14 @@ fun NostrApprovalSheet(prompt: NIP07Prompt, decide: (NIP07Decision) -> Unit) {
                     Text("This signing type can authorize reads and writes at every approved destination.",
                         style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
                 }
-                Text("Only for this installed version, account and workspace. Remembering covers every $type request until revoked. " +
+                val durationText = if (prompt.context.authorVerified)
+                    "This approval continues across updates by the same author with unchanged app permissions."
+                else "This approval applies only to this version."
+                Text("For this installation, account and workspace. $durationText Remembering covers every $type request until revoked. " +
                     "Allowing all key requests includes your public key, signing any event kind, and encrypting or decrypting your own data. " +
                     "The app can act as you and send data to its approved destinations. No extra file or network access. " +
                     "The timer ends early on lock or restart. Revoke above the app.",
                     style = MaterialTheme.typography.bodySmall)
-                OutlinedButton(onClick = { decide(NIP07Decision.Allow(true)) }, modifier = Modifier.fillMaxWidth().testTag("nostr.type")) {
-                    Text("Remember $type until revoked")
-                }
                 for (window in NIP07Decision.Window.entries) {
                     val duration = when (window) {
                         NIP07Decision.Window.HOUR -> "60 minutes"
@@ -475,6 +474,24 @@ fun NostrApprovalSheet(prompt: NIP07Prompt, decide: (NIP07Decision) -> Unit) {
                         onClick = { decide(NIP07Decision.Allow(false, window)) },
                         modifier = Modifier.fillMaxWidth().testTag("nostr.${window.name.lowercase()}")
                     ) { Text("Allow all key requests for this app · $duration") }
+                }
+            }
+        }
+        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            HorizontalDivider()
+            if (prompt.context.authorVerified && !prompt.installedPeer) {
+                Text("Until revoked includes same-author updates with unchanged permissions.", style = MaterialTheme.typography.labelSmall)
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                val ready = !needsReview || details != null
+                PrimaryButton("Allow once", onClick = { decide(NIP07Decision.Allow(false)) },
+                    enabled = ready, modifier = Modifier.weight(1f).testTag("nostr.allow"))
+                val installed = prompt.context.installation != null
+                if (!installed || (prompt.context.scope != null && !prompt.installedPeer)) {
+                    OutlinedButton(onClick = { decide(NIP07Decision.Allow(true)) }, enabled = ready,
+                        modifier = Modifier.weight(1f).testTag(if (installed) "nostr.type" else "nostr.always")) {
+                        Text("Allow until revoked", textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                    }
                 }
             }
             OutlinedButton(destructive = true, onClick = { decide(NIP07Decision.Deny(false)) }, modifier = Modifier.fillMaxWidth().testTag("nostr.deny")) { Text("Deny", fontWeight = FontWeight.SemiBold) }

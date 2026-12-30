@@ -15,8 +15,12 @@ import studio.otherstuff.ambulando.core.wsenc.EncryptedWorkspaceGuard
 data class InstalledSite(
     val boundary: String, val file: String, val channel: String, val sourceScope: String?,
     val revision: Long, val digest: String, val size: Long, val manifest: SiteManifest,
-    val installation: String? = null
+    val installation: String? = null, val versionAuthor: String? = null
 ) {
+    fun canRenewApprovalsFrom(old: InstalledSite): Boolean =
+        !installation.isNullOrBlank() && versionAuthor != null && revision > old.revision &&
+            old.copy(revision = revision, digest = digest, size = size) == this
+
     val approvalScope get() = siteHash(Json.encodeToString(this).toByteArray())
     val profile get() = "site-" + siteHash(("$boundary/$file" + installation?.let { "/$it" }.orEmpty()).toByteArray())
     fun archive(root: File) = File(root,"$profile-$digest.zip")
@@ -32,6 +36,15 @@ internal fun WorkspaceBoundary.sitePath(): String {
 }
 
 fun FileRecord.siteVersion() = lowerUUID(raw.string("current_version_id")) ?: lowerUUID(raw.obj("current_version")?.string("id"))
+
+fun FileRecord.siteAuthor(): String? {
+    val version = raw.obj("current_version") ?: return null
+    val id = lowerUUID(raw.string("current_version_id")) ?: return null
+    if (lowerUUID(version.string("id")) != id) return null
+    return version.string("created_by_actor_npub")?.takeIf {
+        studio.otherstuff.ambulando.core.nostr.NostrKeys.publicKeyHex(it) != null
+    }
+}
 
 @Serializable
 data class SiteLink(

@@ -1,5 +1,6 @@
 package studio.otherstuff.ambulando.core.browser
 
+import studio.otherstuff.ambulando.core.workspaces.InstalledSite
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -173,7 +174,7 @@ fun interface NIP07SitePersistence {
  * The page a request came from: the tab, the document loaded in it (a new number on every main-frame commit) and its
  * HTTPS origin as the web view reported it.
  */
-data class NIP07Context(val tabId: UUID, val documentId: Long, val origin: String, val installation: SiteManifest? = null, val scope: String? = null)
+data class NIP07Context(val tabId: UUID, val documentId: Long, val origin: String, val installation: SiteManifest? = null, val scope: String? = null, val authorVerified: Boolean = false)
 
 /** A question shown to the user in a native sheet. */
 data class NIP07Prompt(
@@ -278,13 +279,26 @@ class NIP07Broker(
         deadlines.filterKeys { it.scope == scope }.values.maxOrNull()?.let { (it - elapsed()).coerceAtLeast(0) } ?: 0
     }
 
-    fun revokeInstallation(scope: String) {
+    fun revokeInstallation(scope: String) = retireInstallation(scope, null)
+
+    fun renewInstallation(old: InstalledSite, updated: InstalledSite) {
+        require(updated.canRenewApprovalsFrom(old))
+        retireInstallation(old.approvalScope, updated)
+    }
+
+    private fun retireInstallation(scope: String, updated: InstalledSite?) {
         synchronized(lock) {
             installationRevisions[scope] = (installationRevisions[scope] ?: 0L) + 1
             deadlines.keys.removeAll { it.scope == scope }
+            val renewed = if (updated == null || lockedState || scope in unsaved || updated.approvalScope in unsaved)
+                emptyList() else operationGrants.filter {
+                    it.scope == scope && it.origin == "https://${updated.manifest.alias}"
+                }.map { it.copy(scope = updated.approvalScope) }
             operationGrants = operationGrants.filterNot { it.scope == scope }.toSet()
             try {
-                persistGrants(operationGrants)
+                val saved = operationGrants + renewed
+                persistGrants(saved)
+                operationGrants = saved
                 unsaved.remove(scope)
             } catch (_: Exception) {
                 // Never let storage failure prevent local invalidation or prompt cancellation.
