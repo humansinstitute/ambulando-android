@@ -44,6 +44,20 @@ class MentionSearchTests {
         store.writer.upsertThreads(W, listOf(ThreadRecord(W, "th1", Fixtures.CHANNEL_1, "m1", null, updatedAt = at)))
     }
 
+    @Test fun staleInstallationCannotRestoreRemovedAgentToPickers() = runBlocking {
+        StoreFixtures.store().use { store ->
+            seed(store)
+            val installed = studio.otherstuff.ambulando.core.surfaces.WorkspaceAgentRecord(
+                W, "installed", agentNpub, "Roadie", null, emptyList(), 0, true, false, 1L, at,
+                kotlinx.serialization.json.JsonObject(emptyMap()))
+            store.writer.replaceWorkspaceAgents(W, listOf(installed))
+            assertTrue(store.reader.mentionCandidates(W, "road").any { it.mention.npub == agentNpub })
+            store.writer.replaceMembers(W, listOf(MemberRecord(W, "a1", TestKeys.NPUB, "human", "Alex Rivera")))
+            assertTrue(store.reader.mentionCandidates(W, "road").none { it.mention.npub == agentNpub })
+            assertTrue(store.reader.directoryMembers(W).none { it.npub == agentNpub })
+        }
+    }
+
     @Test fun everyTypeFiltersOnItsNameWithCanonicalIds() = runBlocking {
         StoreFixtures.store().use { store ->
             seed(store)
