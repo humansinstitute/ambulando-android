@@ -48,7 +48,7 @@ internal fun activeFailureCategory(key: String): Stage = when {
     key.startsWith("context-edit:") -> Stage.ACTIVE_FAILED_CONTEXT
     key.startsWith("hierarchy-move:") -> Stage.ACTIVE_FAILED_MANAGE
     key.startsWith("file-organization:") -> Stage.ACTIVE_FAILED_FILES
-    key.startsWith("agent-enrollment:") -> Stage.ACTIVE_FAILED_AGENTS
+    key.startsWith("agent-enrollment:") || key.startsWith("agent-removal:") -> Stage.ACTIVE_FAILED_AGENTS
     key.startsWith("agent-inbox-grant:") -> Stage.ACTIVE_FAILED_NOTIFICATION_PREFS
     key.startsWith("context:") -> Stage.ACTIVE_FAILED_CONTEXT
     key.startsWith("context-refs:") -> Stage.ACTIVE_FAILED_CONTEXT_REFS
