@@ -24,7 +24,7 @@ class AgentProgressUiTest {
         "activity_id":"activity","turn_id":"turn","visibility":"user_visible","sequence":4,"state":"$state",
         "lease_expires_at":"2026-10-01T00:03:00Z","commentary_next_before_sequence":2,
         "commentary_history":[
-            {"turn_id":"turn","activity_id":"activity","sequence":2,"body":"First public update"},
+            {"turn_id":"turn","activity_id":"activity","sequence":2,"body":"Run command · started"},
             {"turn_id":"turn","activity_id":"activity","sequence":4,"body":"Latest public update"},
             {"turn_id":"foreign","activity_id":"activity","sequence":5,"body":"Unrelated update"}
         ]
@@ -55,7 +55,7 @@ class AgentProgressUiTest {
         } }
         compose.onNodeWithText("Working").assertIsDisplayed()
         compose.onNodeWithText("Latest public update").assertIsDisplayed()
-        compose.onNodeWithText("First public update").assertDoesNotExist()
+        compose.onNodeWithText("Run command · started").assertDoesNotExist()
         compose.onNodeWithText("Unrelated update").assertDoesNotExist()
         compose.onNodeWithTag("chat.agent.history.$id").performClick()
         compose.onNodeWithTag("chat.agent.update.$id.2").assertIsDisplayed()
@@ -73,5 +73,28 @@ class AgentProgressUiTest {
         compose.onNodeWithText("Latest public update").assertDoesNotExist()
         compose.onNodeWithTag("chat.agent.history.$id").performClick()
         compose.onNodeWithTag("chat.agent.update.$id.2").assertIsDisplayed()
+    }
+
+    @Test fun sessionFiltersForeignUpdatesAndKeepsTerminalHistoryOpen() {
+        val activity = mutableStateOf(row("working"))
+        val open = mutableStateOf(false)
+        var loads = 0
+        compose.setContent {
+            MaterialTheme {
+                val now = Instant.parse("2026-10-01T00:00:00Z").toEpochMilli()
+                AgentProgressCard(activity.value, now, true, openSession = { open.value = true }) {}
+                if (open.value) AgentSessionDialog(activity.value, "Agent", now, null, null,
+                    onDismiss = { open.value = false }, loadEarlier = { loads++ })
+            }
+        }
+        compose.onNodeWithText("View session").performClick()
+        compose.onNodeWithText("Tool call", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Run command · started").assertIsDisplayed()
+        compose.onNodeWithText("Unrelated update").assertDoesNotExist()
+        compose.onNodeWithText("Load earlier updates").performClick()
+        compose.runOnIdle { assertEquals(1, loads); activity.value = row("failed") }
+        compose.onNodeWithText("Latest public update").assertIsDisplayed()
+        compose.onNodeWithText("Close").performClick()
+        compose.onNodeWithTag("chat.session.viewer").assertDoesNotExist()
     }
 }

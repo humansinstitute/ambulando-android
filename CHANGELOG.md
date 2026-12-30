@@ -1,3 +1,7 @@
+## 0.9.220 (248)
+
+- Open View session from activity, prompts or linked replies to follow public updates and revisit earlier runs.
+
 ## 0.9.219 (247)
 
 - Choose Allow once or Allow until revoked without scrolling. Keep saved permissions on verified same-author NSite updates with unchanged permissions, or clear them during review.

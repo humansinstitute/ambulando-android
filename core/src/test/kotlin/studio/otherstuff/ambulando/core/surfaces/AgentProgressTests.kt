@@ -119,4 +119,29 @@ class AgentProgressTests {
             assertEquals(listOf(8L), store.reader.conversationAgentActivities(Fixtures.WORKSPACE_ID, Fixtures.CHANNEL_1, thread).single().commentary.map { it.sequence })
         }
     }
+
+    @Test fun replyRequiresExactJobAuthorAndConversation() {
+        val activity = row(extras = mapOf("agent_npub" to "agent"))
+        val reply = studio.otherstuff.ambulando.core.transport.MessageRecord(
+            Fixtures.WORKSPACE_ID, "reply", Fixtures.CHANNEL_1, thread, body = "Answer",
+            senderNpub = "agent", createdAt = activity.createdAt,
+            raw = Fixtures.obj(mapOf("metadata" to mapOf("ambulando_local_agent_job_id" to "turn"))))
+        runBlocking {
+            StoreFixtures.store().use { store ->
+                store.writer.upsertMessages(listOf(reply, reply.copy(id = "foreign", threadId = otherThread)))
+                assertEquals("Answer", store.reader.sessionReply(activity)?.body)
+                store.writer.upsertMessages(listOf(reply.copy(id = "duplicate")))
+                assertNull(store.reader.sessionReply(activity))
+            }
+        }
+        assertTrue(activity.matchesReply(reply))
+        assertFalse(activity.matchesReply(reply.copy(senderNpub = "other")))
+        assertFalse(activity.matchesReply(reply.copy(threadId = otherThread)))
+        assertFalse(activity.matchesReply(reply.copy(workspaceId = "other")))
+        assertFalse(activity.matchesReply(reply.copy(deleted = true)))
+        assertFalse(activity.matchesReply(reply.copy(accessRemoved = true)))
+        assertFalse(row(extras = mapOf("agent_npub" to "agent", "turn_id" to "other")).matchesReply(reply))
+        assertEquals("1m 5s", activity.sessionDuration(now + 65000))
+        assertEquals("0m 3s", activity.copy(state = "failed", terminalAt = "2026-10-01T00:00:03Z").sessionDuration(now + 65000))
+    }
 }

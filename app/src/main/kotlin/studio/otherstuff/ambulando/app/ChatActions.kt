@@ -31,7 +31,7 @@ import studio.otherstuff.ambulando.core.chat.AutopilotSessionLink
 
 /** The message's top-right controls (iOS `messageControls`): the sync dot and the ⋮ menu holding every action, Edit and Delete included. */
 /** `stored`: this message's queued writes when the screen already reads them for every row; otherwise the row reads its own. */
-@Composable internal fun ChatMessageControls(model: AppModel, message: MessageRecord, enabled: Boolean, onEdit: (MessageRecord) -> Unit, onDelete: (MessageRecord) -> Unit, modifier: androidx.compose.ui.Modifier = androidx.compose.ui.Modifier, stored: List<WriteItem>? = null) {
+@Composable internal fun ChatMessageControls(model: AppModel, message: MessageRecord, enabled: Boolean, onEdit: (MessageRecord) -> Unit, onDelete: (MessageRecord) -> Unit, modifier: androidx.compose.ui.Modifier = androidx.compose.ui.Modifier, stored: List<WriteItem>? = null, extraItems: (@Composable (() -> Unit) -> Unit)? = null) {
     val w = model.workspace ?: return; val c = model.connection ?: return
     val writes = stored ?: messageWrites(model, c.id, w.id, message.id)
     var reacting by remember(message.id) { mutableStateOf(false) }
@@ -41,7 +41,7 @@ import studio.otherstuff.ambulando.core.chat.AutopilotSessionLink
             "@[Chat message](mention:chat:${message.channelId}#${message.id})", message.takeIf { AutopilotSessionLink.sessionId(it.raw) != null },
             enabled, "message.${message.id}", "Message actions",
             onEdit = { onEdit(message) }.takeIf { message.senderNpub == c.signerNpub && !message.deleted && !message.readOnly && writes.none { it.kind == WriteKind.MESSAGE_EDIT } },
-            onDelete = { onDelete(message) }, onReact = { reacting = true }.takeIf { !message.deleted && !message.readOnly })
+            extraItems = extraItems, onDelete = { onDelete(message) }, onReact = { reacting = true }.takeIf { !message.deleted && !message.readOnly })
     }
     if (reacting) AlertDialog(onDismissRequest = { reacting = false }, title = { Text("Reactions") },
         text = { ChatMessageReactions(model, message, enabled) },

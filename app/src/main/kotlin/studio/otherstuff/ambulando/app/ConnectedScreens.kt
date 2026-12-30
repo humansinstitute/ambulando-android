@@ -9,6 +9,7 @@ import studio.otherstuff.ambulando.app.ui.chat.statusLabel
 import studio.otherstuff.ambulando.core.store.conversationAgentActivities
 import studio.otherstuff.ambulando.core.surfaces.refreshAgentActivity
 import studio.otherstuff.ambulando.core.surfaces.turnId
+import studio.otherstuff.ambulando.core.surfaces.matchesReply
 import studio.otherstuff.ambulando.core.surfaces.triggerMessageId
 import studio.otherstuff.ambulando.core.surfaces.historyBefore
 import studio.otherstuff.ambulando.core.surfaces.progressStatus
@@ -99,9 +100,9 @@ internal class ComposeOnly(val channelId: String, val unsent: String, val consum
     val channel = target.channelId; val threadId = target.threadId
     val labels = channelLabels(model)
     val artefacts = LocalThreadArtefacts.current
-    val agentProgress by remember(target) { model.store.liveQuery(ScreenInvalidation.agentProgress(w.id, channel)) {
+    val agentProgress by remember(target, c.id, c.signerNpub, w.id) { model.store.liveQuery(ScreenInvalidation.agentProgress(w.id, channel)) {
         model.store.reader.conversationAgentActivities(w.id, channel, threadId).filter { activity ->
-            activity.triggerMessageId?.let { model.store.reader.message(w.id, it) }?.let { activity.belongsToTrigger(it, threadId) } == true
+            activity.triggerMessageId?.let { model.store.reader.message(w.id, it) }?.let { !it.accessRemoved && activity.belongsToTrigger(it, threadId) } == true
         }
     } }.collectAsState(emptyList())
     var agentNow by remember(target) { mutableLongStateOf(System.currentTimeMillis()) }
@@ -348,6 +349,31 @@ internal class ComposeOnly(val channelId: String, val unsent: String, val consum
     val outboxActivity = model.active?.writeActivity
     val outboxGate = outboxActivity?.state?.collectAsState()
     val removed = (composeOnly != null && !model.canStartThread(target)) || !writeAllowed || threadRemoved || w.accessRemoved || model.channels.firstOrNull { it.id == channel }?.accessRemoved == true
+    var selectedSession by remember(target, c.id, c.signerNpub, w.id) { mutableStateOf<Pair<String, String?>?>(null) }
+    val sessions = remember(agentProgress) { agentProgress.groupBy { it.triggerMessageId } }
+    val replies = remember(agentProgress) { agentProgress.groupBy { it.agentNpub } }
+    val selected = selectedSession
+    if (selected != null) key(selected) {
+        val run = agentProgress.singleOrNull { it.id == selected.first && it.turnId == selected.second }
+        if (run == null || removed) {
+            LaunchedEffect(Unit) { selectedSession = null }
+        } else {
+            val messages by remember(run.id) {
+                model.store.liveQuery(ScreenInvalidation.agentProgress(w.id, channel)) {
+                    val prompt = run.triggerMessageId?.let { model.store.reader.message(w.id, it) }
+                        ?.takeIf { !it.accessRemoved && run.belongsToTrigger(it, threadId) }
+                    prompt to model.store.reader.sessionReply(run)
+                }
+            }.collectAsState(null)
+            AgentSessionDialog(run, progressAgentName(run.agentNpub), agentNow, messages?.first, messages?.second,
+                onDismiss = { selectedSession = null },
+                loadEarlier = {
+                    draftScope.launch { model.sync.refreshAgentActivity(c, w, channel, force = true,
+                        threadId = threadId, activityId = run.activityId, beforeSequence = run.historyBefore) }
+                })
+        }
+    }
+
     val richActions = storedRichActions(model, !removed)
     // Editing and delete confirmation belong to the screen, independently of recycled message rows.
     var deleting by remember(target) { mutableStateOf<MessageRecord?>(null) }
@@ -433,6 +459,7 @@ internal class ComposeOnly(val channelId: String, val unsent: String, val consum
             }
             items(posts, key = { it.id }) { post ->
                 val message = post.message
+                val replyRun = if (removed) null else replies[message.senderNpub]?.singleOrNull { it.matchesReply(message) }
                 val sender = people?.person(message.senderNpub, message.senderLabel)
                     ?: studio.otherstuff.ambulando.core.profiles.PersonDisplay.unknown(message.senderNpub ?: "")
                 Column(Modifier.fillMaxWidth(), horizontalAlignment = if (message.senderNpub == c.signerNpub) androidx.compose.ui.Alignment.End else androidx.compose.ui.Alignment.Start) {
@@ -498,10 +525,30 @@ internal class ComposeOnly(val channelId: String, val unsent: String, val consum
                     }
                         }
                         if (threadId == null && message.threadId != null && post.replyCount > 0) RepliesBar(post.replyCount, post.lastReplyAt, Modifier.testTag("chat.thread.${message.threadId}"))
-                        if (!family && !message.deleted) ChatMessageReactions(model, message, !removed, Modifier.padding(start = if (threadId != null && message.senderNpub == c.signerNpub) 16.dp else studio.otherstuff.ambulando.app.ui.chat.MessageTextInset, end = 16.dp), showActions = threadId == null,
-                            stored = reactionsByPost?.get(message.id) ?: emptyList())
+                        val runs = if (!removed && !message.inherited && !message.accessRemoved && !message.deleted)
+                            sessions[message.id].orEmpty() + listOfNotNull(replyRun) else emptyList()
+                        val reactions: @Composable () -> Unit = {
+                            if (!family && !message.deleted) ChatMessageReactions(model, message, !removed,
+                                if (runs.isNotEmpty()) Modifier.padding(horizontal = 4.dp)
+                                else Modifier.padding(start = if (threadId != null && message.senderNpub == c.signerNpub) 16.dp else studio.otherstuff.ambulando.app.ui.chat.MessageTextInset, end = 16.dp),
+                                showActions = threadId == null,
+                                stored = reactionsByPost?.get(message.id) ?: emptyList())
+                        }
+                        if (runs.isEmpty()) reactions() else MessageSessionRow(reactions) {
+                            runs.forEach { run ->
+                                TextButton(onClick = { selectedSession = run.id to run.turnId },
+                                    modifier = Modifier.testTag("chat.session.${message.id}.${run.id}")) {
+                                    Text(if (runs.size == 1) "View session" else "View session · ${progressAgentName(run.agentNpub)} · ${studio.otherstuff.ambulando.app.ui.chat.ChatTime.label(run.createdAt)}")
+                                }
+                            }
+                        }
                     }
                     if (!family) ChatMessageControls(model, message, !removed, onEdit = { beginEdit(it); composerFocus.requestFocus(); keyboard?.show() }, onDelete = { deleting = it },
+                        extraItems = if (replyRun == null) null else { dismiss ->
+                            DropdownMenuItem(text = { Text("View session") },
+                                modifier = Modifier.testTag("chat.session.menu.${message.id}"),
+                                onClick = { dismiss(); selectedSession = replyRun.id to replyRun.turnId })
+                        },
                         stored = writesByTarget?.get(message.id) ?: emptyList(),
                         modifier = Modifier.align(if (threadId != null && message.senderNpub == c.signerNpub) androidx.compose.ui.Alignment.TopStart else androidx.compose.ui.Alignment.TopEnd).padding(horizontal = 4.dp))
                 }
@@ -536,6 +583,7 @@ internal class ComposeOnly(val channelId: String, val unsent: String, val consum
                     visibleProgress.forEach { activity ->
                         key(activity.activityId, activity.turnId) {
                             AgentProgressCard(activity, agentNow, true, progressAgentName(activity.agentNpub), onDisclosure = { activityInteraction++ },
+                                openSession = if (removed) null else ({ selectedSession = activity.id to activity.turnId }),
                                 disclosure = activityDisclosures.getOrPut("${activity.activityId}:${activity.turnId}") { AgentProgressDisclosure() }) {
                                 draftScope.launch { model.sync.refreshAgentActivity(c, w, channel, force = true,
                                     threadId = threadId, activityId = activity.activityId, beforeSequence = activity.historyBefore) }
@@ -909,4 +957,33 @@ internal fun uploadPhase(phase: ComposerUpload.Phase): String = when (phase) {
                 inner()
             }
         }, modifier = Modifier.fillMaxWidth().then(modifier).testTag("chat.composer"))
+}
+
+/** Keep the button centred across the whole message. Crowded reaction bars wrap above it. */
+@Composable
+private fun MessageSessionRow(reactions: @Composable () -> Unit, sessions: @Composable () -> Unit) {
+    androidx.compose.ui.layout.Layout(
+        modifier = Modifier.fillMaxWidth(),
+        content = {
+            Box { reactions() }
+            Column(horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally) { sessions() }
+        },
+    ) { children, constraints ->
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val bar = children[0].measure(loose)
+        val links = children[1].measure(loose)
+        val width = constraints.maxWidth
+        val (start, stacked) = sessionPlacement(width, bar.width, links.width)
+        val height = if (stacked) bar.height + links.height else maxOf(bar.height, links.height)
+        layout(width, height) {
+            bar.placeRelative(0, if (stacked) 0 else (height - bar.height) / 2)
+            links.placeRelative(start,
+                if (stacked) bar.height else (height - links.height) / 2)
+        }
+    }
+}
+
+internal fun sessionPlacement(width: Int, reactions: Int, links: Int): Pair<Int, Boolean> {
+    val centre = (width - links) / 2
+    return if (reactions + links > width) centre to true else maxOf(centre, reactions) to false
 }
