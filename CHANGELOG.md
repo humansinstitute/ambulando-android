@@ -1,3 +1,7 @@
+## 0.9.221 (249)
+
+- Revoke remembered or timed NSite permissions from the browser menu. Camera, microphone and location controls stay separate.
+
 ## 0.9.220 (248)
 
 - Open View session from activity, prompts or linked replies to follow public updates and revisit earlier runs.

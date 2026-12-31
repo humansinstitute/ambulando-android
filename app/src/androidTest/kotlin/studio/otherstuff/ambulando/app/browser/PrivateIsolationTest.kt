@@ -74,10 +74,13 @@ class PrivateIsolationTest {
         val other = site.copy(boundary = root.name+"2")
         archive.copyTo(site.archive(root))
         archive.copyTo(other.archive(root))
+        val saved = NIP07Grant("https://garden.ambulando", "01".repeat(32), "encrypt", site.approvalScope)
+        val unrelated = saved.copy(scope = other.approvalScope)
         lateinit var browser: BrowserModel
         device.runOnMainSync {
             browser = BrowserModel(context)
-            browser.configure(false,emptyMap(),{"01".repeat(32)},{error("No signing")},NIP07SitePersistence {})
+            browser.configure(false,emptyMap(),{"01".repeat(32)},{error("No signing")},NIP07SitePersistence {},
+                grants = setOf(saved, unrelated))
         }
         fun open(item: InstalledSite, title: String) {
             device.runOnMainSync {
@@ -101,7 +104,11 @@ class PrivateIsolationTest {
                 browser.cancelFileRequests()
             }
             compose.setContent { AmbulandoTheme { BrowserScreen(browser) } }
-            compose.waitForIdle()
+            compose.onNodeWithText("Remembered encrypt").assertDoesNotExist()
+            compose.onNodeWithTag("nostr.revoke").assertDoesNotExist()
+            compose.onNodeWithTag("browser.menu").performClick()
+            compose.onNodeWithText("Revoke permissions").performScrollTo().performClick()
+            await { browser.operationGrants == setOf(unrelated) }
             js("""(()=>{const input=document.createElement('input');input.type='file';
                 document.body.appendChild(input);document.onclick=e=>{
                   if(e.target!==input) input.click()
@@ -142,8 +149,14 @@ class PrivateIsolationTest {
                 await { browser.prompt != null }
                 compose.onNodeWithTag("nostr.$tag").performScrollTo().performClick()
                 await { browser.selected?.title == "allowed" }
-                compose.onNodeWithText("All key requests · $remaining").assertExists()
-                compose.onNodeWithTag("nostr.revoke").performClick()
+                compose.onNodeWithText("All key requests · $remaining").assertDoesNotExist()
+                compose.onNodeWithTag("browser.menu").performClick()
+                compose.onNodeWithText("Revoke page camera, microphone and location").assertExists()
+                compose.onNodeWithText("Revoke permissions").assertExists()
+                compose.onNodeWithTag("nostr.revoke").performScrollTo().performClick()
+                compose.onNodeWithTag("browser.menu").performClick()
+                compose.onNodeWithTag("nostr.revoke").assertDoesNotExist()
+                androidx.test.espresso.Espresso.pressBack()
                 js("nostr.getPublicKey().catch(()=>document.title='revoked')")
                 await { browser.prompt != null }
                 device.runOnMainSync { browser.answer(browser.prompt!!,NIP07Decision.Deny(false)) }

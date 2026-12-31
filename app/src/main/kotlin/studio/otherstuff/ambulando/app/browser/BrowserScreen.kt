@@ -108,35 +108,6 @@ fun BrowserScreen(browser: BrowserModel) {
         if (tab != null && tab.canGoBack) browser.back(tab) else browser.hide()
     }
     Column(Modifier.fillMaxSize().background(amb.background).statusBarsPadding().testTag("browser")) {
-        tab?.site?.let { site ->
-            val scope = remember(site) { site.approvalScope }
-            val saved = browser.operationGrants.filter { it.scope == scope }
-            val minutes by androidx.compose.runtime.produceState(0L, scope, browser.approvalEpoch) {
-                while (true) {
-                    val left = browser.remaining(scope)
-                    value = (left + 59_999) / 60_000
-                    if (left == 0L) break
-                    kotlinx.coroutines.delay(minOf(left, 1000L))
-                }
-            }
-            val retry = remember(scope, browser.approvalEpoch) { browser.revocationPending(scope) }
-            if (retry || minutes > 0 || saved.isNotEmpty()) {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    val status = listOfNotNull(
-                        if (minutes > 0) "All key requests · " + when {
-                            minutes <= 60 -> "$minutes min"
-                            minutes < 1440 -> "${minutes / 60} h ${minutes % 60} min"
-                            else -> "${minutes / 1440} d ${minutes / 60 % 24} h ${minutes % 60} min"
-                        } else null,
-                        if (saved.isNotEmpty()) "Remembered " + saved.joinToString(limit = 3) { it.operation } else null
-                    ).joinToString(" · ")
-                    Text(if (retry) "Revoked in memory. Could not save. Retry before restarting." else status, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
-                    TextButton(onClick = { browser.revokeInstallation(scope) }, modifier = Modifier.testTag("nostr.revoke")) {
-                        Text(if (retry) "Retry revoke" else "Revoke all")
-                    }
-                }
-            }
-        }
         val unavailable = browser.unavailable
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when {
@@ -292,6 +263,30 @@ private fun BottomBar(browser: BrowserModel, tab: BrowserTab?) {
                             DropdownMenuItem(text = { Text("New tab") }, leadingIcon = { Icon(Icons.Outlined.Add, null) }, onClick = { menu = false; browser.open(null) })
                             DropdownMenuItem(text = { Text("Close tab") }, leadingIcon = { Icon(Icons.Outlined.Close, null) }, onClick = { menu = false; browser.close(tab) })
                             DropdownMenuItem(text = { Text("Revoke page camera, microphone and location") }, onClick = { menu = false; browser.revokePagePermissions(tab) })
+                            tab.site?.let { site ->
+                                val scope = remember(site) { site.approvalScope }
+                                val saved = browser.operationGrants.any { it.scope == scope }
+                                val retry = remember(scope, browser.approvalEpoch) { browser.revocationPending(scope) }
+                                val timed by androidx.compose.runtime.produceState(false, scope, browser.approvalEpoch) {
+                                    val remaining = browser.remaining(scope)
+                                    value = remaining > 0
+                                    if (value) {
+                                        kotlinx.coroutines.delay(remaining)
+                                        value = false
+                                    }
+                                }
+                                if (retry || timed || saved) {
+                                    DropdownMenuItem(
+                                        text = { Text(if (retry) "Revoked in memory. Could not save. Retry before restarting." else "Revoke permissions") },
+                                        leadingIcon = { Icon(Icons.Outlined.Key, null) },
+                                        onClick = {
+                                            browser.revokeInstallation(scope)
+                                            menu = browser.revocationPending(scope)
+                                        },
+                                        modifier = Modifier.testTag("nostr.revoke")
+                                    )
+                                }
+                            }
                             val origin = tab.origin
                             if (tab.site == null && origin != null && (browser.sites[origin] != null || browser.operationGrants.any { it.origin == origin && it.scope == null })) {
                                 HorizontalDivider()
