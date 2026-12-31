@@ -21,6 +21,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 import studio.otherstuff.ambulando.app.ui.chat.ChatProfileAvatar
 import studio.otherstuff.ambulando.app.ui.chat.ChatTime
 import studio.otherstuff.ambulando.app.ui.nav.LocalAppServices
@@ -57,13 +58,102 @@ internal val agentFilters = AgentDirectory.filters(canHost = false)
  * members, with an indicator for edits saved on this device; then workspace activity (iOS `AgentsView`). Everything renders from local
  * state; network refreshes run in the sync scheduler.
  */
-@Composable internal fun ConnectedAgents(model: AppModel, account: AccountAgents?, selection: MutableState<String?>) {
+@Composable internal fun ConnectedAgents(
+    model: AppModel,
+    account: AccountAgents?,
+    selection: MutableState<String?>,
+    agentControl: AgentControlHost? = null,
+) {
+    val acpScope = rememberCoroutineScope()
+    val acpState = agentControl?.controller?.state?.collectAsState()?.value
+    var acpEditTarget by remember(agentControl) { mutableStateOf<Pair<studio.otherstuff.ambulando.core.agentcontrol.DecryptedDevice?, studio.otherstuff.ambulando.core.agentcontrol.DecryptedAgent?>?>(null) }
+    var acpManageOpen by remember(agentControl) { mutableStateOf(false) }
+    var acpActionError by remember(agentControl) { mutableStateOf<String?>(null) }
+    val amb = Amb.colors
+    fun LazyListScope.controls(query: String) {
+        if (agentControl != null && acpState != null) {
+            acpActionError?.let { msg ->
+                item(key = "acp:action-error") {
+                    Text(msg, fontSize = AmbType.footnote, color = amb.warning, modifier = Modifier.padding(horizontal = 32.dp, vertical = 4.dp))
+                }
+            }
+            agentControlSection(
+                state = acpState.filteredBy(query),
+                onInit = {
+                    acpActionError = null
+                    acpScope.launch {
+                        runCatching { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { agentControl.controller.ensureInitialized() } }
+                            .onFailure { acpActionError = it.message ?: "Could not initialize encrypted agent control." }
+                    }
+                },
+                onRefresh = {
+                    acpActionError = null
+                    acpScope.launch { agentControl.refresh(visible = true) }
+                },
+                onManageDevicesDelegates = { acpManageOpen = true },
+                onCreateAgent = { device -> acpEditTarget = device to null },
+                onEditAgent = { agent ->
+                    val view = (acpState as? studio.otherstuff.ambulando.core.agentcontrol.AgentControlUiState.Ready)?.view
+                        ?: (acpState as? studio.otherstuff.ambulando.core.agentcontrol.AgentControlUiState.Unavailable)?.cached
+                    val device = view?.devices?.firstOrNull { it.deviceNpub == agent.deviceNpub }
+                    acpEditTarget = device to agent
+                },
+                onApproveAgent = { agent ->
+                    acpActionError = null
+                    acpScope.launch {
+                        runCatching {
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                agentControl.controller.approvePendingAgent(
+                                    agentId = agent.agentId,
+                                    expectedProposalId = agent.desiredSigId,
+                                )
+                            }
+                        }.onFailure { acpActionError = it.message ?: "Approval failed." }
+                    }
+                },
+                onRejectAgent = { agent ->
+                    acpActionError = null
+                    acpScope.launch {
+                        runCatching { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { agentControl.controller.rejectPendingAgent(agent.agentId, agent.desiredSigId) } }
+                            .onFailure { acpActionError = it.message ?: "Rejection failed." }
+                    }
+                },
+            )
+        }
+    }
+    if (agentControl != null) {
+        acpEditTarget?.let { (device, agent) ->
+            AgentControlEditorDialog(
+                controller = agentControl.controller,
+                device = device,
+                existing = agent,
+                workspaceChoices = agentControl.workspaceChoices(),
+                onClose = { acpEditTarget = null },
+            )
+        }
+        val readyView = (acpState as? studio.otherstuff.ambulando.core.agentcontrol.AgentControlUiState.Ready)?.view
+            ?: (acpState as? studio.otherstuff.ambulando.core.agentcontrol.AgentControlUiState.Unavailable)?.cached
+        if (acpManageOpen && readyView != null) {
+            DevicesAndDelegatesDialog(
+                controller = agentControl.controller,
+                view = readyView,
+                onClose = { acpManageOpen = false },
+            )
+        }
+    }
+    if (model.workspace == null) {
+        var query by rememberSaveable(agentControl) { mutableStateOf("") }
+        LazyColumn(Modifier.fillMaxSize()) {
+            item { OutlinedTextField(query, { query = it }, label = { Text("Find agent") }) }
+            controls(query)
+        }
+        return
+    }
     val w = model.workspace ?: return
     val c = model.connection ?: return
     val store = model.store
     val boundary = model.activeBoundaryId
     val services = LocalAppServices.current
-    val amb = Amb.colors
     val ids = model.channels.filter { model.context.scopeId == null || it.scopeId == model.context.scopeId }.filter { model.context.channelId == null || it.id == model.context.channelId }.map { it.id }
     val roster by remember(store, boundary, w.id) {
         store.liveQuery(ScreenInvalidation.people(w.id)) {
@@ -129,6 +219,7 @@ internal val agentFilters = AgentDirectory.filters(canHost = false)
                         singleLine = true, label = { Text("Find agent") })
                 }
                 item(key = "filters") { AgentFilterChips(filter) { filterName = it.name } }
+                if (filter == AgentFilter.ALL || filter == AgentFilter.MINE) controls(query)
                 if (manage) item(key = "agent-removal") {
                     androidx.compose.material3.TextButton(onClick = { removal = "" }) { Text("Remove workspace agents…") }
                 }

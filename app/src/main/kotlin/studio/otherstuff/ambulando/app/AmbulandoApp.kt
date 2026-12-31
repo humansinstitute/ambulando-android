@@ -72,6 +72,7 @@ import studio.otherstuff.ambulando.core.docs.DocumentRender
 
 @Composable private fun ConnectedApp(model: AppModel) {
     val accountAgents = rememberAccountAgents(model)
+    val agentControl = rememberAgentControlHost(model)
     // Keep the directory selection when Settings or a thread temporarily replaces the shell.
     val agentSelection = key(model.activeBoundaryId, model.workspace?.id, accountAgents?.agents?.id) {
         androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
@@ -533,7 +534,8 @@ import studio.otherstuff.ambulando.core.docs.DocumentRender
                 override fun pauseWorkspace(id: String) { model.entries.firstOrNull { it.id == id }?.let { model.setWorkspaceEnabled(it, false) } }
             })
         }, sectionRoot = { section ->
-            if (w == null || screen == null) Text("Discovering workspaces…") else when (section) {
+            if (section == AppSection.AGENTS && w == null) ConnectedAgents(model, accountAgents, agentSelection, agentControl)
+            else if (w == null || screen == null) Text("Discovering workspaces…") else when (section) {
                 AppSection.TASKS -> TasksScreen(remember(screen) { TasksScreenState(model.store, screen, coroutineScope) }, screen, intents, boardRequest = model.tasksBoardRequest)
                 AppSection.CHAT -> ConversationInbox(model)
                 AppSection.DOCS -> ConnectedDocuments(model, null)
@@ -546,7 +548,7 @@ import studio.otherstuff.ambulando.core.docs.DocumentRender
                     }
                 }
                 AppSection.TOOLBOX -> ConnectedToolbox(model)
-                AppSection.AGENTS -> ConnectedAgents(model, accountAgents, agentSelection)
+                AppSection.AGENTS -> ConnectedAgents(model, accountAgents, agentSelection, agentControl)
                 AppSection.CONTEXT -> ConnectedContext(model)
             }
         }, routeScreen = { _, route ->

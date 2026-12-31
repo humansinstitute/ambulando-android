@@ -1118,6 +1118,12 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
     var coreConnectionFlow by mutableStateOf<studio.otherstuff.ambulando.core.appdata.CoreConnectionFlow?>(null); internal set
     internal fun transferPreferences(boundary:String,panel:studio.otherstuff.ambulando.core.appdata.TransferPanel) = configureTransfers(androidContext,boundary,panel)
     internal fun coreSetupTransport(): HttpTransport = transport
+    internal fun agentControlStreamTransport(): EventStreamTransport = streamTransport
+    private val agentControlCache by lazy<studio.otherstuff.ambulando.core.agentcontrol.AgentControlCacheStore> {
+        if (environment.isSample) studio.otherstuff.ambulando.core.agentcontrol.MemoryAgentControlCache()
+        else studio.otherstuff.ambulando.app.security.KeystoreAgentControlCache(File(environment.baseDir, "agent-control-cache"))
+    }
+    internal fun agentControlCacheStore(): studio.otherstuff.ambulando.core.agentcontrol.AgentControlCacheStore = agentControlCache
     /** Counts workspaces opened by a finished connection setup, so the Add workspace screen can leave even after its panel is gone. */
     var coreConnectionOpenCount by mutableStateOf(0); private set
     fun closeCoreConnection() { coreConnectionFlow = null }
@@ -1182,6 +1188,7 @@ class AppModel(val environment: AppEnvironment, private val androidContext: andr
             // Unsaved drawings of this identity (the flat folder of earlier builds and every boundary's own folder).
             File(environment.baseDir, "board-drafts").deleteRecursively()
             File(environment.baseDir, "napplet-approvals").deleteRecursively()
+            File(environment.baseDir, "agent-control-cache").deleteRecursively()
         }
         catalog.writer.setState(WorkspacePreferences.STATE_KEY, null); catalog.writer.setState(WorkspaceCatalog.SELECTED_KEY, null)
         if (!environment.isSample) androidPush?.removeIdentity()

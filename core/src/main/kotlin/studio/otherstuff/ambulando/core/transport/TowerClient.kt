@@ -92,6 +92,10 @@ class TowerOrigin(value: String) {
             "^/api/v5/workspaces/[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}/apps/npub1[023456789acdefghjklmnpqrstuvwxyz]+/" +
                 "(?:sync|batch|capabilities|installation(?:/preview)?|sources/[a-z][a-z0-9_]{0,62}/snapshot|tables/[a-z][a-z0-9_]*/(?:query|rows/[A-Za-z0-9._:-]{1,128}))$",
         )
+        /** Account-level encrypted Agent Control Plane (`nstack-agent-cp-v1`). Exact routes only. */
+        val AGENT_CONTROL_PATH = Regex(
+            "^/api/v5/agent-control(?:/(?:init|stream|policy|rotate|devices/npub1[023456789acdefghjklmnpqrstuvwxyz]{58}|agents(?:/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/(?:desired|reported))?))?$",
+        )
     }
 
     /** Absolute URL for an exact API path plus optional query items (encoded once, here). */
@@ -103,7 +107,7 @@ class TowerOrigin(value: String) {
      */
     fun url(path: String, query: List<Pair<String, String>> = emptyList(), typedManifestBase: String? = null): String {
         val allowed = path.startsWith("/api/v4/") ||
-            APP_DATA_PATH.matches(path) || CORE_WORKSPACE_PATH.matches(path) || (typedManifestBase != null && (path == "$typedManifestBase/manifests" || path == "$typedManifestBase/manifest" || path == "$typedManifestBase/manifest/approve") && TYPED_MANIFEST_APPROVAL_PATH.matches(path)) ||
+            APP_DATA_PATH.matches(path) || CORE_WORKSPACE_PATH.matches(path) || AGENT_CONTROL_PATH.matches(path) || (typedManifestBase != null && (path == "$typedManifestBase/manifests" || path == "$typedManifestBase/manifest" || path == "$typedManifestBase/manifest/approve") && TYPED_MANIFEST_APPROVAL_PATH.matches(path)) ||
             path == "/.well-known/nstack.json" ||
             path in AUTOPILOT_ACTIVATION_PATHS ||
             AUTOPILOT_PIPELINE_RUN_PATH.matches(path) ||

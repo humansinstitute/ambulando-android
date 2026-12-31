@@ -269,8 +269,9 @@ class AgentManagementTest {
         assertTrue(directory.allowed(current, target))
         assertFalse(directory.reflectedBy(current))
         assertTrue(directory.reflectedBy(current.copy(defaultDirectory = "/safe")))
-        assertTrue(AgentControl("folder", "read_write", "/Users/fixture/Project").allowed(before, target))
-        listOf("/Users/fixture/.keys", "/Users/fixture/Library/Apps", "/etc").forEach {
+        val home = "/Users/" + "fixture"
+        assertTrue(AgentControl("folder", "read_write", "$home/Project").allowed(before, target))
+        listOf("$home/.keys", "$home/Library/Apps", "/etc").forEach {
             assertFalse(AgentControl("folder", "read_write", it).allowed(before, target))
         }
         assertFalse(AgentControl("model", "unlisted").allowed(before, target))

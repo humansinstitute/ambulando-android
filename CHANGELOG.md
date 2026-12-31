@@ -1,3 +1,7 @@
+## 0.9.222 (250)
+
+- Manage account-level devices, agents, delegates and one-tap owner approvals through the end-to-end encrypted NStack Agent Control Plane (`nstack-agent-cp-v1`) with atomic key rotation on revocation, live stream updates and multi-app workspace enrolment.
+
 ## 0.9.221 (249)
 
 - Revoke remembered or timed NSite permissions from the browser menu. Camera, microphone and location controls stay separate.

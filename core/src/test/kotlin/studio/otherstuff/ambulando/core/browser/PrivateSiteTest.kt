@@ -63,7 +63,7 @@ class PrivateSiteTest {
     @Test fun networkBoundaries() {
         val request = SiteRequest(1,"https://api.example.org/hello","GET",emptyMap(),null)
         assertEquals(request.url,SiteFetch.build(manifest,request).url.toString())
-        for (url in listOf("http://api.example.org","https://api.example.org.attacker.org","https://api.example.org@evil.org",
+        for (url in listOf("http://api.example.org","https://api.example.org.attacker.org","https://api.example.org@evil.invalid",
             "https://api.example.org:8443/","https://api.example.org/#token","file:///etc/hosts")) {
             assertFalse(manifest.permits(url))
         }
