@@ -46,6 +46,7 @@ import studio.otherstuff.ambulando.app.ui.theme.Amb
 import studio.otherstuff.ambulando.app.ui.theme.AmbType
 import studio.otherstuff.ambulando.app.ui.work.GroupedHeader
 import studio.otherstuff.ambulando.app.ui.work.GroupedRow
+import studio.otherstuff.ambulando.core.agentcontrol.AgentMembershipTarget
 import studio.otherstuff.ambulando.core.agentcontrol.AgentControlBoundary
 import studio.otherstuff.ambulando.core.agentcontrol.AgentControlClient
 import studio.otherstuff.ambulando.core.agentcontrol.AgentControlController
@@ -123,6 +124,17 @@ internal fun rememberAgentControlHost(model: AppModel): AgentControlHost? {
             signer = model.identity,
             nip44 = { peerHex, text, decrypt -> model.identity.nip44(ownerHex, peerHex, text, decrypt) },
             cache = model.agentControlCacheStore(),
+            membershipTarget = { id ->
+                fun runtime() = model.entries.singleOrNull {
+                    it.enabled && !it.workspace.accessRemoved && it.workspace.id == id &&
+                        it.connection.origin == boundary.origin && it.connection.signerNpub == unlocked.npub
+                }?.runtime
+                runtime()?.let { rt ->
+                    AgentMembershipTarget {
+                        runtime() === rt && (model.identityState as? IdentityState.Unlocked)?.npub == unlocked.npub
+                    }
+                }
+            },
         )
         AgentControlHost(
             controller = controller,
@@ -159,6 +171,22 @@ internal fun rememberAgentControlHost(model: AppModel): AgentControlHost? {
         withContext(Dispatchers.IO) { host.controller.loadCached() }
         if (model.foreground && model.section == AppSection.AGENTS) {
             withContext(Dispatchers.IO) { host.controller.watchStream() }
+        }
+    }
+    // The signed desired record survives process death. A cached request can wake
+    // sync, but only a newly verified snapshot can authorize membership.
+    LaunchedEffect(host, model.foreground) {
+        if (!model.foreground) return@LaunchedEffect
+        withContext(Dispatchers.IO) { host.controller.loadCached() }
+        var first = true
+        while (true) {
+            val ready = host.controller.state.value as? AgentControlUiState.Ready
+            if ((!first || model.section != AppSection.AGENTS) && ready?.view?.agents?.any {
+                    it.state == "active" && it.desiredRev == 1L && it.desiredSignerNpub == unlocked.npub &&
+                        it.desired.workspaces.isNotEmpty() && (it.reported?.appliedDesiredRev ?: 0L) == 0L
+                } == true) host.refresh(false)
+            first = false
+            kotlinx.coroutines.delay(30_000)
         }
     }
     DisposableEffect(host) {
@@ -506,6 +534,8 @@ private fun LazyListScope.renderReadyControlPlane(
                                     when {
                                         agent.isPendingApproval -> append("Pending owner approval")
                                         agent.reportedStale -> append("Awaiting host status")
+                                        agent.membershipStatus != null -> append(agent.membershipStatus)
+                                        rep?.pendingReason == "workspace_membership_required" -> append("Membership pending")
                                         rep != null -> append(rep.connectionState.replaceFirstChar { it.uppercase() })
                                         else -> append("Provisioning")
                                     }
@@ -762,7 +792,7 @@ internal fun AgentControlEditorDialog(
                                 },
                             )
                             Text(choice.label, Modifier.weight(1f))
-                            val provisionedNpub = existing?.resolvedAgentNpub
+                            val provisionedNpub = existing?.takeIf { it.reported?.appliedDesiredRev?.let { rev -> rev > 0 } == true }?.resolvedAgentNpub
                             if (enrolled != null) Text("Removing enrolment leaves workspace membership in place. Ask a workspace admin to remove the agent from Members separately.")
                             if (enrolled != null && provisionedNpub != null && choice.admitAgent != null) {
                                 TextButton(

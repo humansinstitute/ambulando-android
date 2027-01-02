@@ -52,6 +52,7 @@ class AgentControlController(
     private val signer: EventSigner,
     private val nip44: suspend (peerHex: String, text: String, decrypt: Boolean) -> String,
     private val cache: AgentControlCacheStore = MemoryAgentControlCache(),
+    private val membershipTarget: ((String) -> AgentMembershipTarget?)? = null,
     private val clock: () -> Instant = Instant::now,
 ) {
     private val mutex = Mutex()
@@ -168,7 +169,25 @@ class AgentControlController(
         }
 
         return try {
-            val view = verifyAndDecryptSnapshotLocked(wire)
+            val verified = verifyAndDecryptSnapshotLocked(wire)
+            val view = verified.copy(agents = verified.agents.map { agent ->
+                if (agent.reported?.pendingReason != "workspace_membership_required") return@map agent
+                val identity = verified.pendingIdentity(agent)
+                val record = wire.agents.singleOrNull { it.agentId == agent.agentId }
+                if (!isOwner || wire.ownerNpub != boundary.ownerNpub || identity == null ||
+                    record?.agentNpub != identity || record.reportedSig == null ||
+                    record.desiredEnc.epoch != wire.currentEpoch || record.reportedEnc?.epoch != wire.currentEpoch ||
+                    record.desiredSig.tags.any { it.firstOrNull() in setOf("purpose", "proposal_id") }) {
+                    return@map agent.copy(membershipStatus = "Waiting for verified owner request and host identity")
+                }
+                val results = agent.desired.workspaces.distinctBy { it.origin to it.workspaceId }.map { ws ->
+                    val target = if (ws.origin == boundary.origin) membershipTarget?.invoke(ws.workspaceId) else null
+                    val status = if (target == null) "Workspace unavailable" else
+                        client.admitPendingAgent(boundary.ownerNpub, ws.workspaceId, identity, record, target, nip44)
+                    ws.workspaceId.take(8) + " · " + status
+                }
+                agent.copy(membershipStatus = results.joinToString(" / "))
+            })
             currentWire = wire
             currentView = view
             floor = AgentControlFloor(

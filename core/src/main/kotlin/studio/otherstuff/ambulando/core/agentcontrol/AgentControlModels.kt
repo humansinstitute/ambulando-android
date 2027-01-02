@@ -98,6 +98,7 @@ data class AgentReportedState(
     @SerialName("applied_desired_rev") val appliedDesiredRev: Long = 0L,
     @SerialName("pending_desired_rev") val pendingDesiredRev: Long? = null,
     @SerialName("pending_reason") val pendingReason: String? = null,
+    @SerialName("pending_desired_sig_id") val pendingDesiredSigId: String? = null,
     @SerialName("connection_state") val connectionState: String = "offline",
     @SerialName("active_provider_mode") val activeProviderMode: String = "",
     @SerialName("active_model_id") val activeModelId: String = "",
@@ -188,6 +189,7 @@ data class DecryptedAgent(
     val reportedStale: Boolean = false,
     /** Last owner-approved desired state cached locally so approval diffs stay visible even when delegate overwrites desired. */
     val lastApprovedDesired: AgentDesiredState? = null,
+    @kotlinx.serialization.Transient val membershipStatus: String? = null,
 ) {
     val controlState: AgentControlState get() = AgentControlState.fromWire(state) ?: AgentControlState.ACTIVE
     val resolvedAgentNpub: String? get() = agentNpub ?: reported?.agentNpub

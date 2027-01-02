@@ -1,14 +1,18 @@
 package studio.otherstuff.ambulando.core.agentcontrol
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
 import studio.otherstuff.ambulando.core.nostr.NostrEvent
 import studio.otherstuff.ambulando.core.nostr.NostrKeys
 import studio.otherstuff.ambulando.core.transport.EventStreamTransport
@@ -18,7 +22,9 @@ import studio.otherstuff.ambulando.core.transport.TowerError
 import studio.otherstuff.ambulando.core.transport.parseJsonObject
 import studio.otherstuff.ambulando.core.transport.parseJsonObjectOrNull
 import studio.otherstuff.ambulando.core.transport.string
+import studio.otherstuff.ambulando.core.wsenc.Nip44
 import studio.otherstuff.ambulando.core.wsenc.SyncEnvelope
+import studio.otherstuff.ambulando.core.wsenc.WorkspaceEncryptionAdmin
 
 /** Key wrap entry sent in `PUT /policy` and `POST /rotate`. */
 data class KeyWrapInput(
@@ -70,6 +76,44 @@ class AgentControlClient(
     private val client: TowerClient,
     private val streamTransport: EventStreamTransport? = null,
 ) {
+    /** The pending signed pair is the durable retry intent. The server serializes it
+     * with removal and checks canonical ownership and both current signatures.
+     * Never retry via the administrative members upsert, even on an older server. */
+    internal suspend fun admitPendingAgent(
+        owner: String, workspace: String, agent: String,
+        record: AgentWire, target: AgentMembershipTarget, nip44: Nip44,
+    ): String {
+        val guarded = client.guardedBy(target.current)
+        if (!AgentControlCrypto.isLowerUuid(workspace) || !AgentControlCrypto.isLowerUuid(record.agentId))
+            return "Invalid membership target"
+        val body = buildJsonObject {
+            put("workspace_id", workspace)
+            put("agent_npub", agent)
+            put("desired_sig_id", record.desiredSig.id)
+            put("reported_sig_id", requireNotNull(record.reportedSig).id)
+        }
+        return try {
+            val response = guarded.exchange("POST",
+                "$BASE/agents/${record.agentId}/workspace-memberships",
+                null, body.toString().toByteArray())
+            when (response.status) {
+                401, 403 -> "Membership denied · check owner access"
+                404, 405 -> "Membership unavailable on this server"
+                409, 410 -> "Membership blocked · check removal or changed request"
+                200 -> {
+                    check(Json.parseToJsonElement(response.body.decodeToString()).jsonObject["ok"] == JsonPrimitive(true))
+                    WorkspaceEncryptionAdmin.ensureAgentKey(guarded, workspace, owner, agent, nip44)
+                    "Added · awaiting host"
+                }
+                else -> "Membership pending · retrying"
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            "Membership or keys pending · retrying"
+        }
+    }
+
     private fun ownerQuery(ownerNpub: String?): List<Pair<String, String>> =
         if (ownerNpub != null) listOf("owner" to ownerNpub) else emptyList()
 

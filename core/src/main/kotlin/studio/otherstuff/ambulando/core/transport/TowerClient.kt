@@ -94,7 +94,7 @@ class TowerOrigin(value: String) {
         )
         /** Account-level encrypted Agent Control Plane (`nstack-agent-cp-v1`). Exact routes only. */
         val AGENT_CONTROL_PATH = Regex(
-            "^/api/v5/agent-control(?:/(?:init|stream|policy|rotate|devices/npub1[023456789acdefghjklmnpqrstuvwxyz]{58}|agents(?:/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/(?:desired|reported))?))?$",
+            "^/api/v5/agent-control(?:/(?:init|stream|policy|rotate|devices/npub1[023456789acdefghjklmnpqrstuvwxyz]{58}|agents(?:/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/(?:desired|reported|workspace-memberships))?))?$",
         )
     }
 

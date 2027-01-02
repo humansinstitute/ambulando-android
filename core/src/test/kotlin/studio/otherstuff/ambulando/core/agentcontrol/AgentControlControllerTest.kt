@@ -84,6 +84,9 @@ class AgentControlControllerTest {
             signer = signerFor(secret),
             nip44 = nip44For(secret),
             cache = cache,
+            membershipTarget = { id ->
+                if (id == server.selectedWorkspace) AgentMembershipTarget { true } else null
+            },
             clock = { Instant.parse("2026-12-31T04:00:00Z") },
         )
     }
@@ -142,6 +145,46 @@ class AgentControlControllerTest {
         assertEquals(secretMarker, created.desired.instructions)
         assertEquals(listOf("*"), created.desired.workspaces.single().allowedApps)
 
+        // Recover an existing owner-created agent from a fresh signed provisioning report.
+        val pending = AgentReportedState(
+            agentId = created.agentId, agentNpub = agentNpub, pendingDesiredRev = 1,
+            pendingDesiredSigId = created.desiredSigId, pendingReason = "workspace_membership_required",
+            connectionState = "stopped",
+        )
+        server.publishReportedFromDevice(deviceASec, deviceANpub, created.agentId, agentNpub, pending)
+        val snapshot = owner.refresh()!!
+        val provisioning = snapshot.agents.single()
+        assertEquals(agentNpub, snapshot.pendingIdentity(provisioning))
+        assertTrue(provisioning.membershipStatus!!.contains("unavailable"))
+        listOf(
+            provisioning.copy(state = "removed"), provisioning.copy(state = "pending_owner_approval"),
+            provisioning.copy(desiredSignerNpub = cosNpub), provisioning.copy(reportedStale = true),
+            provisioning.copy(reportedRev = 2), provisioning.copy(agentNpub = readerNpub), provisioning.copy(desiredRev = 2),
+            provisioning.copy(reported = pending.copy(agentId = "other")),
+            provisioning.copy(reported = pending.copy(pendingDesiredSigId = null)),
+            provisioning.copy(reported = pending.copy(appliedDesiredRev = 1)),
+            provisioning.copy(reported = pending.copy(pendingDesiredRev = 2)),
+        ).forEach { assertNull(snapshot.pendingIdentity(it)) }
+        assertNull(snapshot.copy(signerNpub = cosNpub).pendingIdentity(provisioning))
+        assertNull(snapshot.copy(devices = snapshot.devices.map { it.copy(revokedAt = "now") }).pendingIdentity(provisioning))
+        server.selectedWorkspace = workspaceId
+        server.admissionStatus = 503
+        assertTrue(owner.refresh()!!.agents.single().membershipStatus!!.contains("retrying"))
+        val restarted = controllerFor(server, ownerSec, ownerNpub, cache)
+        restarted.loadCached()
+        assertEquals(1, server.admissions.size)
+        server.admissionStatus = 200
+        assertTrue(restarted.refresh()!!.agents.single().membershipStatus!!.contains("Added"))
+        assertEquals(server.admissions.first(), server.admissions.last())
+        assertEquals(1, server.keyChecks)
+        server.admissionStatus = 404
+        assertTrue(owner.refresh()!!.agents.single().membershipStatus!!.contains("unavailable"))
+        server.admissionStatus = 409
+        assertTrue(owner.refresh()!!.agents.single().membershipStatus!!.contains("blocked"))
+        server.admissionStatus = 403
+        assertTrue(owner.refresh()!!.agents.single().membershipStatus!!.contains("denied"))
+        assertEquals(1, server.keyChecks)
+
         // 5. Device A reports provisioned agent_npub and connected status
         server.publishReportedFromDevice(
             deviceSec = deviceASec,
@@ -166,7 +209,8 @@ class AgentControlControllerTest {
         val allWireText = server.recordedRequestBodies.joinToString("\n")
         assertFalse("Secret instructions leaked to NStack wire!", allWireText.contains(secretMarker))
         assertFalse("Agent name leaked to NStack wire!", allWireText.contains("Grug"))
-        assertFalse("Workspace ID leaked to NStack wire!", allWireText.contains(workspaceId))
+        // Only the separately authenticated membership request may name its target.
+        assertEquals(server.admissions.map { it.toString() }, server.recordedRequestBodies.filter { workspaceId in it })
         assertFalse("Folder path leaked to NStack wire!", allWireText.contains("/srv/example/code"))
 
         // 7. Local encrypted cache cold-loads instantaneously without network
@@ -558,6 +602,10 @@ class AgentControlControllerTest {
         private fun err(status: Int, code: String, msg: String = code): HttpResponse =
             jsonResp(status, JsonObject(mapOf("error" to JsonPrimitive(code), "code" to JsonPrimitive(code), "message" to JsonPrimitive(msg))))
 
+        var selectedWorkspace: String? = null
+        var admissionStatus = 403
+        var keyChecks = 0
+        val admissions = mutableListOf<JsonObject>()
         var requests = 0
         override suspend fun send(request: HttpRequest): HttpResponse {
             requests++
@@ -568,6 +616,21 @@ class AgentControlControllerTest {
             val path = uri.path
             val body = if (rawBody.isNotEmpty()) Json.parseToJsonElement(rawBody).jsonObject else JsonObject(emptyMap())
 
+            if (path.endsWith("/workspace-memberships")) {
+                assertEquals(expectedOwnerNpub, caller)
+                assertEquals("POST", request.method)
+                val a = agents.values.single()
+                assertEquals("/api/v5/agent-control/agents/${a.agentId}/workspace-memberships", path)
+                assertEquals(mapOf("workspace_id" to selectedWorkspace, "agent_npub" to a.agentNpub,
+                    "desired_sig_id" to a.desiredSig.id, "reported_sig_id" to a.reportedSig!!.id),
+                    body.mapValues { it.value.jsonPrimitive.content })
+                admissions += body
+                return jsonResp(admissionStatus, JsonObject(mapOf("ok" to JsonPrimitive(admissionStatus == 200))))
+            }
+            if (path.endsWith("/$selectedWorkspace/sync-encryption")) {
+                keyChecks++
+                return jsonResp(200, JsonObject(mapOf("enabled" to JsonPrimitive(false))))
+            }
             if (path == "/api/v5/agent-control/init" && request.method == "POST") {
                 if (caller != expectedOwnerNpub) return err(403, "forbidden")
                 if (initialized) return err(409, "already_initialized")

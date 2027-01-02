@@ -186,6 +186,28 @@ class AgentControlUiTest {
     }
 
     @Test
+    fun pendingMembershipShowsBlockedStateInsteadOfConnected() {
+        val source = sampleView()
+        val agent = source.agents.single { it.state == "active" }
+        val status = "Membership blocked · check removal or changed request"
+        val view = source.copy(agents = listOf(agent.copy(membershipStatus = status)))
+        rule.setContent {
+            AmbulandoTheme {
+                LazyColumn(Modifier.testTag("acp.list")) {
+                    agentControlSection(
+                        state = AgentControlUiState.Ready(view, refreshing = false),
+                        onInit = {}, onRefresh = {}, onManageDevicesDelegates = {},
+                        onCreateAgent = {}, onEditAgent = {}, onApproveAgent = {}, onRejectAgent = {},
+                    )
+                }
+            }
+        }
+        rule.onNodeWithTag("acp.list").performScrollToNode(hasText(status, substring = true))
+        rule.onNodeWithText(status, substring = true).assertIsDisplayed()
+        rule.onNodeWithText("Connected", substring = true).assertDoesNotExist()
+    }
+
+    @Test
     fun uninitializedStateOffersEnableButton() {
         var initClicked = false
         rule.setContent {
