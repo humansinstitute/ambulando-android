@@ -11,7 +11,7 @@ internal fun ControlPlaneView.pendingIdentity(a: DecryptedAgent): String? {
     val device = devices.singleOrNull { it.deviceNpub == a.deviceNpub } ?: return null
     if (device.revokedAt != null || device.metaStale || device.metadata == null ||
         ownerNpub != signerNpub || a.desiredSignerNpub != ownerNpub ||
-        a.state != "active" || a.desiredRev != 1L || a.resealedByNpub != null ||
+        a.state != "active" || a.desiredRev < 1L || a.resealedByNpub != null ||
         a.originSigId != null || a.desired.v != 1 || a.desired.agentId != a.agentId ||
         a.desired.desiredState != "enabled" || a.reportedStale || a.reportedRev != 1L ||
         r.v != 1 || r.agentId != a.agentId || r.pendingDesiredRev != a.desiredRev ||

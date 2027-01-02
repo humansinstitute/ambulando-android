@@ -92,7 +92,12 @@ class AgentControlControllerTest {
     }
 
     @Test
-    fun initPairCreateEditMultiAppAndZeroPlaintextGuarantee() = runBlocking {
+    fun initPairCreateEditMultiAppAndZeroPlaintextGuarantee() = checkFirstMembership(false)
+
+    @Test
+    fun ownerEditBeforeFirstMembership() = checkFirstMembership(true)
+
+    private fun checkFirstMembership(edit: Boolean) = runBlocking {
         val server = FakeAgentControlServer(ownerNpub)
         val cache = MemoryAgentControlCache()
         val owner = controllerFor(server, ownerSec, ownerNpub, cache)
@@ -145,25 +150,34 @@ class AgentControlControllerTest {
         assertEquals(secretMarker, created.desired.instructions)
         assertEquals(listOf("*"), created.desired.workspaces.single().allowedApps)
 
+        val current = if (edit) {
+            owner.updateDesired(created.agentId, created.desired.copy(instructions = "$secretMarker edited")).agents.single()
+        } else created
+        assertEquals(if (edit) 2L else 1L, current.desiredRev)
+        assertTrue(server.admissions.isEmpty())
+
         // Recover an existing owner-created agent from a fresh signed provisioning report.
         val pending = AgentReportedState(
-            agentId = created.agentId, agentNpub = agentNpub, pendingDesiredRev = 1,
-            pendingDesiredSigId = created.desiredSigId, pendingReason = "workspace_membership_required",
+            agentId = created.agentId, agentNpub = agentNpub, pendingDesiredRev = current.desiredRev,
+            pendingDesiredSigId = current.desiredSigId, pendingReason = "workspace_membership_required",
             connectionState = "stopped",
         )
         server.publishReportedFromDevice(deviceASec, deviceANpub, created.agentId, agentNpub, pending)
         val snapshot = owner.refresh()!!
         val provisioning = snapshot.agents.single()
         assertEquals(agentNpub, snapshot.pendingIdentity(provisioning))
+        if (edit) {
+            assertNull(snapshot.pendingIdentity(provisioning.copy(reported = pending.copy(pendingDesiredSigId = created.desiredSigId))))
+        }
         assertTrue(provisioning.membershipStatus!!.contains("unavailable"))
         listOf(
             provisioning.copy(state = "removed"), provisioning.copy(state = "pending_owner_approval"),
             provisioning.copy(desiredSignerNpub = cosNpub), provisioning.copy(reportedStale = true),
-            provisioning.copy(reportedRev = 2), provisioning.copy(agentNpub = readerNpub), provisioning.copy(desiredRev = 2),
+            provisioning.copy(reportedRev = 2), provisioning.copy(agentNpub = readerNpub), provisioning.copy(desiredRev = 0),
             provisioning.copy(reported = pending.copy(agentId = "other")),
             provisioning.copy(reported = pending.copy(pendingDesiredSigId = null)),
             provisioning.copy(reported = pending.copy(appliedDesiredRev = 1)),
-            provisioning.copy(reported = pending.copy(pendingDesiredRev = 2)),
+            provisioning.copy(reported = pending.copy(pendingDesiredRev = current.desiredRev + 1)),
         ).forEach { assertNull(snapshot.pendingIdentity(it)) }
         assertNull(snapshot.copy(signerNpub = cosNpub).pendingIdentity(provisioning))
         assertNull(snapshot.copy(devices = snapshot.devices.map { it.copy(revokedAt = "now") }).pendingIdentity(provisioning))
@@ -194,7 +208,7 @@ class AgentControlControllerTest {
             reported = AgentReportedState(
                 agentId = created.agentId,
                 agentNpub = agentNpub,
-                appliedDesiredRev = 1L,
+                appliedDesiredRev = current.desiredRev,
                 connectionState = "connected",
                 activeModelId = "gemini-4-neon-high",
                 enrolledWorkspaces = listOf(workspaceId),
