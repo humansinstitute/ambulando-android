@@ -16,6 +16,8 @@ import studio.otherstuff.ambulando.app.ui.work.GroupedHeader
 import studio.otherstuff.ambulando.core.crypto.*
 import studio.otherstuff.ambulando.core.nostr.NostrKeys
 import studio.otherstuff.ambulando.core.sync.SyncPriority
+import studio.otherstuff.ambulando.core.agentcontrol.AgentControlState
+import studio.otherstuff.ambulando.core.agentcontrol.AgentControlUiState
 import java.text.DateFormat
 import java.time.Instant
 import java.util.Date
@@ -208,14 +210,31 @@ private fun EditBlock.message() = when (this) {
     }
 }
 
-/** Keeps the account section visible while sync has not produced rows. */
-@Composable internal fun AccountAgentsNotice(account: AccountAgents?) {
-    if (account == null) return
-    val text = when {
-        account.unavailable -> "Account agents: sync unavailable. Saved edits stay on this device until reconnect."
-        account.rows == null -> "Loading your agents…"
-        else -> return
-    }
+internal fun needsLegacyNotice(
+    state: AgentControlUiState?, origin: String, owner: String, legacyKeys: List<String>,
+): Boolean {
+    if (legacyKeys.isEmpty()) return false
+    val view = when (state) {
+        is AgentControlUiState.Ready -> state.view
+        is AgentControlUiState.Unavailable -> state.cached
+        else -> null
+    } ?: return true
+    if (!view.initialized || view.origin != origin || view.ownerNpub != owner || view.signerNpub != owner) return true
+    val activeDevices = view.activeDevices.mapTo(mutableSetOf()) { it.deviceNpub }
+    val adopted = view.agents.asSequence()
+        .filter { it.deviceNpub in activeDevices && it.controlState != AgentControlState.REMOVED }
+        .mapNotNull { it.resolvedAgentNpub?.let { key -> NostrKeys.publicKeyHex(key) } }
+        .toSet()
+    return legacyKeys.any { it !in adopted }
+}
+
+@Composable internal fun AccountAgentsNotice(account: AccountAgents?, state: AgentControlUiState?, origin: String) {
+    if (account == null || !account.unavailable) return
+    val rows = account.rows.orEmpty()
+    if (!remember(rows, state, origin, account.ownerNpub) {
+            needsLegacyNotice(state, origin, account.ownerNpub, rows.map { it.agent })
+        }) return
+    val text = "Account agents: sync unavailable. Saved edits stay on this device until reconnect."
     GroupedHeader("My agents across machines")
     Text(text, Modifier.padding(horizontal = 32.dp, vertical = 8.dp), color = Amb.colors.mutedForeground, fontSize = AmbType.footnote)
 }

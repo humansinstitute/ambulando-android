@@ -223,7 +223,7 @@ internal val agentFilters = AgentDirectory.filters(canHost = false)
                 if (manage) item(key = "agent-removal") {
                     androidx.compose.material3.TextButton(onClick = { removal = "" }) { Text("Remove workspace agents…") }
                 }
-                item(key = "account-notice") { AccountAgentsNotice(account) }
+                item(key = "account-notice") { AccountAgentsNotice(account, acpState, c.origin) }
                 item(key = "h:agents") { GroupedHeader(filter.label + " agents") }
                 if (!w.accessRemoved) item(key = "agent-connect") { AgentEnrollment(model) }
                 if (remote != null && remote.localOwner && remoteSnapshot != null)

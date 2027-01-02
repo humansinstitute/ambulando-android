@@ -48,6 +48,38 @@ class AgentControlUiTest {
     private val deviceNpub = NostrKeys.npub(NostrKeys.publicKeyHex(ByteArray(32) { (0x31 + it).toByte() }))!!
     private val cosNpub = NostrKeys.npub(NostrKeys.publicKeyHex(ByteArray(32) { (0x71 + it).toByte() }))!!
 
+    @Test
+    fun legacyNoticeRequiresAnUnadoptedAccountIdentity() {
+        val sample = sampleView()
+        val view = sample.copy(agents = listOf(sample.agents.first().copy(agentNpub = cosNpub)))
+        val cached = AgentControlUiState.Unavailable("offline", view)
+        val adopted = NostrKeys.publicKeyHex(cosNpub)!!
+        val old = NostrKeys.publicKeyHex(deviceNpub)!!
+        fun visible(vararg keys: String) = needsLegacyNotice(cached, view.origin, ownerNpub, keys.toList())
+        assertTrue(!visible())
+        assertTrue(!visible(adopted))
+        assertTrue(visible(old))
+        assertTrue(visible(old, adopted))
+        assertTrue(needsLegacyNotice(cached, "other", ownerNpub, listOf(adopted)))
+        assertTrue(needsLegacyNotice(cached, view.origin, deviceNpub, listOf(adopted)))
+        assertTrue(needsLegacyNotice(null, view.origin, ownerNpub, listOf(adopted)))
+    }
+
+    @Test
+    fun removedAgentsAndRevokedDevicesKeepLegacyNoticeVisible() {
+        val view = sampleView()
+        val agent = view.agents.first().copy(agentNpub = cosNpub)
+        val keys = listOf(NostrKeys.publicKeyHex(cosNpub)!!)
+        fun visible(snapshot: ControlPlaneView) = needsLegacyNotice(
+            AgentControlUiState.Unavailable("offline", snapshot), view.origin, ownerNpub, keys,
+        )
+        val active = view.copy(agents = listOf(agent))
+        assertTrue(!visible(active))
+        assertTrue(visible(active.copy(agents = listOf(agent.copy(state = AgentControlState.REMOVED.wire)))))
+        assertTrue(visible(active.copy(devices = view.devices.map { it.copy(revokedAt = "2026-12-31T05:00:00Z") })))
+        assertTrue(visible(active.copy(devices = emptyList())))
+    }
+
     private fun sampleView(): ControlPlaneView {
         val device = DecryptedDevice(
             deviceNpub = deviceNpub,
